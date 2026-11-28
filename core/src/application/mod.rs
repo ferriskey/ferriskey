@@ -849,7 +849,7 @@ pub async fn create_service_with_secrets(
             hasher.clone(),
             user_required_action.clone(),
             magic_link.clone(),
-            user.clone(),
+            Arc::clone(&user_store),
             realm.clone(),
             email_port.clone(),
             smtp_config.clone(),

@@ -1612,6 +1612,13 @@ where
                 CoreError::TotpVerificationFailed("user has not OTP configured".to_string())
             })?;
 
+        let user = self
+            .user_repository
+            .get_by_id(user.id)
+            .await?
+            .in_realm(&scope)?
+            .into_inner();
+
         let now = Utc::now();
         if user.is_locked(now) {
             warn!(user_id = %user.id, "Refused an OTP challenge: the account is locked");
@@ -4453,6 +4460,14 @@ mod tests {
                 Box::pin(async move { Ok(vec![credential]) })
             });
 
+        let stored = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let stored = stored.clone();
+                Box::pin(async move { Ok(Unscoped::new(stored)) })
+            });
         Arc::get_mut(&mut builder.user_repo)
             .unwrap()
             .expect_increment_failed_login_attempts()
@@ -4473,6 +4488,78 @@ mod tests {
         assert!(
             matches!(result.err(), Some(CoreError::TotpVerificationFailed(_))),
             "a wrong code must be reported as such, not as a storage failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_right_otp_code_is_refused_once_the_store_holds_a_lock_the_caller_has_not_seen() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let session_code = Uuid::new_v4();
+        let mut builder = TridentTestBuilder::new();
+
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let realm = resolved.clone();
+                Box::pin(async move { Ok(Some(realm)) })
+            });
+
+        let session = auth_session_without_state(&realm, session_code);
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let session = session.clone();
+                Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+
+        let credential = otp_credential(user.id);
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(move |_| {
+                let credential = credential.clone();
+                Box::pin(async move { Ok(vec![credential]) })
+            });
+
+        let mut locked = user.clone();
+        locked.locked_until = Some(Utc::now() + Duration::minutes(15));
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .times(1)
+            .returning(move |_| {
+                let locked = locked.clone();
+                Box::pin(async move { Ok(Unscoped::new(locked)) })
+            });
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_increment_failed_login_attempts()
+            .never();
+
+        assert!(
+            !user.is_locked(Utc::now()),
+            "the caller's copy of the user predates the lock"
+        );
+
+        let result = builder
+            .build()
+            .challenge_otp(
+                Identity::User(user),
+                ChallengeOtpInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    session_code: session_code.to_string(),
+                    code: current_code_for(SERVER_SECRET),
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result.err(), Some(CoreError::AccountLocked)),
+            "the lock in the store decides, not the copy the caller carries"
         );
     }
 

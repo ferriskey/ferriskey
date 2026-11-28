@@ -366,7 +366,7 @@ type ApplicationTridentService = TridentServiceImpl<
     HasherRepo,
     UserRequiredActionRepo,
     MagicLinkRepo,
-    UserRepo,
+    PostgresUserRepository,
     RealmRepo,
     EmailPortImpl,
     SmtpConfigRepo,
