@@ -1014,7 +1014,7 @@ fn otp_counter() -> u64 {
 }
 
 fn otp_code_at(counter: u64) -> String {
-    use hmac::{Hmac, KeyInit, Mac};
+    use hmac::{Hmac, Mac};
     use sha1::Sha1;
 
     let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, OTP_SECRET)
