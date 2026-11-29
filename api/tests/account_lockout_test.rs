@@ -14,8 +14,8 @@
 ///
 /// These tests verify:
 ///   1. N-1 failed attempts do NOT lock the account.
-///   2. Nth failed attempt locks the account (subsequent login returns 400
-///      `invalid_grant` with the "locked" description even with correct credentials).
+///   2. Nth failed attempt locks the account (subsequent login returns the same
+///      400 `invalid_grant` as a wrong password, even with correct credentials).
 ///   3. Admin unlock endpoint clears the lockout → login succeeds.
 ///   4. Auto-recovery: locked_until in the past allows login again.
 ///
@@ -302,18 +302,14 @@ mod tests {
             .await
     }
 
-    fn is_locked_response(resp: &TestResponse) -> bool {
+    /// A locked account answers like a wrong password, so the lock shows only
+    /// through the right password being refused.
+    fn is_refused(resp: &TestResponse) -> bool {
         if resp.status_code() != 400 {
             return false;
         }
         let body: Value = resp.json();
-        if body["error"] != "invalid_grant" {
-            return false;
-        }
-        body["error_description"]
-            .as_str()
-            .map(|m| m.to_lowercase().contains("locked"))
-            .unwrap_or(false)
+        body["error"] == "invalid_grant" && body["error_description"] == "Invalid user credentials."
     }
 
     // -------------------------------------------------------------------------
@@ -334,8 +330,8 @@ mod tests {
             for i in 0..(LOCKOUT_THRESHOLD - 1) {
                 let resp = login_attempt(&server, &username, "wrong-password").await;
                 assert!(
-                    !is_locked_response(&resp),
-                    "attempt {} should not report a lock yet: {}",
+                    is_refused(&resp),
+                    "attempt {} should be refused as a wrong password: {}",
                     i + 1,
                     resp.text()
                 );
@@ -357,7 +353,7 @@ mod tests {
     }
 
     /// The Nth wrong-password attempt locks the account: the correct password
-    /// then returns 400 `invalid_grant` with the lockout description.
+    /// is then refused like a wrong one, without naming the lock.
     #[test]
     #[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test account_lockout_test -- --ignored"]
     fn at_threshold_locks_account() {
@@ -372,8 +368,8 @@ mod tests {
 
             let locked = login_attempt(&server, &username, &password).await;
             assert!(
-                is_locked_response(&locked),
-                "correct password after {} failures must be rejected as locked, got {}: {}",
+                is_refused(&locked),
+                "correct password after {} failures must be refused, got {}: {}",
                 LOCKOUT_THRESHOLD,
                 locked.status_code(),
                 locked.text()
@@ -394,7 +390,7 @@ mod tests {
                 let _ = login_attempt(&server, &username, "wrong-password").await;
             }
             assert!(
-                is_locked_response(&login_attempt(&server, &username, &password).await),
+                is_refused(&login_attempt(&server, &username, &password).await),
                 "account should be locked before unlock"
             );
 
@@ -433,7 +429,7 @@ mod tests {
                 let _ = login_attempt(&server, &username, "wrong-password").await;
             }
             assert!(
-                is_locked_response(&login_attempt(&server, &username, &password).await),
+                is_refused(&login_attempt(&server, &username, &password).await),
                 "account should be locked before the window elapses"
             );
 

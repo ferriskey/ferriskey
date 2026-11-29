@@ -26,7 +26,7 @@ export default function PageRegister({ form, onSubmit, backToLogin, policy }: Pa
   return (
     <AuthShell title={t('register.title')}>
       <Form {...form}>
-        <form onSubmit={form.handleSubmit(onSubmit)}>
+        <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
           <div className='flex flex-col gap-7'>
             <div className='grid gap-6'>
               <div className='grid gap-2'>

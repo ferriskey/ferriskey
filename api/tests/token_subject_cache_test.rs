@@ -830,13 +830,12 @@ fn spec_rtp_19_warm_userinfo_runs_no_sql_besides_the_first_sight_revocation_chec
                 "warm userinfo: {} statements {statements:?}",
                 statements.len()
             );
-            if subject_reads(&statements).is_empty() {
-                assert!(statements.len() <= 1, "{statements:?}");
+            if statements.len() <= 1 && subject_reads(&statements).is_empty() {
                 return;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "userinfo kept reading the subject: {statements:?}"
+                "a warm userinfo kept running SQL: {statements:?}"
             );
         }
     });
@@ -1040,4 +1039,209 @@ fn wrong_otp_codes(count: usize) -> Vec<String> {
         .filter(|code| !accepted.contains(code))
         .take(count)
         .collect()
+}
+
+const WRONG_PASSWORD: &str = "not-the-password";
+const LOCKOUT_THRESHOLD: usize = 10;
+
+impl Deployment {
+    async fn password_grant(
+        &self,
+        server: &TestServer,
+        client_id: &str,
+        username: &str,
+        password: &str,
+    ) -> TestResponse {
+        server
+            .post(&self.token_endpoint())
+            .form(&[
+                ("grant_type", "password"),
+                ("client_id", client_id),
+                ("username", username),
+                ("password", password),
+            ])
+            .await
+    }
+
+    async fn disabled_user(&self, server: &TestServer) -> (Uuid, String) {
+        let (user_id, username) = self.user(server).await;
+        let admin = self.admin(server).await;
+        let disabled = server
+            .put(&self.path(&format!("/users/{user_id}")))
+            .authorization_bearer(&admin)
+            .json(&json!({"enabled": false}))
+            .await;
+        assert_eq!(disabled.status_code(), 200, "{}", disabled.text());
+        (user_id, username)
+    }
+
+    async fn locked_user(&self, server: &TestServer, client_id: &str) -> (Uuid, String) {
+        let (user_id, username) = self.user(server).await;
+        for guess in 1..=LOCKOUT_THRESHOLD {
+            let refused = self
+                .password_grant(server, client_id, &username, WRONG_PASSWORD)
+                .await;
+            assert_eq!(
+                refused.status_code(),
+                400,
+                "guess {guess}: {}",
+                refused.text()
+            );
+        }
+        (user_id, username)
+    }
+
+    async fn fastest_refusal(
+        &self,
+        server: &TestServer,
+        client_id: &str,
+        username: &str,
+    ) -> Duration {
+        let mut fastest = Duration::MAX;
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let refused = self
+                .password_grant(server, client_id, username, WRONG_PASSWORD)
+                .await;
+            fastest = fastest.min(started.elapsed());
+            assert_eq!(refused.status_code(), 400, "{}", refused.text());
+        }
+        fastest
+    }
+}
+
+fn unknown_username() -> String {
+    format!("nobody-{}", Uuid::new_v4().simple())
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, run: cargo test -p ferriskey-api --test token_subject_cache_test -- --ignored"]
+fn ghsa_6764_7226_gjxj_a_wrong_password_reads_the_same_whatever_the_account_state() {
+    let deployment = cached();
+    rt().block_on(async {
+        let _serial = SERIAL.lock().await;
+        let server = deployment.server(0);
+        let client = deployment.client().await;
+        let (_, active) = deployment.user(&server).await;
+        let (_, disabled) = deployment.disabled_user(&server).await;
+        let (_, locked) = deployment.locked_user(&server, &client).await;
+
+        let unknown = deployment
+            .password_grant(&server, &client, &unknown_username(), WRONG_PASSWORD)
+            .await;
+        assert_eq!(unknown.status_code(), 400, "{}", unknown.text());
+        let expected = unknown.json::<Value>();
+
+        for (state, username) in [
+            ("active", &active),
+            ("disabled", &disabled),
+            ("locked", &locked),
+        ] {
+            let refused = deployment
+                .password_grant(&server, &client, username, WRONG_PASSWORD)
+                .await;
+            assert_eq!(refused.status_code(), 400, "{state}: {}", refused.text());
+            assert_eq!(
+                refused.json::<Value>(),
+                expected,
+                "a wrong password on a {state} account must read like an unknown account"
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, run: cargo test -p ferriskey-api --test token_subject_cache_test -- --ignored"]
+fn ghsa_6764_7226_gjxj_a_locked_account_refuses_the_right_password_without_naming_the_lock() {
+    let deployment = cached();
+    rt().block_on(async {
+        let _serial = SERIAL.lock().await;
+        let server = deployment.server(0);
+        let client = deployment.client().await;
+        let (user_id, username) = deployment.locked_user(&server, &client).await;
+
+        let unknown = deployment
+            .password_grant(&server, &client, &unknown_username(), PASSWORD)
+            .await;
+        let refused = deployment
+            .password_grant(&server, &client, &username, PASSWORD)
+            .await;
+
+        assert_eq!(refused.status_code(), 400, "{}", refused.text());
+        assert_eq!(
+            refused.json::<Value>(),
+            unknown.json::<Value>(),
+            "the lock must hold against the right password and read like an unknown account"
+        );
+
+        settle().await;
+        let failures = login_failures_of(&deployment.pool, user_id).await;
+        assert_eq!(
+            failures.iter().filter(|r| r == &"account_locked").count(),
+            1,
+            "the audit trail keeps the real reason: {failures:?}"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, run: cargo test -p ferriskey-api --test token_subject_cache_test -- --ignored"]
+fn ghsa_6764_7226_gjxj_a_disabled_account_is_named_only_to_the_holder_of_its_password() {
+    let deployment = cached();
+    rt().block_on(async {
+        let _serial = SERIAL.lock().await;
+        let server = deployment.server(0);
+        let client = deployment.client().await;
+        let (user_id, username) = deployment.disabled_user(&server).await;
+
+        let guessed = deployment
+            .password_grant(&server, &client, &username, WRONG_PASSWORD)
+            .await;
+        assert_eq!(guessed.status_code(), 400, "{}", guessed.text());
+        assert_eq!(
+            guessed.json::<Value>()["error_description"],
+            json!("Invalid user credentials."),
+        );
+
+        let proven = deployment
+            .password_grant(&server, &client, &username, PASSWORD)
+            .await;
+        assert_eq!(proven.status_code(), 400, "{}", proven.text());
+        assert_eq!(
+            proven.json::<Value>()["error_description"],
+            json!("User account is disabled"),
+        );
+
+        settle().await;
+        assert_eq!(
+            login_failures_of(&deployment.pool, user_id).await,
+            ["invalid_credentials", "user_disabled"],
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL, run: cargo test -p ferriskey-api --test token_subject_cache_test -- --ignored"]
+fn ghsa_6764_7226_gjxj_refusing_a_disabled_or_locked_account_costs_a_password_hash() {
+    let deployment = cached();
+    rt().block_on(async {
+        let _serial = SERIAL.lock().await;
+        let server = deployment.server(0);
+        let client = deployment.client().await;
+        let (_, disabled) = deployment.disabled_user(&server).await;
+        let (_, locked) = deployment.locked_user(&server, &client).await;
+
+        let unknown = deployment
+            .fastest_refusal(&server, &client, &unknown_username())
+            .await;
+
+        for (state, username) in [("disabled", &disabled), ("locked", &locked)] {
+            let refusal = deployment.fastest_refusal(&server, &client, username).await;
+            assert!(
+                refusal * 2 > unknown,
+                "a {state} account answered in {refusal:?}, an unknown one in {unknown:?}: \
+                 the gap gives the account state away"
+            );
+        }
+    });
 }

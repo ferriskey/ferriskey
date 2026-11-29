@@ -11,6 +11,7 @@ use ferriskey_authz::FerriskeyPolicy;
 use ferriskey_domain::auth::Identity;
 use ferriskey_domain::client::ports::ClientRepository;
 use ferriskey_domain::common::app_errors::CoreError;
+use ferriskey_domain::common::builder_tree::ensure_stylesheet_safe;
 use ferriskey_domain::common::pagination::{Page, PageRequest};
 use ferriskey_domain::common::policies::ensure_policy;
 use ferriskey_domain::realm::ports::RealmRepository;
@@ -196,6 +197,8 @@ where
             self.policy.can_manage_theme(&identity, scope.realm()).await,
             "insufficient permissions",
         )?;
+
+        ensure_stylesheet_safe(&input.tree)?;
 
         // Required-block validation only applies to the currently active
         // theme: a draft can be saved with any tree (validation runs at
@@ -782,6 +785,62 @@ mod tests {
             .await;
 
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn ghsa_6764_7226_gjxj_update_theme_page_refuses_an_unsafe_tree_before_any_write() {
+        use crate::entities::PortalPageType;
+        use serde_json::json;
+
+        let realm = test_realm();
+        let user = test_user(&realm);
+
+        let mut realm_repo = MockRealmRepository::new();
+        let realm_clone = realm.clone();
+        realm_repo.expect_get_by_name().returning(move |_| {
+            let r = realm_clone.clone();
+            Box::pin(async move { Ok(Some(r)) })
+        });
+
+        let mut user_repo = MockUserRepository::new();
+        let user_clone = user.clone();
+        user_repo.expect_get_by_id().returning(move |_| {
+            let u = user_clone.clone();
+            Box::pin(async move { Ok(Unscoped::new(u)) })
+        });
+
+        let mut user_role_repo = MockUserRoleRepository::new();
+        let realm_for_roles = realm.clone();
+        user_role_repo.expect_get_user_roles().returning(move |_| {
+            let r = realm_for_roles.clone();
+            Box::pin(async move { Ok(vec![admin_role(&r)]) })
+        });
+
+        let service = build_service(
+            realm_repo,
+            user_repo,
+            user_role_repo,
+            MockPortalThemeRepository::new(),
+        );
+
+        let result = service
+            .update_theme_page(
+                Identity::User(user),
+                UpdateThemePageInput {
+                    realm_name: realm.name.clone(),
+                    theme_id: Uuid::new_v4(),
+                    page_type: PortalPageType::Login,
+                    tree: json!([{
+                        "id": "t1",
+                        "type": "text",
+                        "breakpoints": { "md": { "color": "red } button { color: red" } },
+                        "children": []
+                    }]),
+                },
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::PortalTreeUnsafeStyle(_))));
     }
 
     #[tokio::test]

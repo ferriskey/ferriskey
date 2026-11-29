@@ -35,7 +35,7 @@ export default function PageForgotPassword({ form, onSubmit, submitted, isPendin
             </p>
           </div>
         ) : (
-          <form onSubmit={form.handleSubmit(onSubmit)}>
+          <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
             <div className='flex flex-col gap-7'>
               <p className='text-sm text-muted-foreground'>
                 {t('forgot_password.description')}

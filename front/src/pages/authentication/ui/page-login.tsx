@@ -92,7 +92,7 @@ export default function PageLogin({
         <MagicLinkSentView onBack={onMagicLinkBack} />
       ) : (
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)}>
+          <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
             <div className='flex flex-col gap-5'>
               {errorMessage && (
                 isMaintenanceError ? (
@@ -244,7 +244,7 @@ function MagicLinkFormView({
   return (
     <AuthShell title={t('magic_link.form.title')} description={t('magic_link.form.description')}>
       <Form {...form}>
-        <form onSubmit={form.handleSubmit(onSubmit)}>
+        <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
           <div className='flex flex-col gap-5'>
             {onBack && (
               <button

@@ -43,7 +43,7 @@ export default function PageOtpChallenge({
         )
       }
     >
-      <form onSubmit={form.handleSubmit(handleClick)}>
+      <form method='post' onSubmit={form.handleSubmit(handleClick)}>
         <div className='flex flex-col gap-7'>
           <div className='flex flex-col items-center gap-3'>
             <div className='flex h-12 w-12 items-center justify-center rounded-full bg-primary/10'>

@@ -43,7 +43,7 @@ export default function ConfigureOtp({
 
   return (
     <AuthShell title={t('configure_otp.title')} description={t('configure_otp.description')}>
-      <form onSubmit={form.handleSubmit(handleSubmit)}>
+      <form method='post' onSubmit={form.handleSubmit(handleSubmit)}>
         <div className='flex flex-col gap-7'>
           <Step number={1} title={t('configure_otp.step_app.title')}>
             <p className='text-sm text-muted-foreground'>

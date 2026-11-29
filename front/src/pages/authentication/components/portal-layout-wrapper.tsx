@@ -494,7 +494,7 @@ export function PortalLayoutWrapper({
   }
 
   const pageContent: ReactNode = (
-    <form onSubmit={handleSubmit}>
+    <form method='post' onSubmit={handleSubmit}>
       {treeToReactNode(pageTree, { ...flowOptions, runtime: true, identityProviders, totpSetup, deviceConsent, consent, accountChooser, formError, isSubmitting })}
     </form>
   )

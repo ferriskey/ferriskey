@@ -23,7 +23,7 @@ export default function UpdatePassword({ handleClick, requirements }: UpdatePass
 
   return (
     <AuthShell title={t('update_password.title')} description={t('update_password.description')}>
-      <form onSubmit={handleClick}>
+      <form method='post' onSubmit={handleClick}>
         <div className='flex flex-col gap-7'>
           <div className='grid gap-3'>
             <FormField
