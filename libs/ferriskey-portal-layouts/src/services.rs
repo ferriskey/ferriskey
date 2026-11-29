@@ -11,6 +11,7 @@ use ferriskey_authz::FerriskeyPolicy;
 use ferriskey_domain::auth::Identity;
 use ferriskey_domain::client::ports::ClientRepository;
 use ferriskey_domain::common::app_errors::CoreError;
+use ferriskey_domain::common::builder_tree::ensure_stylesheet_safe;
 use ferriskey_domain::common::pagination::{Page, PageRequest};
 use ferriskey_domain::common::policies::ensure_policy;
 use ferriskey_domain::realm::ports::RealmRepository;
@@ -114,6 +115,8 @@ where
             "insufficient permissions",
         )?;
 
+        ensure_stylesheet_safe(&input.tree)?;
+
         let realm_uuid: uuid::Uuid = scope.id().into();
         let existing_default = self.layouts_repository.get_default(realm_uuid).await?;
         let make_default = existing_default.is_none();
@@ -136,6 +139,8 @@ where
                 .await,
             "insufficient permissions",
         )?;
+
+        ensure_stylesheet_safe(&input.tree)?;
 
         let layout = self
             .layouts_repository
@@ -603,6 +608,91 @@ mod tests {
             .expect("create should succeed");
 
         assert!(!result.is_default);
+    }
+
+    fn unsafe_tree() -> serde_json::Value {
+        serde_json::json!([{
+            "id": "t1",
+            "type": "text",
+            "breakpoints": { "md": { "color": "red } button { color: red" } },
+            "children": []
+        }])
+    }
+
+    #[tokio::test]
+    async fn ghsa_6764_7226_gjxj_create_layout_refuses_an_unsafe_tree_before_any_write() {
+        let realm = test_realm();
+        let user = test_user(&realm);
+        let service = build_service(
+            realm_repo_returning(realm.clone()),
+            user_repo_returning(user.clone()),
+            user_role_repo_returning(vec![admin_role(&realm)]),
+            MockPortalLayoutsRepository::new(),
+        );
+
+        let result = service
+            .create_layout(
+                Identity::User(user),
+                CreateLayoutInput {
+                    realm_name: realm.name.clone(),
+                    name: "Imported".to_string(),
+                    tree: unsafe_tree(),
+                },
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::PortalTreeUnsafeStyle(_))));
+    }
+
+    #[tokio::test]
+    async fn ghsa_6764_7226_gjxj_import_layout_refuses_an_unsafe_tree_before_any_write() {
+        let realm = test_realm();
+        let user = test_user(&realm);
+        let service = build_service(
+            realm_repo_returning(realm.clone()),
+            user_repo_returning(user.clone()),
+            user_role_repo_returning(vec![admin_role(&realm)]),
+            MockPortalLayoutsRepository::new(),
+        );
+
+        let result = service
+            .import_layout(
+                Identity::User(user),
+                ImportLayoutInput {
+                    realm_name: realm.name.clone(),
+                    name: "Imported".to_string(),
+                    tree: unsafe_tree(),
+                },
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::PortalTreeUnsafeStyle(_))));
+    }
+
+    #[tokio::test]
+    async fn ghsa_6764_7226_gjxj_update_layout_refuses_an_unsafe_tree_before_any_write() {
+        let realm = test_realm();
+        let user = test_user(&realm);
+        let service = build_service(
+            realm_repo_returning(realm.clone()),
+            user_repo_returning(user.clone()),
+            user_role_repo_returning(vec![admin_role(&realm)]),
+            MockPortalLayoutsRepository::new(),
+        );
+
+        let result = service
+            .update_layout(
+                Identity::User(user),
+                UpdateLayoutInput {
+                    realm_name: realm.name.clone(),
+                    layout_id: Uuid::new_v4(),
+                    name: "Renamed".to_string(),
+                    tree: unsafe_tree(),
+                },
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::PortalTreeUnsafeStyle(_))));
     }
 
     #[tokio::test]

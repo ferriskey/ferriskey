@@ -71,6 +71,7 @@ export default function PageDeviceVerify({
   return (
     <DeviceVerifyShell>
       <form
+        method='post'
         onSubmit={form.handleSubmit((values) => onSubmit(values, DEVICE_ACTION.APPROVE))}
         noValidate
       >

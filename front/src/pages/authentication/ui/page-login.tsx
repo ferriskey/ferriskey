@@ -91,7 +91,7 @@ export default function PageLogin({
                 <MagicLinkSentView onBack={onMagicLinkBack} />
               ) : (
                 <Form {...form}>
-                  <form onSubmit={form.handleSubmit(onSubmit)}>
+                  <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
                     <div className='p-6'>
                       <div className='flex flex-col gap-5'>
                         <div className='space-y-1.5'>
@@ -265,7 +265,7 @@ function MagicLinkFormView({
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(onSubmit)}>
+      <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
         <div className='p-6'>
           <div className='flex flex-col gap-5'>
             <div className='space-y-1.5'>

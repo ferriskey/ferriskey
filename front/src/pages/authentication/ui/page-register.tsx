@@ -33,7 +33,7 @@ export default function PageRegister({ form, onSubmit, backToLogin, policy }: Pa
           <Card className='login-card overflow-hidden border p-0 shadow-sm'>
             <CardContent className='p-0'>
               <Form {...form}>
-                <form onSubmit={form.handleSubmit(onSubmit)}>
+                <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
                   <div className='p-8 md:p-10'>
                     <div className='flex flex-col gap-7'>
                       <div className='space-y-2'>

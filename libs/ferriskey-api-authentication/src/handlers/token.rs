@@ -168,10 +168,10 @@ fn token_endpoint_error(error: CoreError) -> ApiError {
         | CoreError::InvalidPassword
         | CoreError::InvalidCredentials
         | CoreError::InvalidUser
-        | CoreError::UserNotFound => invalid_grant("Invalid user credentials.".to_string()),
+        | CoreError::UserNotFound
+        | CoreError::AccountLocked => invalid_grant("Invalid user credentials.".to_string()),
         CoreError::Forbidden(description) => invalid_grant(description),
         CoreError::UserDisabled
-        | CoreError::AccountLocked
         | CoreError::InvalidRefreshToken
         | CoreError::InvalidToken
         | CoreError::ExpiredToken
@@ -469,6 +469,24 @@ mod tests {
             panic!("expected an OAuth error");
         };
         assert_eq!(error_description, "Invalid user credentials.");
+    }
+
+    #[test]
+    fn ghsa_6764_7226_gjxj_a_locked_account_reads_like_a_wrong_password() {
+        let description = |error| {
+            let ApiError::OAuthError {
+                error_description, ..
+            } = token_endpoint_error(error)
+            else {
+                panic!("expected an OAuth error");
+            };
+            error_description.to_string()
+        };
+
+        assert_eq!(
+            description(CoreError::AccountLocked),
+            description(CoreError::InvalidPassword)
+        );
     }
 
     #[tokio::test]

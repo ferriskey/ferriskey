@@ -33,7 +33,7 @@ export default function PageOtpChallenge({
         <div className='flex flex-col gap-6'>
           <Card className='login-card overflow-hidden border p-0 shadow-sm'>
             <CardContent className='grid gap-0 p-0'>
-              <form onSubmit={form.handleSubmit(handleClick)}>
+              <form method='post' onSubmit={form.handleSubmit(handleClick)}>
                 <div className='p-6 md:p-10'>
                   <div className='flex flex-col gap-7'>
                     <div className='space-y-2'>

@@ -73,7 +73,7 @@ export default function PageResetPassword({
                           {errorMessage}
                         </div>
                       )}
-                      <form onSubmit={form.handleSubmit(onSubmit)}>
+                      <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
                         <div className='flex flex-col gap-7'>
                           <div className='grid gap-3'>
                             <FormField

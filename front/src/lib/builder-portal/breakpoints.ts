@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react'
 import { BREAKPOINTS, type Breakpoint, type BuilderNode } from '../builder-core'
+import { breakpointRule } from './breakpoint-css'
 import {
   buttonStyle,
   containerStyle,
@@ -61,18 +62,6 @@ function styleForNodeWithProps(
   }
 }
 
-const CAMEL_TO_KEBAB_RE = /[A-Z]/g
-function cssKey(camel: string): string {
-  return camel.replace(CAMEL_TO_KEBAB_RE, (m) => `-${m.toLowerCase()}`)
-}
-
-function styleToCssText(style: CSSProperties): string {
-  return Object.entries(style)
-    .filter(([, v]) => v !== undefined && v !== '' && v !== null)
-    .map(([k, v]) => `${cssKey(k)}: ${v} !important;`)
-    .join(' ')
-}
-
 /**
  * Walks the tree and emits one block of CSS rules per node-with-overrides.
  * Each block looks like:
@@ -101,26 +90,13 @@ export function generateBreakpointCss(tree: BuilderNode[]): string {
       const nextAccumulated = { ...accumulated, ...override }
       const prevStyle = styleForNodeWithProps(node.type, accumulated)
       const style = styleForNodeWithProps(node.type, nextAccumulated)
-      const diff: CSSProperties = {}
+      const diff: Record<string, unknown> = {}
       for (const k of Object.keys(style) as (keyof CSSProperties)[]) {
-        if (style[k] !== prevStyle[k]) {
-          // Assigning string to a possibly non-string CSSProperty key.
-          ;(diff as Record<string, unknown>)[k as string] = style[k]
-        }
+        if (style[k] !== prevStyle[k]) diff[k] = style[k]
       }
       accumulated = nextAccumulated
-      const body = styleToCssText(diff)
-      if (!body) continue
-      // We target both `data-fk-id` (the rendered block — what runtime hits)
-      // and `data-sortable-id` (dnd-kit's wrapper that becomes the real
-      // flex/grid item inside the editor canvas). Item-positioning props
-      // (`order`, `align-self`, etc.) only take effect on the wrapper in the
-      // editor; container props (`grid-template-columns`, `gap`, …) are
-      // no-ops on the wrapper (no `display: grid` there), so emitting both
-      // selectors is safe.
-      rules.push(
-        `@media (min-width: ${BREAKPOINT_WIDTHS[bp]}px) { [data-fk-id="${node.id}"], [data-sortable-id="${node.id}"] { ${body} } }`,
-      )
+      const rule = breakpointRule(node.id, BREAKPOINT_WIDTHS[bp], diff)
+      if (rule) rules.push(rule)
     }
   })
   return rules.join('\n')
