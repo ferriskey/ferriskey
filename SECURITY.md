@@ -36,7 +36,7 @@ FerrisKey is pre-1.0 and releases minor versions regularly. Security fixes are r
 
 | Version | Supported |
 | --- | --- |
-| latest minor release (currently 0.9.x) | yes |
+| latest minor release (currently 0.10.x) | yes |
 | older releases | no |
 
 ## Scope
