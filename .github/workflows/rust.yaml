@@ -81,6 +81,9 @@ jobs:
           POSTGRES_USER: ferriskey
           POSTGRES_PASSWORD: ferriskey
           POSTGRES_DB: ferriskey
+          # sh/rust-tests.sh runs one binary per core and a binary holds up to
+          # 55 connections, which overruns the default limit of 100.
+          POSTGRES_INITDB_ARGS: "-c max_connections=400"
         ports:
           - 5432:5432
         options: >-
