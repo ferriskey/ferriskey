@@ -3124,17 +3124,12 @@ where
             return Err(CoreError::InvalidPassword);
         };
 
-        if !user.enabled {
-            self.record_login_failure(realm_id, Some(user.id), "user_disabled")
-                .await;
-            return Err(CoreError::UserDisabled);
-        }
-
         let now = Utc::now();
         if user.is_locked(now) {
             self.record_login_failure(realm_id, Some(user.id), "account_locked")
                 .await;
-            return Err(CoreError::AccountLocked);
+            let _ = self.hasher_repository.hash_password(password).await;
+            return Err(CoreError::InvalidPassword);
         }
 
         let federated_by = user.federation_provider_id;
@@ -3180,6 +3175,12 @@ where
             self.record_login_failure(realm_id, Some(context.user.id), failure)
                 .await;
             return Err(CoreError::InvalidPassword);
+        }
+
+        if !context.user.enabled {
+            self.record_login_failure(realm_id, Some(context.user.id), "user_disabled")
+                .await;
+            return Err(CoreError::UserDisabled);
         }
 
         self.enforce_maintenance_mode(realm_id, client, context.user.id, &context.user.username)

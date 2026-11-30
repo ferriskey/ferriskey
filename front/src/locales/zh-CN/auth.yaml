@@ -104,6 +104,8 @@ reset_password:
   invalid: 此重置链接无效或已过期。
   request_new: 申请新的重置链接
   failed: 无法重置您的密码。
+  changed_title: 密码已更改
+  changed: 您的密码已更改。现在可以在您的应用程序中使用新密码登录。
 
 update_password:
   title: 更新您的密码
@@ -208,6 +210,7 @@ email_verified:
   title: 邮箱已验证
   description: 您的邮箱地址已确认。您现在可以登录您的账户了。
   action: 继续登录
+  return_to_app: 您的邮箱地址已确认。您可以关闭此页面，返回应用程序登录。
 
 device:
   title: 设备验证

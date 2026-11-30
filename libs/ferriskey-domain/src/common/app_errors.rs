@@ -417,6 +417,9 @@ pub enum CoreError {
     #[error("Invalid portal layout tree: {0}")]
     PortalLayoutInvalidTree(String),
 
+    #[error("Portal tree cannot be written into a stylesheet: {0}")]
+    PortalTreeUnsafeStyle(String),
+
     #[error("Password policy violated: {0}")]
     PasswordPolicyViolation(String),
 
@@ -593,6 +596,7 @@ impl CoreError {
             CoreError::PortalLayoutDefault => "portal_layout_default",
             CoreError::PortalLayoutInUse => "portal_layout_in_use",
             CoreError::PortalLayoutInvalidTree(_) => "portal_layout_invalid_tree",
+            CoreError::PortalTreeUnsafeStyle(_) => "portal_tree_unsafe_style",
             CoreError::PasswordPolicyViolation(_) => "password_policy_violation",
             CoreError::InvalidPasswordHash(_) => "invalid_password_hash",
             CoreError::PasswordCredentialAlreadyExists => "password_credential_already_exists",
@@ -930,6 +934,10 @@ mod tests {
                 "portal_layout_invalid_tree",
             ),
             (
+                CoreError::PortalTreeUnsafeStyle(payload.clone()),
+                "portal_tree_unsafe_style",
+            ),
+            (
                 CoreError::PasswordPolicyViolation(payload.clone()),
                 "password_policy_violation",
             ),
@@ -989,7 +997,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 134);
+        assert_eq!(every_variant_with_expected_reason().len(), 135);
     }
 
     #[test]

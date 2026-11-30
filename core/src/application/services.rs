@@ -355,7 +355,7 @@ type ApplicationTridentService = TridentServiceImpl<
     HasherRepo,
     UserRequiredActionRepo,
     MagicLinkRepo,
-    UserRepo,
+    PostgresUserRepository,
     RealmRepo,
     EmailPortImpl,
     SmtpConfigRepo,
@@ -384,7 +384,7 @@ type ApplicationAccountSecurityService =
     crate::domain::account_security::services::AccountSecurityServiceImpl<
         CredentialRepo,
         HasherRepo,
-        UserRepo,
+        PostgresUserRepository,
         RealmRepo,
         PasswordPolicyRepo,
         OtpEnrollmentRepo,
@@ -393,6 +393,7 @@ type ApplicationAccountSecurityService =
         ApplicationOtherSessionsRevocation,
         UserRequiredActionRepo,
         PasskeyRegistrationRepo,
+        SecurityEventRepo,
     >;
 
 type MaintenanceWhitelistRepo = crate::infrastructure::maintenance::repositories::maintenance_whitelist_repository::PostgresMaintenanceWhitelistRepository;

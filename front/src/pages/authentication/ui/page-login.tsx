@@ -8,7 +8,8 @@ import type { AuthenticateSchema } from '@/pages/authentication/feature/page-log
 import type { MagicLinkSchema } from '@/pages/authentication/schemas/magic-link.schema'
 import { cn } from '@/lib/utils'
 import { InputText } from '@/components/ui/input-text'
-import { Link, useParams } from 'react-router'
+import { Link, useLocation, useParams } from 'react-router'
+import { withAuthFlow } from '@/lib/auth-flow-query'
 import type { Schemas } from '@/api/api.client'
 type RealmLoginSetting = Schemas.RealmLoginSetting
 import { LoginProviders } from './login-providers'
@@ -56,6 +57,7 @@ export default function PageLogin({
   onMagicLinkBack,
 }: PageLoginProps) {
   const { realm_name } = useParams()
+  const { search } = useLocation()
   const { t } = useTranslation(AUTH_NAMESPACE)
 
   if (isError) return <ErrorMessage />
@@ -89,7 +91,7 @@ export default function PageLogin({
                 <MagicLinkSentView onBack={onMagicLinkBack} />
               ) : (
                 <Form {...form}>
-                  <form onSubmit={form.handleSubmit(onSubmit)}>
+                  <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
                     <div className='p-6'>
                       <div className='flex flex-col gap-5'>
                         <div className='space-y-1.5'>
@@ -169,7 +171,7 @@ export default function PageLogin({
                               )}
                               {loginSettings?.forgot_password_enabled && (
                               <Link
-                                to={'../forgot-password'}
+                                to={withAuthFlow('../forgot-password', search)}
                                 className='ml-auto text-xs font-medium text-muted-foreground underline-offset-4 transition hover:text-foreground hover:underline'
                               >
                                 {t('login.forgot_password')}
@@ -226,7 +228,7 @@ export default function PageLogin({
                                 components={{
                                   signup: (
                                     <Link
-                                      to={'../register'}
+                                      to={withAuthFlow('../register', search)}
                                       className='font-semibold text-foreground underline underline-offset-4'
                                     />
                                   ),
@@ -263,7 +265,7 @@ function MagicLinkFormView({
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(onSubmit)}>
+      <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
         <div className='p-6'>
           <div className='flex flex-col gap-5'>
             <div className='space-y-1.5'>

@@ -10,6 +10,13 @@ ignore = [
     { id = "RUSTSEC-2026-0368", reason = "same zip 3 build dependency of utoipa-swagger-ui, never given an archive we do not control" },
     { id = "RUSTSEC-2026-0369", reason = "same zip 3 build dependency of utoipa-swagger-ui, never given an archive we do not control" },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 is pulled by p256 0.13 through elliptic-curve 0.13, a dev-dependency of ferriskey-core used to build test WebAuthn keys; p256 0.13 is the latest stable release" },
+    { id = "RUSTSEC-2026-0429", reason = "same zip 3 build dependency of utoipa-swagger-ui, never given an archive we do not control; the fix starts at zip 9, which needs utoipa-swagger-ui 10" },
+    { id = "RUSTSEC-2026-0545", reason = "same zip 3 build dependency of utoipa-swagger-ui, never given an archive we do not control" },
+    { id = "RUSTSEC-2026-0548", reason = "same zip 3 build dependency of utoipa-swagger-ui, never given an archive we do not control" },
+    { id = "RUSTSEC-2026-0600", reason = "the flaw is in the openssl-tls connector of kube-client; the operator builds kube 2 with its default rustls-tls connector and no openssl-tls, and the fix only exists from kube 4.2.1" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils is unmaintained, pulled only by hyper 1.8 for its pin macros; a hyper minor upgrade stays out of a patch release" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe release; it is the workspace date type and also comes through cedar-policy-core, so moving to jiff or time is its own migration" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained, pulled only by cucumber as a dev-dependency of ferriskey-api" },
 ]
 
 [licenses]
