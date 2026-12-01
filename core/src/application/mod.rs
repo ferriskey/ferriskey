@@ -816,6 +816,7 @@ pub async fn create_service_with_secrets(
                         aegis: aegis_cache,
                     }),
                 ),
+                keystore: keystore.clone(),
             },
             policy.clone(),
         ),
