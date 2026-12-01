@@ -91,7 +91,9 @@ fn authorization_parameters(
     let redirect_uri = required(&form.redirect_uri, "redirect_uri")?.to_string();
 
     if Prompt::parse(form.prompt.as_deref()).is_none() {
-        return Err(invalid_request("prompt=none cannot be combined."));
+        return Err(invalid_request(
+            "prompt holds a value that is not supported, or none with another value.",
+        ));
     }
 
     let code_challenge_method = form
@@ -315,6 +317,10 @@ mod tests {
         for invalid in [
             PushedAuthorizationRequestForm {
                 prompt: Some("none login".to_string()),
+                ..form()
+            },
+            PushedAuthorizationRequestForm {
+                prompt: Some("bogus".to_string()),
                 ..form()
             },
             PushedAuthorizationRequestForm {
