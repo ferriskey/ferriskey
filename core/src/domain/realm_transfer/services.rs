@@ -28,6 +28,7 @@ use crate::domain::seawatch::{
 };
 use crate::domain::user::ports::{UserRepository, UserRoleRepository};
 use ferriskey_security::crypto::bundle_envelope::BundleKey;
+use ferriskey_security::jwt::ports::KeyStoreRepository;
 
 const MASTER_REALM: &str = "master";
 const REALM_TARGET: &str = "realm";
@@ -77,7 +78,7 @@ async fn export_bundle<A: RealmArchiveRepository>(
 }
 
 #[derive(Clone, Debug)]
-pub struct RealmTransferServiceImpl<R, C, RO, U, UR, SE, A>
+pub struct RealmTransferServiceImpl<R, C, RO, U, UR, SE, A, K>
 where
     R: RealmRepository,
     C: ClientRepository,
@@ -86,6 +87,7 @@ where
     UR: UserRoleRepository,
     SE: SecurityEventRepository,
     A: RealmArchiveRepository,
+    K: KeyStoreRepository,
 {
     pub(crate) realm_repository: Arc<R>,
     pub(crate) client_repository: Arc<C>,
@@ -94,10 +96,11 @@ where
     pub(crate) user_role_repository: Arc<UR>,
     pub(crate) security_event_repository: Arc<SE>,
     pub(crate) archive: Arc<A>,
+    pub(crate) keystore: Arc<K>,
     pub(crate) policy: Arc<FerriskeyPolicy<U, C, UR>>,
 }
 
-pub struct RealmTransferRepositories<R, C, RO, U, UR, SE, A> {
+pub struct RealmTransferRepositories<R, C, RO, U, UR, SE, A, K> {
     pub realm: Arc<R>,
     pub client: Arc<C>,
     pub role: Arc<RO>,
@@ -105,9 +108,10 @@ pub struct RealmTransferRepositories<R, C, RO, U, UR, SE, A> {
     pub user_role: Arc<UR>,
     pub security_event: Arc<SE>,
     pub archive: Arc<A>,
+    pub keystore: Arc<K>,
 }
 
-impl<R, C, RO, U, UR, SE, A> RealmTransferServiceImpl<R, C, RO, U, UR, SE, A>
+impl<R, C, RO, U, UR, SE, A, K> RealmTransferServiceImpl<R, C, RO, U, UR, SE, A, K>
 where
     R: RealmRepository,
     C: ClientRepository,
@@ -116,9 +120,10 @@ where
     UR: UserRoleRepository,
     SE: SecurityEventRepository,
     A: RealmArchiveRepository,
+    K: KeyStoreRepository,
 {
     pub fn new(
-        repositories: RealmTransferRepositories<R, C, RO, U, UR, SE, A>,
+        repositories: RealmTransferRepositories<R, C, RO, U, UR, SE, A, K>,
         policy: Arc<FerriskeyPolicy<U, C, UR>>,
     ) -> Self {
         Self {
@@ -129,6 +134,7 @@ where
             user_role_repository: repositories.user_role,
             security_event_repository: repositories.security_event,
             archive: repositories.archive,
+            keystore: repositories.keystore,
             policy,
         }
     }
@@ -253,8 +259,8 @@ where
     }
 }
 
-impl<R, C, RO, U, UR, SE, A> RealmTransferService
-    for RealmTransferServiceImpl<R, C, RO, U, UR, SE, A>
+impl<R, C, RO, U, UR, SE, A, K> RealmTransferService
+    for RealmTransferServiceImpl<R, C, RO, U, UR, SE, A, K>
 where
     R: RealmRepository,
     C: ClientRepository,
@@ -263,6 +269,7 @@ where
     UR: UserRoleRepository,
     SE: SecurityEventRepository + 'static,
     A: RealmArchiveRepository,
+    K: KeyStoreRepository,
 {
     #[instrument(skip(self, identity, passphrase))]
     async fn export_realm(
@@ -286,6 +293,13 @@ where
             self.policy.can_update_realm(&identity, scope.realm()).await,
             "insufficient permissions",
         )?;
+        self.keystore
+            .get_or_generate_key(scope.id())
+            .await
+            .map_err(|error| {
+                warn!(%error, realm = %scope.name(), "the realm has no signing key to export");
+                CoreError::InternalServerError
+            })?;
         self.archive.ensure_exportable(scope.id()).await?;
 
         let header = BundleHeader::new(

@@ -492,6 +492,52 @@ fn a_realm_moved_to_another_instance_keeps_tokens_sessions_and_logins_working() 
     });
 }
 
+async fn active_key_ids(instance: &TestApp, realm_id: Uuid) -> Vec<Uuid> {
+    sqlx::query_scalar(
+        "SELECT id FROM jwt_keys WHERE realm_id = $1 AND rotated_at IS NULL AND revoked_at IS NULL",
+    )
+    .bind(realm_id)
+    .fetch_all(&instance.pool)
+    .await
+    .expect("active keys")
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test realm_transfer_test -- --ignored"]
+fn a_realm_that_never_signed_anything_is_exported_with_its_first_key() {
+    rt().block_on(async {
+        let source = master_instance(SOURCE_RING).await;
+        let target = master_instance(TARGET_RING).await;
+        let source_server = source.server();
+        let target_server = target.server();
+        let realm = create_realm(&source, &source_server).await;
+        assert!(
+            active_key_ids(&source, realm.id).await.is_empty(),
+            "a realm that never signed has no key yet"
+        );
+
+        let bundle = export(
+            &source_server,
+            &admin_token(&source, &source_server).await,
+            &realm,
+            PASSPHRASE,
+        )
+        .await;
+        let imported = import(
+            &target_server,
+            &admin_token(&target, &target_server).await,
+            bundle,
+            PASSPHRASE,
+        )
+        .await;
+
+        assert_eq!(imported.status_code(), 201, "{}", imported.text());
+        let exported_keys = active_key_ids(&source, realm.id).await;
+        assert_eq!(exported_keys.len(), 1, "{exported_keys:?}");
+        assert_eq!(active_key_ids(&target, realm.id).await, exported_keys);
+    });
+}
+
 #[test]
 #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test realm_transfer_test -- --ignored"]
 fn a_bundle_without_signing_keys_is_refused_and_leaves_nothing() {
