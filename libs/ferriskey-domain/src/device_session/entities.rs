@@ -34,6 +34,13 @@ pub struct DeviceSession {
     pub expires_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceAttachment {
+    pub device: DeviceSession,
+    pub token: String,
+    pub created: bool,
+}
+
 impl DeviceSession {
     pub fn new(
         realm_id: Uuid,
