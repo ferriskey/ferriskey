@@ -214,10 +214,13 @@ where
             }
         };
 
-        self.session_repository
+        if let Err(e) = self
+            .session_repository
             .attach_device(&session, device.id)
             .await
-            .map_err(session_failure)?;
+        {
+            warn!(error = ?e, "Failed to attach the session to its device");
+        }
 
         if let Err(e) = self
             .device_repository
@@ -1532,6 +1535,45 @@ mod tests {
         assert_eq!(attachment.device.id, existing_id);
         assert_eq!(attachment.device.device_token_hash, "h:fresh-secret");
         assert_eq!(attachment.device.expires_at, target_expiry);
+    }
+
+    #[tokio::test]
+    async fn attach_returns_the_new_token_even_when_the_session_cannot_be_attached() {
+        let scope = scope();
+        let target = session(&scope, Uuid::new_v4());
+        let target_id = target.id;
+        let existing = device(&scope);
+        let existing_id = existing.id;
+
+        let mut devices = devices_resolving(existing);
+        devices
+            .expect_rotate_token()
+            .times(1)
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        devices
+            .expect_delete_expired()
+            .returning(|_, _| Box::pin(async { Ok(0) }));
+        let mut sessions = sessions_finding(target);
+        sessions
+            .expect_attach_device()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Err(SessionError::NotFound) }));
+
+        let service = service(
+            devices,
+            sessions,
+            MockUserRepository::new(),
+            MockRealmRepository::new(),
+            resumption(),
+        );
+
+        let attachment = service
+            .attach_session_to_device(Some(TOKEN), &scope, target_id)
+            .await
+            .expect("the browser must learn the token its device now has");
+
+        assert_eq!(attachment.token, "fresh-secret");
+        assert_eq!(attachment.device.id, existing_id);
     }
 
     #[tokio::test]
