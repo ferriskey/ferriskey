@@ -84,8 +84,8 @@ file, a bundle without an active signing key, or a row that clashes with
 another realm of the target (`409`) leaves the target as it was. Running the
 same import again is safe while the target serves no traffic. An administrator
 allowed to create realms but not to manage this one can only import it while
-it does not exist on the target. A realm without an active signing key is not
-exported.
+it does not exist on the target. A realm that has not signed anything yet gets
+its first signing key when it is exported.
 
 ## What moves
 

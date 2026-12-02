@@ -618,6 +618,7 @@ pub struct ApplicationService {
             UserRoleRepo,
             SecurityEventRepo,
             RealmArchiveRepo,
+            KeystoreRepo,
         >,
     pub(crate) mail_service:
         MailServiceImpl<RealmRepo, UserRepo, ClientRepo, UserRoleRepo, SmtpConfigRepo>,
