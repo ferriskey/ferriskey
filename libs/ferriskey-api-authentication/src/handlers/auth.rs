@@ -262,12 +262,19 @@ pub(crate) struct Prompt {
     create: bool,
 }
 
+pub(crate) const PROMPT_VALUES: [&str; 5] =
+    ["none", "login", "consent", "select_account", "create"];
+
 impl Prompt {
     pub(crate) fn parse(prompt: Option<&str>) -> Option<Self> {
         let values: Vec<&str> = prompt.unwrap_or_default().split_whitespace().collect();
         let none = values.contains(&"none");
 
         if none && values.len() > 1 {
+            return None;
+        }
+
+        if values.iter().any(|value| !PROMPT_VALUES.contains(value)) {
             return None;
         }
 
@@ -990,6 +997,20 @@ mod tests {
     #[test]
     fn claims_that_are_not_json_are_refused() {
         assert_eq!(requested_acr(None, Some("{not json")), None);
+    }
+
+    #[test]
+    fn a_prompt_value_the_endpoint_does_not_know_is_refused() {
+        assert_eq!(Prompt::parse(Some("bogus")), None);
+        assert_eq!(Prompt::parse(Some("login bogus")), None);
+        assert_eq!(Prompt::parse(Some("Login")), None);
+    }
+
+    #[test]
+    fn every_advertised_prompt_value_is_accepted() {
+        for value in super::PROMPT_VALUES {
+            assert!(Prompt::parse(Some(value)).is_some(), "{value}");
+        }
     }
 
     #[test]

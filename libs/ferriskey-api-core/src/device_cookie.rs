@@ -63,11 +63,7 @@ pub async fn attach_login(
 ) {
     let attached = match state
         .service
-        .attach_login_to_device(
-            realm_name.to_string(),
-            existing.clone(),
-            sso_secret.to_string(),
-        )
+        .attach_login_to_device(realm_name.to_string(), existing, sso_secret.to_string())
         .await
     {
         Ok(Some(attached)) => attached,
@@ -78,11 +74,7 @@ pub async fn attach_login(
         }
     };
 
-    let Some(token) = attached.token.or(existing) else {
-        return;
-    };
-
-    match set(token, attached.max_age_secs, is_secure) {
+    match set(attached.token, attached.max_age_secs, is_secure) {
         Ok(value) => {
             headers.append(SET_COOKIE, value);
         }

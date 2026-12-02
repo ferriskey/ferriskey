@@ -347,18 +347,18 @@ impl AccountSelectionService for ApplicationService {
             return Ok(None);
         };
 
-        let (device, token) = self
+        let attachment = self
             .account_chooser_service
             .attach_session_to_device(device_token.as_deref(), &scope, session_id)
             .await?;
 
-        if token.is_some() {
+        if attachment.created {
             self.record_account_audit(
                 &scope,
                 AccountAudit {
                     event_type: SecurityEventType::DeviceSessionCreated,
                     session_id,
-                    device_session_id: Some(device.id),
+                    device_session_id: Some(attachment.device.id),
                     reason: None,
                     origin: None,
                 },
@@ -367,8 +367,10 @@ impl AccountSelectionService for ApplicationService {
         }
 
         Ok(Some(AttachedDevice {
-            token,
-            max_age_secs: (device.expires_at - Utc::now()).num_seconds().max(0),
+            token: attachment.token,
+            max_age_secs: (attachment.device.expires_at - Utc::now())
+                .num_seconds()
+                .max(0),
         }))
     }
 

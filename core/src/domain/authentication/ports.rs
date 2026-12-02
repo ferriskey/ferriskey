@@ -263,7 +263,7 @@ pub enum SelectAccountOutcome {
 }
 
 pub struct AttachedDevice {
-    pub token: Option<String>,
+    pub token: String,
     pub max_age_secs: i64,
 }
 

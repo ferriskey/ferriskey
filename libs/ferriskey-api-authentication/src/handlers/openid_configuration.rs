@@ -1,3 +1,4 @@
+use super::auth::PROMPT_VALUES;
 use super::authorization_server_metadata::{
     realm_issuer, supported_grant_types, supported_token_endpoint_auth_methods,
 };
@@ -103,9 +104,7 @@ pub async fn get_openid_configuration(
         token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(),
         token_endpoint_auth_signing_alg_values_supported: assertion_signing_algorithms(),
         code_challenge_methods_supported: vec!["S256".to_string()],
-        prompt_values_supported: ["none", "login", "consent", "create"]
-            .map(String::from)
-            .to_vec(),
+        prompt_values_supported: PROMPT_VALUES.map(String::from).to_vec(),
         backchannel_logout_supported: true,
         backchannel_logout_session_supported: true,
         scopes_supported: settings.scopes_supported,

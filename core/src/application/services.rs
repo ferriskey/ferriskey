@@ -618,6 +618,7 @@ pub struct ApplicationService {
             UserRoleRepo,
             SecurityEventRepo,
             RealmArchiveRepo,
+            KeystoreRepo,
         >,
     pub(crate) mail_service:
         MailServiceImpl<RealmRepo, UserRepo, ClientRepo, UserRoleRepo, SmtpConfigRepo>,
@@ -784,13 +785,7 @@ impl crate::domain::device_session::ports::AccountChooserService for Application
         device_token: Option<&str>,
         scope: &RealmScope,
         user_session_id: uuid::Uuid,
-    ) -> Result<
-        (
-            crate::domain::device_session::entities::DeviceSession,
-            Option<String>,
-        ),
-        CoreError,
-    > {
+    ) -> Result<crate::domain::device_session::entities::DeviceAttachment, CoreError> {
         self.account_chooser_service
             .attach_session_to_device(device_token, scope, user_session_id)
             .await
