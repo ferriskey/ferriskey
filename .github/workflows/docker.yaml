@@ -16,7 +16,6 @@ on:
       - client/**
       - core/**
       - front/**
-      - operator/**
       - .dockerignore
       - Cargo.*
       - Dockerfile
@@ -56,7 +55,6 @@ jobs:
             platform: linux/arm64
         target:
           - api
-          - operator
           - webapp
     steps:
       - name: checkout
@@ -154,7 +152,6 @@ jobs:
       matrix:
         target:
           - api
-          - operator
           - webapp
     steps:
       - name: set up builx

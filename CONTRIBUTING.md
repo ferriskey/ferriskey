@@ -67,7 +67,6 @@ Each layer has a clear responsibility:
 - `core` -> domain & business logic
 - `api` -> transport & HTTP concerns
 - `front` -> user interface
-- `operator` -> deployment & infrastructure
 
 We expect pull requests to respect this separation.
 

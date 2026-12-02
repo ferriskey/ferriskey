@@ -1,6 +1,0 @@
-apiVersion: v2
-name: ferriskey-operator
-description: A Helm chart for the Ferriskey Kubernetes Operator
-type: application
-version: 0.1.0
-appVersion: "0.11.0"
