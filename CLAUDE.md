@@ -7,7 +7,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 FerrisKey is a modern, open-source Identity & Access Management (IAM) system built in Rust with a hexagonal architecture. It consists of:
 - **core** - Business logic and domain entities (hexagonal architecture)
 - **api** - HTTP API layer built with Axum
-- **operator** - Kubernetes operator
 - **front** - React/TypeScript frontend (Vite, TailwindCSS, Radix UI)
 
 ## Development Commands

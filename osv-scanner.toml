@@ -3,10 +3,6 @@ id = "RUSTSEC-2026-0173"
 reason = "proc-macro-error2 is unmaintained, pulled at build time only by validator_derive and sea-bae; no maintained release of either drops it yet"
 
 [[IgnoredVulns]]
-id = "RUSTSEC-2024-0449"
-reason = "unsafe-libyaml is unmaintained, pulled only by serde_yaml in ferriskey-operator for the crdgen binary and the CRD tests; kube 4 moved to serde-saphyr"
-
-[[IgnoredVulns]]
 id = "RUSTSEC-2023-0071"
 reason = "rsa is only in Cargo.lock as an optional dependency of sqlx-mysql; no workspace crate enables MySQL, so it is never compiled"
 
