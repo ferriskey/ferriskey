@@ -41,4 +41,4 @@ FerrisKey is pre-1.0 and releases minor versions regularly. Security fixes are r
 
 ## Scope
 
-This policy covers the code in this repository: the API, the core domain, the web console, the operator, the Helm charts and the published container images. For a vulnerability in a dependency, report it to the dependency's maintainers first and tell us if FerrisKey is affected.
+This policy covers the code in this repository: the API, the core domain, the web console, the Helm charts and the published container images. For a vulnerability in a dependency, report it to the dependency's maintainers first and tell us if FerrisKey is affected.

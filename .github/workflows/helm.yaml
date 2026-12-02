@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - ferriskey-*.*.*
-      - ferriskey-operator-*.*.*
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -15,7 +14,6 @@ permissions:
 
 jobs:
   helm:
-    if: startsWith(github.ref_name, 'ferriskey-') && !startsWith(github.ref_name, 'ferriskey-operator-')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -47,37 +45,3 @@ jobs:
         run: |
           helm package charts/ferriskey
           helm push ferriskey-${{ steps.version.outputs.version }}.tgz oci://ghcr.io/ferriskey/charts
-
-  helm-operator:
-    if: startsWith(github.ref_name, 'ferriskey-operator-')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: set up helm
-        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
-
-      - name: log-in to ghcr
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io --username ferriskey --password-stdin
-
-      - name: check version
-        id: version
-        run: |
-          tag="${{ github.ref_name }}"
-          tag_version="${tag//ferriskey-operator-/}"
-          chart_version="$(yq .version charts/ferriskey-operator/Chart.yaml)"
-          if [ "$tag_version" != "$chart_version" ]; then
-            echo "Tag version '${tag_version}' does not match chart version '${chart_version}'"
-            exit 1
-          fi
-          echo "version=$tag_version" >> "$GITHUB_OUTPUT"
-
-      - name: push chart
-        run: |
-          helm package charts/ferriskey-operator
-          helm push ferriskey-operator-${{ steps.version.outputs.version }}.tgz oci://ghcr.io/ferriskey/charts
