@@ -89,6 +89,7 @@ export function PortalLayoutWrapper({
   const flowOptions = {
     authFlowSearch: search,
     hideSignInLink: pageType === 'email_verified' && !hasAuthFlowClient(search),
+    pageType,
   }
 
   const { data: activeData, isLoading: isThemeLoading } = useGetActivePortalTheme({
