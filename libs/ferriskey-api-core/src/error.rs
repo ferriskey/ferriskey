@@ -391,7 +391,8 @@ impl From<CoreError> for ApiError {
                 "Portal layout is referenced by one or more themes and cannot be deleted".into(),
             ),
             CoreError::PortalLayoutInvalidTree(details)
-            | CoreError::PortalTreeUnsafeStyle(details) => {
+            | CoreError::PortalTreeUnsafeStyle(details)
+            | CoreError::PortalTreeInvalidBlock(details) => {
                 Self::validation_error("tree", reason, details)
             }
             CoreError::PasswordPolicyViolation(details) => {
