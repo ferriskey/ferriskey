@@ -7,6 +7,7 @@ import { ButtonColorSection } from './button-color-section'
 import { DimensionInput } from './dimension-input'
 import { LinkedSidesInput } from './linked-sides-input'
 import { ColorField, SelectField, TextField } from './shared-fields'
+import { BrandPanelConfig } from './brand-panel-config'
 
 type OnUpdate = (
   updates: Partial<Pick<BuilderNode, 'name' | 'props' | 'styles' | 'content'>>,
@@ -676,6 +677,14 @@ function renderPortalConfigPanelInner(node: BuilderNode, onUpdate: OnUpdate): Re
               allowEmpty={false}
             />
           </ConfigSection>
+        </div>
+      )
+
+    case 'brand_panel':
+      return (
+        <div className='flex flex-col'>
+          {identity}
+          <BrandPanelConfig node={node} update={(props) => onUpdate({ props })} />
         </div>
       )
 

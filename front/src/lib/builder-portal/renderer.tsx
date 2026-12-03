@@ -18,6 +18,7 @@ import ProviderIcon, {
 import type { BuilderNode } from '../builder-core'
 import { withAuthFlow } from '@/lib/auth-flow-query'
 import { outlineColor } from '@/lib/portal-theme/theme'
+import { BrandPanelBlock } from './components/brand-panel-block'
 import { PortalInput } from './components/portal-input'
 import { AccountListBlock, type AccountChooserOptions } from './components/account-list-block'
 
@@ -189,6 +190,9 @@ function renderNode(node: BuilderNode, options: RenderOptions): ReactNode {
           {node.content ?? ''}
         </p>
       )
+
+    case 'brand_panel':
+      return <BrandPanelBlock key={node.id} node={node} orderStyle={orderStyle(node)} />
 
     case 'image':
       return (

@@ -61,6 +61,7 @@ export type PortalNodeType =
   | 'heading'
   | 'text'
   | 'image'
+  | 'brand_panel'
   | 'spacer'
   | 'divider'
   | 'button'
