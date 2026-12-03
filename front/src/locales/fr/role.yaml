@@ -171,6 +171,9 @@ permissions:
     manage_users:
       label: Gérer les utilisateurs
       description: Créer, modifier et supprimer des comptes, et réinitialiser leurs identifiants.
+    delete_users:
+      label: Supprimer les utilisateurs
+      description: Supprimer des comptes, sans le droit de les créer ni de les modifier.
     view_users:
       label: Consulter les utilisateurs
       description: Lire les comptes et leurs attributs.

@@ -32,7 +32,12 @@ export const permissionCatalogue: readonly PermissionGroup[] = [
   {
     key: 'user_management',
     icon: UserCog,
-    permissions: [Permissions.ManageUsers, Permissions.ViewUsers, Permissions.QueryUsers],
+    permissions: [
+      Permissions.ManageUsers,
+      Permissions.DeleteUsers,
+      Permissions.ViewUsers,
+      Permissions.QueryUsers,
+    ],
   },
   {
     key: 'client_management',
