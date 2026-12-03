@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { Ban, KeyRound, LayoutTemplate, Mail } from 'lucide-react'
 import type { BuilderNode, ComponentDefinition } from '../../builder-core'
 import { useBuilderContext } from '../../builder-core'
+import { BrandPanelBlock } from '../components/brand-panel-block'
 import { AccountListBlock } from '../components/account-list-block'
 import { PortalInput } from '../components/portal-input'
 import {
@@ -152,6 +153,15 @@ export function renderVisualBlock(
       return <EditableHeading node={node} isSelected={isSelected} />
     case 'text':
       return <EditableText node={node} isSelected={isSelected} />
+    case 'brand_panel':
+      return (
+        <BrandPanelBlock
+          node={node}
+          orderStyle={orderStyle(node)}
+          chromeStyle={chromeStyle(isSelected)}
+          showPlaceholder
+        />
+      )
     case 'image':
       return <ImageBlock node={node} isSelected={isSelected} />
     case 'spacer':
