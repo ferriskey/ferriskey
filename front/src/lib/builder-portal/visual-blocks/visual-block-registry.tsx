@@ -23,7 +23,6 @@ import {
   magicLinkButtonStyle,
   orderStyle,
   passkeyButtonStyle,
-  resolveAutoComplete,
   resolveInputName,
   resolveInputType,
   textStyle,
@@ -35,6 +34,7 @@ import {
   ConsentScopesBlock,
   treeToReactNode,
 } from '../renderer'
+import { resolveAutoComplete } from '../autocomplete'
 import { InlineTextEditor } from './inline-text-editor'
 
 /**
