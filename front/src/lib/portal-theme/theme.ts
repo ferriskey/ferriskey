@@ -1,5 +1,6 @@
 import type { Schemas } from '@/api/api.client'
 import type { BuilderNode } from '@/lib/builder-core'
+import { readableMutedColor } from './contrast.ts'
 
 export type ThemeColors = Required<NonNullable<Schemas.ThemeColors>>
 export type ThemeFontStyle = Schemas.ThemeFontStyle
@@ -280,6 +281,7 @@ export function themeToCssVars(theme: PortalThemeConfig): Record<string, string>
     '--fk-color-links': colors.links,
     '--fk-color-error': colors.error,
     '--fk-color-outline-ink': '#000000',
+    '--fk-color-input-label': readableMutedColor(colors.bodyText, colors.widgetBackground),
 
     '--fk-font-base-size': `${fonts.baseSize}px`,
     '--fk-font-title-size': `${(fonts.title.sizePct / 100) * fonts.baseSize}px`,
