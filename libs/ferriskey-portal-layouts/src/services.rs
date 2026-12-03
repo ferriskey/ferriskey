@@ -11,6 +11,7 @@ use ferriskey_authz::FerriskeyPolicy;
 use ferriskey_domain::auth::Identity;
 use ferriskey_domain::client::ports::ClientRepository;
 use ferriskey_domain::common::app_errors::CoreError;
+use ferriskey_domain::common::brand_panel::ensure_brand_panels_valid;
 use ferriskey_domain::common::builder_tree::ensure_stylesheet_safe;
 use ferriskey_domain::common::pagination::{Page, PageRequest};
 use ferriskey_domain::common::policies::ensure_policy;
@@ -116,6 +117,7 @@ where
         )?;
 
         ensure_stylesheet_safe(&input.tree)?;
+        ensure_brand_panels_valid(&input.tree)?;
 
         let realm_uuid: uuid::Uuid = scope.id().into();
         let existing_default = self.layouts_repository.get_default(realm_uuid).await?;
@@ -141,6 +143,7 @@ where
         )?;
 
         ensure_stylesheet_safe(&input.tree)?;
+        ensure_brand_panels_valid(&input.tree)?;
 
         let layout = self
             .layouts_repository
@@ -642,6 +645,36 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(CoreError::PortalTreeUnsafeStyle(_))));
+    }
+
+    #[tokio::test]
+    async fn create_layout_refuses_an_invalid_brand_panel_before_any_write() {
+        let realm = test_realm();
+        let user = test_user(&realm);
+        let service = build_service(
+            realm_repo_returning(realm.clone()),
+            user_repo_returning(user.clone()),
+            user_role_repo_returning(vec![admin_role(&realm)]),
+            MockPortalLayoutsRepository::new(),
+        );
+
+        let result = service
+            .create_layout(
+                Identity::User(user),
+                CreateLayoutInput {
+                    realm_name: realm.name.clone(),
+                    name: "Imported".to_string(),
+                    tree: serde_json::json!([{
+                        "id": "p1",
+                        "type": "brand_panel",
+                        "props": { "placement": "left" },
+                        "children": []
+                    }]),
+                },
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::PortalTreeInvalidBlock(_))));
     }
 
     #[tokio::test]
