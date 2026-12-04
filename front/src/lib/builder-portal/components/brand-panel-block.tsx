@@ -30,6 +30,7 @@ const HEADING_STYLE: CSSProperties = {
 const LIST_STYLE: CSSProperties = {
   margin: 0,
   paddingLeft: 20,
+  listStyleType: 'disc',
   display: 'flex',
   flexDirection: 'column',
   gap: 'var(--fk-spacing-field-gap, 8px)',
