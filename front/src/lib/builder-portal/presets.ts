@@ -61,6 +61,7 @@ function signInCard(): BuilderNode[] {
             node('submit_button', { content: 'Continue' }),
             node('forgot_password_link'),
             node('register_link'),
+            node('identity_providers'),
           ],
         }),
       ],
@@ -555,7 +556,7 @@ export const PORTAL_PRESETS: PortalPreset[] = [
   {
     id: 'sign-in-card',
     label: 'Sign-in card',
-    description: 'Card with email + password + submit. Best for the Login page.',
+    description: 'Card with email + password + submit + identity providers. Best for the Login page.',
     factory: signInCard,
   },
   {
