@@ -29,6 +29,7 @@
 | ManageClientScopes | manage_client_scopes |
 | QueryClientScopes | query_client_scopes |
 | ViewClientScopes | view_client_scopes |
+| DeleteUsers | delete_users |
 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
