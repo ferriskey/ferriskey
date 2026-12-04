@@ -3923,6 +3923,9 @@ where
             .unwrap_or_default();
 
         let authentication = session_authentication(session.as_ref(), &settings.acr_loa_map);
+        let realm_id = Uuid::from(params.realm.id());
+        let user_id = user.id;
+        let session_id = consumed.session_id;
 
         let (jwt, refresh_token, id_token) = self
             .mint_token_set(
@@ -3953,6 +3956,8 @@ where
                 RefreshRow::AlreadyStored,
             )
             .await?;
+
+        trace_refreshed_tokens(realm_id, client.id, user_id, session_id);
 
         Ok(JwtToken::new(
             jwt.token,
@@ -4069,6 +4074,10 @@ where
                 ))
             }
             RotateOutcome::Rotated(new_stored) => {
+                let realm_id = Uuid::from(params.realm.id());
+                let user_id = user.id;
+                let session_id = claims.sid;
+
                 let (jwt, rotated_refresh_token, id_token) = self
                     .mint_token_set(
                         &client_scopes,
@@ -4098,6 +4107,8 @@ where
                         RefreshRow::AlreadyStored,
                     )
                     .await?;
+
+                trace_refreshed_tokens(realm_id, client.id, user_id, session_id);
 
                 let id_token_value = id_token.map(|t| t.token);
                 let refresh_expires_in = Self::expires_in_from(
@@ -9247,6 +9258,124 @@ mod registration_username_tests {
         for username in [None, Some(""), Some("  "), Some("jdoe")] {
             assert!(!resolve_registration_username(username, "contact@a.fr").is_empty());
         }
+    }
+}
+
+fn trace_refreshed_tokens(
+    realm_id: Uuid,
+    client_id: Uuid,
+    user_id: Uuid,
+    session_id: Option<Uuid>,
+) {
+    info!(
+        realm_id = %realm_id,
+        client_id = %client_id,
+        user_id = %user_id,
+        session_id = session_id.map(tracing::field::display),
+        "Refreshed the tokens of a session"
+    );
+}
+
+#[cfg(test)]
+mod refresh_trace_tests {
+    use std::collections::BTreeMap;
+    use std::fmt::Debug;
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Level, Metadata, Subscriber};
+    use uuid::Uuid;
+
+    use super::trace_refreshed_tokens;
+
+    #[derive(Clone, Default)]
+    struct Recorder {
+        fields: Arc<Mutex<BTreeMap<String, String>>>,
+        levels: Arc<Mutex<Vec<Level>>>,
+    }
+
+    impl Visit for Recorder {
+        fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+            self.fields
+                .lock()
+                .expect("fields")
+                .insert(field.name().to_string(), format!("{value:?}"));
+        }
+    }
+
+    impl Subscriber for Recorder {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            self.levels
+                .lock()
+                .expect("levels")
+                .push(*event.metadata().level());
+            event.record(&mut self.clone());
+        }
+
+        fn enter(&self, _: &Id) {}
+
+        fn exit(&self, _: &Id) {}
+    }
+
+    fn traced(session_id: Option<Uuid>) -> (Recorder, [Uuid; 3]) {
+        let recorder = Recorder::default();
+        let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+
+        tracing::subscriber::with_default(recorder.clone(), || {
+            trace_refreshed_tokens(ids[0], ids[1], ids[2], session_id);
+        });
+
+        (recorder, ids)
+    }
+
+    #[test]
+    fn a_refresh_is_traced_at_info_with_the_ids_that_tie_it_to_a_session() {
+        let session_id = Uuid::new_v4();
+        let (recorder, [realm_id, client_id, user_id]) = traced(Some(session_id));
+        let fields = recorder.fields.lock().expect("fields");
+
+        assert_eq!(*recorder.levels.lock().expect("levels"), vec![Level::INFO]);
+        assert_eq!(fields["realm_id"], realm_id.to_string());
+        assert_eq!(fields["client_id"], client_id.to_string());
+        assert_eq!(fields["user_id"], user_id.to_string());
+        assert_eq!(fields["session_id"], session_id.to_string());
+    }
+
+    #[test]
+    fn a_refresh_trace_carries_the_ids_and_nothing_else() {
+        let (recorder, _) = traced(Some(Uuid::new_v4()));
+        let fields = recorder.fields.lock().expect("fields");
+
+        assert_eq!(
+            fields.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["client_id", "message", "realm_id", "session_id", "user_id"]
+        );
+    }
+
+    #[test]
+    fn a_refresh_without_a_session_leaves_the_session_out_of_the_trace() {
+        let (recorder, _) = traced(None);
+
+        assert!(
+            !recorder
+                .fields
+                .lock()
+                .expect("fields")
+                .contains_key("session_id")
+        );
     }
 }
 
