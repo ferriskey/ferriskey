@@ -67,6 +67,8 @@ pub enum Permissions {
     QueryClientScopes,
     #[serde(rename = "view_client_scopes")]
     ViewClientScopes,
+    #[serde(rename = "delete_users")]
+    DeleteUsers,
 }
 
 impl std::fmt::Display for Permissions {
@@ -97,6 +99,7 @@ impl std::fmt::Display for Permissions {
             Self::ManageClientScopes => write!(f, "manage_client_scopes"),
             Self::QueryClientScopes => write!(f, "query_client_scopes"),
             Self::ViewClientScopes => write!(f, "view_client_scopes"),
+            Self::DeleteUsers => write!(f, "delete_users"),
         }
     }
 }
