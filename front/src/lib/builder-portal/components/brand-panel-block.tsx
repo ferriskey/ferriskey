@@ -1,6 +1,12 @@
 import type { CSSProperties } from 'react'
 import type { BuilderNode } from '../../builder-core'
-import { panelSurfaceStyle, placementStyle, readBrandPanel, type BrandPanel } from '../brand-panel'
+import {
+  isBrandPanelEmpty,
+  panelSurfaceStyle,
+  placementStyle,
+  readBrandPanel,
+  type BrandPanel,
+} from '../brand-panel'
 
 type BrandPanelBlockProps = {
   node: BuilderNode
@@ -51,10 +57,6 @@ const LINK_STYLE: CSSProperties = {
 
 const HTTPS_PREFIX = 'https://'
 
-function isEmpty(panel: BrandPanel): boolean {
-  return !panel.logo && panel.heading === '' && panel.items.length === 0 && panel.links.length === 0
-}
-
 function PanelLinks({ links }: { links: BrandPanel['links'] }) {
   if (links.length === 0) return null
   return (
@@ -93,10 +95,13 @@ function PanelBody({ panel }: { panel: BrandPanel }) {
 
 export function BrandPanelBlock({ node, orderStyle, chromeStyle, showPlaceholder }: BrandPanelBlockProps) {
   const panel = readBrandPanel(node.props)
+  const empty = isBrandPanelEmpty(panel)
+  if (empty && !showPlaceholder) return null
+
   const style = { ...ROOT_STYLE, ...placementStyle(panel.placement), ...orderStyle, ...chromeStyle }
   return (
     <aside data-fk-id={node.id} style={style}>
-      {isEmpty(panel) ? showPlaceholder && <span>{EMPTY_PLACEHOLDER}</span> : <PanelBody panel={panel} />}
+      {empty ? <span>{EMPTY_PLACEHOLDER}</span> : <PanelBody panel={panel} />}
     </aside>
   )
 }

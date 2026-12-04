@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {
   MAX_HEADING_CHARS,
   MAX_LOGO_BYTES,
+  isBrandPanelEmpty,
   isLogoDataUri,
   isSafeLinkUrl,
   panelSurfaceStyle,
@@ -140,4 +141,23 @@ test('the panel surface follows the widget radius and padding of the theme', () 
 
   assert.equal(style.borderRadius, 'var(--fk-radius-widget, 12px)')
   assert.equal(style.padding, 'var(--fk-spacing-widget-padding, 32px)')
+})
+
+test('a panel with no logo, heading, point or link is empty', () => {
+  assert.equal(isBrandPanelEmpty(readBrandPanel({})), true)
+  assert.equal(isBrandPanelEmpty(readBrandPanel({ placement: 'top' })), true)
+  assert.equal(isBrandPanelEmpty(readBrandPanel({ heading: '   ', items: [''], links: [{ label: '', url: '' }] })), true)
+})
+
+test('a panel holding any one piece of content is not empty', () => {
+  const filled = [
+    { logo: PNG, logoAlt: 'Acme' },
+    { heading: 'Acme' },
+    { items: ['One point'] },
+    { links: [{ label: 'Terms', url: '/terms' }] },
+  ]
+
+  for (const props of filled) {
+    assert.equal(isBrandPanelEmpty(readBrandPanel(props)), false, JSON.stringify(props))
+  }
 })

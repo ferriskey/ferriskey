@@ -65,6 +65,10 @@ export function placementStyle(placement: BrandPlacement): CSSProperties {
   }
 }
 
+export function isBrandPanelEmpty(panel: BrandPanel): boolean {
+  return !panel.logo && panel.heading === '' && panel.items.length === 0 && panel.links.length === 0
+}
+
 export function panelSurfaceStyle(): CSSProperties {
   return {
     backgroundColor: 'var(--fk-color-widget-bg, #ffffff)',
