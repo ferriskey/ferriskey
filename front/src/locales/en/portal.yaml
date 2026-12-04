@@ -360,6 +360,13 @@ builder:
         title: Title
         subtitle: Subtitle
         body: Body
+    palette:
+      title: Palette
+      description: Colours for visitors whose system is in dark mode. Without a dark palette, the pages stay light.
+      dark_enabled: Dark palette
+      editing: Editing
+      light: Light
+      dark: Dark
     page:
       title: Page
       description: Outermost surface behind the widget plus global feedback colors and spacing.
