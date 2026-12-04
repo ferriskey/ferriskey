@@ -1,5 +1,13 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 import { defaultTheme, mergeWithDefaults, type PortalThemeConfig } from '@/lib/portal-theme/theme'
+import {
+  disableDarkPalette,
+  enableDarkPalette,
+  hasDarkPalette,
+  paletteView,
+  setPaletteColor,
+  type Palette,
+} from '@/lib/portal-theme/dark-palette'
 import type { Schemas } from '@/api/api.client'
 
 /**
@@ -17,8 +25,13 @@ export type BuilderTab =
 
 type PortalThemeContextValue = {
   theme: PortalThemeConfig
+  config: PortalThemeConfig
   savedTheme: PortalThemeConfig
   isDirty: boolean
+  palette: Palette
+  setPalette: (palette: Palette) => void
+  darkPaletteEnabled: boolean
+  setDarkPaletteEnabled: (enabled: boolean) => void
   activeTab: BuilderTab
   setActiveTab: (tab: BuilderTab) => void
   setColor: <K extends keyof PortalThemeConfig['colors']>(
@@ -51,39 +64,57 @@ export function PortalThemeProvider({
   children: ReactNode
 }) {
   const seed = useMemo(() => mergeWithDefaults(initial), [initial])
-  const [theme, setTheme] = useState<PortalThemeConfig>(seed)
+  const [config, setConfig] = useState<PortalThemeConfig>(seed)
   const [savedTheme, setSavedTheme] = useState<PortalThemeConfig>(seed)
   const [activeTab, setActiveTab] = useState<BuilderTab>('buttons')
+  const [selectedPalette, setPalette] = useState<Palette>('light')
 
-  const isDirty = useMemo(() => JSON.stringify(theme) !== JSON.stringify(savedTheme), [theme, savedTheme])
+  const isDirty = useMemo(() => JSON.stringify(config) !== JSON.stringify(savedTheme), [config, savedTheme])
 
-  const setColor = useCallback<PortalThemeContextValue['setColor']>((key, value) => {
-    setTheme((prev) => ({ ...prev, colors: { ...prev.colors, [key]: value } }))
+  const darkPaletteEnabled = hasDarkPalette(config)
+  const palette: Palette = darkPaletteEnabled ? selectedPalette : 'light'
+  const theme = useMemo(() => paletteView(config, palette), [config, palette])
+
+  const setDarkPaletteEnabled = useCallback((enabled: boolean) => {
+    setConfig((prev) => (enabled ? enableDarkPalette(prev) : disableDarkPalette(prev)))
+    setPalette(enabled ? 'dark' : 'light')
   }, [])
 
+  const setColor = useCallback<PortalThemeContextValue['setColor']>(
+    (key, value) => {
+      setConfig((prev) => setPaletteColor(prev, palette, key, value))
+    },
+    [palette],
+  )
+
   const setFont = useCallback<PortalThemeContextValue['setFont']>((key, value) => {
-    setTheme((prev) => ({ ...prev, fonts: { ...prev.fonts, [key]: value } }))
+    setConfig((prev) => ({ ...prev, fonts: { ...prev.fonts, [key]: value } }))
   }, [])
 
   const setBorder = useCallback<PortalThemeContextValue['setBorder']>((key, value) => {
-    setTheme((prev) => ({ ...prev, borders: { ...prev.borders, [key]: value } }))
+    setConfig((prev) => ({ ...prev, borders: { ...prev.borders, [key]: value } }))
   }, [])
 
   const setSpacing = useCallback<PortalThemeContextValue['setSpacing']>((key, value) => {
-    setTheme((prev) => ({ ...prev, spacing: { ...prev.spacing, [key]: value } }))
+    setConfig((prev) => ({ ...prev, spacing: { ...prev.spacing, [key]: value } }))
   }, [])
 
-  const discard = useCallback(() => setTheme(savedTheme), [savedTheme])
+  const discard = useCallback(() => setConfig(savedTheme), [savedTheme])
 
   const markSaved = useCallback((saved: PortalThemeConfig) => {
     setSavedTheme(saved)
-    setTheme(saved)
+    setConfig(saved)
   }, [])
 
   const value: PortalThemeContextValue = {
     theme,
+    config,
     savedTheme,
     isDirty,
+    palette,
+    setPalette,
+    darkPaletteEnabled,
+    setDarkPaletteEnabled,
     activeTab,
     setActiveTab,
     setColor,

@@ -2,7 +2,7 @@ import { useMemo, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertCircle } from 'lucide-react'
 import { usePortalThemeContext } from '../context/portal-theme-context'
-import { themeToCssVars } from '@/lib/portal-theme/theme'
+import { darkPaletteCssVars, themeToCssVars } from '@/lib/portal-theme/theme'
 
 /**
  * Mock auth screen rendered alongside the theme builder. Every visible
@@ -134,8 +134,11 @@ const SOCIAL_PROVIDERS = [
 
 export function PreviewCard() {
   const { t } = useTranslation('portal')
-  const { theme } = usePortalThemeContext()
-  const vars = useMemo(() => themeToCssVars(theme), [theme])
+  const { theme, palette } = usePortalThemeContext()
+  const vars = useMemo(
+    () => ({ ...themeToCssVars(theme), ...(palette === 'dark' ? darkPaletteCssVars(theme) : {}) }),
+    [theme, palette],
+  )
 
   const wrapperStyle: CSSProperties = {
     ...vars,
