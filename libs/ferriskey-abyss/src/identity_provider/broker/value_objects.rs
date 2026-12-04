@@ -235,6 +235,18 @@ pub struct BrokeredUserInfo {
 }
 
 impl BrokeredUserInfo {
+    pub fn email_verified_claim(claim: &serde_json::Value) -> Option<bool> {
+        match claim {
+            serde_json::Value::Bool(verified) => Some(*verified),
+            serde_json::Value::String(verified) => match verified.trim() {
+                v if v.eq_ignore_ascii_case("true") => Some(true),
+                v if v.eq_ignore_ascii_case("false") => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Get the best username to use for account creation
     pub fn get_username(&self, idp_alias: &str) -> String {
         self.preferred_username
@@ -321,6 +333,28 @@ mod tests {
         );
         assert_eq!(config.scopes, vec!["openid", "email", "profile"]);
         assert_eq!(config.use_pkce, Some(true));
+    }
+
+    #[test]
+    fn email_verified_claim_accepts_booleans_and_their_string_form() {
+        let cases = [
+            (json!(true), Some(true)),
+            (json!(false), Some(false)),
+            (json!("true"), Some(true)),
+            (json!(" TRUE "), Some(true)),
+            (json!("false"), Some(false)),
+            (json!("yes"), None),
+            (json!(1), None),
+            (serde_json::Value::Null, None),
+        ];
+
+        for (claim, expected) in cases {
+            assert_eq!(
+                BrokeredUserInfo::email_verified_claim(&claim),
+                expected,
+                "claim={claim}"
+            );
+        }
     }
 
     #[test]

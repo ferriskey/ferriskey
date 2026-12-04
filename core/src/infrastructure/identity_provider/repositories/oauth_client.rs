@@ -351,7 +351,7 @@ impl OAuthClient for ReqwestOAuthClient {
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string()),
-            email_verified: json["email_verified"].as_bool(),
+            email_verified: BrokeredUserInfo::email_verified_claim(&json["email_verified"]),
             name: json["name"].as_str().map(|s| s.to_string()),
             given_name: json["given_name"]
                 .as_str()

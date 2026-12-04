@@ -438,13 +438,38 @@ fn user_info_from_claims(claims: serde_json::Value) -> Result<BrokeredUserInfo, 
             .ok_or(CoreError::InvalidIdToken)?
             .to_string(),
         email: claims["email"].as_str().map(|s| s.to_string()),
-        email_verified: claims["email_verified"].as_bool(),
+        email_verified: BrokeredUserInfo::email_verified_claim(&claims["email_verified"]),
         name: claims["name"].as_str().map(|s| s.to_string()),
         given_name: claims["given_name"].as_str().map(|s| s.to_string()),
         family_name: claims["family_name"].as_str().map(|s| s.to_string()),
         preferred_username: claims["preferred_username"].as_str().map(|s| s.to_string()),
         picture: claims["picture"].as_str().map(|s| s.to_string()),
     })
+}
+
+fn complete_email_from_userinfo(
+    mut from_token: BrokeredUserInfo,
+    from_userinfo: BrokeredUserInfo,
+) -> BrokeredUserInfo {
+    if from_userinfo.subject != from_token.subject {
+        warn!("userinfo subject does not match the id_token subject, ignoring userinfo");
+        return from_token;
+    }
+
+    match (&from_token.email, from_userinfo.email) {
+        (None, upstream_email @ Some(_)) => {
+            from_token.email = upstream_email;
+            from_token.email_verified = from_userinfo.email_verified;
+        }
+        (Some(token_email), Some(upstream_email))
+            if token_email.eq_ignore_ascii_case(&upstream_email) =>
+        {
+            from_token.email_verified = from_userinfo.email_verified;
+        }
+        _ => {}
+    }
+
+    from_token
 }
 
 fn session_continues_login(
@@ -1018,8 +1043,30 @@ where
             let claims = self
                 .verify_id_token(id_token, config, expected_nonce)
                 .await?;
+            let from_token = user_info_from_claims(claims)?;
 
-            return user_info_from_claims(claims);
+            if from_token.email_verified.is_some() {
+                return Ok(from_token);
+            }
+            let Some(userinfo_url) = &config.userinfo_url else {
+                return Ok(from_token);
+            };
+
+            return match self
+                .oauth_client
+                .fetch_userinfo(
+                    userinfo_url,
+                    &token_response.access_token,
+                    config.provider_id.as_deref(),
+                )
+                .await
+            {
+                Ok(from_userinfo) => Ok(complete_email_from_userinfo(from_token, from_userinfo)),
+                Err(error) => {
+                    warn!(%error, "userinfo lookup for email_verified failed, keeping id_token claims");
+                    Ok(from_token)
+                }
+            };
         }
 
         // Fall back to userinfo endpoint
@@ -2024,6 +2071,59 @@ mod tests {
         });
 
         Unscoped::new(provider).in_realm(scope).unwrap()
+    }
+
+    fn brokered(subject: &str, email: Option<&str>, verified: Option<bool>) -> BrokeredUserInfo {
+        BrokeredUserInfo {
+            subject: subject.to_string(),
+            email: email.map(str::to_string),
+            email_verified: verified,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn userinfo_supplies_email_verified_missing_from_the_id_token() {
+        let merged = complete_email_from_userinfo(
+            brokered("42", Some("jane@example.com"), None),
+            brokered("42", Some("Jane@Example.com"), Some(true)),
+        );
+
+        assert_eq!(merged.email.as_deref(), Some("jane@example.com"));
+        assert_eq!(merged.email_verified, Some(true));
+    }
+
+    #[test]
+    fn userinfo_supplies_the_email_when_the_id_token_has_none() {
+        let merged = complete_email_from_userinfo(
+            brokered("42", None, None),
+            brokered("42", Some("jane@example.com"), Some(true)),
+        );
+
+        assert_eq!(merged.email.as_deref(), Some("jane@example.com"));
+        assert_eq!(merged.email_verified, Some(true));
+    }
+
+    #[test]
+    fn userinfo_for_another_email_does_not_verify_the_id_token_email() {
+        let merged = complete_email_from_userinfo(
+            brokered("42", Some("jane@example.com"), None),
+            brokered("42", Some("other@example.com"), Some(true)),
+        );
+
+        assert_eq!(merged.email.as_deref(), Some("jane@example.com"));
+        assert_eq!(merged.email_verified, None);
+    }
+
+    #[test]
+    fn userinfo_for_another_subject_is_ignored() {
+        let merged = complete_email_from_userinfo(
+            brokered("42", None, None),
+            brokered("43", Some("jane@example.com"), Some(true)),
+        );
+
+        assert_eq!(merged.email, None);
+        assert_eq!(merged.email_verified, None);
     }
 
     #[test]
