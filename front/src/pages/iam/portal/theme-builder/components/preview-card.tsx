@@ -2,7 +2,7 @@ import { useMemo, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertCircle } from 'lucide-react'
 import { usePortalThemeContext } from '../context/portal-theme-context'
-import { darkPaletteCssVars, themeToCssVars } from '@/lib/portal-theme/theme'
+import { darkPaletteCssVars, outlineColor, themeToCssVars } from '@/lib/portal-theme/theme'
 
 /**
  * Mock auth screen rendered alongside the theme builder. Every visible
@@ -18,7 +18,7 @@ const widgetStyle: CSSProperties = {
   borderRadius: 'var(--fk-radius-widget)',
   borderWidth: 'var(--fk-border-widget)',
   borderStyle: 'solid',
-  borderColor: 'rgba(0,0,0,0.12)',
+  borderColor: outlineColor('card'),
   boxShadow: 'var(--fk-shadow-widget)',
   fontSize: 'var(--fk-font-body-size)',
   fontWeight: 'var(--fk-font-body-weight)' as CSSProperties['fontWeight'],
@@ -51,7 +51,7 @@ const inputStyle: CSSProperties = {
   borderRadius: 'var(--fk-radius-input)',
   borderWidth: 'var(--fk-border-input)',
   borderStyle: 'solid',
-  borderColor: 'rgba(0,0,0,0.15)',
+  borderColor: outlineColor('field'),
   background: 'transparent',
   color: 'var(--fk-color-body-text)',
 }
@@ -73,7 +73,7 @@ const secondaryButtonStyle: CSSProperties = {
   borderRadius: 'var(--fk-radius-button)',
   borderWidth: 'var(--fk-border-button)',
   borderStyle: 'solid',
-  borderColor: 'rgba(0,0,0,0.12)',
+  borderColor: outlineColor('card'),
   fontSize: 'var(--fk-font-button-size)',
   fontWeight: 'var(--fk-font-button-weight)' as CSSProperties['fontWeight'],
 }
