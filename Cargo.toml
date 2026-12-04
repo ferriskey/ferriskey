@@ -3,7 +3,7 @@ members = ["core", "api", "client", "benches/ferriskey-benchmarks", "libs/maskas
 resolver = "2"
 
 [workspace.package]
-version = "0.11.0"
+version = "0.12.0"
 license = "Apache-2.0"
 authors = ["nathaelb <pro.nathaelbonnal@gmail.com>", "Baptiste Parmantier <baptiste.parmantier.pro@gmail.com>"]
 edition = "2024"
