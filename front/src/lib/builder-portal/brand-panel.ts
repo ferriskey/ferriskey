@@ -65,6 +65,15 @@ export function placementStyle(placement: BrandPlacement): CSSProperties {
   }
 }
 
+export function panelSurfaceStyle(): CSSProperties {
+  return {
+    backgroundColor: 'var(--fk-color-widget-bg, #ffffff)',
+    color: 'var(--fk-color-body-text, #1e212a)',
+    borderRadius: 'var(--fk-radius-widget, 12px)',
+    padding: 'var(--fk-spacing-widget-padding, 32px)',
+  }
+}
+
 function readText(value: unknown, maxChars: number): string {
   return typeof value === 'string' && value.trim().length > 0 ? value.slice(0, maxChars) : ''
 }

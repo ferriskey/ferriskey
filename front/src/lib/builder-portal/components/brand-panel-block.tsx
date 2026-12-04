@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react'
 import type { BuilderNode } from '../../builder-core'
-import { placementStyle, readBrandPanel, type BrandPanel } from '../brand-panel'
+import { panelSurfaceStyle, placementStyle, readBrandPanel, type BrandPanel } from '../brand-panel'
 
 type BrandPanelBlockProps = {
   node: BuilderNode
@@ -15,8 +15,8 @@ const ROOT_STYLE: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   gap: 'var(--fk-spacing-section-gap, 16px)',
-  color: 'var(--fk-color-body-text, inherit)',
   fontSize: 'var(--fk-font-base-size, 16px)',
+  ...panelSurfaceStyle(),
 }
 
 const LOGO_STYLE: CSSProperties = { maxWidth: '100%', maxHeight: 64, objectFit: 'contain', alignSelf: 'flex-start' }

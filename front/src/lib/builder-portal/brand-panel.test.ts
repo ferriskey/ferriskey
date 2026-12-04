@@ -6,6 +6,7 @@ import {
   MAX_LOGO_BYTES,
   isLogoDataUri,
   isSafeLinkUrl,
+  panelSurfaceStyle,
   placementStyle,
   readBrandPanel,
 } from './brand-panel.ts'
@@ -125,4 +126,18 @@ test('placementStyle maps the three placements', () => {
   assert.deepEqual(placementStyle('start'), { order: -1 })
   assert.deepEqual(placementStyle('end'), { order: 1 })
   assert.deepEqual(placementStyle('top'), { order: -1, gridColumn: '1 / -1', flexBasis: '100%' })
+})
+
+test('the panel paints the widget surface under its body text', () => {
+  const style = panelSurfaceStyle()
+
+  assert.equal(style.backgroundColor, 'var(--fk-color-widget-bg, #ffffff)')
+  assert.equal(style.color, 'var(--fk-color-body-text, #1e212a)')
+})
+
+test('the panel surface follows the widget radius and padding of the theme', () => {
+  const style = panelSurfaceStyle()
+
+  assert.equal(style.borderRadius, 'var(--fk-radius-widget, 12px)')
+  assert.equal(style.padding, 'var(--fk-spacing-widget-padding, 32px)')
 })
