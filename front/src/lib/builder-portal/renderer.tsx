@@ -22,6 +22,7 @@ import { BrandPanelBlock } from './components/brand-panel-block'
 import { PortalInput } from './components/portal-input'
 import { resolveAutoComplete } from './autocomplete'
 import { AccountListBlock, type AccountChooserOptions } from './components/account-list-block'
+import { FORM_ERROR_ID, fieldAttributes } from './field-attributes'
 
 type RenderOptions = {
   /** Replaces <page-content /> nodes with this slot content (used by layouts). */
@@ -559,6 +560,7 @@ function renderNode(node: BuilderNode, options: RenderOptions): ReactNode {
           <PortalInput
             name={resolveInputName(node)}
             label={(node.props.label as string) || ''}
+            inputAttributes={fieldAttributes(node.type, options.formError)}
             type={resolveInputType(node)}
             placeholder={(node.props.placeholder as string) || ''}
             disabled={!options.runtime}
@@ -912,6 +914,7 @@ export function FormErrorBannerBlock({
   return (
     <div
       data-fk-id={node.id}
+      id={FORM_ERROR_ID}
       role='alert'
       style={{
         display: 'flex',
