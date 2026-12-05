@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
@@ -7,7 +7,9 @@ import {
   useIdentityProvider,
   useUpdateIdentityProvider,
 } from '@/api/identity-providers.api'
+import { useRouteTabs, type TabItem } from '@/components/kit'
 import PageProviderDetail from '../ui/page-provider-detail'
+import ProviderMappersTabFeature from './provider-mappers-tab-feature'
 import { useCrumbLabel } from '@/components/shell/crumb-store'
 import { useIdentityProvidersBase } from '@/hooks/use-section-base'
 import {
@@ -67,6 +69,15 @@ export default function PageProviderDetailFeature() {
 
   const listUrl = identityProvidersBase
 
+  const tabList = useMemo<TabItem[]>(
+    () => [
+      { key: 'settings', label: t('detail.tabs.settings') },
+      { key: 'mappers', label: t('detail.tabs.mappers') },
+    ],
+    [t]
+  )
+  const { value: tab, tabs } = useRouteTabs(`${listUrl}/${providerAlias}`, tabList)
+
   const callbackUrl = `${window.apiUrl}/realms/${realm}/broker/${providerAlias}/endpoint`
 
   const handleSave = () => {
@@ -111,6 +122,9 @@ export default function PageProviderDetailFeature() {
       draft={values}
       errors={errors}
       callbackUrl={callbackUrl}
+      tab={tab}
+      tabs={tabs}
+      mappers={<ProviderMappersTabFeature realm={realm} alias={providerAlias} />}
       dirtyCount={dirtyCount}
       canSave={canSave}
       onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
