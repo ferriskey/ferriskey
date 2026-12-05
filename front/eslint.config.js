@@ -46,6 +46,7 @@ const technicalJsxAttributes = [
   'href',
   'src',
   'name',
+  'method',
   'role',
   'variant',
   'size',
@@ -142,6 +143,20 @@ export default tseslint.config(
           'object-properties': {
             exclude: technicalObjectProperties,
           },
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/pages/authentication/**/*.tsx'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "JSXOpeningElement[name.name='form']:not(:has(JSXAttribute[name.name='method'][value.value='post']))",
+          message:
+            "A form on an authentication page needs method='post': a submit that skips the React handler would otherwise send its fields in the URL.",
         },
       ],
     },

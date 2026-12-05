@@ -429,6 +429,40 @@ async fn tenant_authorization_policies_agree_with_their_matrix_rows() {
 }
 
 #[tokio::test]
+async fn deleting_users_grants_no_other_right_over_them() {
+    let target = realm(TARGET);
+    let identity = Identity::User(user_in(&target));
+    let e = engine(
+        vec![role_with(target.id, None, &[Permissions::DeleteUsers])],
+        None,
+    );
+
+    assert!(e.can_delete_user(&identity, &target).await.unwrap());
+    assert!(!e.can_create_user(&identity, &target).await.unwrap());
+    assert!(!e.can_update_user(&identity, &target).await.unwrap());
+    assert!(!e.can_view_user(&identity, &target).await.unwrap());
+}
+
+#[test]
+fn deleting_a_credential_stays_closed_to_a_delete_only_subject() {
+    let row = row_for("delete_credential", "can_update_user");
+
+    assert!(!row.permissions.contains(&Permissions::DeleteUsers));
+}
+
+#[test]
+fn deleting_users_is_open_to_a_delete_only_subject() {
+    for service_fn in ["delete_user", "bulk_delete_users"] {
+        let row = row_for(service_fn, "can_delete_user");
+
+        assert!(
+            row.permissions.contains(&Permissions::DeleteUsers),
+            "{service_fn}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn evaluating_authorization_grants_no_right_over_the_rules() {
     let target = realm(TARGET);
     let identity = Identity::User(user_in(&target));

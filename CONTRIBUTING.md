@@ -67,7 +67,6 @@ Each layer has a clear responsibility:
 - `core` -> domain & business logic
 - `api` -> transport & HTTP concerns
 - `front` -> user interface
-- `operator` -> deployment & infrastructure
 
 We expect pull requests to respect this separation.
 
@@ -145,6 +144,8 @@ We encourage:
 - Small commits
 - Clear commit messages
 - Conventional commit style (recommended)
+
+AI tools are welcome and are not credited: no `Co-authored-by` line for a tool, no "generated with" line in a pull request or an issue. See the [AI policy](./AI_POLICY.md).
 
 ---
 

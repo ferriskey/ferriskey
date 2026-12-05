@@ -1,3 +1,4 @@
+use super::auth::PROMPT_VALUES;
 use super::authorization_server_metadata::{
     realm_issuer, supported_grant_types, supported_token_endpoint_auth_methods,
 };
@@ -39,6 +40,11 @@ pub struct GetOpenIdConfigurationResponse {
     pub backchannel_logout_session_supported: bool,
     pub scopes_supported: Vec<String>,
     pub authorization_response_iss_parameter_supported: bool,
+    /// The `acr` values a client may request: "1" (one factor), "2"
+    /// (multi-factor), and the realm's own names for them.
+    pub acr_values_supported: Vec<String>,
+    /// `claims` is read for `id_token.acr` only.
+    pub claims_parameter_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,13 +104,13 @@ pub async fn get_openid_configuration(
         token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(),
         token_endpoint_auth_signing_alg_values_supported: assertion_signing_algorithms(),
         code_challenge_methods_supported: vec!["S256".to_string()],
-        prompt_values_supported: ["none", "login", "consent", "create"]
-            .map(String::from)
-            .to_vec(),
+        prompt_values_supported: PROMPT_VALUES.map(String::from).to_vec(),
         backchannel_logout_supported: true,
         backchannel_logout_session_supported: true,
         scopes_supported: settings.scopes_supported,
         authorization_response_iss_parameter_supported: true,
+        acr_values_supported: settings.acr_values_supported,
+        claims_parameter_supported: true,
         registration_endpoint: settings
             .dcr_enabled
             .then(|| format!("{issuer}/clients/register")),

@@ -164,6 +164,9 @@ permissions:
     manage_users:
       label: Manage Users
       description: Create, edit and delete accounts, and reset their credentials.
+    delete_users:
+      label: Delete Users
+      description: Delete accounts, without the right to create or edit them.
     view_users:
       label: View Users
       description: Read accounts and their attributes.

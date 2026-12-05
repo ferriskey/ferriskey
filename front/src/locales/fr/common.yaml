@@ -514,7 +514,6 @@ toast:
 
 portal_input:
   show_password: Afficher le mot de passe
-  hide_password: Masquer le mot de passe
 
 toaster:
   label: Notifications

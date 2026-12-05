@@ -119,7 +119,7 @@ function ThemeDetailInner({
   const { t } = useTranslation('portal')
   const portal = usePortalUrls()
   const navigate = useNavigate()
-  const { theme: config, isDirty, discard, markSaved } = usePortalThemeContext()
+  const { config, isDirty, discard, markSaved } = usePortalThemeContext()
 
   const savedLayoutId = theme.layout_id ?? NO_LAYOUT
   const [name, setName] = useState(theme.name)

@@ -166,4 +166,5 @@ export enum Permissions {
   ManageOrganizations = 'manage_organizations',
   ViewOrganizations = 'view_organizations',
   EvaluateAuthorization = 'evaluate_authorization',
+  DeleteUsers = 'delete_users',
 }

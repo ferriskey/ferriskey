@@ -52,7 +52,7 @@ const COMPONENT_GROUPS: Array<{ id: string; labelKey: string; types: string[] }>
   {
     id: 'content',
     labelKey: 'builder.library.group.content',
-    types: ['heading', 'text', 'image', 'spacer', 'divider', 'form_error_banner'],
+    types: ['heading', 'text', 'image', 'brand_panel', 'spacer', 'divider', 'form_error_banner'],
   },
   {
     id: 'form',

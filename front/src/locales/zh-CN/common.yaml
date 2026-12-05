@@ -460,7 +460,6 @@ toast:
 
 portal_input:
   show_password: 显示密码
-  hide_password: 隐藏密码
 
 toaster:
   label: 通知

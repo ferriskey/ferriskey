@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 use crate::common::app_errors::CoreError;
 use crate::device_session::entities::{
-    AccountEntry, DeviceSession, DeviceSessionError, SelectedAccount, display_name, mask_email,
+    AccountEntry, DeviceAttachment, DeviceSession, DeviceSessionError, ResumeRequirements,
+    SelectedAccount, display_name, mask_email,
 };
 use crate::device_session::ports::{
     AccountChooserService, DeviceSessionRepository, SessionResumptionPort,
@@ -160,7 +161,7 @@ where
         device_token: Option<&str>,
         scope: &RealmScope,
         user_session_id: Uuid,
-    ) -> Result<(DeviceSession, Option<String>), CoreError> {
+    ) -> Result<DeviceAttachment, CoreError> {
         let session = self
             .session_repository
             .find_by_id(user_session_id)
@@ -171,47 +172,55 @@ where
 
         let now = Utc::now();
         let session_expires_at = session.get().expires_at;
+        let token = self.resumption.generate_secret();
+        let token_hash = self.resumption.hash_secret(&token);
 
-        let (device, new_token) = match self.resolve_device(device_token, scope).await? {
+        let rotated = match self.resolve_device(device_token, scope).await? {
             Some(existing) => {
                 let expires_at = DeviceSession::extended_expiry(
                     Some(existing.get().expires_at),
                     session_expires_at,
                     now,
                 );
-                self.device_repository
-                    .touch_last_seen(&existing, expires_at)
+                match self
+                    .device_repository
+                    .rotate_token(&existing, &token_hash, expires_at)
                     .await
-                    .map_err(device_failure)?;
-
-                let device = DeviceSession {
-                    last_seen_at: now,
-                    expires_at,
-                    ..existing.into_inner()
-                };
-                (device, None)
+                {
+                    Ok(()) => Some(DeviceSession {
+                        device_token_hash: token_hash.clone(),
+                        last_seen_at: now,
+                        expires_at,
+                        ..existing.into_inner()
+                    }),
+                    Err(DeviceSessionError::NotFound) => None,
+                    Err(error) => return Err(device_failure(error)),
+                }
             }
+            None => None,
+        };
+
+        let created = rotated.is_none();
+        let device = match rotated {
+            Some(device) => device,
             None => {
-                let token = self.resumption.generate_secret();
-                let device = DeviceSession::new(
-                    Uuid::from(scope.id()),
-                    self.resumption.hash_secret(&token),
-                    session_expires_at,
-                    now,
-                );
+                let device =
+                    DeviceSession::new(Uuid::from(scope.id()), token_hash, session_expires_at, now);
                 self.device_repository
                     .create(&device)
                     .await
                     .map_err(device_failure)?;
-
-                (device, Some(token))
+                device
             }
         };
 
-        self.session_repository
+        if let Err(e) = self
+            .session_repository
             .attach_device(&session, device.id)
             .await
-            .map_err(session_failure)?;
+        {
+            warn!(error = ?e, "Failed to attach the session to its device");
+        }
 
         if let Err(e) = self
             .device_repository
@@ -221,7 +230,11 @@ where
             warn!(error = ?e, "Failed to purge the expired device sessions");
         }
 
-        Ok((device, new_token))
+        Ok(DeviceAttachment {
+            device,
+            token,
+            created,
+        })
     }
 
     async fn list_entries(
@@ -229,7 +242,7 @@ where
         device_token: Option<&str>,
         scope: &RealmScope,
         active_sso_token: Option<&str>,
-        max_age: Option<i64>,
+        requirements: ResumeRequirements,
         client_id: Uuid,
     ) -> Result<Vec<AccountEntry>, CoreError> {
         let settings = self
@@ -277,7 +290,7 @@ where
 
             let requires_reauthentication = match self
                 .resumption
-                .resumable_session(scope, session, max_age, client_id)
+                .resumable_session(scope, session, requirements.clone(), client_id)
                 .await
             {
                 Ok((_, user)) => user.is_locked(Utc::now()),
@@ -335,7 +348,7 @@ where
         device_token: Option<&str>,
         scope: &RealmScope,
         session_id: Uuid,
-        max_age: Option<i64>,
+        requirements: ResumeRequirements,
         client_id: Uuid,
     ) -> Result<SelectedAccount, CoreError> {
         let (device_id, session) = self
@@ -350,7 +363,7 @@ where
 
         let (session, user) = self
             .resumption
-            .resumable_session(scope, session, max_age, client_id)
+            .resumable_session(scope, session, requirements, client_id)
             .await?;
 
         if user.is_locked(Utc::now()) {
@@ -402,6 +415,7 @@ mod tests {
     use chrono::Duration;
 
     use super::*;
+    use crate::authentication::assurance::AcrRequest;
     use crate::device_session::ports::{MockDeviceSessionRepository, MockSessionResumptionPort};
     use crate::realm::ports::MockRealmRepository;
     use crate::realm::{Realm, RealmId, RealmSetting};
@@ -564,7 +578,13 @@ mod tests {
 
     async fn list(service: &Service, scope: &RealmScope, token: Option<&str>) -> Vec<AccountEntry> {
         service
-            .list_entries(token, scope, None, None, Uuid::new_v4())
+            .list_entries(
+                token,
+                scope,
+                None,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await
             .expect("listing must not fail")
     }
@@ -742,7 +762,7 @@ mod tests {
                 Some(TOKEN),
                 &scope,
                 Some("active-secret"),
-                None,
+                ResumeRequirements::default(),
                 Uuid::new_v4(),
             )
             .await
@@ -807,7 +827,7 @@ mod tests {
                 Some(TOKEN),
                 &scope,
                 Some("active-secret"),
-                None,
+                ResumeRequirements::default(),
                 Uuid::new_v4(),
             )
             .await
@@ -898,7 +918,13 @@ mod tests {
         );
 
         let result = service
-            .list_entries(Some(TOKEN), &scope, None, None, Uuid::new_v4())
+            .list_entries(
+                Some(TOKEN),
+                &scope,
+                None,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await;
 
         assert!(matches!(result, Err(CoreError::InvalidClient)));
@@ -963,7 +989,13 @@ mod tests {
         let service = selecting(&scope, target.clone(), Ok(()), sessions);
 
         let selected = service
-            .select_entry(Some(TOKEN), &scope, target_id, None, Uuid::new_v4())
+            .select_entry(
+                Some(TOKEN),
+                &scope,
+                target_id,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await
             .expect("a resumable entry must be selectable");
 
@@ -988,7 +1020,13 @@ mod tests {
         let service = selecting(&scope, target, Ok(()), sessions);
 
         let selected = service
-            .select_entry(Some(TOKEN), &scope, target_id, None, Uuid::new_v4())
+            .select_entry(
+                Some(TOKEN),
+                &scope,
+                target_id,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await
             .expect("a resumable entry must be selectable");
 
@@ -1004,7 +1042,13 @@ mod tests {
         let service = selecting(&scope, target, Err(reason), sessions);
 
         service
-            .select_entry(Some(TOKEN), &scope, target_id, Some(60), Uuid::new_v4())
+            .select_entry(
+                Some(TOKEN),
+                &scope,
+                target_id,
+                ResumeRequirements::new(Some(60), Default::default()),
+                Uuid::new_v4(),
+            )
             .await
             .expect_err("a refused selection must not succeed")
     }
@@ -1043,7 +1087,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn select_passes_max_age_and_client_to_the_guard() {
+    async fn select_passes_max_age_acr_and_client_to_the_guard() {
         let scope = scope();
         let target = session(&scope, Uuid::new_v4());
         let target_id = target.id;
@@ -1051,8 +1095,11 @@ mod tests {
         let mut port = resumption();
         port.expect_resumable_session()
             .times(1)
-            .withf(move |_, session, max_age, client| {
-                session.get().id == target_id && *max_age == Some(30) && *client == client_id
+            .withf(move |_, session, requirements, client| {
+                session.get().id == target_id
+                    && *requirements
+                        == ResumeRequirements::new(Some(30), AcrRequest::parse(Some("2")))
+                    && *client == client_id
             })
             .returning(|_, _, _, _| Box::pin(async { Err(CoreError::ReauthenticationRequired) }));
         let service = service(
@@ -1064,7 +1111,13 @@ mod tests {
         );
 
         let result = service
-            .select_entry(Some(TOKEN), &scope, target_id, Some(30), client_id)
+            .select_entry(
+                Some(TOKEN),
+                &scope,
+                target_id,
+                ResumeRequirements::new(Some(30), AcrRequest::parse(Some("2"))),
+                client_id,
+            )
             .await;
 
         assert!(matches!(result, Err(CoreError::ReauthenticationRequired)));
@@ -1081,7 +1134,13 @@ mod tests {
         );
 
         let result = service
-            .select_entry(Some(TOKEN), &scope, Uuid::new_v4(), None, Uuid::new_v4())
+            .select_entry(
+                Some(TOKEN),
+                &scope,
+                Uuid::new_v4(),
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await;
 
         assert!(matches!(result, Err(CoreError::DeviceSessionNotFound)));
@@ -1095,10 +1154,22 @@ mod tests {
         let service = selecting(&scope, target, Ok(()), MockUserSessionRepository::new());
 
         let forged = service
-            .select_entry(Some("forged"), &scope, target_id, None, Uuid::new_v4())
+            .select_entry(
+                Some("forged"),
+                &scope,
+                target_id,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await;
         let absent = service
-            .select_entry(None, &scope, target_id, None, Uuid::new_v4())
+            .select_entry(
+                None,
+                &scope,
+                target_id,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await;
 
         assert!(matches!(forged, Err(CoreError::DeviceSessionNotFound)));
@@ -1122,7 +1193,13 @@ mod tests {
         );
 
         let result = service
-            .select_entry(Some(TOKEN), &scope, target_id, None, Uuid::new_v4())
+            .select_entry(
+                Some(TOKEN),
+                &scope,
+                target_id,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await;
 
         assert!(matches!(result, Err(CoreError::SessionNotFound)));
@@ -1216,7 +1293,13 @@ mod tests {
         );
 
         service
-            .select_entry(Some(TOKEN), &scope, target_id, None, Uuid::new_v4())
+            .select_entry(
+                Some(TOKEN),
+                &scope,
+                target_id,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await
             .expect("selection must succeed");
     }
@@ -1234,7 +1317,13 @@ mod tests {
         let service = selecting(&scope, target, Ok(()), sessions);
 
         let result = service
-            .select_entry(Some(TOKEN), &scope, target_id, None, Uuid::new_v4())
+            .select_entry(
+                Some(TOKEN),
+                &scope,
+                target_id,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await;
 
         assert!(matches!(result, Err(CoreError::SessionNotFound)));
@@ -1268,7 +1357,13 @@ mod tests {
         );
 
         let result = service
-            .select_entry(Some(TOKEN), &scope, target_id, None, Uuid::new_v4())
+            .select_entry(
+                Some(TOKEN),
+                &scope,
+                target_id,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
             .await;
 
         assert!(matches!(result, Err(CoreError::AccountLocked)));
@@ -1297,7 +1392,13 @@ mod tests {
             );
 
             let result = service
-                .list_entries(Some(TOKEN), &scope, None, None, Uuid::new_v4())
+                .list_entries(
+                    Some(TOKEN),
+                    &scope,
+                    None,
+                    ResumeRequirements::default(),
+                    Uuid::new_v4(),
+                )
                 .await;
 
             match (listed, result) {
@@ -1372,18 +1473,19 @@ mod tests {
             resumption(),
         );
 
-        let (device, token) = service
+        let attachment = service
             .attach_session_to_device(None, &scope, target_id)
             .await
             .expect("attaching must succeed");
 
-        assert_eq!(token.as_deref(), Some("fresh-secret"));
-        assert_eq!(device.device_token_hash, "h:fresh-secret");
-        assert_eq!(Uuid::from(scope.id()), device.realm_id);
+        assert!(attachment.created);
+        assert_eq!(attachment.token, "fresh-secret");
+        assert_eq!(attachment.device.device_token_hash, "h:fresh-secret");
+        assert_eq!(Uuid::from(scope.id()), attachment.device.realm_id);
     }
 
     #[tokio::test]
-    async fn attach_reuses_the_device_and_extends_its_lifetime() {
+    async fn attach_keeps_the_device_and_gives_it_a_new_token() {
         let scope = scope();
         let mut target = session(&scope, Uuid::new_v4());
         target.expires_at = Utc::now() + Duration::days(3);
@@ -1394,12 +1496,15 @@ mod tests {
 
         let mut devices = devices_resolving(existing);
         devices
-            .expect_touch_last_seen()
+            .expect_rotate_token()
             .times(1)
-            .withf(move |device, expires_at| {
-                device.get().id == existing_id && *expires_at == target_expiry
+            .withf(move |device, token_hash, expires_at| {
+                device.get().id == existing_id
+                    && device.get().device_token_hash == hashed(TOKEN)
+                    && token_hash == "h:fresh-secret"
+                    && *expires_at == target_expiry
             })
-            .returning(|_, _| Box::pin(async { Ok(()) }));
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
         devices.expect_create().never();
         devices
             .expect_delete_expired()
@@ -1420,14 +1525,100 @@ mod tests {
             resumption(),
         );
 
-        let (device, token) = service
+        let attachment = service
             .attach_session_to_device(Some(TOKEN), &scope, target_id)
             .await
             .expect("attaching must succeed");
 
-        assert_eq!(token, None);
-        assert_eq!(device.id, existing_id);
-        assert_eq!(device.expires_at, target_expiry);
+        assert!(!attachment.created);
+        assert_eq!(attachment.token, "fresh-secret");
+        assert_eq!(attachment.device.id, existing_id);
+        assert_eq!(attachment.device.device_token_hash, "h:fresh-secret");
+        assert_eq!(attachment.device.expires_at, target_expiry);
+    }
+
+    #[tokio::test]
+    async fn attach_returns_the_new_token_even_when_the_session_cannot_be_attached() {
+        let scope = scope();
+        let target = session(&scope, Uuid::new_v4());
+        let target_id = target.id;
+        let existing = device(&scope);
+        let existing_id = existing.id;
+
+        let mut devices = devices_resolving(existing);
+        devices
+            .expect_rotate_token()
+            .times(1)
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        devices
+            .expect_delete_expired()
+            .returning(|_, _| Box::pin(async { Ok(0) }));
+        let mut sessions = sessions_finding(target);
+        sessions
+            .expect_attach_device()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Err(SessionError::NotFound) }));
+
+        let service = service(
+            devices,
+            sessions,
+            MockUserRepository::new(),
+            MockRealmRepository::new(),
+            resumption(),
+        );
+
+        let attachment = service
+            .attach_session_to_device(Some(TOKEN), &scope, target_id)
+            .await
+            .expect("the browser must learn the token its device now has");
+
+        assert_eq!(attachment.token, "fresh-secret");
+        assert_eq!(attachment.device.id, existing_id);
+    }
+
+    #[tokio::test]
+    async fn attach_creates_a_device_when_the_token_was_rotated_meanwhile() {
+        let scope = scope();
+        let target = session(&scope, Uuid::new_v4());
+        let target_id = target.id;
+        let existing = device(&scope);
+        let existing_id = existing.id;
+
+        let mut devices = devices_resolving(existing);
+        devices
+            .expect_rotate_token()
+            .times(1)
+            .returning(|_, _, _| Box::pin(async { Err(DeviceSessionError::NotFound) }));
+        devices
+            .expect_create()
+            .times(1)
+            .withf(|device| device.device_token_hash == "h:fresh-secret")
+            .returning(|_| Box::pin(async { Ok(()) }));
+        devices
+            .expect_delete_expired()
+            .returning(|_, _| Box::pin(async { Ok(0) }));
+        let mut sessions = sessions_finding(target);
+        sessions
+            .expect_attach_device()
+            .times(1)
+            .withf(move |_, device_id| *device_id != existing_id)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let service = service(
+            devices,
+            sessions,
+            MockUserRepository::new(),
+            MockRealmRepository::new(),
+            resumption(),
+        );
+
+        let attachment = service
+            .attach_session_to_device(Some(TOKEN), &scope, target_id)
+            .await
+            .expect("attaching must succeed");
+
+        assert!(attachment.created);
+        assert_ne!(attachment.device.id, existing_id);
     }
 
     #[tokio::test]
@@ -1457,12 +1648,13 @@ mod tests {
             resumption(),
         );
 
-        let (_, token) = service
+        let attachment = service
             .attach_session_to_device(Some("forged"), &scope, target_id)
             .await
             .expect("attaching must succeed");
 
-        assert_eq!(token.as_deref(), Some("fresh-secret"));
+        assert!(attachment.created);
+        assert_eq!(attachment.token, "fresh-secret");
     }
 
     #[tokio::test]

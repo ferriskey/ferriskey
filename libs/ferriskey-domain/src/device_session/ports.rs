@@ -3,7 +3,8 @@ use uuid::Uuid;
 
 use crate::common::app_errors::CoreError;
 use crate::device_session::entities::{
-    AccountEntry, DeviceSession, DeviceSessionError, SelectedAccount,
+    AccountEntry, DeviceAttachment, DeviceSession, DeviceSessionError, ResumeRequirements,
+    SelectedAccount,
 };
 use crate::realm::scope::{RealmScope, Scoped, Unscoped};
 use crate::session::entities::UserSession;
@@ -21,9 +22,10 @@ pub trait DeviceSessionRepository: Send + Sync {
         token_hash: &str,
     ) -> impl Future<Output = Result<Option<Unscoped<DeviceSession>>, DeviceSessionError>> + Send;
 
-    fn touch_last_seen(
+    fn rotate_token(
         &self,
         device: &Scoped<DeviceSession>,
+        token_hash: &str,
         expires_at: DateTime<Utc>,
     ) -> impl Future<Output = Result<(), DeviceSessionError>> + Send;
 
@@ -44,7 +46,7 @@ pub trait SessionResumptionPort: Send + Sync {
         &self,
         scope: &RealmScope,
         session: Scoped<UserSession>,
-        max_age: Option<i64>,
+        requirements: ResumeRequirements,
         client_id: Uuid,
     ) -> impl Future<Output = Result<(Scoped<UserSession>, User), CoreError>> + Send;
 }
@@ -55,7 +57,7 @@ pub trait AccountChooserService: Send + Sync {
         device_token: Option<&str>,
         scope: &RealmScope,
         user_session_id: Uuid,
-    ) -> impl Future<Output = Result<(DeviceSession, Option<String>), CoreError>> + Send;
+    ) -> impl Future<Output = Result<DeviceAttachment, CoreError>> + Send;
 
     fn device_session_id(
         &self,
@@ -68,7 +70,7 @@ pub trait AccountChooserService: Send + Sync {
         device_token: Option<&str>,
         scope: &RealmScope,
         active_sso_token: Option<&str>,
-        max_age: Option<i64>,
+        requirements: ResumeRequirements,
         client_id: Uuid,
     ) -> impl Future<Output = Result<Vec<AccountEntry>, CoreError>> + Send;
 
@@ -77,7 +79,7 @@ pub trait AccountChooserService: Send + Sync {
         device_token: Option<&str>,
         scope: &RealmScope,
         session_id: Uuid,
-        max_age: Option<i64>,
+        requirements: ResumeRequirements,
         client_id: Uuid,
     ) -> impl Future<Output = Result<SelectedAccount, CoreError>> + Send;
 

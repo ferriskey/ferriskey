@@ -502,7 +502,6 @@ toast:
 
 portal_input:
   show_password: Show password
-  hide_password: Hide password
 
 toaster:
   label: Notifications

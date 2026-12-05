@@ -317,12 +317,42 @@ fn the_device_cookie_is_re_set_on_every_login_with_safe_attributes() {
         let raw = set_cookie_raw(&second, "FERRISKEY_DEVICE")
             .expect("a known device has its cookie re-set with a fresh lifetime");
         assert!(raw.contains("Max-Age="), "{raw}");
-        assert_eq!(
+        assert_ne!(
             set_cookie_value(&second, "FERRISKEY_DEVICE"),
             device,
-            "the same token is sent back"
+            "a login hands the browser a new device token"
         );
-        assert_eq!(browser.device, device);
+        assert_ne!(browser.device, device);
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test account_chooser_test -- --ignored"]
+fn a_device_token_known_before_a_login_resolves_to_nothing_after_it() {
+    rt().block_on(async {
+        let (app, _shared) = chooser_app().await;
+        let server = app.server();
+        let client = app.client(ClientSpec::public()).await;
+        let alice = app.user(&server, PASSWORD).await;
+        let bob = app.user(&server, PASSWORD).await;
+        let mut browser = Browser::default();
+
+        login_as(&server, app, &client, &alice, &mut browser, None).await;
+        let known_before = Browser {
+            device: browser.device.clone(),
+            sso: None,
+        };
+        login_as(&server, app, &client, &bob, &mut browser, None).await;
+
+        let stale = list(&server, app, &app.realm, &client, &known_before, None).await;
+        assert!(entries(&stale).is_empty(), "{}", stale.text());
+        let bob_session = session_of_user(app, &bob).await;
+        let in_flight = begin(&server, app, &client, &known_before, false).await;
+        let taken = select(&server, app, &known_before, &in_flight, bob_session, None).await;
+        assert_eq!(taken.status_code(), 404, "{}", taken.text());
+
+        let current = list(&server, app, &app.realm, &client, &browser, None).await;
+        assert_eq!(entries(&current).len(), 2, "{}", current.text());
     });
 }
 
@@ -1085,6 +1115,33 @@ fn prompt_none_with_one_resumable_entry_and_no_cookie_resumes_it() {
         assert_ne!(Some(fresh), before_secret);
         assert_ne!(sso_hash(app, session).await, before_hash);
         assert_eq!(authenticated_at(app, session).await, before_authenticated);
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test account_chooser_test -- --ignored"]
+fn prompt_none_does_not_resume_an_entry_below_the_requested_level() {
+    rt().block_on(async {
+        let (app, _shared) = chooser_app().await;
+        let (server, client, _alice, mut browser) = alice_only(app).await;
+        browser.sso.take();
+
+        let response = authorize_with(
+            &server,
+            app,
+            &client,
+            &browser,
+            &[("prompt", "none"), ("acr_values", "2")],
+        )
+        .await;
+        let location = location_of(&response);
+
+        assert!(location.starts_with(common::CALLBACK), "{location}");
+        assert!(query_param(&location, "code").is_none(), "{location}");
+        assert_eq!(
+            query_param(&location, "error").as_deref(),
+            Some("interaction_required")
+        );
     });
 }
 

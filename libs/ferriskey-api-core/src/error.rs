@@ -336,6 +336,10 @@ impl From<CoreError> for ApiError {
                 error: "invalid_request".into(),
                 error_description: "This client must use pushed authorization requests.".into(),
             },
+            CoreError::UnmetAuthenticationRequirements => Self::OAuthError {
+                error: "unmet_authentication_requirements".into(),
+                error_description: "No requested acr value is known to this realm.".into(),
+            },
             CoreError::UserDisabled => Self::Forbidden("User account is disabled".into()),
             CoreError::AccountLocked => Self::Unauthorized(
                 "Account is temporarily locked due to too many failed login attempts".into(),
@@ -386,7 +390,9 @@ impl From<CoreError> for ApiError {
             CoreError::PortalLayoutInUse => Self::BadRequest(
                 "Portal layout is referenced by one or more themes and cannot be deleted".into(),
             ),
-            CoreError::PortalLayoutInvalidTree(details) => {
+            CoreError::PortalLayoutInvalidTree(details)
+            | CoreError::PortalTreeUnsafeStyle(details)
+            | CoreError::PortalTreeInvalidBlock(details) => {
                 Self::validation_error("tree", reason, details)
             }
             CoreError::PasswordPolicyViolation(details) => {
@@ -442,6 +448,15 @@ impl From<CoreError> for ApiError {
                 "This client has no secret to rotate",
                 reason,
             )),
+            CoreError::InvalidRealmBundle(_)
+            | CoreError::RealmBundleWithoutKeys
+            | CoreError::InvalidBundlePassphrase
+            | CoreError::MasterRealmNotTransferable => {
+                Self::BadRequest(ApiErrorBody::new(error.to_string(), reason))
+            }
+            CoreError::RealmBundleConflict(_) => {
+                Self::Conflict(ApiErrorBody::new(error.to_string(), reason))
+            }
             CoreError::PasswordCredentialAlreadyExists => {
                 Self::Conflict("User already has a password credential".into())
             }

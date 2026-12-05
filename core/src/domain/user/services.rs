@@ -467,7 +467,7 @@ where
         let realm_id = realm.id;
         ensure_policy(
             self.policy.can_update_user(&identity, &realm).await,
-            "You are not allowed to view users in this realm.",
+            "You are not allowed to update users in this realm.",
         )?;
 
         let existing = self
@@ -2517,6 +2517,53 @@ mod tests {
                 ..UserFilter::default()
             },
             ..PageRequest::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn update_user_refusal_names_the_update_it_denies() {
+        let realm = create_test_realm_with_name("test-realm");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let caller_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("Expected user identity"),
+        };
+        let target = create_test_user_with_params_and_realm(
+            &realm,
+            "target",
+            "target@test-realm.example".to_string(),
+            true,
+        );
+
+        let service = UserServiceTestBuilder::new()
+            .with_realm("test-realm".to_string(), realm)
+            .with_user_permissions(caller_id, vec![])
+            .build();
+
+        let result = service
+            .update_user(
+                identity,
+                UpdateUserInput {
+                    realm_name: "test-realm".to_string(),
+                    user_id: target.id,
+                    firstname: Some("Renamed".to_string()),
+                    lastname: None,
+                    email: None,
+                    email_verified: None,
+                    enabled: true,
+                    required_actions: None,
+                },
+            )
+            .await;
+
+        match result {
+            Err(CoreError::Forbidden(message)) => {
+                assert_eq!(
+                    message,
+                    "You are not allowed to update users in this realm."
+                )
+            }
+            other => panic!("expected a refusal, got {other:?}"),
         }
     }
 
