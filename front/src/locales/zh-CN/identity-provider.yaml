@@ -236,6 +236,9 @@ setup:
 
 detail:
   back: 身份提供商
+  tabs:
+    settings: 设置
+    mappers: 映射器
   internal_id: 内部标识符
   not_found:
     title: 未找到该提供商
@@ -314,6 +317,116 @@ detail:
   update_error: 更新提供商失败
   delete_success: 提供商删除成功
   delete_error: 删除提供商失败
+
+mappers:
+  title: 映射器
+  description: 将联合登录中的声明（claim）转换为角色、群组成员关系和用户数据。
+  add: 添加映射器
+  edit_mapper: 编辑映射器 {{name}}
+  delete_mapper: 删除映射器 {{name}}
+  empty:
+    title: 暂无映射器
+    hint: 没有映射器时，联合登录只会创建用户，不会根据提供商的声明授予任何内容。
+  delete:
+    title: 删除映射器
+    description: 映射器“{{name}}”将从下次登录起不再生效。它已授予的角色、群组和属性会保留在用户身上。
+  types:
+    claim-to-role: 声明到角色
+    hardcoded-role: 固定角色
+    claim-to-attribute: 声明到用户属性
+    claim-to-group: 声明到群组
+    claim-to-property: 声明到用户字段
+  match:
+    equals: 等于
+    contains: 包含
+    regex: 匹配正则表达式
+  properties:
+    firstname: 名
+    lastname: 姓
+  sync:
+    import:
+      label: 导入
+      description: 仅在首次登录时生效；之后的登录不会更改它已授予的内容。
+    force:
+      label: 强制
+      description: 每次登录都会生效，并在声明不再匹配时移除它已授予的内容。
+  force_warning:
+    title: 强制模式会移除授权
+    removal: 在声明不再匹配的下一次登录时，由此映射器授予的角色或群组会被移除。
+    manual_grant: 这也包括管理员之后手动再次授予的角色或群组，因为该映射器仍然拥有它。
+    preexisting: 在映射器首次运行之前手动授予的角色永远不会被移除。
+  form:
+    create_title: 添加映射器
+    edit_title: 编辑映射器
+    description: 选择映射器的作用，然后说明它从哪里读取声明以及授予什么。
+    cancel: 取消
+    submit_create: 添加映射器
+    submit_save: 保存映射器
+    name:
+      label: 名称
+      description: 在此提供商的映射器中必须唯一。
+      placeholder: 目录中的管理员
+    type:
+      label: 类型
+      description: 映射器如何处理声明。
+      placeholder: 选择类型
+    sync:
+      label: 同步模式
+    claim:
+      label: 声明
+      hint: 以点分隔的声明路径，例如 realm_access.roles。键名中包含点时请写作 \.。
+      placeholder: address.country
+    attribute:
+      label: 用户属性
+      description: 接收声明值的属性键。
+      placeholder: department
+    conditions:
+      label: 条件
+      description: 只要其中任意一个条件匹配，映射器就会生效。
+      claim: 声明
+      match: 匹配方式
+      value: 值
+      add: 添加条件
+      remove: 移除条件
+      regex_hint: 正则表达式必须匹配整个值，而不是其中一部分。
+    role:
+      label: 角色
+      description: 授予用户的角色。列表包含域角色和客户端角色。
+      placeholder: 选择角色
+    organization:
+      label: 组织
+      description: 拥有该群组的组织。
+      placeholder: 选择组织
+    group:
+      label: 群组
+      description: 用户将加入的群组，位于上方所选组织内。
+      placeholder: 选择群组
+      pick_organization: 请先选择组织。
+    property:
+      label: 用户字段
+      description: 接收声明值的个人资料字段。
+      placeholder: 选择字段
+  validation:
+    name_required: 名称为必填项
+    type_required: 请选择类型
+    role_required: 请选择角色
+    organization_required: 请选择组织
+    group_required: 请选择群组
+    property_required: 请选择字段
+    claim_required: 声明为必填项
+    claim_invalid: 声明路径无效。片段不能为空，反斜杠后必须跟一个字符。
+    attribute_required: 属性名为必填项
+    attribute_too_long: 属性名最多 255 个字符
+    conditions_required: 请至少添加一个条件
+    condition_incomplete: 每个条件都需要声明和值
+    regex_too_long: 正则表达式最多 1024 个字符
+  toast:
+    create_success: 映射器已添加
+    create_error: 添加映射器失败
+    update_success: 映射器已保存
+    update_error: 保存映射器失败
+    delete_success: 映射器已删除
+    delete_error: 删除映射器失败
 
 validation:
   alias_required: 别名为必填项
