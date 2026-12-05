@@ -35,7 +35,9 @@ async fn instance(ring: &str) -> Instance {
     PgPool::connect(&base)
         .await
         .expect("connect admin pool")
-        .execute(sqlx::query(&format!(r#"CREATE SCHEMA "{schema}""#)))
+        .execute(sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"CREATE SCHEMA "{schema}""#
+        ))))
         .await
         .expect("create schema");
 
@@ -87,7 +89,7 @@ struct Seeded {
 }
 
 async fn exec(pool: &PgPool, sql: &str, ids: &[Uuid]) {
-    let mut query = sqlx::query(sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for id in ids {
         query = query.bind(*id);
     }
@@ -246,7 +248,7 @@ async fn import_as(
 }
 
 async fn stored(pool: &PgPool, sql: &str, id: Uuid) -> String {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_one(pool)
         .await
@@ -254,7 +256,7 @@ async fn stored(pool: &PgPool, sql: &str, id: Uuid) -> String {
 }
 
 async fn count(pool: &PgPool, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .fetch_one(pool)
         .await
         .expect("count")
