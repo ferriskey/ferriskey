@@ -173,6 +173,14 @@ pub struct AuthRequest {
     /// every other parameter but `client_id` is read from the pushed request.
     #[serde(default)]
     pub request_uri: Option<String>,
+    /// OIDC `acr_values`: space-separated, in order of preference. A level the
+    /// session has not reached makes the user authenticate again.
+    #[serde(default)]
+    pub acr_values: Option<String>,
+    /// OIDC `claims`, as JSON. Only `id_token.acr` is read: its values replace
+    /// `acr_values`, and `essential` refuses values the realm does not know.
+    #[serde(default)]
+    pub claims: Option<String>,
 }
 
 impl AuthRequest {
@@ -191,6 +199,8 @@ impl AuthRequest {
             resource: pushed.resource,
             request_uri: None,
             login_hint: None,
+            acr_values: pushed.acr_values,
+            claims: pushed.claims,
         }
     }
 }
@@ -206,6 +216,43 @@ struct PushedReference {
     request_uri: Option<String>,
 }
 
+/// The `acr` request of an authorization request: `claims.id_token.acr` when
+/// it names values, `acr_values` otherwise. `None` when `claims` is not JSON.
+fn requested_acr(acr_values: Option<&str>, claims: Option<&str>) -> Option<(Option<String>, bool)> {
+    let voluntary = (acr_values.map(str::to_string), false);
+
+    let Some(claims) = claims else {
+        return Some(voluntary);
+    };
+    let claims: serde_json::Value = serde_json::from_str(claims).ok()?;
+    let acr = &claims["id_token"]["acr"];
+
+    let values: Vec<&str> = match (&acr["values"], &acr["value"]) {
+        (serde_json::Value::Array(values), _) => values
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect(),
+        (_, serde_json::Value::String(value)) => vec![value.as_str()],
+        _ => return Some(voluntary),
+    };
+
+    if values.is_empty() {
+        return Some(voluntary);
+    }
+
+    if values
+        .iter()
+        .any(|value| value.is_empty() || value.contains(char::is_whitespace))
+    {
+        return None;
+    }
+
+    Some((
+        Some(values.join(" ")),
+        acr["essential"].as_bool().unwrap_or(false),
+    ))
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Prompt {
     none: bool,
@@ -215,12 +262,19 @@ pub(crate) struct Prompt {
     create: bool,
 }
 
+pub(crate) const PROMPT_VALUES: [&str; 5] =
+    ["none", "login", "consent", "select_account", "create"];
+
 impl Prompt {
     pub(crate) fn parse(prompt: Option<&str>) -> Option<Self> {
         let values: Vec<&str> = prompt.unwrap_or_default().split_whitespace().collect();
         let none = values.contains(&"none");
 
         if none && values.len() > 1 {
+            return None;
+        }
+
+        if values.iter().any(|value| !PROMPT_VALUES.contains(value)) {
             return None;
         }
 
@@ -450,6 +504,8 @@ pub async fn auth_handler(
 
     let prompt = Prompt::parse(params.prompt.as_deref());
     let issuer = realm_issuer(&base_url, &state.args.server.root_path, &realm_name);
+    let acr = requested_acr(params.acr_values.as_deref(), params.claims.as_deref());
+    let (acr_values, acr_essential) = acr.clone().unwrap_or_default();
 
     // `prompt=login` is kept on the session as `max_age=0`, so choosing an
     // account in the chooser re-authenticates instead of resuming it.
@@ -478,6 +534,8 @@ pub async fn auth_handler(
             resource: params.resource.clone(),
             max_age: stored_max_age,
             pushed,
+            acr_values,
+            acr_essential,
         })
         .await
     {
@@ -514,10 +572,18 @@ pub async fn auth_handler(
                 &issuer,
             ));
         }
+        Err(CoreError::UnmetAuthenticationRequirements) => {
+            return Ok(authorization_error_response(
+                &params.redirect_uri,
+                "unmet_authentication_requirements",
+                params.state.as_deref(),
+                &issuer,
+            ));
+        }
         Err(e) => return Err(ApiError::from(e)),
     };
 
-    let Some(prompt) = prompt else {
+    let (Some(prompt), Some(_)) = (prompt, acr) else {
         return Ok(authorization_error_response(
             &params.redirect_uri,
             "invalid_request",
@@ -745,7 +811,7 @@ pub async fn auth_handler(
 mod tests {
     use super::{
         EntryPage, Prompt, PromptNoneDecision, PromptNoneFacts, SsoFastPathOutcome,
-        authorization_error_response, mark_session_expired, prompt_none_decision,
+        authorization_error_response, mark_session_expired, prompt_none_decision, requested_acr,
         resume_error_code, sso_fast_path_outcome, webapp_entry_url, with_login_hint, with_max_age,
     };
     use axum::http::{StatusCode, header::LOCATION};
@@ -876,6 +942,75 @@ mod tests {
                 create: true,
             })
         );
+    }
+
+    #[test]
+    fn acr_values_are_a_voluntary_request() {
+        assert_eq!(
+            requested_acr(Some("gold 2"), None),
+            Some((Some("gold 2".to_string()), false))
+        );
+        assert_eq!(requested_acr(None, None), Some((None, false)));
+    }
+
+    #[test]
+    fn an_essential_acr_claim_replaces_acr_values() {
+        assert_eq!(
+            requested_acr(
+                Some("1"),
+                Some(r#"{"id_token":{"acr":{"essential":true,"values":["gold","2"]}}}"#)
+            ),
+            Some((Some("gold 2".to_string()), true))
+        );
+        assert_eq!(
+            requested_acr(None, Some(r#"{"id_token":{"acr":{"value":"2"}}}"#)),
+            Some((Some("2".to_string()), false))
+        );
+    }
+
+    #[test]
+    fn claims_without_acr_values_leave_acr_values_in_charge() {
+        assert_eq!(
+            requested_acr(
+                Some("2"),
+                Some(r#"{"id_token":{"acr":{"essential":true}},"userinfo":{"email":null}}"#)
+            ),
+            Some((Some("2".to_string()), false))
+        );
+    }
+
+    #[test]
+    fn an_acr_claim_value_holding_whitespace_is_refused() {
+        assert_eq!(
+            requested_acr(
+                None,
+                Some(r#"{"id_token":{"acr":{"essential":true,"values":["2 1"]}}}"#)
+            ),
+            None
+        );
+        assert_eq!(
+            requested_acr(None, Some(r#"{"id_token":{"acr":{"value":""}}}"#)),
+            None
+        );
+    }
+
+    #[test]
+    fn claims_that_are_not_json_are_refused() {
+        assert_eq!(requested_acr(None, Some("{not json")), None);
+    }
+
+    #[test]
+    fn a_prompt_value_the_endpoint_does_not_know_is_refused() {
+        assert_eq!(Prompt::parse(Some("bogus")), None);
+        assert_eq!(Prompt::parse(Some("login bogus")), None);
+        assert_eq!(Prompt::parse(Some("Login")), None);
+    }
+
+    #[test]
+    fn every_advertised_prompt_value_is_accepted() {
+        for value in super::PROMPT_VALUES {
+            assert!(Prompt::parse(Some(value)).is_some(), "{value}");
+        }
     }
 
     #[test]

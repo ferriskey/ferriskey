@@ -278,6 +278,8 @@ type ApplicationOtherSessionsRevocation =
     >;
 type UserAttributeRepo = CachedUserAttributeRepository<PostgresUserAttributeRepository>;
 type KeystoreRepo = PostgresKeyStoreRepository;
+type RealmArchiveRepo =
+    crate::infrastructure::realm_transfer::postgres_archive::PostgresRealmArchiveRepository;
 type RefreshTokenRepo = PostgresRefreshTokenRepository;
 type AccessTokenRepo = CachedAccessTokenRepository<PostgresAccessTokenRepository>;
 type IdentityProviderRepo = PostgresIdentityProviderRepository;
@@ -364,7 +366,7 @@ type ApplicationTridentService = TridentServiceImpl<
     HasherRepo,
     UserRequiredActionRepo,
     MagicLinkRepo,
-    UserRepo,
+    PostgresUserRepository,
     RealmRepo,
     EmailPortImpl,
     SmtpConfigRepo,
@@ -405,7 +407,7 @@ type ApplicationAccountSecurityService =
     crate::domain::account_security::services::AccountSecurityServiceImpl<
         CredentialRepo,
         HasherRepo,
-        UserRepo,
+        PostgresUserRepository,
         RealmRepo,
         PasswordPolicyRepo,
         OtpEnrollmentRepo,
@@ -414,6 +416,7 @@ type ApplicationAccountSecurityService =
         ApplicationOtherSessionsRevocation,
         UserRequiredActionRepo,
         PasskeyRegistrationRepo,
+        SecurityEventRepo,
     >;
 
 type MaintenanceWhitelistRepo = crate::infrastructure::maintenance::repositories::maintenance_whitelist_repository::PostgresMaintenanceWhitelistRepository;
@@ -606,6 +609,17 @@ pub struct ApplicationService {
         UserRepo,
         UserRoleRepo,
     >,
+    pub(crate) realm_transfer_service:
+        crate::domain::realm_transfer::services::RealmTransferServiceImpl<
+            RealmRepo,
+            ClientRepo,
+            RoleRepo,
+            UserRepo,
+            UserRoleRepo,
+            SecurityEventRepo,
+            RealmArchiveRepo,
+            KeystoreRepo,
+        >,
     pub(crate) mail_service:
         MailServiceImpl<RealmRepo, UserRepo, ClientRepo, UserRoleRepo, SmtpConfigRepo>,
     pub(crate) role_service: RoleServiceImpl<
@@ -771,13 +785,7 @@ impl crate::domain::device_session::ports::AccountChooserService for Application
         device_token: Option<&str>,
         scope: &RealmScope,
         user_session_id: uuid::Uuid,
-    ) -> Result<
-        (
-            crate::domain::device_session::entities::DeviceSession,
-            Option<String>,
-        ),
-        CoreError,
-    > {
+    ) -> Result<crate::domain::device_session::entities::DeviceAttachment, CoreError> {
         self.account_chooser_service
             .attach_session_to_device(device_token, scope, user_session_id)
             .await
@@ -798,11 +806,17 @@ impl crate::domain::device_session::ports::AccountChooserService for Application
         device_token: Option<&str>,
         scope: &RealmScope,
         active_sso_token: Option<&str>,
-        max_age: Option<i64>,
+        requirements: crate::domain::device_session::entities::ResumeRequirements,
         client_id: uuid::Uuid,
     ) -> Result<Vec<crate::domain::device_session::entities::AccountEntry>, CoreError> {
         self.account_chooser_service
-            .list_entries(device_token, scope, active_sso_token, max_age, client_id)
+            .list_entries(
+                device_token,
+                scope,
+                active_sso_token,
+                requirements,
+                client_id,
+            )
             .await
     }
 
@@ -811,11 +825,11 @@ impl crate::domain::device_session::ports::AccountChooserService for Application
         device_token: Option<&str>,
         scope: &RealmScope,
         session_id: uuid::Uuid,
-        max_age: Option<i64>,
+        requirements: crate::domain::device_session::entities::ResumeRequirements,
         client_id: uuid::Uuid,
     ) -> Result<crate::domain::device_session::entities::SelectedAccount, CoreError> {
         self.account_chooser_service
-            .select_entry(device_token, scope, session_id, max_age, client_id)
+            .select_entry(device_token, scope, session_id, requirements, client_id)
             .await
     }
 
@@ -1144,6 +1158,8 @@ impl ApplicationService {
             issuer: input.issuer,
             resource: parameters.resource.clone(),
             max_age: None,
+            acr_values: None,
+            acr_essential: false,
             pushed: true,
         };
         self.auth_service

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ferriskey_domain::authentication::assurance::AcrLoaMap;
 use ferriskey_domain::realm::LoginAliases;
 use uuid::Uuid;
 
@@ -36,7 +37,30 @@ impl<R> CachedRealmRepository<R> {
         }
     }
 
+    pub fn caches(&self) -> RealmCaches {
+        RealmCaches {
+            by_name: Arc::clone(&self.by_name),
+            by_id: Arc::clone(&self.by_id),
+            settings: Arc::clone(&self.settings),
+        }
+    }
+
     fn invalidate(&self) {
+        self.by_name.clear();
+        self.by_id.clear();
+        self.settings.clear();
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RealmCaches {
+    by_name: Arc<TtlCache<String, Option<Realm>>>,
+    by_id: Arc<TtlCache<Uuid, Option<Realm>>>,
+    settings: Arc<TtlCache<Uuid, Option<RealmSetting>>>,
+}
+
+impl RealmCaches {
+    pub fn clear(&self) {
         self.by_name.clear();
         self.by_id.clear();
         self.settings.clear();
@@ -159,6 +183,7 @@ impl<R: RealmRepository> RealmRepository for CachedRealmRepository<R> {
         account_chooser_enabled: Option<bool>,
         account_chooser_show_email: Option<bool>,
         require_pushed_authorization_requests: Option<bool>,
+        acr_loa_map: Option<AcrLoaMap>,
     ) -> Result<RealmSetting, CoreError> {
         let updated = self
             .inner
@@ -200,6 +225,7 @@ impl<R: RealmRepository> RealmRepository for CachedRealmRepository<R> {
                 account_chooser_enabled,
                 account_chooser_show_email,
                 require_pushed_authorization_requests,
+                acr_loa_map,
             )
             .await;
         self.invalidate();

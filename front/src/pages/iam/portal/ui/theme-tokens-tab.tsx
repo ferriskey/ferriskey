@@ -9,6 +9,7 @@ import { InputsPanel } from '@/pages/iam/portal/theme-builder/components/panels/
 import { WidgetPanel } from '@/pages/iam/portal/theme-builder/components/panels/widget-panel'
 import { TypographyPanel } from '@/pages/iam/portal/theme-builder/components/panels/typography-panel'
 import { PagePanel } from '@/pages/iam/portal/theme-builder/components/panels/page-panel'
+import { PalettePanel } from '@/pages/iam/portal/theme-builder/components/panels/palette-panel'
 import { PreviewCard } from '@/pages/iam/portal/theme-builder/components/preview-card'
 
 export interface ThemeTokensTabProps {
@@ -56,6 +57,7 @@ export default function ThemeTokensTab({ name, onNameChange, nameError }: ThemeT
           <aside className='min-h-0 border-t border-fk-line lg:border-t-0 lg:border-l'>
             <ScrollArea className='h-full'>
               <div className='flex flex-col gap-6 p-4'>
+                <PalettePanel />
                 <ButtonsPanel />
                 <InputsPanel />
                 <WidgetPanel />

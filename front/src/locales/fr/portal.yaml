@@ -377,6 +377,13 @@ builder:
         title: Titre
         subtitle: Sous-titre
         body: Texte
+    palette:
+      title: Palette
+      description: Couleurs pour les visiteurs dont le système est en mode sombre. Sans palette sombre, les pages restent claires.
+      dark_enabled: Palette sombre
+      editing: Édition
+      light: Claire
+      dark: Sombre
     page:
       title: Page
       description: Surface la plus externe derrière le widget, avec les couleurs de retour d'information et l'espacement globaux.

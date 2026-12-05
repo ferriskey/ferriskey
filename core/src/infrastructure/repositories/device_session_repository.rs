@@ -73,12 +73,17 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
         Ok(device.map(|model| Unscoped::new(DeviceSession::from(model))))
     }
 
-    async fn touch_last_seen(
+    async fn rotate_token(
         &self,
         device: &Scoped<DeviceSession>,
+        token_hash: &str,
         expires_at: DateTime<Utc>,
     ) -> Result<(), DeviceSessionError> {
         let result = device_sessions::Entity::update_many()
+            .col_expr(
+                device_sessions::Column::DeviceTokenHash,
+                Expr::value(token_hash),
+            )
             .col_expr(
                 device_sessions::Column::LastSeenAt,
                 Expr::value(Utc::now().fixed_offset()),
@@ -93,10 +98,14 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             )
             .filter(device_sessions::Column::Id.eq(device.get().id))
             .filter(device_sessions::Column::RealmId.eq(device.get().realm_id))
+            .filter(
+                device_sessions::Column::DeviceTokenHash
+                    .eq(device.get().device_token_hash.as_str()),
+            )
             .exec(&self.db)
             .await
             .map_err(|e| {
-                error!("Error touching device session: {:?}", e);
+                error!("Error rotating the token of a device session: {:?}", e);
                 DeviceSessionError::UpdateError
             })?;
 
@@ -233,7 +242,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn a_device_is_found_by_its_token_hash_and_touched() {
+    async fn a_device_is_found_by_its_token_hash_and_its_token_rotates() {
         let fixture = setup().await;
         let created = device(&fixture, "hash-a", Duration::hours(1));
         fixture.devices.create(&created).await.expect("create");
@@ -259,26 +268,42 @@ mod tests {
         let later = Utc::now() + Duration::days(2);
         fixture
             .devices
-            .touch_last_seen(&found, later)
+            .rotate_token(&found, "hash-b", later)
             .await
-            .expect("touch");
-        let touched = fixture
+            .expect("rotate");
+        assert!(
+            fixture
+                .devices
+                .find_by_token_hash("hash-a")
+                .await
+                .expect("find")
+                .is_none(),
+            "the previous token no longer resolves"
+        );
+        let rotated = fixture
             .devices
-            .find_by_token_hash("hash-a")
+            .find_by_token_hash("hash-b")
             .await
             .expect("find")
             .expect("present")
-            .across_realms();
-        assert!((touched.expires_at - later).num_milliseconds().abs() < 5);
+            .in_realm(&fixture.scope)
+            .expect("same realm");
+        assert_eq!(rotated.get().id, created.id);
+        assert!((rotated.get().expires_at - later).num_milliseconds().abs() < 5);
+
+        assert!(matches!(
+            fixture.devices.rotate_token(&found, "hash-c", later).await,
+            Err(DeviceSessionError::NotFound)
+        ));
 
         fixture
             .devices
-            .touch_last_seen(&found, Utc::now() + Duration::hours(2))
+            .rotate_token(&rotated, "hash-d", Utc::now() + Duration::hours(2))
             .await
-            .expect("touch with an earlier expiry");
+            .expect("rotate with an earlier expiry");
         let kept = fixture
             .devices
-            .find_by_token_hash("hash-a")
+            .find_by_token_hash("hash-d")
             .await
             .expect("find")
             .expect("present")

@@ -67,6 +67,18 @@ pub enum Permissions {
     QueryClientScopes,
     #[serde(rename = "view_client_scopes")]
     ViewClientScopes,
+    #[serde(rename = "manage_email_templates")]
+    ManageEmailTemplates,
+    #[serde(rename = "view_email_templates")]
+    ViewEmailTemplates,
+    #[serde(rename = "manage_organizations")]
+    ManageOrganizations,
+    #[serde(rename = "view_organizations")]
+    ViewOrganizations,
+    #[serde(rename = "evaluate_authorization")]
+    EvaluateAuthorization,
+    #[serde(rename = "delete_users")]
+    DeleteUsers,
 }
 
 impl std::fmt::Display for Permissions {
@@ -97,6 +109,12 @@ impl std::fmt::Display for Permissions {
             Self::ManageClientScopes => write!(f, "manage_client_scopes"),
             Self::QueryClientScopes => write!(f, "query_client_scopes"),
             Self::ViewClientScopes => write!(f, "view_client_scopes"),
+            Self::ManageEmailTemplates => write!(f, "manage_email_templates"),
+            Self::ViewEmailTemplates => write!(f, "view_email_templates"),
+            Self::ManageOrganizations => write!(f, "manage_organizations"),
+            Self::ViewOrganizations => write!(f, "view_organizations"),
+            Self::EvaluateAuthorization => write!(f, "evaluate_authorization"),
+            Self::DeleteUsers => write!(f, "delete_users"),
         }
     }
 }

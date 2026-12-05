@@ -42,6 +42,9 @@ pub struct PushedAuthorizationRequestForm {
     pub prompt: Option<String>,
     pub max_age: Option<i64>,
     pub resource: Option<String>,
+    pub acr_values: Option<String>,
+    /// OIDC `claims`, as JSON.
+    pub claims: Option<String>,
     /// Refused: a pushed request cannot point at another one.
     pub request_uri: Option<String>,
     /// Refused: request objects (RFC 9101) are not supported.
@@ -88,7 +91,9 @@ fn authorization_parameters(
     let redirect_uri = required(&form.redirect_uri, "redirect_uri")?.to_string();
 
     if Prompt::parse(form.prompt.as_deref()).is_none() {
-        return Err(invalid_request("prompt=none cannot be combined."));
+        return Err(invalid_request(
+            "prompt holds a value that is not supported, or none with another value.",
+        ));
     }
 
     let code_challenge_method = form
@@ -109,6 +114,8 @@ fn authorization_parameters(
         prompt: form.prompt,
         max_age: form.max_age,
         resource: form.resource,
+        acr_values: form.acr_values,
+        claims: form.claims,
     })
 }
 
@@ -310,6 +317,10 @@ mod tests {
         for invalid in [
             PushedAuthorizationRequestForm {
                 prompt: Some("none login".to_string()),
+                ..form()
+            },
+            PushedAuthorizationRequestForm {
+                prompt: Some("bogus".to_string()),
                 ..form()
             },
             PushedAuthorizationRequestForm {

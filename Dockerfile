@@ -17,15 +17,15 @@ COPY --from=planner /usr/local/src/ferriskey/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 
 COPY . .
-# Only these two binaries are shipped; skip the rest of the workspace.
-RUN cargo build --release --bin ferriskey-api --bin ferriskey-operator
+# Only this binary is shipped; skip the rest of the workspace.
+RUN cargo build --release --bin ferriskey-api
 
 # ── Shared runtime base ───────────────────────────────────────────────────────
 # distroless/cc ships glibc, libgcc_s, libssl3/libcrypto3 and ca-certificates —
 # exactly the dynamic dependencies of our binaries — in ~34 MB, where
 # debian:bookworm-slim plus the equivalent apt packages costs ~106 MB.
 # It has no shell and no package manager: every entrypoint used against these
-# images (`ferriskey-api`, `ferriskey-operator`, `sqlx migrate run`) is an exec
+# images (`ferriskey-api`, `sqlx migrate run`) is an exec
 # of a binary on PATH, so nothing depends on /bin/sh.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:08476c244888bfb425bae1ae4dd7c17f093e972aab8426883d97f3c6f280f7c1 AS runtime
 
@@ -42,15 +42,6 @@ COPY --from=builder /usr/local/cargo/bin/sqlx /usr/local/bin/
 EXPOSE 80
 
 ENTRYPOINT ["ferriskey-api"]
-
-# ── Operator image ────────────────────────────────────────────────────────────
-FROM runtime AS operator
-
-COPY --from=builder /usr/local/src/ferriskey/target/release/ferriskey-operator /usr/local/bin/
-
-EXPOSE 80
-
-ENTRYPOINT ["ferriskey-operator"]
 
 # ── Frontend build ────────────────────────────────────────────────────────────
 FROM node:26.13.0-alpine3.24@sha256:c6ad9e9c1d80f6eb607c26b4b0a132ff7a2344fad1c78ea3baa2a7d4c8de6d94 AS webapp-build

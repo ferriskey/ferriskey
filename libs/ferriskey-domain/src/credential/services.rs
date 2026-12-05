@@ -96,7 +96,7 @@ where
         let realm = scope.realm().clone();
 
         ensure_policy(
-            self.policy.can_delete_user(&identity, &realm).await,
+            self.policy.can_update_user(&identity, &realm).await,
             "insufficient permissions",
         )?;
 

@@ -7,8 +7,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 FerrisKey is a modern, open-source Identity & Access Management (IAM) system built in Rust with a hexagonal architecture. It consists of:
 - **core** - Business logic and domain entities (hexagonal architecture)
 - **api** - HTTP API layer built with Axum
-- **operator** - Kubernetes operator
 - **front** - React/TypeScript frontend (Vite, TailwindCSS, Radix UI)
+
+## Attribution
+
+Follow [AI_POLICY.md](./AI_POLICY.md). Do not add a `Co-authored-by`, `Generated-by` or `Assisted-by` line for yourself to a commit, and do not add a "generated with" line to a pull request, an issue or a comment. The author of a commit is the person who made the change, and the `Signed-off-by` line is the person who certifies the DCO for it. Keep `Co-authored-by` lines that name people.
 
 ## Development Commands
 

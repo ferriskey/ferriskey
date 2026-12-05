@@ -355,6 +355,13 @@ builder:
         title: 标题
         subtitle: 副标题
         body: 正文
+    palette:
+      title: 调色板
+      description: 为系统处于深色模式的访客提供的颜色。未启用深色调色板时，页面保持浅色。
+      dark_enabled: 深色调色板
+      editing: 正在编辑
+      light: 浅色
+      dark: 深色
     page:
       title: 页面
       description: 小部件背后的最外层表面，以及全局反馈颜色和间距。

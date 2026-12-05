@@ -210,7 +210,11 @@ where
 
         let has_permission = Permissions::has_one_of_permissions(
             &permissions,
-            &[Permissions::ManageRealm, Permissions::ManageUsers],
+            &[
+                Permissions::ManageRealm,
+                Permissions::ManageUsers,
+                Permissions::DeleteUsers,
+            ],
         );
 
         Ok(has_permission)

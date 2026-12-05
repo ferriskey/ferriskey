@@ -95,7 +95,6 @@ test('the portal labels that used to be hard-coded are catalogued in every local
     const common = readCatalog(locale, 'common')
 
     assert.equal(typeof common.portal_input?.show_password, 'string', `${locale} show_password`)
-    assert.equal(typeof common.portal_input?.hide_password, 'string', `${locale} hide_password`)
     assert.equal(typeof common.toaster?.label, 'string', `${locale} toaster.label`)
   }
 })

@@ -17,8 +17,12 @@ import ProviderIcon, {
 } from '@/components/provider-icon'
 import type { BuilderNode } from '../builder-core'
 import { withAuthFlow } from '@/lib/auth-flow-query'
+import { outlineColor } from '@/lib/portal-theme/theme'
+import { BrandPanelBlock } from './components/brand-panel-block'
 import { PortalInput } from './components/portal-input'
+import { resolveAutoComplete } from './autocomplete'
 import { AccountListBlock, type AccountChooserOptions } from './components/account-list-block'
+import { FORM_ERROR_ID, fieldAttributes } from './field-attributes'
 
 type RenderOptions = {
   /** Replaces <page-content /> nodes with this slot content (used by layouts). */
@@ -89,6 +93,7 @@ type RenderOptions = {
    * console's sign-in instead of the application's. The builder preview still shows the block.
    */
   hideSignInLink?: boolean
+  pageType?: Schemas.PortalPageType
 }
 
 export function treeToReactNode(tree: BuilderNode[], options: RenderOptions = {}): ReactNode {
@@ -188,6 +193,9 @@ function renderNode(node: BuilderNode, options: RenderOptions): ReactNode {
           {node.content ?? ''}
         </p>
       )
+
+    case 'brand_panel':
+      return <BrandPanelBlock key={node.id} node={node} orderStyle={orderStyle(node)} />
 
     case 'image':
       return (
@@ -552,10 +560,11 @@ function renderNode(node: BuilderNode, options: RenderOptions): ReactNode {
           <PortalInput
             name={resolveInputName(node)}
             label={(node.props.label as string) || ''}
+            inputAttributes={fieldAttributes(node.type, options.formError)}
             type={resolveInputType(node)}
             placeholder={(node.props.placeholder as string) || ''}
             disabled={!options.runtime}
-            autoComplete={resolveAutoComplete(node)}
+            autoComplete={resolveAutoComplete(node, options.pageType)}
             // In the canvas preview the field is disabled and never
             // receives focus, so the floating label would never lift —
             // force it into the lifted position so the admin sees the
@@ -905,6 +914,7 @@ export function FormErrorBannerBlock({
   return (
     <div
       data-fk-id={node.id}
+      id={FORM_ERROR_ID}
       role='alert'
       style={{
         display: 'flex',
@@ -1234,7 +1244,9 @@ export function cardStyle(node: BuilderNode): CSSProperties {
     // is actually perceptible against the widget background. With the
     // previous value the edge melted into the page even on a white card.
     border: `var(--fk-border-widget, 1px) solid ${
-      (node.props.borderColor as string) || 'rgba(0,0,0,0.12)'
+      typeof node.props.borderColor === 'string' && node.props.borderColor !== ''
+        ? node.props.borderColor
+        : outlineColor('card')
     }`,
     boxShadow:
       (node.props.boxShadow as string) ||
@@ -1406,6 +1418,7 @@ function resolveDisplay(node: BuilderNode): string {
 export function divStyle(node: BuilderNode): CSSProperties {
   const z = (node.props.zIndex as string) || ''
   const order = (node.props.order as string) || ''
+  const grow = node.props.flexGrow
   const display = resolveDisplay(node)
 
   const base: CSSProperties = {
@@ -1431,6 +1444,10 @@ export function divStyle(node: BuilderNode): CSSProperties {
     // `order` only takes effect when this node is the child of a flex or
     // grid container — ignored otherwise, so it's safe to always emit.
     order: order ? Number(order) : undefined,
+    // Same switch as the Container's "Fill page height".
+    // The Div then takes the height its siblings leave.
+    // Unset stays undefined, so stored trees render unchanged.
+    flexGrow: typeof grow === 'string' && grow !== '' ? Number(grow) : undefined,
   }
 
   if (display === 'flex') {
@@ -1666,7 +1683,7 @@ function TotpSlot({ char, isActive, hasFakeCaret, placeholderChar }: SlotProps) 
         borderStyle: 'solid',
         borderColor: isActive
           ? 'var(--fk-color-primary-button, #635dff)'
-          : 'rgba(0,0,0,0.15)',
+          : outlineColor('field'),
         background: 'var(--fk-color-widget-bg, #ffffff)',
         color: 'var(--fk-color-body-text, #111827)',
         fontSize: 'calc(var(--fk-font-base-size, 16px) * 1.1)',
@@ -1772,10 +1789,10 @@ export function inputFieldStyle(): CSSProperties {
     // should read as a faint outline, not as the body text color. Using
     // `--fk-color-body-text` here made the border render as the dark body
     // color set by the theme, instead of the grey we show in the preview.
-    border: 'var(--fk-border-input, 1px) solid rgba(0,0,0,0.15)',
+    border: `var(--fk-border-input, 1px) solid ${outlineColor('field')}`,
     borderRadius: 'var(--fk-radius-input, 6px)',
     fontSize: 'var(--fk-font-base-size, 14px)',
-    backgroundColor: '#fff',
+    backgroundColor: 'var(--fk-color-widget-bg, #ffffff)',
     color: 'var(--fk-color-body-text, #111827)',
   }
 }
@@ -1970,35 +1987,5 @@ export function resolveInputName(node: BuilderNode): string | undefined {
       return 'last_name'
     default:
       return (node.props.name as string) || undefined
-  }
-}
-
-/**
- * Browser autofill hints so password managers + iOS/Android keyboards know
- * which field is which. Generic `input` falls back to the user-set prop
- * (or undefined) so the admin can opt in to any standard token.
- */
-export function resolveAutoComplete(node: BuilderNode): string | undefined {
-  switch (node.type) {
-    case 'email_input':
-      return 'email'
-    case 'username_input':
-      return 'username'
-    case 'password_input':
-      // Login pages reach for "current-password", register flips to "new-password" —
-      // we conservatively pick `current-password` since password managers cope
-      // with the difference better than the wrong direction (`new-password`
-      // hides existing credentials in suggestion popups).
-      return 'current-password'
-    case 'password_confirm_input':
-      return 'new-password'
-    case 'first_name_input':
-      return 'given-name'
-    case 'last_name_input':
-      return 'family-name'
-    case 'totp_input':
-      return 'one-time-code'
-    default:
-      return (node.props.autoComplete as string) || undefined
   }
 }

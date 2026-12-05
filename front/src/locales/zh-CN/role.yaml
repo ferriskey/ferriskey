@@ -171,6 +171,9 @@ permissions:
     manage_users:
       label: 管理用户
       description: 创建、编辑和删除账户，并重置其凭据。
+    delete_users:
+      label: 删除用户
+      description: 删除账户，但无权创建或编辑账户。
     view_users:
       label: 查看用户
       description: 读取账户及其属性。

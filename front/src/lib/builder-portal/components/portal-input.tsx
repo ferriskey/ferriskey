@@ -1,6 +1,7 @@
-import { useId, useRef, useState, type CSSProperties } from 'react'
+import { useId, useRef, useState, type CSSProperties, type InputHTMLAttributes } from 'react'
 import { Eye, EyeClosed } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { outlineColor } from '@/lib/portal-theme/theme'
 
 interface PortalInputProps {
   name: string | undefined
@@ -16,7 +17,10 @@ interface PortalInputProps {
    * disabled and we still want to convey the floating-label affordance.
    */
   alwaysFloatLabel?: boolean
+  inputAttributes?: InputHTMLAttributes<HTMLInputElement>
 }
+
+const REVEAL_HIT_AREA = 44
 
 /**
  * Portal-facing text input that mirrors the admin design-system's
@@ -39,6 +43,7 @@ export function PortalInput({
   required,
   autoComplete,
   alwaysFloatLabel,
+  inputAttributes,
 }: PortalInputProps) {
   const inputId = useId()
   const [focused, setFocused] = useState(false)
@@ -61,11 +66,11 @@ export function PortalInput({
     border: `var(--fk-border-input, 1px) solid ${
       focused
         ? 'var(--fk-color-primary-button, #635dff)'
-        : 'rgba(0,0,0,0.18)'
+        : outlineColor('floatingInput')
     }`,
     backgroundColor: 'var(--fk-color-widget-bg, #ffffff)',
     paddingLeft: 12,
-    paddingRight: type === 'password' ? 40 : 12,
+    paddingRight: type === 'password' ? REVEAL_HIT_AREA : 12,
     paddingTop: 6,
     paddingBottom: 6,
     transition: 'border-color 120ms cubic-bezier(0.25,0.1,0.25,1), box-shadow 120ms ease',
@@ -81,9 +86,8 @@ export function PortalInput({
     top: labelUp ? 6 : 16,
     fontSize: labelUp ? 11 : 'var(--fk-font-input-label-size, 14px)',
     fontWeight: 'var(--fk-font-input-label-weight, 500)' as CSSProperties['fontWeight'],
-    color: 'var(--fk-color-body-text, #374151)',
-    opacity: labelUp ? 0.7 : 0.55,
-    transition: 'top 160ms cubic-bezier(0.25,0.1,0.25,1), font-size 160ms cubic-bezier(0.25,0.1,0.25,1), opacity 160ms ease',
+    color: 'var(--fk-color-input-label, var(--fk-color-body-text, #374151))',
+    transition: 'top 160ms cubic-bezier(0.25,0.1,0.25,1), font-size 160ms cubic-bezier(0.25,0.1,0.25,1)',
     pointerEvents: 'none',
     userSelect: 'none',
   }
@@ -114,6 +118,7 @@ export function PortalInput({
         )}
       </label>
       <input
+        {...inputAttributes}
         ref={inputRef}
         id={inputId}
         name={name}
@@ -144,18 +149,19 @@ export function PortalInput({
             e.stopPropagation()
             setRevealed((v) => !v)
           }}
-          aria-label={revealed ? t('portal_input.hide_password') : t('portal_input.show_password')}
+          aria-label={t('portal_input.show_password')}
+          aria-pressed={revealed}
           disabled={disabled}
           style={{
             position: 'absolute',
-            right: 8,
+            right: 0,
             top: '50%',
             transform: 'translateY(-50%)',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            width: 28,
-            height: 28,
+            width: REVEAL_HIT_AREA,
+            height: REVEAL_HIT_AREA,
             background: 'transparent',
             border: 'none',
             cursor: disabled ? 'not-allowed' : 'pointer',
