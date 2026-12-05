@@ -32,6 +32,8 @@ pub mod device_sessions;
 pub mod email_templates;
 pub mod email_verification_tokens;
 pub mod identity_provider_links;
+pub mod identity_provider_mapper_grants;
+pub mod identity_provider_mappers;
 pub mod identity_providers;
 pub mod jwt_keys;
 pub mod jwt_keys_superseded;
