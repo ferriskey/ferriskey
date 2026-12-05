@@ -58,7 +58,7 @@ use crate::infrastructure::token_state::{
 use crate::{
     domain::{
         abyss::{
-            BrokerServiceImpl, IdentityProviderServiceImpl,
+            BrokerServiceImpl, IdentityProviderMapperServiceImpl, IdentityProviderServiceImpl,
             federation::services::FederationServiceImpl,
         },
         aegis::services::{
@@ -209,6 +209,7 @@ pub mod credential;
 pub mod email_template;
 pub mod health;
 pub mod identity_provider;
+pub mod identity_provider_mapper;
 pub mod mail;
 pub mod maintenance;
 pub mod migrate;
@@ -944,6 +945,15 @@ pub async fn create_service_with_secrets(
             user.clone(),
             identity_provider_link.clone(),
             security_event.clone(),
+        ),
+        identity_provider_mapper_service: IdentityProviderMapperServiceImpl::new(
+            identity_provider_mapper.clone(),
+            identity_provider.clone(),
+            policy.clone(),
+            realm.clone(),
+            role.clone(),
+            organization.clone(),
+            group.clone(),
         ),
         federation_service: FederationServiceImpl::new(
             realm.clone(),
