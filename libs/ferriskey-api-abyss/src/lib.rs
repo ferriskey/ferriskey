@@ -3,6 +3,7 @@ use utoipa::OpenApi;
 pub mod federation;
 pub mod identity_provider;
 pub mod identity_provider_link;
+pub mod identity_provider_mapper;
 pub mod routes;
 
 #[derive(OpenApi)]
@@ -22,6 +23,13 @@ pub mod routes;
         identity_provider::handlers::update_identity_provider::update_identity_provider,
         identity_provider::handlers::delete_identity_provider::delete_identity_provider,
 
+        identity_provider_mapper::handlers::create_identity_provider_mapper::create_identity_provider_mapper,
+        identity_provider_mapper::handlers::list_identity_provider_mappers::list_identity_provider_mappers,
+        identity_provider_mapper::handlers::list_identity_provider_mapper_types::list_identity_provider_mapper_types,
+        identity_provider_mapper::handlers::get_identity_provider_mapper::get_identity_provider_mapper,
+        identity_provider_mapper::handlers::update_identity_provider_mapper::update_identity_provider_mapper,
+        identity_provider_mapper::handlers::delete_identity_provider_mapper::delete_identity_provider_mapper,
+
         identity_provider_link::handlers::list_identity_provider_links::list_identity_provider_links,
         identity_provider_link::handlers::delete_identity_provider_link::delete_identity_provider_link,
     ),
@@ -30,6 +38,15 @@ pub mod routes;
             federation::dto::CreateProviderRequest,
             federation::dto::UpdateProviderRequest,
             federation::dto::ProviderResponse,
+            identity_provider_mapper::dto::IdentityProviderMapperValidator,
+            identity_provider_mapper::dto::IdentityProviderMapperResponse,
+            identity_provider_mapper::dto::IdentityProviderMappersResponse,
+            identity_provider_mapper::dto::DeleteIdentityProviderMapperResponse,
+            identity_provider_mapper::dto::MapperTypesResponse,
+            identity_provider_mapper::dto::MapperTypeDescriptor,
+            identity_provider_mapper::dto::MapperFieldDescriptor,
+            identity_provider_mapper::dto::MapperFieldKind,
+            identity_provider_mapper::dto::MapperSyncMode,
             identity_provider_link::dto::IdentityProviderLinkResponse,
             identity_provider_link::dto::IdentityProviderLinksResponse,
             identity_provider_link::dto::DeleteIdentityProviderLinkResponse,

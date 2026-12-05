@@ -22,7 +22,9 @@ use crate::domain::user::entities::User;
 use crate::{
     application::migrate::{build_runner, context::MigrationContext},
     domain::{
-        abyss::{BrokerServiceImpl, IdentityProviderServiceImpl},
+        abyss::{
+            BrokerServiceImpl, IdentityProviderMapperServiceImpl, IdentityProviderServiceImpl,
+        },
         aegis::services::{
             ClientScopeServiceImpl, ProtocolMapperServiceImpl, ScopeMappingServiceImpl,
         },
@@ -673,6 +675,15 @@ pub struct ApplicationService {
         UserRepo,
         IdentityProviderLinkRepo,
         SecurityEventRepo,
+    >,
+    pub(crate) identity_provider_mapper_service: IdentityProviderMapperServiceImpl<
+        IdentityProviderMapperRepo,
+        IdentityProviderRepo,
+        PolicyImpl,
+        RealmRepo,
+        RoleRepo,
+        OrganizationRepo,
+        GroupRepo,
     >,
     pub(crate) federation_service:
         crate::domain::abyss::federation::services::FederationServiceImpl<
