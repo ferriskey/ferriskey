@@ -11,7 +11,7 @@ FerrisKey is a modern, open-source Identity & Access Management (IAM) system bui
 
 ## Attribution
 
-Follow [AI_POLICY.md](./AI_POLICY.md). Do not add a `Co-authored-by`, `Generated-by` or `Assisted-by` line for yourself to a commit, and do not add a "generated with" line to a pull request, an issue or a comment. The person who signs off the commit is the author.
+Follow [AI_POLICY.md](./AI_POLICY.md). Do not add a `Co-authored-by`, `Generated-by` or `Assisted-by` line for yourself to a commit, and do not add a "generated with" line to a pull request, an issue or a comment. The author of a commit is the person who made the change, and the `Signed-off-by` line is the person who certifies the DCO for it. Keep `Co-authored-by` lines that name people.
 
 ## Development Commands
 
