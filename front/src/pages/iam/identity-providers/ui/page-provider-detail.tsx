@@ -1,5 +1,5 @@
 import { ArrowLeft, Eye, EyeOff, Power, PowerOff } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
 import { Input } from '@/components/ui/input'
@@ -18,11 +18,12 @@ import {
   DetailHeader,
   FieldRow,
   PageShell,
+  PageTabs,
   Pill,
   Section,
   StatusDot,
 } from '@/components/kit'
-import type { Choice } from '@/components/kit'
+import type { Choice, TabItem } from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import type { Schemas } from '@/api/api.client'
@@ -50,6 +51,9 @@ export interface PageProviderDetailProps {
   draft: ProviderDraft
   errors: ProviderDraftErrors
   callbackUrl: string
+  tab: string
+  tabs: TabItem[]
+  mappers: ReactNode
   dirtyCount: number
   canSave: boolean
   onChange: (patch: Partial<ProviderDraft>) => void
@@ -72,6 +76,9 @@ export default function PageProviderDetail({
   draft,
   errors,
   callbackUrl,
+  tab,
+  tabs,
+  mappers,
   dirtyCount,
   canSave,
   onChange,
@@ -194,7 +201,11 @@ export default function PageProviderDetail({
         </div>
       )}
 
-      <div className={cn('mt-5', tokens.page.blockGap)}>
+      <PageTabs tabs={tabs} value={tab} className='mt-5'>
+      {tab === 'mappers' ? (
+        <div className={tokens.page.blockGap}>{mappers}</div>
+      ) : (
+      <div className={tokens.page.blockGap}>
         <Section title={t('detail.general.title')} description={t('detail.general.description')}>
           <FieldRow
             label={t('detail.alias.label')}
@@ -433,9 +444,11 @@ export default function PageProviderDetail({
           onConfirm={onDelete}
         />
       </div>
+      )}
+      </PageTabs>
 
       <SaveBar
-        show={dirtyCount > 0}
+        show={tab === 'settings' && dirtyCount > 0}
         title={t('detail.save.dirty', { count: dirtyCount })}
         description={t('detail.save.description')}
         onCancel={onDiscard}
