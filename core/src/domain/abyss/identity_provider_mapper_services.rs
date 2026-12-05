@@ -1,0 +1,933 @@
+use std::sync::Arc;
+
+use chrono::Utc;
+use tracing::instrument;
+use uuid::Uuid;
+
+use crate::domain::abyss::identity_provider::mapper::{
+    CreateIdentityProviderMapperInput, DeleteIdentityProviderMapperInput,
+    GetIdentityProviderMapperInput, IdentityProviderMapper, IdentityProviderMapperRepository,
+    IdentityProviderMapperService, IdpMapperConfig, IdpMapperError,
+    ListIdentityProviderMappersInput, UpdateIdentityProviderMapperInput,
+};
+use crate::domain::abyss::identity_provider::{
+    IdentityProvider, IdentityProviderPolicy, IdentityProviderRepository,
+};
+use crate::domain::authentication::value_objects::Identity;
+use crate::domain::common::entities::app_errors::CoreError;
+use crate::domain::common::generate_uuid_v7;
+use crate::domain::common::policies::ensure_policy;
+use crate::domain::organization::ports::{
+    GroupId, GroupRepository, OrganizationId, OrganizationRepository,
+};
+use crate::domain::realm::entities::{RealmScope, Unscoped};
+use crate::domain::realm::ports::RealmRepository;
+use crate::domain::role::ports::RoleRepository;
+
+const MAX_NAME_LEN: usize = 255;
+
+#[derive(Clone, Debug)]
+pub struct IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G>
+where
+    M: IdentityProviderMapperRepository,
+    IP: IdentityProviderRepository,
+    P: IdentityProviderPolicy,
+    RR: RealmRepository,
+    RO: RoleRepository,
+    O: OrganizationRepository,
+    G: GroupRepository,
+{
+    mapper_repository: Arc<M>,
+    identity_provider_repository: Arc<IP>,
+    policy: Arc<P>,
+    realm_repository: Arc<RR>,
+    role_repository: Arc<RO>,
+    organization_repository: Arc<O>,
+    group_repository: Arc<G>,
+}
+
+impl<M, IP, P, RR, RO, O, G> IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G>
+where
+    M: IdentityProviderMapperRepository,
+    IP: IdentityProviderRepository,
+    P: IdentityProviderPolicy,
+    RR: RealmRepository,
+    RO: RoleRepository,
+    O: OrganizationRepository,
+    G: GroupRepository,
+{
+    pub fn new(
+        mapper_repository: Arc<M>,
+        identity_provider_repository: Arc<IP>,
+        policy: Arc<P>,
+        realm_repository: Arc<RR>,
+        role_repository: Arc<RO>,
+        organization_repository: Arc<O>,
+        group_repository: Arc<G>,
+    ) -> Self {
+        Self {
+            mapper_repository,
+            identity_provider_repository,
+            policy,
+            realm_repository,
+            role_repository,
+            organization_repository,
+            group_repository,
+        }
+    }
+
+    async fn resolve_provider(
+        &self,
+        scope: &RealmScope,
+        alias: &str,
+    ) -> Result<IdentityProvider, CoreError> {
+        self.identity_provider_repository
+            .get_identity_provider_by_realm_and_alias(scope.id(), alias)
+            .await?
+            .map(Unscoped::new)
+            .ok_or(CoreError::ProviderNotFound)?
+            .in_realm(scope)
+            .map(|provider| provider.into_inner())
+    }
+
+    async fn ensure_role_in_realm(
+        &self,
+        scope: &RealmScope,
+        role_id: Uuid,
+    ) -> Result<(), IdpMapperError> {
+        let role = self
+            .role_repository
+            .get_by_id(role_id)
+            .await
+            .map_err(|_| IdpMapperError::TargetNotInRealm)?;
+        role.ok_or(IdpMapperError::TargetNotInRealm)?
+            .in_realm(scope)
+            .map(|_| ())
+            .map_err(|_| IdpMapperError::TargetNotInRealm)
+    }
+
+    async fn ensure_group_in_realm(
+        &self,
+        scope: &RealmScope,
+        organization_id: Uuid,
+        group_id: Uuid,
+    ) -> Result<(), IdpMapperError> {
+        let organization_id = OrganizationId::from(organization_id);
+        let organization = self
+            .organization_repository
+            .get_organization_by_id(organization_id)
+            .await
+            .map_err(|_| IdpMapperError::TargetNotInRealm)?
+            .ok_or(IdpMapperError::TargetNotInRealm)?;
+        organization
+            .in_realm(scope)
+            .map_err(|_| IdpMapperError::TargetNotInRealm)?;
+
+        let group = self
+            .group_repository
+            .get_group_by_id(GroupId::from(group_id))
+            .await
+            .map_err(|_| IdpMapperError::TargetNotInRealm)?
+            .ok_or(IdpMapperError::TargetNotInRealm)?;
+        if group.organization_id != organization_id {
+            return Err(IdpMapperError::TargetNotInRealm);
+        }
+        Ok(())
+    }
+
+    async fn validate_write(
+        &self,
+        scope: &RealmScope,
+        name: &str,
+        config: &IdpMapperConfig,
+    ) -> Result<(), CoreError> {
+        if name.trim().is_empty() || name.chars().count() > MAX_NAME_LEN {
+            return Err(IdpMapperError::InvalidConfig(
+                "name must be 1 to 255 characters".to_string(),
+            )
+            .into());
+        }
+        config.validate()?;
+        match config {
+            IdpMapperConfig::ClaimToRole { role_id, .. }
+            | IdpMapperConfig::HardcodedRole { role_id } => {
+                self.ensure_role_in_realm(scope, *role_id).await?
+            }
+            IdpMapperConfig::ClaimToGroup {
+                organization_id,
+                group_id,
+                ..
+            } => {
+                self.ensure_group_in_realm(scope, *organization_id, *group_id)
+                    .await?
+            }
+            IdpMapperConfig::ClaimToAttribute { .. } | IdpMapperConfig::ClaimToProperty { .. } => {}
+        }
+        Ok(())
+    }
+
+    async fn ensure_name_free(
+        &self,
+        provider: &IdentityProvider,
+        name: &str,
+        except: Option<Uuid>,
+    ) -> Result<(), CoreError> {
+        let taken = self
+            .mapper_repository
+            .list_by_provider(provider.id)
+            .await?
+            .iter()
+            .any(|mapper| mapper.name == name && Some(mapper.id) != except);
+        if taken {
+            return Err(IdpMapperError::DuplicateName.into());
+        }
+        Ok(())
+    }
+
+    async fn find_mapper(
+        &self,
+        provider: &IdentityProvider,
+        mapper_id: Uuid,
+    ) -> Result<IdentityProviderMapper, CoreError> {
+        self.mapper_repository
+            .get(provider.id, mapper_id)
+            .await?
+            .ok_or_else(|| IdpMapperError::NotFound.into())
+    }
+}
+
+impl<M, IP, P, RR, RO, O, G> IdentityProviderMapperService
+    for IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G>
+where
+    M: IdentityProviderMapperRepository,
+    IP: IdentityProviderRepository,
+    P: IdentityProviderPolicy,
+    RR: RealmRepository,
+    RO: RoleRepository,
+    O: OrganizationRepository,
+    G: GroupRepository,
+{
+    #[instrument(
+        skip(self, identity, input),
+        fields(
+            identity.id = %identity.id(),
+            realm.name = %input.realm_name,
+            provider.alias = %input.alias,
+        )
+    )]
+    async fn create_mapper(
+        &self,
+        identity: Identity,
+        input: CreateIdentityProviderMapperInput,
+    ) -> Result<IdentityProviderMapper, CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
+        ensure_policy(
+            self.policy
+                .can_update_identity_provider(&identity, scope.realm())
+                .await,
+            "insufficient permissions to manage identity provider mappers",
+        )?;
+        let provider = self.resolve_provider(&scope, &input.alias).await?;
+        self.validate_write(&scope, &input.name, &input.config)
+            .await?;
+        self.ensure_name_free(&provider, &input.name, None).await?;
+
+        let now = Utc::now();
+        let mapper = IdentityProviderMapper {
+            id: generate_uuid_v7(),
+            identity_provider_id: provider.id,
+            realm_id: scope.id(),
+            name: input.name,
+            sync_mode: input.sync_mode,
+            config: input.config,
+            created_at: now,
+            updated_at: now,
+        };
+        self.mapper_repository.create(&mapper).await
+    }
+
+    #[instrument(
+        skip(self, identity, input),
+        fields(
+            identity.id = %identity.id(),
+            realm.name = %input.realm_name,
+            provider.alias = %input.alias,
+            mapper.id = %input.mapper_id,
+        )
+    )]
+    async fn get_mapper(
+        &self,
+        identity: Identity,
+        input: GetIdentityProviderMapperInput,
+    ) -> Result<IdentityProviderMapper, CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
+        ensure_policy(
+            self.policy
+                .can_view_identity_provider(&identity, scope.realm())
+                .await,
+            "insufficient permissions to view identity provider mappers",
+        )?;
+        let provider = self.resolve_provider(&scope, &input.alias).await?;
+        self.find_mapper(&provider, input.mapper_id).await
+    }
+
+    #[instrument(
+        skip(self, identity, input),
+        fields(
+            identity.id = %identity.id(),
+            realm.name = %input.realm_name,
+            provider.alias = %input.alias,
+        )
+    )]
+    async fn list_mappers(
+        &self,
+        identity: Identity,
+        input: ListIdentityProviderMappersInput,
+    ) -> Result<Vec<IdentityProviderMapper>, CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
+        ensure_policy(
+            self.policy
+                .can_view_identity_provider(&identity, scope.realm())
+                .await,
+            "insufficient permissions to view identity provider mappers",
+        )?;
+        let provider = self.resolve_provider(&scope, &input.alias).await?;
+        self.mapper_repository.list_by_provider(provider.id).await
+    }
+
+    #[instrument(
+        skip(self, identity, input),
+        fields(
+            identity.id = %identity.id(),
+            realm.name = %input.realm_name,
+            provider.alias = %input.alias,
+            mapper.id = %input.mapper_id,
+        )
+    )]
+    async fn update_mapper(
+        &self,
+        identity: Identity,
+        input: UpdateIdentityProviderMapperInput,
+    ) -> Result<IdentityProviderMapper, CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
+        ensure_policy(
+            self.policy
+                .can_update_identity_provider(&identity, scope.realm())
+                .await,
+            "insufficient permissions to manage identity provider mappers",
+        )?;
+        let provider = self.resolve_provider(&scope, &input.alias).await?;
+        let existing = self.find_mapper(&provider, input.mapper_id).await?;
+        self.validate_write(&scope, &input.name, &input.config)
+            .await?;
+        self.ensure_name_free(&provider, &input.name, Some(existing.id))
+            .await?;
+
+        let mapper = IdentityProviderMapper {
+            name: input.name,
+            sync_mode: input.sync_mode,
+            config: input.config,
+            updated_at: Utc::now(),
+            ..existing
+        };
+        self.mapper_repository.update(&mapper).await
+    }
+
+    #[instrument(
+        skip(self, identity, input),
+        fields(
+            identity.id = %identity.id(),
+            realm.name = %input.realm_name,
+            provider.alias = %input.alias,
+            mapper.id = %input.mapper_id,
+        )
+    )]
+    async fn delete_mapper(
+        &self,
+        identity: Identity,
+        input: DeleteIdentityProviderMapperInput,
+    ) -> Result<(), CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
+        ensure_policy(
+            self.policy
+                .can_delete_identity_provider(&identity, scope.realm())
+                .await,
+            "insufficient permissions to manage identity provider mappers",
+        )?;
+        let provider = self.resolve_provider(&scope, &input.alias).await?;
+        self.find_mapper(&provider, input.mapper_id).await?;
+        self.mapper_repository
+            .delete(provider.id, input.mapper_id)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::abyss::identity_provider::mapper::ports::MockIdentityProviderMapperRepository;
+    use crate::domain::abyss::identity_provider::mapper::{
+        ClaimCondition, ClaimMatch, ClaimPath, Conditions, IdpMapperSyncMode,
+    };
+    use crate::domain::abyss::identity_provider::ports::MockIdentityProviderRepository;
+    use crate::domain::abyss::identity_provider::{
+        IdentityProviderConfig, IdentityProviderCreationConfig,
+    };
+    use crate::domain::client::ports::MockClientRepository;
+    use crate::domain::common::policies::FerriskeyPolicy;
+    use crate::domain::common::services::tests::{
+        create_test_realm_with_name, create_test_user_identity_with_realm,
+    };
+    use crate::domain::realm::entities::{Realm, RealmId};
+    use crate::domain::realm::ports::MockRealmRepository;
+    use crate::domain::role::entities::Role;
+    use crate::domain::role::entities::permission::Permissions;
+    use crate::domain::role::ports::MockRoleRepository;
+    use crate::domain::user::ports::{MockUserRepository, MockUserRoleRepository};
+    use ferriskey_organization::{
+        Group, MockGroupRepository, MockOrganizationRepository, Organization,
+    };
+
+    type TestService = IdentityProviderMapperServiceImpl<
+        MockIdentityProviderMapperRepository,
+        MockIdentityProviderRepository,
+        FerriskeyPolicy<MockUserRepository, MockClientRepository, MockUserRoleRepository>,
+        MockRealmRepository,
+        MockRoleRepository,
+        MockOrganizationRepository,
+        MockGroupRepository,
+    >;
+
+    #[derive(Default)]
+    struct Mocks {
+        mappers: MockIdentityProviderMapperRepository,
+        providers: MockIdentityProviderRepository,
+        roles: MockRoleRepository,
+        organizations: MockOrganizationRepository,
+        groups: MockGroupRepository,
+    }
+
+    fn role(realm_id: RealmId, id: Uuid, permissions: Vec<String>) -> Role {
+        Role {
+            id,
+            name: "r".to_string(),
+            description: None,
+            permissions,
+            realm_id,
+            client_id: None,
+            client: None,
+            require_mfa: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn provider(realm: &Realm) -> IdentityProvider {
+        IdentityProvider::new(IdentityProviderCreationConfig {
+            realm_id: realm.id,
+            alias: "idp".to_string(),
+            provider_id: "oidc".to_string(),
+            enabled: true,
+            display_name: None,
+            first_broker_login_flow_alias: None,
+            post_broker_login_flow_alias: None,
+            store_token: false,
+            add_read_token_role_on_create: false,
+            trust_email: false,
+            link_only: false,
+            config: IdentityProviderConfig {
+                client_id: None,
+                client_secret: None,
+                extra: serde_json::json!({}),
+            },
+        })
+    }
+
+    fn provider_found(realm: &Realm) -> MockIdentityProviderRepository {
+        let mut providers = MockIdentityProviderRepository::new();
+        let found = provider(realm);
+        providers
+            .expect_get_identity_provider_by_realm_and_alias()
+            .returning(move |_, _| {
+                let found = found.clone();
+                Box::pin(async move { Ok(Some(found)) })
+            });
+        providers
+    }
+
+    fn service(realm: &Realm, caller: Vec<String>, mocks: Mocks) -> TestService {
+        let mut realm_repository = MockRealmRepository::new();
+        let found = realm.clone();
+        realm_repository.expect_get_by_name().returning(move |_| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        });
+        let caller_roles = vec![role(realm.id, Uuid::new_v4(), caller)];
+        let mut user_roles = MockUserRoleRepository::new();
+        user_roles.expect_get_user_roles().returning(move |_| {
+            let roles = caller_roles.clone();
+            Box::pin(async move { Ok(roles) })
+        });
+        let policy = FerriskeyPolicy::new(
+            Arc::new(MockUserRepository::new()),
+            Arc::new(MockClientRepository::new()),
+            Arc::new(user_roles),
+        );
+        IdentityProviderMapperServiceImpl::new(
+            Arc::new(mocks.mappers),
+            Arc::new(mocks.providers),
+            Arc::new(policy),
+            Arc::new(realm_repository),
+            Arc::new(mocks.roles),
+            Arc::new(mocks.organizations),
+            Arc::new(mocks.groups),
+        )
+    }
+
+    fn manager() -> Vec<String> {
+        vec![Permissions::ManageIdentityProviders.name()]
+    }
+
+    fn viewer() -> Vec<String> {
+        vec![Permissions::ViewIdentityProviders.name()]
+    }
+
+    fn role_config(role_id: Uuid) -> IdpMapperConfig {
+        IdpMapperConfig::ClaimToRole {
+            conditions: Conditions::try_from(vec![ClaimCondition {
+                claim: ClaimPath::try_from("groups").expect("path"),
+                matches: ClaimMatch::Contains("a".to_string()),
+            }])
+            .expect("conditions"),
+            role_id,
+        }
+    }
+
+    fn create_input(config: IdpMapperConfig) -> CreateIdentityProviderMapperInput {
+        CreateIdentityProviderMapperInput {
+            realm_name: "test-realm".to_string(),
+            alias: "idp".to_string(),
+            name: "m".to_string(),
+            sync_mode: IdpMapperSyncMode::Import,
+            config,
+        }
+    }
+
+    fn stored(realm: &Realm, name: &str) -> IdentityProviderMapper {
+        IdentityProviderMapper {
+            id: Uuid::new_v4(),
+            identity_provider_id: provider(realm).id,
+            realm_id: realm.id,
+            name: name.to_string(),
+            sync_mode: IdpMapperSyncMode::Force,
+            config: IdpMapperConfig::HardcodedRole {
+                role_id: Uuid::new_v4(),
+            },
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn fixture() -> (Realm, Identity) {
+        let realm = create_test_realm_with_name("test-realm");
+        let identity = create_test_user_identity_with_realm(&realm);
+        (realm, identity)
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_role_of_another_realm() {
+        let (realm, identity) = fixture();
+        let role_id = Uuid::new_v4();
+        let foreign = role(RealmId::default(), role_id, vec![]);
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        mocks.roles.expect_get_by_id().returning(move |_| {
+            let foreign = foreign.clone();
+            Box::pin(async move { Ok(Some(Unscoped::new(foreign))) })
+        });
+        mocks.mappers.expect_create().never();
+        let service = service(&realm, manager(), mocks);
+
+        let result = service
+            .create_mapper(identity, create_input(role_config(role_id)))
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::InvalidProviderConfiguration(_))),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_missing_role() {
+        let (realm, identity) = fixture();
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        mocks
+            .roles
+            .expect_get_by_id()
+            .returning(|_| Box::pin(async { Ok(None) }));
+        let service = service(&realm, manager(), mocks);
+
+        let result = service
+            .create_mapper(identity, create_input(role_config(Uuid::new_v4())))
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(CoreError::InvalidProviderConfiguration(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn create_stores_a_mapper_for_a_role_of_the_realm() {
+        let (realm, identity) = fixture();
+        let role_id = Uuid::new_v4();
+        let local = role(realm.id, role_id, vec![]);
+        let provider_id = provider(&realm).id;
+        let mut mocks = Mocks {
+            providers: {
+                let mut providers = MockIdentityProviderRepository::new();
+                let mut found = provider(&realm);
+                found.id = provider_id;
+                providers
+                    .expect_get_identity_provider_by_realm_and_alias()
+                    .returning(move |_, _| {
+                        let found = found.clone();
+                        Box::pin(async move { Ok(Some(found)) })
+                    });
+                providers
+            },
+            ..Mocks::default()
+        };
+        mocks.roles.expect_get_by_id().returning(move |_| {
+            let local = local.clone();
+            Box::pin(async move { Ok(Some(Unscoped::new(local))) })
+        });
+        mocks
+            .mappers
+            .expect_list_by_provider()
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        let realm_id = realm.id;
+        mocks
+            .mappers
+            .expect_create()
+            .withf(move |mapper| {
+                mapper.identity_provider_id == provider_id
+                    && mapper.realm_id == realm_id
+                    && mapper.name == "m"
+            })
+            .times(1)
+            .returning(|mapper| {
+                let mapper = mapper.clone();
+                Box::pin(async move { Ok(mapper) })
+            });
+        let service = service(&realm, manager(), mocks);
+
+        let created = service
+            .create_mapper(identity, create_input(role_config(role_id)))
+            .await
+            .expect("created");
+
+        assert_eq!(created.name, "m");
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_group_outside_the_organization() {
+        let (realm, identity) = fixture();
+        let organization_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        let organization = Organization {
+            id: organization_id.into(),
+            realm_id: realm.id,
+            name: "acme".to_string(),
+            alias: "acme".to_string(),
+            domain: None,
+            redirect_url: None,
+            description: None,
+            enabled: true,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let group = Group {
+            id: group_id.into(),
+            organization_id: Uuid::new_v4().into(),
+            parent_group_id: None,
+            name: "g".to_string(),
+            description: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        mocks
+            .organizations
+            .expect_get_organization_by_id()
+            .returning(move |_| {
+                let organization = organization.clone();
+                Box::pin(async move { Ok(Some(Unscoped::new(organization))) })
+            });
+        mocks.groups.expect_get_group_by_id().returning(move |_| {
+            let group = group.clone();
+            Box::pin(async move { Ok(Some(group)) })
+        });
+        let service = service(&realm, manager(), mocks);
+        let config = IdpMapperConfig::ClaimToGroup {
+            conditions: Conditions::try_from(vec![ClaimCondition {
+                claim: ClaimPath::try_from("groups").expect("path"),
+                matches: ClaimMatch::Equals("a".to_string()),
+            }])
+            .expect("conditions"),
+            organization_id,
+            group_id,
+        };
+
+        let result = service.create_mapper(identity, create_input(config)).await;
+
+        assert!(matches!(
+            result,
+            Err(CoreError::InvalidProviderConfiguration(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_duplicate_name() {
+        let (realm, identity) = fixture();
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        let existing = stored(&realm, "m");
+        mocks.mappers.expect_list_by_provider().returning(move |_| {
+            let existing = existing.clone();
+            Box::pin(async move { Ok(vec![existing]) })
+        });
+        mocks.mappers.expect_create().never();
+        let service = service(&realm, manager(), mocks);
+        let config = IdpMapperConfig::ClaimToAttribute {
+            claim: ClaimPath::try_from("a").expect("path"),
+            attribute: "a".to_string(),
+        };
+
+        let result = service.create_mapper(identity, create_input(config)).await;
+
+        assert!(matches!(result, Err(CoreError::AlreadyExists)));
+    }
+
+    #[tokio::test]
+    async fn create_refuses_an_invalid_attribute_name() {
+        let (realm, identity) = fixture();
+        let mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        let service = service(&realm, manager(), mocks);
+        let config = IdpMapperConfig::ClaimToAttribute {
+            claim: ClaimPath::try_from("a").expect("path"),
+            attribute: String::new(),
+        };
+
+        let result = service.create_mapper(identity, create_input(config)).await;
+
+        assert!(matches!(
+            result,
+            Err(CoreError::InvalidProviderConfiguration(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn missing_provider_is_not_found() {
+        let (realm, identity) = fixture();
+        let mut mocks = Mocks::default();
+        mocks
+            .providers
+            .expect_get_identity_provider_by_realm_and_alias()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        let service = service(&realm, viewer(), mocks);
+
+        let result = service
+            .list_mappers(
+                identity,
+                ListIdentityProviderMappersInput {
+                    realm_name: "test-realm".to_string(),
+                    alias: "ghost".to_string(),
+                },
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::ProviderNotFound)));
+    }
+
+    #[tokio::test]
+    async fn viewer_can_list_but_not_write() {
+        let (realm, identity) = fixture();
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        mocks
+            .mappers
+            .expect_list_by_provider()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        mocks.mappers.expect_create().never();
+        mocks.mappers.expect_update().never();
+        mocks.mappers.expect_delete().never();
+        let service = service(&realm, viewer(), mocks);
+
+        let listed = service
+            .list_mappers(
+                identity.clone(),
+                ListIdentityProviderMappersInput {
+                    realm_name: "test-realm".to_string(),
+                    alias: "idp".to_string(),
+                },
+            )
+            .await;
+        assert!(listed.is_ok());
+
+        let created = service
+            .create_mapper(
+                identity.clone(),
+                create_input(IdpMapperConfig::HardcodedRole {
+                    role_id: Uuid::new_v4(),
+                }),
+            )
+            .await;
+        assert!(matches!(created, Err(CoreError::Forbidden(_))));
+
+        let updated = service
+            .update_mapper(
+                identity.clone(),
+                UpdateIdentityProviderMapperInput {
+                    realm_name: "test-realm".to_string(),
+                    alias: "idp".to_string(),
+                    mapper_id: Uuid::new_v4(),
+                    name: "m".to_string(),
+                    sync_mode: IdpMapperSyncMode::Force,
+                    config: IdpMapperConfig::HardcodedRole {
+                        role_id: Uuid::new_v4(),
+                    },
+                },
+            )
+            .await;
+        assert!(matches!(updated, Err(CoreError::Forbidden(_))));
+
+        let deleted = service
+            .delete_mapper(
+                identity,
+                DeleteIdentityProviderMapperInput {
+                    realm_name: "test-realm".to_string(),
+                    alias: "idp".to_string(),
+                    mapper_id: Uuid::new_v4(),
+                },
+            )
+            .await;
+        assert!(matches!(deleted, Err(CoreError::Forbidden(_))));
+    }
+
+    #[tokio::test]
+    async fn caller_without_rights_cannot_list() {
+        let (realm, identity) = fixture();
+        let mut mocks = Mocks::default();
+        mocks.mappers.expect_list_by_provider().never();
+        let service = service(&realm, vec![], mocks);
+
+        let result = service
+            .list_mappers(
+                identity,
+                ListIdentityProviderMappersInput {
+                    realm_name: "test-realm".to_string(),
+                    alias: "idp".to_string(),
+                },
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::Forbidden(_))));
+    }
+
+    #[tokio::test]
+    async fn unknown_mapper_is_not_found() {
+        let (realm, identity) = fixture();
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        mocks
+            .mappers
+            .expect_get()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        let service = service(&realm, viewer(), mocks);
+
+        let result = service
+            .get_mapper(
+                identity,
+                GetIdentityProviderMapperInput {
+                    realm_name: "test-realm".to_string(),
+                    alias: "idp".to_string(),
+                    mapper_id: Uuid::new_v4(),
+                },
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn update_keeps_identity_and_allows_its_own_name() {
+        let (realm, identity) = fixture();
+        let existing = stored(&realm, "m");
+        let existing_id = existing.id;
+        let created_at = existing.created_at;
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        let for_get = existing.clone();
+        mocks.mappers.expect_get().returning(move |_, _| {
+            let found = for_get.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        });
+        mocks.mappers.expect_list_by_provider().returning(move |_| {
+            let existing = existing.clone();
+            Box::pin(async move { Ok(vec![existing]) })
+        });
+        mocks
+            .mappers
+            .expect_update()
+            .withf(move |mapper| mapper.id == existing_id && mapper.created_at == created_at)
+            .times(1)
+            .returning(|mapper| {
+                let mapper = mapper.clone();
+                Box::pin(async move { Ok(mapper) })
+            });
+        let service = service(&realm, manager(), mocks);
+        let config = IdpMapperConfig::ClaimToProperty {
+            claim: ClaimPath::try_from("given_name").expect("path"),
+            property: crate::domain::abyss::identity_provider::mapper::UserProperty::FirstName,
+        };
+
+        let updated = service
+            .update_mapper(
+                identity,
+                UpdateIdentityProviderMapperInput {
+                    realm_name: "test-realm".to_string(),
+                    alias: "idp".to_string(),
+                    mapper_id: existing_id,
+                    name: "m".to_string(),
+                    sync_mode: IdpMapperSyncMode::Force,
+                    config,
+                },
+            )
+            .await
+            .expect("updated");
+
+        assert_eq!(updated.id, existing_id);
+    }
+}
