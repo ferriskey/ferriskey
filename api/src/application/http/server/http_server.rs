@@ -28,10 +28,10 @@ use ferriskey_api_webhook::router::webhook_routes;
 
 use super::config::get_config;
 use axum::Router;
-use axum::http::Method;
 use axum::http::header::{
     ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION,
 };
+use axum::http::{Method, StatusCode};
 use axum::routing::get;
 use axum_cookie::prelude::*;
 use axum_prometheus::PrometheusMetricLayer;
@@ -41,6 +41,7 @@ use ferriskey_api_health::health_routes;
 use ferriskey_core::application::create_service_with_secrets;
 use ferriskey_core::domain::common::FerriskeyConfig;
 use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::timeout::TimeoutLayer;
 use tracing::{debug, info_span};
 use utoipa::OpenApi;
 use utoipa_rapidoc::RapiDoc;
@@ -188,11 +189,64 @@ pub fn router(state: AppState) -> Result<Router, anyhow::Error> {
         .route(
             &format!("{}/metrics", root_path),
             get(|| async move { metric_handle.render() }),
-        )
+        );
+
+    let router = with_request_timeout(router, state.args.server.request_timeout())
         .layer(trace_layer)
         .layer(cors)
         .layer(CookieLayer::default())
         .layer(prometheus_layer)
         .with_state(state);
     Ok(router)
+}
+
+fn with_request_timeout<S>(router: Router<S>, timeout: Option<Duration>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    match timeout {
+        Some(timeout) => router.layer(TimeoutLayer::with_status_code(
+            StatusCode::SERVICE_UNAVAILABLE,
+            timeout,
+        )),
+        None => router,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum_test::TestServer;
+
+    use super::with_request_timeout;
+
+    fn slow_app(timeout: Option<Duration>) -> TestServer {
+        let router = Router::new().route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                "done"
+            }),
+        );
+
+        TestServer::new(with_request_timeout(router, timeout)).expect("test server")
+    }
+
+    #[tokio::test]
+    async fn spec_2028_1_a_request_over_its_budget_gets_a_503() {
+        let response = slow_app(Some(Duration::from_millis(50))).get("/slow").await;
+
+        response.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn spec_2028_3_without_a_budget_a_slow_request_completes() {
+        let response = slow_app(None).get("/slow").await;
+
+        response.assert_status_ok();
+    }
 }

@@ -19,6 +19,7 @@ pub struct PostgresConfig {
     /// Refresh token issuance and rotation also skip waiting for the disk. The async commit
     /// pool then grows by `max_connections`, since every refresh writes through it.
     pub async_refresh_tokens: bool,
+    pub statement_timeout: Option<Duration>,
 }
 
 impl Postgres {
@@ -49,10 +50,25 @@ fn connect_options(config: &PostgresConfig) -> ConnectOptions {
 }
 
 fn connect_options_releasing_after(config: &PostgresConfig, idle: Duration) -> ConnectOptions {
+    pool_options(config, idle, Vec::new())
+}
+
+fn pool_options(
+    config: &PostgresConfig,
+    idle: Duration,
+    mut settings: Vec<(&'static str, String)>,
+) -> ConnectOptions {
+    if let Some(timeout) = config.statement_timeout {
+        settings.push(("statement_timeout", timeout.as_millis().to_string()));
+    }
+
     let mut opt = ConnectOptions::new(config.database_url.clone());
     opt.max_connections(config.max_connections)
         .min_connections(config.min_connections)
-        .idle_timeout(idle);
+        .idle_timeout(idle)
+        .map_sqlx_postgres_opts(move |options| {
+            options.options(settings.iter().map(|(name, value)| (*name, value)))
+        });
     opt.sqlx_logging(true)
         .sqlx_logging_level(log::LevelFilter::Debug);
     opt
@@ -64,10 +80,13 @@ fn async_commit_options(config: &PostgresConfig) -> ConnectOptions {
     } else {
         0
     };
-    let mut opt = connect_options(config);
+    let mut opt = pool_options(
+        config,
+        IDLE_CONNECTION_TIMEOUT,
+        vec![("synchronous_commit", "off".to_owned())],
+    );
     opt.max_connections(ASYNC_COMMIT_CONNECTIONS + refresh_connections)
-        .min_connections(0)
-        .map_sqlx_postgres_opts(|options| options.options([("synchronous_commit", "off")]));
+        .min_connections(0);
     opt
 }
 
@@ -81,6 +100,7 @@ mod tests {
             max_connections,
             min_connections,
             async_refresh_tokens: false,
+            statement_timeout: None,
         }
     }
 
@@ -110,6 +130,7 @@ mod tests {
             max_connections: 6,
             min_connections: 1,
             async_refresh_tokens: false,
+            statement_timeout: None,
         };
         let db = Database::connect(connect_options_releasing_after(
             &config,
@@ -175,6 +196,7 @@ mod tests {
             max_connections: 2,
             min_connections: 1,
             async_refresh_tokens: false,
+            statement_timeout: None,
         })
         .await
         .expect("connect");
@@ -186,12 +208,71 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn spec_2028_2_a_statement_over_its_budget_is_cancelled_on_both_pools() {
+        let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgres://ferriskey:ferriskey@localhost:5432/ferriskey".to_string()
+        });
+        let separator = if database_url.contains('?') { '&' } else { '?' };
+        let postgres = Postgres::new(PostgresConfig {
+            database_url: format!("{database_url}{separator}options=-c search_path=pg_catalog"),
+            max_connections: 2,
+            min_connections: 1,
+            async_refresh_tokens: false,
+            statement_timeout: Some(Duration::from_millis(200)),
+        })
+        .await
+        .expect("connect");
+        use sea_orm::ConnectionTrait;
+
+        for db in [postgres.get_db(), postgres.get_async_commit_db()] {
+            assert_eq!(setting(&db, "search_path").await, "pg_catalog");
+            assert_eq!(setting(&db, "statement_timeout").await, "200ms");
+        }
+
+        for db in [postgres.get_db(), postgres.get_async_commit_db()] {
+            let slept = db
+                .execute_unprepared("SELECT pg_sleep(2)")
+                .await
+                .expect_err("cancelled");
+            assert!(slept.to_string().contains("statement timeout"), "{slept}");
+        }
+        assert_eq!(
+            synchronous_commit(&postgres.get_async_commit_db()).await,
+            "off"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn spec_2028_3_without_a_budget_the_server_default_applies() {
+        let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgres://ferriskey:ferriskey@localhost:5432/ferriskey".to_string()
+        });
+        let postgres = Postgres::new(PostgresConfig {
+            database_url,
+            max_connections: 2,
+            min_connections: 1,
+            async_refresh_tokens: false,
+            statement_timeout: None,
+        })
+        .await
+        .expect("connect");
+
+        assert_eq!(setting(&postgres.get_db(), "statement_timeout").await, "0");
+    }
+
     async fn synchronous_commit(db: &DatabaseConnection) -> String {
+        setting(db, "synchronous_commit").await
+    }
+
+    async fn setting(db: &DatabaseConnection, name: &str) -> String {
         use sea_orm::{ConnectionTrait, Statement};
 
         db.query_one(Statement::from_string(
             db.get_database_backend(),
-            "SHOW synchronous_commit",
+            format!("SHOW {name}"),
         ))
         .await
         .expect("query")

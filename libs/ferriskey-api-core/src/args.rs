@@ -1,6 +1,6 @@
 #![allow(deprecated)]
 
-use std::{fmt::Display, num::NonZeroUsize, path::PathBuf};
+use std::{fmt::Display, num::NonZeroUsize, path::PathBuf, time::Duration};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ferriskey_core::domain::common::{
@@ -277,6 +277,8 @@ impl Default for AdminArgs {
 
 pub const DEFAULT_DATABASE_MAX_CONNECTIONS: u32 = 20;
 pub const DEFAULT_DATABASE_MIN_CONNECTIONS: u32 = 2;
+pub const DEFAULT_DATABASE_STATEMENT_TIMEOUT_SECONDS: u64 = 30;
+pub const DEFAULT_SERVER_REQUEST_TIMEOUT_SECONDS: u64 = 60;
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct DatabaseArgs {
@@ -343,6 +345,14 @@ pub struct DatabaseArgs {
         long_help = "Connections one instance keeps open when idle. Must not exceed the maximum."
     )]
     pub min_connections: u32,
+    #[arg(
+        long = "database-statement-timeout-seconds",
+        env = "DATABASE_STATEMENT_TIMEOUT_SECONDS",
+        default_value_t = DEFAULT_DATABASE_STATEMENT_TIMEOUT_SECONDS,
+        name = "DATABASE_STATEMENT_TIMEOUT_SECONDS",
+        long_help = "How long the database may run one statement before cancelling it (seconds), so a slow query or a held lock does not keep a pooled connection. Keep it below SERVER_REQUEST_TIMEOUT_SECONDS. 0 leaves statements unbounded."
+    )]
+    pub statement_timeout_seconds: u64,
 }
 
 impl DatabaseArgs {
@@ -350,6 +360,14 @@ impl DatabaseArgs {
         self.max_connections
             .unwrap_or_else(|| DEFAULT_DATABASE_MAX_CONNECTIONS.max(self.min_connections))
     }
+
+    pub fn statement_timeout(&self) -> Option<Duration> {
+        bounded(self.statement_timeout_seconds)
+    }
+}
+
+fn bounded(seconds: u64) -> Option<Duration> {
+    (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
 impl Default for DatabaseArgs {
@@ -363,6 +381,7 @@ impl Default for DatabaseArgs {
             schema: "public".to_string(),
             max_connections: None,
             min_connections: DEFAULT_DATABASE_MIN_CONNECTIONS,
+            statement_timeout_seconds: DEFAULT_DATABASE_STATEMENT_TIMEOUT_SECONDS,
         }
     }
 }
@@ -388,6 +407,7 @@ impl From<Url> for DatabaseArgs {
             schema,
             max_connections: None,
             min_connections: DEFAULT_DATABASE_MIN_CONNECTIONS,
+            statement_timeout_seconds: DEFAULT_DATABASE_STATEMENT_TIMEOUT_SECONDS,
         }
     }
 }
@@ -480,6 +500,14 @@ pub struct ServerArgs {
         long_help = "The most client_credentials token requests served at once. Past it, requests get 503 with a Retry-After header instead of queuing behind the ones in flight. Must be at least 1. Defaults to 32 per CPU the process may use."
     )]
     pub token_max_in_flight: Option<NonZeroUsize>,
+    #[arg(
+        long = "server-request-timeout-seconds",
+        env = "SERVER_REQUEST_TIMEOUT_SECONDS",
+        name = "SERVER_REQUEST_TIMEOUT_SECONDS",
+        default_value_t = DEFAULT_SERVER_REQUEST_TIMEOUT_SECONDS,
+        long_help = "How long one request may take before the server gives up on it and answers 503 (seconds). 0 leaves requests unbounded."
+    )]
+    pub request_timeout_seconds: u64,
     #[command(flatten)]
     pub tls: Option<ServerTlsArgs>,
 }
@@ -494,8 +522,15 @@ impl Default for ServerArgs {
             public_url: None,
             trust_forwarded_for: false,
             token_max_in_flight: None,
+            request_timeout_seconds: DEFAULT_SERVER_REQUEST_TIMEOUT_SECONDS,
             tls: None,
         }
+    }
+}
+
+impl ServerArgs {
+    pub fn request_timeout(&self) -> Option<Duration> {
+        bounded(self.request_timeout_seconds)
     }
 }
 
@@ -573,6 +608,7 @@ fn parse_root_path(value: &str) -> Result<String, String> {
 impl From<Args> for FerriskeyConfig {
     fn from(value: Args) -> Self {
         let max_connections = value.db.resolved_max_connections();
+        let statement_timeout = value.db.statement_timeout();
 
         FerriskeyConfig {
             database: DatabaseConfig {
@@ -584,6 +620,7 @@ impl From<Args> for FerriskeyConfig {
                 schema: value.db.schema,
                 max_connections,
                 min_connections: value.db.min_connections,
+                statement_timeout,
             },
             webapp_url: value.webapp_url,
             webhook_allow_private_endpoints: value.webhook_allow_private_endpoints,
@@ -642,6 +679,42 @@ mod test {
                 );
                 assert_eq!(db.min_connections, DEFAULT_DATABASE_MIN_CONNECTIONS);
             }
+        }
+
+        #[test]
+        fn spec_2028_statements_are_bounded_by_default() {
+            let url = Url::parse("postgres://u:p@db:5432/ferriskey").unwrap();
+
+            for db in [
+                parse(["ferriskey"]),
+                DatabaseArgs::default(),
+                DatabaseArgs::from(url),
+            ] {
+                assert_eq!(db.statement_timeout(), Some(Duration::from_secs(30)));
+            }
+        }
+
+        #[test]
+        fn spec_2028_3_a_zero_statement_timeout_leaves_statements_unbounded() {
+            let parsed = parse(["ferriskey", "--database-statement-timeout-seconds", "0"]);
+
+            assert_eq!(parsed.statement_timeout(), None);
+        }
+
+        #[test]
+        fn spec_2028_the_request_budget_defaults_above_the_statement_budget() {
+            let server = ServerArgs::default();
+
+            assert_eq!(server.request_timeout(), Some(Duration::from_secs(60)));
+            assert!(server.request_timeout() > DatabaseArgs::default().statement_timeout());
+            assert_eq!(
+                ServerArgs {
+                    request_timeout_seconds: 0,
+                    ..ServerArgs::default()
+                }
+                .request_timeout(),
+                None
+            );
         }
 
         #[test]

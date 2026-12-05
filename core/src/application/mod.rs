@@ -279,6 +279,7 @@ pub async fn create_service_with_secrets(
         min_connections: config.database.min_connections,
         async_refresh_tokens: config.refresh_token_commit
             == crate::domain::common::RefreshTokenCommit::Async,
+        statement_timeout: config.database.statement_timeout,
     })
     .await
     .map_err(|e| CoreError::ServiceUnavailable(e.to_string()))?;
@@ -1153,6 +1154,7 @@ mod tests {
                 schema: schema.clone(),
                 max_connections: 100,
                 min_connections: 5,
+                statement_timeout: None,
             },
             webapp_url: "http://localhost:5555".to_string(),
         })
@@ -1368,6 +1370,7 @@ mod tests {
                 schema: schema.clone(),
                 max_connections: 100,
                 min_connections: 5,
+                statement_timeout: None,
             },
             webapp_url: "http://localhost:5555".to_string(),
         })

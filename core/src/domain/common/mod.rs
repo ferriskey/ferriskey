@@ -71,6 +71,7 @@ pub struct DatabaseConfig {
     pub schema: String,
     pub max_connections: u32,
     pub min_connections: u32,
+    pub statement_timeout: Option<std::time::Duration>,
 }
 
 /// The one redirect URI the admin console ever needs, for a given realm.
