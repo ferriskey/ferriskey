@@ -32,7 +32,10 @@ import { useDevicePreview } from '@/api/device.api'
 import { toConsentScopeList, useGetConsentRequest } from '@/api/consent.api'
 import { authFlowSearch, hasAuthFlowClient } from '@/lib/auth-flow-query'
 import { usePortalDocumentTitle } from '../hooks/use-portal-document-title'
-import { usePortalPageSubmit } from '../hooks/use-portal-page-submit'
+import {
+  usePortalPageSubmit,
+  type MagicLinkVerifyOptions,
+} from '../hooks/use-portal-page-submit'
 import { usePasskeyAuth } from '../hooks/use-passkey-auth'
 import {
   DeviceVerifyResult,
@@ -74,12 +77,14 @@ interface Props {
   children: ReactNode
   pageType: Schemas.PortalPageType
   accountChooser?: AccountChooserOptions
+  magicLinkVerify?: MagicLinkVerifyOptions
 }
 
 export function PortalLayoutWrapper({
   children,
   pageType,
   accountChooser,
+  magicLinkVerify,
 }: Props) {
   const { realm_name } = useParams<RouterParams>()
   const realm = realm_name ?? 'master'
@@ -266,7 +271,16 @@ export function PortalLayoutWrapper({
     usePortalPageSubmit(pageType, {
       onFormError: reportFormError,
       consentOptionalScopes: consent?.optionalScopes,
+      magicLinkVerify,
     })
+
+  // The magic link is verified above this wrapper, so its failure arrives as a prop rather than
+  // through a submit handler: shown in the page's banner, or as a toast when it has none.
+  const magicLinkError = magicLinkVerify?.errorMessage ?? null
+  const shownFormError = formError ?? magicLinkError
+  useEffect(() => {
+    if (pageIsValid && !hasErrorBanner && magicLinkError) toast.error(magicLinkError)
+  }, [magicLinkError, pageIsValid, hasErrorBanner])
 
   // Passkey + magic-link buttons rendered inside the custom portal tree
   // expose themselves via `data-fk-action` (see renderer.tsx). The React
@@ -534,7 +548,7 @@ export function PortalLayoutWrapper({
 
   const pageContent: ReactNode = (
     <form method='post' onSubmit={handleSubmit}>
-      {treeToReactNode(pageTree, { ...flowOptions, runtime: true, identityProviders, totpSetup, deviceConsent, consent, accountChooser, formError, isSubmitting })}
+      {treeToReactNode(pageTree, { ...flowOptions, runtime: true, identityProviders, totpSetup, deviceConsent, consent, accountChooser, formError: shownFormError, isSubmitting })}
     </form>
   )
 
@@ -552,7 +566,7 @@ export function PortalLayoutWrapper({
     <div style={pageSurface} onClick={handlePortalActionClick}>
       {responsiveStyle}
       {buttonInteractionStyle}
-      {treeToReactNode(layoutTree, { ...flowOptions, runtime: true, pageContent, identityProviders, totpSetup, deviceConsent, consent, accountChooser, formError, isSubmitting })}
+      {treeToReactNode(layoutTree, { ...flowOptions, runtime: true, pageContent, identityProviders, totpSetup, deviceConsent, consent, accountChooser, formError: shownFormError, isSubmitting })}
     </div>
   )
 }

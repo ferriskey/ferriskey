@@ -83,9 +83,9 @@ export default function PageAuthentication() {
       <Route
         path='/magic-link'
         element={
-          <Portal pageType={PORTAL_PAGE_TYPE.MAGIC_LINK_VERIFY}>
-            <PageMagicLinkVerifyFeature />
-          </Portal>
+          // Wraps itself in the portal: the verification has to outlive a custom
+          // `magic_link_verify` tree replacing the fallback page.
+          <PageMagicLinkVerifyFeature />
         }
       />
       <Route
