@@ -7,6 +7,7 @@ use super::error::IdpMapperError;
 
 const MAX_PATTERN_LEN: usize = 1024;
 const REGEX_SIZE_LIMIT: usize = 256 * 1024;
+const TOKEN_OWNED_CLAIMS: [&str; 6] = ["sub", "iss", "aud", "exp", "iat", "nonce"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClaimPath(Vec<String>);
@@ -214,6 +215,16 @@ impl UpstreamClaims {
         Self(claims)
     }
 
+    #[must_use]
+    pub fn overlaid_with(mut self, userinfo: Self) -> Self {
+        for (name, value) in userinfo.0 {
+            if !TOKEN_OWNED_CLAIMS.contains(&name.as_str()) {
+                self.0.insert(name, value);
+            }
+        }
+        self
+    }
+
     pub fn get(&self, path: &ClaimPath) -> Option<&Value> {
         let (first, rest) = path.segments().split_first()?;
         let mut current = self.0.get(first)?;
@@ -382,5 +393,36 @@ mod tests {
         assert!(printed.contains("email"));
         assert!(!printed.contains("secret"));
         assert!(!printed.contains("hidden"));
+    }
+
+    #[test]
+    fn userinfo_overrides_token_claims_except_the_token_owned_ones() {
+        let token = claims(json!({
+            "sub": "token-sub", "iss": "token-iss", "aud": "token-aud",
+            "exp": 1, "iat": 2, "nonce": "n", "name": "from token", "kept": "yes"
+        }));
+        let userinfo = claims(json!({
+            "sub": "other", "iss": "other", "aud": "other", "exp": 9, "iat": 9,
+            "nonce": "other", "name": "from userinfo", "groups": ["a"]
+        }));
+
+        let merged = token.overlaid_with(userinfo);
+
+        let read = |raw: &str| merged.get(&path(raw)).cloned();
+        assert_eq!(read("sub"), Some(json!("token-sub")));
+        assert_eq!(read("iss"), Some(json!("token-iss")));
+        assert_eq!(read("aud"), Some(json!("token-aud")));
+        assert_eq!(read("exp"), Some(json!(1)));
+        assert_eq!(read("iat"), Some(json!(2)));
+        assert_eq!(read("nonce"), Some(json!("n")));
+        assert_eq!(read("name"), Some(json!("from userinfo")));
+        assert_eq!(read("kept"), Some(json!("yes")));
+        assert_eq!(read("groups"), Some(json!(["a"])));
+    }
+
+    #[test]
+    fn userinfo_cannot_add_token_owned_claims_the_token_lacks() {
+        let merged = claims(json!({"sub": "s"})).overlaid_with(claims(json!({"iss": "x"})));
+        assert_eq!(merged.get(&path("iss")), None);
     }
 }

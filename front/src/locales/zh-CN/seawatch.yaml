@@ -52,6 +52,8 @@ event:
   session_revoked: 会话已撤销
   webhook_delivery_exhausted: Webhook 投递已放弃
   identity_provider_link_removed: 身份提供商关联已移除
+  identity_provider_mapper_applied: 身份提供商映射已应用
+  identity_provider_mapper_failed: 身份提供商映射失败
   token_exchanged: 令牌已交换
   account_selected: 已选择账户
   account_selection_denied: 账户选择被拒绝

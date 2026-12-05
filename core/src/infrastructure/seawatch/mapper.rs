@@ -127,6 +127,8 @@ mod tests {
         SecurityEventType::SigningKeyRevoked,
         SecurityEventType::RealmExported,
         SecurityEventType::RealmImported,
+        SecurityEventType::IdentityProviderMapperApplied,
+        SecurityEventType::IdentityProviderMapperFailed,
         SecurityEventType::Unknown,
     ];
 
@@ -198,6 +200,8 @@ mod tests {
                 | SecurityEventType::SigningKeyRevoked
                 | SecurityEventType::RealmExported
                 | SecurityEventType::RealmImported
+                | SecurityEventType::IdentityProviderMapperApplied
+                | SecurityEventType::IdentityProviderMapperFailed
                 | SecurityEventType::Unknown => true,
             };
 
