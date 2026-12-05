@@ -125,7 +125,8 @@ use crate::{
         health::repositories::PostgresHealthCheckRepository,
         identity_provider::{
             PostgresBrokerAuthSessionRepository, PostgresIdentityProviderLinkRepository,
-            PostgresIdentityProviderRepository, ReqwestOAuthClient,
+            PostgresIdentityProviderMapperRepository, PostgresIdentityProviderRepository,
+            ReqwestOAuthClient,
         },
         organization::{
             group_attribute_repository::PostgresGroupAttributeRepository,
@@ -287,6 +288,7 @@ type FederationRepo = FederationRepositoryImpl;
 type BrokerAuthSessionRepo = PostgresBrokerAuthSessionRepository;
 type IdentityProviderLinkRepo = PostgresIdentityProviderLinkRepository;
 type OAuthClientImpl = ReqwestOAuthClient;
+type IdentityProviderMapperRepo = PostgresIdentityProviderMapperRepository;
 type ClientScopeRepo = CachedClientScopeRepository<PostgresClientScopeRepository>;
 type ProtocolMapperRepo = CachedProtocolMapperRepository<PostgresProtocolMapperRepository>;
 type ScopeMappingRepo = CachedScopeMappingRepository<PostgresScopeMappingRepository>;
@@ -573,6 +575,22 @@ type ApplicationTokenExchangeService = TokenExchangeServiceImpl<
     ApplicationClientAssertionVerifier,
 >;
 
+type ApplicationBrokerService = BrokerServiceImpl<
+    RealmRepo,
+    IdentityProviderRepo,
+    BrokerAuthSessionRepo,
+    IdentityProviderLinkRepo,
+    ClientRepo,
+    RedirectUriRepo,
+    UserRepo,
+    AuthSessionRepo,
+    OAuthClientImpl,
+    ApplicationAuthService,
+    ApplicationSsoSession,
+    IdentityProviderMapperRepo,
+    SecurityEventRepo,
+>;
+
 #[derive(Clone, Debug)]
 pub struct ApplicationService {
     pub(crate) security_event_service:
@@ -677,19 +695,7 @@ pub struct ApplicationService {
             UserRepo,
             CredentialRepo,
         >,
-    pub(crate) broker_service: BrokerServiceImpl<
-        RealmRepo,
-        IdentityProviderRepo,
-        BrokerAuthSessionRepo,
-        IdentityProviderLinkRepo,
-        ClientRepo,
-        RedirectUriRepo,
-        UserRepo,
-        AuthSessionRepo,
-        OAuthClientImpl,
-        ApplicationAuthService,
-        ApplicationSsoSession,
-    >,
+    pub(crate) broker_service: ApplicationBrokerService,
     pub(crate) client_scope_service: ClientScopeServiceImpl<
         RealmRepo,
         UserRepo,

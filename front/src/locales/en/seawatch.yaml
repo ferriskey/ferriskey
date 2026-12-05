@@ -45,6 +45,8 @@ event:
   session_revoked: Session revoked
   webhook_delivery_exhausted: Webhook delivery gave up
   identity_provider_link_removed: Identity provider link removed
+  identity_provider_mapper_applied: Identity provider mappers applied
+  identity_provider_mapper_failed: Identity provider mapper failed
   token_exchanged: Token exchanged
   account_selected: Account selected
   account_selection_denied: Account selection refused
