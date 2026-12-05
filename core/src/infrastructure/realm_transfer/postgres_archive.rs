@@ -405,7 +405,7 @@ impl Import<'_> {
         );
 
         let expected = rows.len();
-        let written = sqlx::query(&sql)
+        let written = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(sqlx::types::Json(rows))
             .bind(self.realm_id)
             .fetch_all(&mut *connection)
@@ -462,7 +462,7 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
                 CoreError::Database(format!("table {} is missing from the schema", spec.name))
             })?;
             let sql = Self::select_sql(spec, shape);
-            let mut rows = sqlx::query_scalar::<_, String>(&sql)
+            let mut rows = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(realm_id)
                 .fetch(&mut *tx);
 
