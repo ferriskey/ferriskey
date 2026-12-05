@@ -15,7 +15,7 @@ use crate::infrastructure::aegis::cache::{
 };
 use crate::infrastructure::client::cache::CachedClientRepository;
 use crate::infrastructure::realm::cache::CachedRealmRepository;
-use crate::infrastructure::retention::expired_rows_retention_task;
+use crate::infrastructure::retention::{ExpiringRows, expired_rows_retention_task};
 
 use crate::domain::authentication::client_assertion::services::ClientAssertionVerifierImpl;
 use crate::domain::authentication::pushed_authorization::services::PushedAuthorizationServiceImpl;
@@ -693,11 +693,13 @@ pub async fn create_service_with_secrets(
         device_flow_service.clone(),
         DEVICE_SESSION_PURGE_PERIOD,
     ));
-    tokio::spawn(expired_rows_retention_task(
-        stored_access_tokens,
-        refresh_token.as_ref().clone(),
-        PostgresUserSessionRepository::new(postgres.get_db()),
-    ));
+    tokio::spawn(expired_rows_retention_task(ExpiringRows {
+        access_tokens: stored_access_tokens,
+        refresh_tokens: refresh_token.as_ref().clone(),
+        user_sessions: PostgresUserSessionRepository::new(postgres.get_db()),
+        auth_sessions: PostgresAuthSessionRepository::new(postgres.get_db()),
+        email_verification_tokens: PostgresEmailVerificationTokenRepository::new(postgres.get_db()),
+    }));
 
     let app = ApplicationService {
         maintenance_service: MaintenanceServiceImpl::new(

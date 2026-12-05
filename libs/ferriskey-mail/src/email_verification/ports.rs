@@ -51,6 +51,12 @@ pub trait EmailVerificationTokenRepository: Send + Sync {
         &self,
         user: &Scoped<User>,
     ) -> impl std::future::Future<Output = Result<u64, CoreError>> + Send;
+
+    fn delete_expired(
+        &self,
+        before: DateTime<Utc>,
+        limit: u64,
+    ) -> impl std::future::Future<Output = Result<u64, CoreError>> + Send;
 }
 
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]

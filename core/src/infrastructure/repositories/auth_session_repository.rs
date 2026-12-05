@@ -94,6 +94,29 @@ impl PostgresAuthSessionRepository {
 }
 
 impl AuthSessionRepository for PostgresAuthSessionRepository {
+    async fn delete_expired(
+        &self,
+        before: chrono::DateTime<Utc>,
+        limit: u64,
+    ) -> Result<u64, AuthenticationError> {
+        let oldest = sea_orm::sea_query::Query::select()
+            .column(crate::entity::auth_sessions::Column::Id)
+            .from(crate::entity::auth_sessions::Entity)
+            .and_where(crate::entity::auth_sessions::Column::ExpiresAt.lt(before.naive_utc()))
+            .limit(limit)
+            .to_owned();
+        let result = crate::entity::auth_sessions::Entity::delete_many()
+            .filter(crate::entity::auth_sessions::Column::Id.in_subquery(oldest))
+            .exec(&self.db)
+            .await
+            .map_err(|e| {
+                error!("Error deleting expired auth sessions: {:?}", e);
+                AuthenticationError::InternalServerError
+            })?;
+
+        Ok(result.rows_affected)
+    }
+
     async fn create(&self, session: &AuthSession) -> Result<AuthSession, AuthenticationError> {
         let code_challenge_method = session
             .code_challenge_method
