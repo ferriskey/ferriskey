@@ -1,6 +1,6 @@
 import type { AxiosInstance } from 'axios'
 import axios from 'axios'
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { fetcher } from './api'
@@ -15,8 +15,17 @@ import { useAuth } from './hooks/use-auth'
 import { useConfig } from './hooks/use-config'
 import { useLocaleSync } from './hooks/use-locale'
 import { authStore } from './store/auth.store'
-import PageAuthentication from './pages/authentication/page-authentication'
-import IamApp from './iam-app'
+
+const PageAuthentication = lazy(() => import('./pages/authentication/page-authentication'))
+const IamApp = lazy(() => import('./iam-app'))
+
+function RouteFallback() {
+  return (
+    <div className='h-screen flex items-center justify-center text-gray-500'>
+      <BasicSpinner />
+    </div>
+  )
+}
 
 declare global {
   interface Window {
@@ -279,8 +288,22 @@ function AppRoutes() {
     <>
       <Routes>
         <Route path='realms/:realm_name'>
-          <Route path='authentication/*' element={<PageAuthentication />} />
-          <Route path='*' element={<IamApp />} />
+          <Route
+            path='authentication/*'
+            element={
+              <Suspense fallback={<RouteFallback />}>
+                <PageAuthentication />
+              </Suspense>
+            }
+          />
+          <Route
+            path='*'
+            element={
+              <Suspense fallback={<RouteFallback />}>
+                <IamApp />
+              </Suspense>
+            }
+          />
         </Route>
 
         <Route

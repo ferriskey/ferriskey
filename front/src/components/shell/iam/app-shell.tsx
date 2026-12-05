@@ -1,7 +1,8 @@
-import { useEffect, useState, type MouseEvent } from 'react'
+import { Suspense, useEffect, useState, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Outlet, useParams } from 'react-router-dom'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { BasicSpinner } from '@/components/ui/spinner'
 import { useLayoutTier } from '@/hooks/use-media-query'
 import type { RouterParams } from '@/routes/router'
 import { TopBar } from '../top-bar'
@@ -48,7 +49,15 @@ export function AppShell() {
         <div className='flex min-h-0 flex-1'>
           {tier === 'desktop' && <Sidebar collapsed={collapsed} onToggle={toggle} />}
           <main className='min-w-0 flex-1 overflow-y-auto bg-fk-canvas'>
-            <Outlet />
+            <Suspense
+              fallback={
+                <div className='flex h-full items-center justify-center text-gray-500'>
+                  <BasicSpinner />
+                </div>
+              }
+            >
+              <Outlet />
+            </Suspense>
           </main>
         </div>
         <Sheet open={navOpen && tier !== 'desktop'} onOpenChange={setNavOpen}>
