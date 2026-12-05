@@ -145,6 +145,8 @@ We encourage:
 - Clear commit messages
 - Conventional commit style (recommended)
 
+AI tools are welcome and are not credited: no `Co-authored-by` line for a tool, no "generated with" line in a pull request or an issue. See the [AI policy](./AI_POLICY.md).
+
 ---
 
 ## 📝 Feature Proposals
