@@ -12,6 +12,7 @@ use ferriskey_organization::{
 };
 use uuid::Uuid;
 
+use super::change::Change;
 use super::state::TokenState;
 
 #[derive(Debug, Clone)]
@@ -100,7 +101,7 @@ impl<R: GroupRepository> GroupRepository for InvalidatingGroupRepository<R> {
         params: UpdateGroupParams,
     ) -> Result<Group, CoreError> {
         let updated = self.inner.update_group(organization_id, id, params).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         updated
     }
 
@@ -110,7 +111,7 @@ impl<R: GroupRepository> GroupRepository for InvalidatingGroupRepository<R> {
         id: GroupId,
     ) -> Result<(), CoreError> {
         let deleted = self.inner.delete_group(organization_id, id).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         deleted
     }
 }
@@ -130,13 +131,13 @@ impl<R> InvalidatingGroupMemberRepository<R> {
 impl<R: GroupMemberRepository> GroupMemberRepository for InvalidatingGroupMemberRepository<R> {
     async fn add_member(&self, group_id: GroupId, user_id: Uuid) -> Result<GroupMember, CoreError> {
         let added = self.inner.add_member(group_id, user_id).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         added
     }
 
     async fn remove_member(&self, group_id: GroupId, user_id: Uuid) -> Result<(), CoreError> {
         let removed = self.inner.remove_member(group_id, user_id).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         removed
     }
 
@@ -176,13 +177,13 @@ impl<R: GroupRoleRepository> GroupRoleRepository for InvalidatingGroupRoleReposi
         role: &Scoped<Role>,
     ) -> Result<GroupRoleMapping, CoreError> {
         let assigned = self.inner.assign_role(group_id, role).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         assigned
     }
 
     async fn revoke_role(&self, group_id: GroupId, role: &Scoped<Role>) -> Result<(), CoreError> {
         let revoked = self.inner.revoke_role(group_id, role).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         revoked
     }
 

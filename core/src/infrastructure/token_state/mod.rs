@@ -1,4 +1,5 @@
 mod access_tokens;
+mod change;
 mod groups;
 mod listener;
 mod organizations;
@@ -12,6 +13,7 @@ mod test_support;
 mod users;
 
 pub use access_tokens::CachedAccessTokenRepository;
+pub use change::Change;
 pub use groups::{
     CachedGroupTokenRepository, InvalidatingGroupMemberRepository, InvalidatingGroupRepository,
     InvalidatingGroupRoleRepository,

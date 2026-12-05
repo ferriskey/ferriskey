@@ -10,7 +10,8 @@ use ferriskey_domain::session::ports::UserSessionRepository;
 use ferriskey_domain::user::entities::User;
 use uuid::Uuid;
 
-use super::state::TokenState;
+use super::change::Change;
+use super::state::{CachedSession, TokenState};
 use crate::infrastructure::common::Retention;
 
 #[derive(Debug, Clone)]
@@ -74,10 +75,11 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
                         Retention::Own
                     };
 
-                    Ok((session, retention))
+                    Ok((CachedSession::new(session), retention))
                 },
             )
             .await
+            .map(|cached| cached.session)
     }
 
     async fn find_by_sso_token_hash(
@@ -89,13 +91,13 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
 
     async fn delete(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
         let deleted = self.inner.delete(session).await;
-        self.state.changed();
+        self.state.changed(Change::Session(session.get().id)).await;
         deleted
     }
 
     async fn delete_all_by_user(&self, user_id: Uuid, realm_id: Uuid) -> Result<u64, SessionError> {
         let deleted = self.inner.delete_all_by_user(user_id, realm_id).await;
-        self.state.changed();
+        self.state.changed(Change::UserSessions(user_id)).await;
         deleted
     }
 
@@ -117,7 +119,7 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
 
     async fn reauthenticate(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
         let reauthenticated = self.inner.reauthenticate(session).await;
-        self.state.changed();
+        self.state.changed(Change::Session(session.get().id)).await;
         reauthenticated
     }
 
@@ -126,7 +128,7 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
         session: &Scoped<UserSession>,
     ) -> Result<(), SessionError> {
         let cleared = self.inner.clear_sso_token_hash(session).await;
-        self.state.changed();
+        self.state.changed(Change::Session(session.get().id)).await;
         cleared
     }
 
@@ -137,7 +139,7 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
     ) -> Result<(), SessionError> {
         let attached = self.inner.attach_device(session, device_session_id).await;
         if attached.is_ok() {
-            self.state.changed();
+            self.state.changed(Change::Session(session.get().id)).await;
         }
         attached
     }
@@ -145,7 +147,7 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
     async fn detach_device(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
         let detached = self.inner.detach_device(session).await;
         if detached.is_ok() {
-            self.state.changed();
+            self.state.changed(Change::Session(session.get().id)).await;
         }
         detached
     }
@@ -177,7 +179,7 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
             .detach_from_device(session, expected_device_session_id)
             .await;
         if detached.is_ok() {
-            self.state.changed();
+            self.state.changed(Change::Session(session.get().id)).await;
         }
         detached
     }
@@ -206,7 +208,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::CachedUserSessionRepository;
-    use crate::infrastructure::token_state::TokenState;
+    use crate::infrastructure::token_state::{Change, TokenState};
 
     const TTL: Duration = Duration::from_secs(60);
 
@@ -323,9 +325,12 @@ mod tests {
         let stored = live.clone();
         let mut inner = MockUserSessionRepository::new();
         inner.expect_find_by_id().times(2).returning(move |_| {
-            racing.changed();
+            let racing = Arc::clone(&racing);
             let stored = stored.clone();
-            Box::pin(async move { Ok(Some(Unscoped::new(stored))) })
+            Box::pin(async move {
+                racing.changed(Change::Everything).await;
+                Ok(Some(Unscoped::new(stored)))
+            })
         });
         let repository = CachedUserSessionRepository::new(Arc::new(inner), state);
 

@@ -28,16 +28,26 @@ pub(super) struct SubjectCaches {
 impl SubjectCaches {
     pub(super) fn new(ttl: Duration) -> Self {
         Self {
-            users: TtlCache::new(ttl),
-            bare_users: TtlCache::new(ttl),
-            user_roles: TtlCache::new(ttl),
-            roles_by_ids: TtlCache::new(ttl),
-            memberships: TtlCache::new(ttl),
-            organization_members: TtlCache::new(ttl),
-            organizations: TtlCache::new(ttl),
-            organization_attributes: TtlCache::new(ttl),
-            user_attributes: TtlCache::new(ttl),
+            users: TtlCache::selectively_invalidated(ttl),
+            bare_users: TtlCache::selectively_invalidated(ttl),
+            user_roles: TtlCache::selectively_invalidated(ttl),
+            roles_by_ids: TtlCache::selectively_invalidated(ttl),
+            memberships: TtlCache::selectively_invalidated(ttl),
+            organization_members: TtlCache::selectively_invalidated(ttl),
+            organizations: TtlCache::selectively_invalidated(ttl),
+            organization_attributes: TtlCache::selectively_invalidated(ttl),
+            user_attributes: TtlCache::selectively_invalidated(ttl),
         }
+    }
+
+    pub(super) async fn forget_user(&self, user_id: Uuid) {
+        self.users.invalidate(&user_id).await;
+        self.bare_users.invalidate(&user_id).await;
+        self.user_roles.invalidate(&user_id).await;
+        self.user_attributes.invalidate(&user_id).await;
+        self.memberships.invalidate(&user_id).await;
+        self.organization_members
+            .invalidate_where(move |(_, member), _| *member == user_id);
     }
 
     pub(super) fn clear(&self) {

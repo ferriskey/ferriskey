@@ -23,7 +23,7 @@ use crate::domain::{
     jwt::{JwtError, entities::JwtKeyPair},
 };
 use crate::entity::{jwt_keys, realms};
-use crate::infrastructure::token_state::TokenState;
+use crate::infrastructure::token_state::{Change, TokenState};
 
 pub const PRIVATE_KEY_PURPOSE: &str = "jwt_keys.private_key";
 
@@ -169,7 +169,7 @@ impl PostgresKeyStoreRepository {
         }
     }
 
-    fn key_set_changed(&self, realm_id: Uuid) {
+    async fn key_set_changed(&self, realm_id: Uuid) {
         if let Ok(mut sets) = self.sets.write()
             && let Some(cached) = sets.get_mut(&realm_id)
         {
@@ -177,7 +177,7 @@ impl PostgresKeyStoreRepository {
         }
 
         if let Some(changes) = &self.changes {
-            changes.changed();
+            changes.changed(Change::Everything).await;
         }
     }
 
@@ -414,7 +414,7 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
             .map_err(storage_error)?;
 
         transaction.commit().await.map_err(storage_error)?;
-        self.key_set_changed(realm_id);
+        self.key_set_changed(realm_id).await;
 
         Ok(signing_key_of(&new_key, now))
     }
@@ -460,7 +460,7 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
         }
 
         transaction.commit().await.map_err(storage_error)?;
-        self.key_set_changed(realm_id);
+        self.key_set_changed(realm_id).await;
 
         Ok(Some(signing_key_of(&revoked, now)))
     }
@@ -1035,7 +1035,7 @@ mod tests {
             .get_or_generate_key(realm_id)
             .await
             .expect("replica still trusts its copy");
-        elsewhere.changed_elsewhere();
+        elsewhere.changed_elsewhere(&Change::Everything).await;
         let fresh = replica
             .get_or_generate_key(realm_id)
             .await

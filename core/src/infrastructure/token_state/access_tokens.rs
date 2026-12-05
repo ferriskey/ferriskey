@@ -8,7 +8,8 @@ use ferriskey_security::jwt::entities::AccessToken;
 use ferriskey_security::jwt::ports::AccessTokenRepository;
 use uuid::Uuid;
 
-use super::state::TokenState;
+use super::change::Change;
+use super::state::{TokenState, TokenVerdict};
 use crate::infrastructure::common::Retention;
 
 #[derive(Debug, Clone)]
@@ -73,11 +74,17 @@ impl<R: AccessTokenRepository> AccessTokenRepository for CachedAccessTokenReposi
                         (false, true) => Retention::Keep,
                         (false, false) => Retention::Own,
                     };
+                    let verdict = TokenVerdict {
+                        revoked,
+                        user_id,
+                        session_id,
+                    };
 
-                    Ok((revoked, retention))
+                    Ok((verdict, retention))
                 },
             )
             .await
+            .map(|verdict| verdict.revoked)
     }
 
     async fn revoke_by_token_hash(
@@ -91,21 +98,28 @@ impl<R: AccessTokenRepository> AccessTokenRepository for CachedAccessTokenReposi
     ) -> Result<(), SecurityError> {
         let revoked = self
             .inner
-            .revoke_by_token_hash(token_hash, jti, user_id, realm_id, expires_at, claims)
+            .revoke_by_token_hash(
+                token_hash.clone(),
+                jti,
+                user_id,
+                realm_id,
+                expires_at,
+                claims,
+            )
             .await;
-        self.state.changed();
+        self.state.changed(Change::Token(token_hash)).await;
         revoked
     }
 
     async fn revoke_by_session_id(&self, session_id: Uuid) -> Result<u64, SecurityError> {
         let revoked = self.inner.revoke_by_session_id(session_id).await;
-        self.state.changed();
+        self.state.changed(Change::Session(session_id)).await;
         revoked
     }
 
     async fn revoke_all_for_user(&self, user_id: Uuid) -> Result<u64, SecurityError> {
         let revoked = self.inner.revoke_all_for_user(user_id).await;
-        self.state.changed();
+        self.state.changed(Change::UserSessions(user_id)).await;
         revoked
     }
 
@@ -127,7 +141,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::CachedAccessTokenRepository;
-    use crate::infrastructure::token_state::TokenState;
+    use crate::infrastructure::token_state::{Change, TokenState};
 
     const TTL: Duration = Duration::from_secs(60);
 
@@ -246,8 +260,11 @@ mod tests {
             .expect_is_revoked()
             .times(2)
             .returning(move |_, _, _, _| {
-                racing.changed();
-                Box::pin(async { Ok(false) })
+                let racing = Arc::clone(&racing);
+                Box::pin(async move {
+                    racing.changed(Change::Everything).await;
+                    Ok(false)
+                })
             });
         let repository = CachedAccessTokenRepository::new(inner, state);
         let user = Uuid::new_v4();

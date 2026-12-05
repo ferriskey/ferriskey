@@ -18,6 +18,7 @@ use ferriskey_domain::role::value_objects::{
 };
 use uuid::Uuid;
 
+use super::change::Change;
 use super::state::TokenState;
 
 #[derive(Debug, Clone)]
@@ -47,7 +48,7 @@ impl<R: RoleRepository> RoleRepository for InvalidatingRoleRepository<R> {
 
     async fn delete_by_id(&self, role: &Scoped<Role>) -> Result<(), CoreError> {
         let deleted = self.inner.delete_by_id(role).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         deleted
     }
 
@@ -73,7 +74,7 @@ impl<R: RoleRepository> RoleRepository for InvalidatingRoleRepository<R> {
         payload: UpdateRoleRequest,
     ) -> Result<Role, CoreError> {
         let updated = self.inner.update_by_id(role, payload).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         updated
     }
 
@@ -83,7 +84,7 @@ impl<R: RoleRepository> RoleRepository for InvalidatingRoleRepository<R> {
         payload: UpdateRolePermissionsRequest,
     ) -> Result<Role, CoreError> {
         let updated = self.inner.update_permissions_by_id(role, payload).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         updated
     }
 }
@@ -135,13 +136,13 @@ impl<R: ClientRepository> ClientRepository for InvalidatingClientRepository<R> {
         data: UpdateClientRequest,
     ) -> Result<Client, CoreError> {
         let updated = self.inner.update_client(client, data).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         updated
     }
 
     async fn delete_by_id(&self, client: &Scoped<Client>) -> Result<(), CoreError> {
         let deleted = self.inner.delete_by_id(client).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         deleted
     }
 

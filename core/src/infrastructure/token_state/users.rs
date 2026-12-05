@@ -18,6 +18,7 @@ use ferriskey_domain::user::value_objects::{
 };
 use uuid::Uuid;
 
+use super::change::{Change, widened};
 use super::state::TokenState;
 
 #[derive(Debug, Clone)]
@@ -99,14 +100,24 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
     }
 
     async fn bulk_delete_user(&self, realm_id: RealmId, ids: Vec<Uuid>) -> Result<u64, CoreError> {
+        let changes = widened(
+            ids.iter()
+                .flat_map(|&user_id| [Change::User(user_id), Change::UserSessions(user_id)])
+                .collect(),
+        );
         let deleted = self.inner.bulk_delete_user(realm_id, ids).await;
-        self.state.changed();
+        for change in changes {
+            self.state.changed(change).await;
+        }
         deleted
     }
 
     async fn delete_user(&self, user: &Scoped<User>) -> Result<u64, CoreError> {
         let deleted = self.inner.delete_user(user).await;
-        self.state.changed();
+        self.state.changed(Change::User(user.get().id)).await;
+        self.state
+            .changed(Change::UserSessions(user.get().id))
+            .await;
         deleted
     }
 
@@ -116,7 +127,7 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
         dto: UpdateUserRequest,
     ) -> Result<User, CoreError> {
         let updated = self.inner.update_user(user, dto).await;
-        self.state.changed();
+        self.state.changed(Change::User(user.get().id)).await;
         updated
     }
 
@@ -126,7 +137,7 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
         locale: Option<String>,
     ) -> Result<User, CoreError> {
         let updated = self.inner.update_locale(user, locale).await;
-        self.state.changed();
+        self.state.changed(Change::User(user.get().id)).await;
         updated
     }
 
@@ -136,7 +147,7 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
         reconciliation: EmailReconciliation,
     ) -> Result<User, CoreError> {
         let updated = self.inner.reconcile_email(user, reconciliation).await;
-        self.state.changed();
+        self.state.changed(Change::User(user.get().id)).await;
         updated
     }
 
@@ -157,7 +168,7 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
 
     async fn unlock_user(&self, user: &Scoped<User>) -> Result<(), CoreError> {
         let unlocked = self.inner.unlock_user(user).await;
-        self.state.changed();
+        self.state.changed(Change::User(user.get().id)).await;
         unlocked
     }
 }
@@ -177,13 +188,13 @@ impl<R> CachedUserRoleRepository<R> {
 impl<R: UserRoleRepository> UserRoleRepository for CachedUserRoleRepository<R> {
     async fn assign_role(&self, user_id: Uuid, role_id: Uuid) -> Result<(), CoreError> {
         let assigned = self.inner.assign_role(user_id, role_id).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         assigned
     }
 
     async fn revoke_role(&self, user_id: Uuid, role_id: Uuid) -> Result<(), CoreError> {
         let revoked = self.inner.revoke_role(user_id, role_id).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         revoked
     }
 
@@ -255,13 +266,13 @@ impl<R: UserAttributeRepository> UserAttributeRepository for CachedUserAttribute
         attributes: HashMap<String, String>,
     ) -> Result<Vec<UserAttribute>, CoreError> {
         let upserted = self.inner.upsert_many(user_id, realm_id, attributes).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         upserted
     }
 
     async fn delete_by_key(&self, user_id: Uuid, key: String) -> Result<(), CoreError> {
         let deleted = self.inner.delete_by_key(user_id, key).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         deleted
     }
 }
@@ -287,7 +298,7 @@ impl<R: UserRequiredActionRepository> UserRequiredActionRepository
         action: RequiredAction,
     ) -> Result<(), RequiredActionError> {
         let added = self.inner.add_required_action(user_id, action).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         added
     }
 
@@ -297,7 +308,7 @@ impl<R: UserRequiredActionRepository> UserRequiredActionRepository
         action: RequiredAction,
     ) -> Result<(), RequiredActionError> {
         let removed = self.inner.remove_required_action(user_id, action).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         removed
     }
 
@@ -310,7 +321,7 @@ impl<R: UserRequiredActionRepository> UserRequiredActionRepository
 
     async fn clear_required_actions(&self, user_id: Uuid) -> Result<u64, RequiredActionError> {
         let cleared = self.inner.clear_required_actions(user_id).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         cleared
     }
 }
@@ -549,9 +560,12 @@ mod tests {
         let racing = Arc::clone(&state);
         let mut inner = MockUserRepository::new();
         inner.expect_get_by_id().times(2).returning(move |_| {
-            racing.changed();
+            let racing = Arc::clone(&racing);
             let user = Unscoped::new(stored.clone());
-            Box::pin(async move { Ok(user) })
+            Box::pin(async move {
+                racing.changed(Change::Everything).await;
+                Ok(user)
+            })
         });
         let repository = CachedUserRepository::new(Arc::new(inner), state);
 
@@ -592,8 +606,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assigning_or_revoking_a_role_makes_the_next_read_go_to_the_store() {
-        let mut inner = finding_roles(3);
+    async fn assigning_or_revoking_a_role_reloads_the_roles_of_that_user_only() {
+        let mut inner = MockUserRoleRepository::new();
+        inner.expect_get_user_roles().times(3).returning(|_| {
+            let roles = vec![role()];
+            Box::pin(async move { Ok(roles) })
+        });
+        inner.expect_get_roles_by_ids().times(1).returning(|_| {
+            let roles = vec![role()];
+            Box::pin(async move { Ok(roles) })
+        });
         inner
             .expect_assign_role()
             .times(1)

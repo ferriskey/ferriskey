@@ -13,7 +13,7 @@ use crate::domain::realm::entities::RealmId;
 use crate::domain::realm_transfer::bundle::{BundleHeader, BundleRow};
 use crate::domain::realm_transfer::ports::{RealmArchiveRepository, RowSink, RowSource};
 use crate::domain::realm_transfer::value_objects::{ImportMode, ImportReport};
-use crate::infrastructure::token_state::TokenState;
+use crate::infrastructure::token_state::{Change, TokenState};
 
 use super::caches::ConfigCaches;
 
@@ -546,7 +546,7 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
 
         tx.commit().await.map_err(database)?;
         if let Some(changes) = &self.changes {
-            changes.changed();
+            changes.changed(Change::Everything).await;
         }
         if let Some(caches) = &self.caches {
             caches.clear();
