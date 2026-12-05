@@ -125,7 +125,8 @@ use crate::{
         health::repositories::PostgresHealthCheckRepository,
         identity_provider::{
             PostgresBrokerAuthSessionRepository, PostgresIdentityProviderLinkRepository,
-            PostgresIdentityProviderRepository, ReqwestOAuthClient,
+            PostgresIdentityProviderMapperRepository, PostgresIdentityProviderRepository,
+            ReqwestOAuthClient,
         },
         organization::{
             group_attribute_repository::PostgresGroupAttributeRepository,
@@ -287,6 +288,7 @@ type FederationRepo = FederationRepositoryImpl;
 type BrokerAuthSessionRepo = PostgresBrokerAuthSessionRepository;
 type IdentityProviderLinkRepo = PostgresIdentityProviderLinkRepository;
 type OAuthClientImpl = ReqwestOAuthClient;
+type IdentityProviderMapperRepo = PostgresIdentityProviderMapperRepository;
 type ClientScopeRepo = CachedClientScopeRepository<PostgresClientScopeRepository>;
 type ProtocolMapperRepo = CachedProtocolMapperRepository<PostgresProtocolMapperRepository>;
 type ScopeMappingRepo = CachedScopeMappingRepository<PostgresScopeMappingRepository>;
@@ -688,6 +690,8 @@ pub struct ApplicationService {
         AuthSessionRepo,
         OAuthClientImpl,
         ApplicationAuthService,
+        IdentityProviderMapperRepo,
+        SecurityEventRepo,
     >,
     pub(crate) client_scope_service: ClientScopeServiceImpl<
         RealmRepo,

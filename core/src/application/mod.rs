@@ -133,7 +133,8 @@ use crate::{
         health::repositories::PostgresHealthCheckRepository,
         identity_provider::{
             PostgresBrokerAuthSessionRepository, PostgresIdentityProviderLinkRepository,
-            PostgresIdentityProviderRepository, ReqwestOAuthClient,
+            PostgresIdentityProviderMapperRepository, PostgresIdentityProviderRepository,
+            ReqwestOAuthClient,
         },
         maintenance::repositories::{
             maintenance_whitelist_repository::PostgresMaintenanceWhitelistRepository,
@@ -458,6 +459,9 @@ pub async fn create_service_with_secrets(
     ));
     let broker_auth_session = Arc::new(PostgresBrokerAuthSessionRepository::new(postgres.get_db()));
     let identity_provider_link = Arc::new(PostgresIdentityProviderLinkRepository::new(
+        postgres.get_db(),
+    ));
+    let identity_provider_mapper = Arc::new(PostgresIdentityProviderMapperRepository::new(
         postgres.get_db(),
     ));
     let oauth_client = Arc::new(ReqwestOAuthClient::new(private_endpoints));
@@ -959,6 +963,8 @@ pub async fn create_service_with_secrets(
             auth_session.clone(),
             oauth_client.clone(),
             login_admission.clone(),
+            identity_provider_mapper.clone(),
+            security_event.clone(),
             flow_recorder.clone(),
         ),
         client_scope_service: ClientScopeServiceImpl::new(

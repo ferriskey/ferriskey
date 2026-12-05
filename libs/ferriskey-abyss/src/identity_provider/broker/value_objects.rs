@@ -1,4 +1,5 @@
 use crate::identity_provider::IdentityProviderConfig;
+use crate::identity_provider::mapper::UpstreamClaims;
 use chrono::{DateTime, Utc};
 use ferriskey_domain::common::app_errors::CoreError;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -232,6 +233,9 @@ pub struct BrokeredUserInfo {
 
     /// Profile picture URL
     pub picture: Option<String>,
+
+    #[serde(skip)]
+    pub claims: UpstreamClaims,
 }
 
 impl BrokeredUserInfo {
@@ -374,5 +378,28 @@ mod tests {
         // Prefers preferred_username if available
         info.preferred_username = Some("myuser".to_string());
         assert_eq!(info.get_username("google"), "myuser");
+    }
+
+    #[test]
+    fn upstream_claims_are_never_serialized_and_debug_prints_keys_only() {
+        let claims = match json!({"department": "finance-secret", "groups": ["g-secret"]}) {
+            serde_json::Value::Object(map) => UpstreamClaims::new(map),
+            _ => UpstreamClaims::default(),
+        };
+        let info = BrokeredUserInfo {
+            subject: "42".to_string(),
+            claims,
+            ..Default::default()
+        };
+
+        let serialized = serde_json::to_string(&info).unwrap();
+        assert!(!serialized.contains("secret"));
+        assert!(!serialized.contains("department"));
+        let restored: BrokeredUserInfo = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(restored.subject, "42");
+
+        let printed = format!("{info:?}");
+        assert!(printed.contains("department"));
+        assert!(!printed.contains("secret"));
     }
 }
