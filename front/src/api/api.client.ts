@@ -560,6 +560,15 @@ export type IdentityProviderLinkResponse = { created_at: string, id: string, ide
 export type IdentityProviderLinksResponse = { data: Array<IdentityProviderLinkResponse> }
 export type IdentityProviderPresentation = { display_name: string, icon: string, id: string, kind: string, login_url: string }
 export type IdentityProviderResponse = { add_read_token_role_on_create: boolean, alias: string, config: unknown, created_at: string, display_name?: (string | null), enabled: boolean, first_broker_login_flow_alias?: (string | null), internal_id: string, link_only: boolean, post_broker_login_flow_alias?: (string | null), provider_id: string, store_token: boolean, trust_email: boolean, updated_at: string }
+export type DeleteIdentityProviderMapperResponse = { count: number }
+export type MapperSyncMode = ("import" | "force")
+export type IdentityProviderMapperResponse = { config: unknown, created_at: string, id: string, identity_provider_id: string, name: string, sync_mode: MapperSyncMode, type: string, updated_at: string }
+export type IdentityProviderMapperValidator = { config: unknown, name: string, sync_mode?: (MapperSyncMode | null), type: string }
+export type IdentityProviderMappersResponse = { data: Array<IdentityProviderMapperResponse> }
+export type MapperFieldKind = ("claim_path" | "string" | "conditions" | "role_id" | "organization_id" | "group_id" | "property")
+export type MapperFieldDescriptor = { kind: MapperFieldKind, name: string, required: boolean }
+export type MapperTypeDescriptor = { display_name: string, fields: Array<MapperFieldDescriptor>, type: string }
+export type MapperTypesResponse = { match_kinds: Array<string>, properties: Array<string>, sync_modes: Array<string>, types: Array<MapperTypeDescriptor> }
 export type ImportEmailTemplateResponse = { data: EmailTemplate }
 /**
  * Import payload. Exactly one of `structure`, `tree` or `mjml` carries the
@@ -3319,6 +3328,28 @@ export type post_Test_connection = {
 
     }
 /**
+ * Returns, for each mapper type, its display name and config fields, plus the allowed match kinds, sync modes and user properties. Requires the right to view identity providers.
+ */
+export type get_List_identity_provider_mapper_types = {
+      method: "GET",
+      path: "/realms/{realm_name}/identity-provider-mapper-types",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string },
+
+
+
+          }
+      responses: {200: Schemas.MapperTypesResponse,
+401: unknown,
+403: unknown,
+404: unknown,
+},
+
+    }
+/**
  * Returns one page of the realm's identity providers. search matches case-insensitively a provider whose alias or display_name contains the value; a provider without a display name only matches by alias. Text filters (alias, display_name) match case-insensitively anywhere in the value; provider_id and enabled match exactly; health is the configuration status shown by the console: error when client_id, client_secret, authorization_url or token_url is missing, degraded when scopes is missing, healthy otherwise; created_from (inclusive) and created_to (exclusive) bound the creation date and take RFC 3339 date-times with a time and an offset; an inverted range returns an empty page. Filters combine with AND. Client secrets stay masked.
  */
 export type get_List_identity_providers = {
@@ -3366,6 +3397,28 @@ export type post_Create_identity_provider = {
 
     }
 /**
+ * Creates a mapper on an identity provider. The config shape depends on the type; GET /identity-provider-mapper-types describes it. Targets (roles, organizations, groups) must belong to the realm. The mapper name is unique per provider.
+ */
+export type post_Create_identity_provider_mapper = {
+      method: "POST",
+      path: "/realms/{realm_name}/identity-providers/{alias}/mappers",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, alias: string },
+        body:  Schemas.IdentityProviderMapperValidator,
+
+          }
+      responses: {201: Schemas.IdentityProviderMapperResponse,
+400: unknown,
+401: unknown,
+403: unknown,
+404: unknown,
+},
+
+    }
+/**
  * Retrieves the details of a specific identity provider by its alias. Sensitive configuration values (like client secrets) are redacted in the response.
  */
 export type get_Get_identity_provider = {
@@ -3381,6 +3434,50 @@ export type get_Get_identity_provider = {
 
           }
       responses: {200: Schemas.IdentityProviderResponse,
+401: unknown,
+403: unknown,
+404: unknown,
+},
+
+    }
+/**
+ * Returns the mappers of an identity provider.
+ */
+export type get_List_identity_provider_mappers = {
+      method: "GET",
+      path: "/realms/{realm_name}/identity-providers/{alias}/mappers",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, alias: string },
+
+
+
+          }
+      responses: {200: Schemas.IdentityProviderMappersResponse,
+401: unknown,
+403: unknown,
+404: unknown,
+},
+
+    }
+/**
+ * Returns one mapper of an identity provider.
+ */
+export type get_Get_identity_provider_mapper = {
+      method: "GET",
+      path: "/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, alias: string, mapper_id: string },
+
+
+
+          }
+      responses: {200: Schemas.IdentityProviderMapperResponse,
 401: unknown,
 403: unknown,
 404: unknown,
@@ -3411,6 +3508,28 @@ export type put_Update_identity_provider = {
 
     }
 /**
+ * Replaces the name, sync mode and config of a mapper. The type may change. Grants the mapper already made are kept.
+ */
+export type put_Update_identity_provider_mapper = {
+      method: "PUT",
+      path: "/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, alias: string, mapper_id: string },
+        body:  Schemas.IdentityProviderMapperValidator,
+
+          }
+      responses: {200: Schemas.IdentityProviderMapperResponse,
+400: unknown,
+401: unknown,
+403: unknown,
+404: unknown,
+},
+
+    }
+/**
  * Deletes an identity provider from the realm. This action is irreversible. Users who have linked accounts with this identity provider will no longer be able to use it for authentication.
  */
 export type delete_Delete_identity_provider = {
@@ -3430,6 +3549,28 @@ export type delete_Delete_identity_provider = {
 403: unknown,
 404: unknown,
 409: unknown,
+},
+
+    }
+/**
+ * Deletes a mapper. Roles, groups and attributes it already granted stay on the users.
+ */
+export type delete_Delete_identity_provider_mapper = {
+      method: "DELETE",
+      path: "/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, alias: string, mapper_id: string },
+
+
+
+          }
+      responses: {200: Schemas.DeleteIdentityProviderMapperResponse,
+401: unknown,
+403: unknown,
+404: unknown,
 },
 
     }
@@ -6910,8 +7051,11 @@ export type post_Rotate_secret = {
 "/realms/{realm_name}/email-templates/{template_id}/export": Endpoints.get_Export_template,
 "/realms/{realm_name}/federation/providers": Endpoints.get_List_providers,
 "/realms/{realm_name}/federation/providers/{id}": Endpoints.get_Get_provider,
+"/realms/{realm_name}/identity-provider-mapper-types": Endpoints.get_List_identity_provider_mapper_types,
 "/realms/{realm_name}/identity-providers": Endpoints.get_List_identity_providers,
 "/realms/{realm_name}/identity-providers/{alias}": Endpoints.get_Get_identity_provider,
+"/realms/{realm_name}/identity-providers/{alias}/mappers": Endpoints.get_List_identity_provider_mappers,
+"/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}": Endpoints.get_Get_identity_provider_mapper,
 "/realms/{realm_name}/login-actions/accounts": Endpoints.get_List_accounts,
 "/realms/{realm_name}/login-actions/setup-otp": Endpoints.get_Setup_otp,
 "/realms/{realm_name}/login-actions/verify-magic-link": Endpoints.get_Verify_magic_link,
@@ -7001,6 +7145,7 @@ post: {
 "/realms/{realm_name}/federation/providers/{id}/sync-users": Endpoints.post_Sync_users,
 "/realms/{realm_name}/federation/providers/{id}/test-connection": Endpoints.post_Test_connection,
 "/realms/{realm_name}/identity-providers": Endpoints.post_Create_identity_provider,
+"/realms/{realm_name}/identity-providers/{alias}/mappers": Endpoints.post_Create_identity_provider_mapper,
 "/realms/{realm_name}/login-actions/accounts/select": Endpoints.post_Select_account,
 "/realms/{realm_name}/login-actions/authenticate": Endpoints.post_Authenticate,
 "/realms/{realm_name}/login-actions/burn-recovery-code": Endpoints.post_Burn_recovery_code,
@@ -7071,6 +7216,7 @@ put: {
 "/realms/{realm_name}/email-templates/{template_id}": Endpoints.put_Update_template,
 "/realms/{realm_name}/federation/providers/{id}": Endpoints.put_Update_provider,
 "/realms/{realm_name}/identity-providers/{alias}": Endpoints.put_Update_identity_provider,
+"/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}": Endpoints.put_Update_identity_provider_mapper,
 "/realms/{realm_name}/organizations/{organization_id}": Endpoints.put_Update_organization,
 "/realms/{realm_name}/organizations/{organization_id}/attributes/{key}": Endpoints.put_Upsert_attribute,
 "/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}": Endpoints.put_Update_group,
@@ -7112,6 +7258,7 @@ delete: {
 "/realms/{realm_name}/email-templates/{template_id}": Endpoints.delete_Delete_template,
 "/realms/{realm_name}/federation/providers/{id}": Endpoints.delete_Delete_provider,
 "/realms/{realm_name}/identity-providers/{alias}": Endpoints.delete_Delete_identity_provider,
+"/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}": Endpoints.delete_Delete_identity_provider_mapper,
 "/realms/{realm_name}/login-actions/accounts/{session_id}": Endpoints.delete_Remove_account,
 "/realms/{realm_name}/organizations/{organization_id}": Endpoints.delete_Delete_organization,
 "/realms/{realm_name}/organizations/{organization_id}/attributes/{key}": Endpoints.delete_Delete_attribute,
