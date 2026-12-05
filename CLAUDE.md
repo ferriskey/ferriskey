@@ -9,6 +9,10 @@ FerrisKey is a modern, open-source Identity & Access Management (IAM) system bui
 - **api** - HTTP API layer built with Axum
 - **front** - React/TypeScript frontend (Vite, TailwindCSS, Radix UI)
 
+## Attribution
+
+Follow [AI_POLICY.md](./AI_POLICY.md). Do not add a `Co-authored-by`, `Generated-by` or `Assisted-by` line for yourself to a commit, and do not add a "generated with" line to a pull request, an issue or a comment. The person who signs off the commit is the author.
+
 ## Development Commands
 
 ### Backend (Rust)
