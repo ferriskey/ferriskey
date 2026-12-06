@@ -187,7 +187,8 @@ async fn grant_role(
     let inserted = txn
         .query_one(statement(
             "INSERT INTO user_role (user_id, role_id) VALUES ($1, $2) \
-             ON CONFLICT (user_id, role_id) DO NOTHING RETURNING id",
+             ON CONFLICT (user_id, role_id) DO NOTHING \
+             RETURNING (EXTRACT(EPOCH FROM created_at) * 1000000)::BIGINT AS assigned_at",
             vec![user_id.into(), role_id.into()],
         ))
         .await
@@ -196,7 +197,7 @@ async fn grant_role(
         return Ok(EffectOutcome::AlreadyPresent);
     };
     let assignment_id: i64 = inserted
-        .try_get("", "id")
+        .try_get("", "assigned_at")
         .map_err(storage_error("read role assignment"))?;
     record_grant(
         txn,
@@ -231,7 +232,7 @@ async fn grant_group(
         return Ok(EffectOutcome::Skipped(MapperSkip::TargetDeleted));
     }
 
-    affected(
+    let joined_organization = affected(
         txn,
         "INSERT INTO organization_members (id, organization_id, user_id) VALUES ($1, $2, $3) \
          ON CONFLICT (organization_id, user_id) DO NOTHING",
@@ -252,7 +253,11 @@ async fn grant_group(
     )
     .await?;
     if !inserted {
-        return Ok(EffectOutcome::AlreadyPresent);
+        return Ok(if joined_organization > 0 {
+            EffectOutcome::Applied
+        } else {
+            EffectOutcome::AlreadyPresent
+        });
     }
     let key = format!("{organization_id}:{group_id}");
     record_grant(
@@ -367,7 +372,8 @@ async fn revoke(
             };
             affected(
                 txn,
-                "DELETE FROM user_role WHERE id = $1 AND user_id = $2 AND role_id = $3",
+                "DELETE FROM user_role WHERE user_id = $2 AND role_id = $3 \
+                 AND (EXTRACT(EPOCH FROM created_at) * 1000000)::BIGINT = $1",
                 vec![assignment_id.into(), user_id.into(), (*role_id).into()],
             )
             .await?
@@ -1334,6 +1340,36 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn joining_only_the_organization_of_a_held_group_counts_as_applied() {
+        let world = world().await;
+        let (organization_id, group_id) = insert_group(&world.schema.pool, world.realm_id).await;
+        run(
+            &world.schema.pool,
+            "INSERT INTO organization_group_members (id, group_id, user_id) VALUES ($1, $2, $3)",
+            &[Uuid::now_v7(), group_id, world.user_id],
+        )
+        .await;
+        let on_group =
+            stored_mapper(&world, "on-group", group_config(organization_id, group_id)).await;
+        let target = MapperTarget::Group {
+            organization_id,
+            group_id,
+        };
+
+        let joined = apply(&world, vec![grant(on_group.id, target.clone())])
+            .await
+            .expect("grant");
+        assert_eq!(outcomes(&joined), vec![EffectOutcome::Applied]);
+        assert_eq!(grants_of(&world).await, 0);
+
+        let again = apply(&world, vec![grant(on_group.id, target)])
+            .await
+            .expect("grant again");
+        assert_eq!(outcomes(&again), vec![EffectOutcome::AlreadyPresent]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
     async fn a_prior_organization_membership_is_not_duplicated_and_a_group_in_another_organization_is_skipped()
      {
         let world = world().await;
@@ -1658,6 +1694,25 @@ mod tests {
         assert_eq!(
             dump(&target.pool, grants, source.realm_id).await,
             exported_grants
+        );
+
+        let revoked = PostgresIdentityProviderMapperRepository::new(target.db.clone())
+            .apply_plan(
+                source.user_id,
+                RealmId::from(source.realm_id),
+                &plan(vec![revoke_effect(on_role.id, MapperTarget::Role(role_id))]),
+            )
+            .await
+            .expect("revoke after import");
+        assert_eq!(outcomes(&revoked), vec![EffectOutcome::Applied]);
+        assert_eq!(
+            count(
+                &target.pool,
+                "SELECT COUNT(*) FROM user_role WHERE user_id = $1 AND role_id = $2",
+                &[source.user_id, role_id],
+            )
+            .await,
+            0
         );
     }
 }
