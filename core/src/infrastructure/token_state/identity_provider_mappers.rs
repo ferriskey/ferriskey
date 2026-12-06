@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ferriskey_abyss::identity_provider::IdentityProviderId;
 use ferriskey_abyss::identity_provider::mapper::{
     AppliedPlan, EffectOutcome, IdentityProviderMapper, IdentityProviderMapperRepository,
-    MapperGrant, MappingPlan,
+    MapperGrant, MapperTarget, MappingPlan,
 };
 use ferriskey_domain::common::app_errors::CoreError;
 use ferriskey_domain::realm::RealmId;
@@ -44,8 +44,14 @@ impl<R: IdentityProviderMapperRepository> IdentityProviderMapperRepository
     async fn update(
         &self,
         mapper: &IdentityProviderMapper,
+        revoke_all_but: Option<Vec<MapperTarget>>,
     ) -> Result<IdentityProviderMapper, CoreError> {
-        self.inner.update(mapper).await
+        let revoking = revoke_all_but.is_some();
+        let updated = self.inner.update(mapper, revoke_all_but).await?;
+        if revoking {
+            self.state.changed();
+        }
+        Ok(updated)
     }
 
     async fn delete(
@@ -91,9 +97,10 @@ impl<R: IdentityProviderMapperRepository> IdentityProviderMapperRepository
 
 #[cfg(test)]
 mod tests {
+    use chrono::Utc;
     use ferriskey_abyss::identity_provider::mapper::ports::MockIdentityProviderMapperRepository;
     use ferriskey_abyss::identity_provider::mapper::{
-        AppliedEffect, MapperSkip, MapperTarget, MappingEffect,
+        AppliedEffect, IdpMapperConfig, IdpMapperSyncMode, MapperSkip, MappingEffect,
     };
 
     use super::super::test_support::synced_state;
@@ -145,5 +152,47 @@ mod tests {
             generation_after(EffectOutcome::Skipped(MapperSkip::TargetDeleted)).await,
             0
         );
+    }
+
+    async fn generation_after_update(revoke_all_but: Option<Vec<MapperTarget>>) -> u64 {
+        let mut inner = MockIdentityProviderMapperRepository::new();
+        inner.expect_update().returning(|mapper, _| {
+            let mapper = mapper.clone();
+            Box::pin(async move { Ok(mapper) })
+        });
+        let state = synced_state();
+        let repository =
+            InvalidatingIdentityProviderMapperRepository::new(Arc::new(inner), state.clone());
+        let now = Utc::now();
+        let mapper = IdentityProviderMapper {
+            id: Uuid::nil(),
+            identity_provider_id: IdentityProviderId::new(Uuid::nil()),
+            realm_id: RealmId::new(Uuid::nil()),
+            name: "m".to_string(),
+            sync_mode: IdpMapperSyncMode::Force,
+            config: IdpMapperConfig::HardcodedRole {
+                role_id: Uuid::nil(),
+            },
+            created_at: now,
+            updated_at: now,
+        };
+        repository
+            .update(&mapper, revoke_all_but)
+            .await
+            .expect("updated");
+        state.generation()
+    }
+
+    #[tokio::test]
+    async fn an_update_that_revokes_invalidates_cached_token_state() {
+        assert_eq!(
+            generation_after_update(Some(vec![MapperTarget::Role(Uuid::nil())])).await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_that_revokes_nothing_keeps_the_cache() {
+        assert_eq!(generation_after_update(None).await, 0);
     }
 }
