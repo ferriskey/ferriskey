@@ -545,6 +545,17 @@ fn view_right_reads_manage_right_writes() {
         .await;
         assert_eq!(created.status_code(), 201, "{}", created.text());
 
+        let powerful = create_role(app, &server, &admin, &["manage_realm"]).await;
+        let escalation = post_mapper(
+            app,
+            &server,
+            &manager,
+            &alias,
+            &mapper_body("escalation", "hardcoded-role", json!({"role_id": powerful})),
+        )
+        .await;
+        assert_eq!(escalation.status_code(), 403, "{}", escalation.text());
+
         assert_eq!(
             server
                 .get(&url(app, &alias, "/mappers"))
