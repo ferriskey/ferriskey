@@ -351,77 +351,79 @@ export default function MapperFormDialog({
         </DialogHeader>
 
         <DialogBody className='scrollbar-hide flex flex-col gap-5 overflow-y-auto px-1 pb-1'>
-          <FormField
-            label={t('mappers.form.name.label')}
-            description={t('mappers.form.name.description')}
-            htmlFor='mapper-name'
-            error={errors.name}
-          >
-            <Input
-              id='mapper-name'
-              value={draft.name}
-              onChange={(e) => onDraftChange({ ...draft, name: e.target.value })}
-              placeholder={t('mappers.form.name.placeholder')}
-              aria-invalid={Boolean(errors.name)}
-            />
-          </FormField>
-
-          <FormField
-            label={t('mappers.form.type.label')}
-            description={t('mappers.form.type.description')}
-            htmlFor='mapper-type'
-            error={errors.type}
-          >
-            <Select
-              value={draft.type}
-              onValueChange={(type) => onDraftChange(switchType(draft, type))}
+          <fieldset disabled={pending} className='contents'>
+            <FormField
+              label={t('mappers.form.name.label')}
+              description={t('mappers.form.name.description')}
+              htmlFor='mapper-name'
+              error={errors.name}
             >
-              <SelectTrigger id='mapper-type' className='w-full max-w-sm'>
-                <SelectValue placeholder={t('mappers.form.type.placeholder')} />
-              </SelectTrigger>
-              <SelectContent>
-                {(catalog?.types ?? []).map((entry) => (
-                  <SelectItem key={entry.type} value={entry.type}>
-                    {t(`mappers.types.${entry.type}`, { defaultValue: entry.display_name })}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </FormField>
+              <Input
+                id='mapper-name'
+                value={draft.name}
+                onChange={(e) => onDraftChange({ ...draft, name: e.target.value })}
+                placeholder={t('mappers.form.name.placeholder')}
+                aria-invalid={Boolean(errors.name)}
+              />
+            </FormField>
 
-          <FormField label={t('mappers.form.sync.label')}>
-            <ChoiceCards
-              label={t('mappers.form.sync.label')}
-              value={draft.syncMode}
-              onChange={(syncMode) => onDraftChange({ ...draft, syncMode })}
-              options={syncChoices}
-            />
-            {draft.syncMode === 'force' && (
-              <div
-                role='note'
-                className={cn(
-                  'mt-3 flex gap-2.5 rounded-sm border px-3 py-2.5 text-[13px]',
-                  'border-fk-amber-border bg-fk-amber-soft/50 text-neutral-700 dark:text-neutral-300'
-                )}
+            <FormField
+              label={t('mappers.form.type.label')}
+              description={t('mappers.form.type.description')}
+              htmlFor='mapper-type'
+              error={errors.type}
+            >
+              <Select
+                value={draft.type}
+                onValueChange={(type) => onDraftChange(switchType(draft, type))}
               >
-                <AlertTriangle className='mt-0.5 size-4 shrink-0 text-fk-amber' />
-                <div className='space-y-1'>
-                  <p className='font-medium'>{t('mappers.force_warning.title')}</p>
-                  <p>{t('mappers.force_warning.removal')}</p>
-                  <p>{t('mappers.force_warning.manual_grant')}</p>
-                  <p>{t('mappers.force_warning.preexisting')}</p>
+                <SelectTrigger id='mapper-type' className='w-full max-w-sm'>
+                  <SelectValue placeholder={t('mappers.form.type.placeholder')} />
+                </SelectTrigger>
+                <SelectContent>
+                  {(catalog?.types ?? []).map((entry) => (
+                    <SelectItem key={entry.type} value={entry.type}>
+                      {t(`mappers.types.${entry.type}`, { defaultValue: entry.display_name })}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </FormField>
+
+            <FormField label={t('mappers.form.sync.label')}>
+              <ChoiceCards
+                label={t('mappers.form.sync.label')}
+                value={draft.syncMode}
+                onChange={(syncMode) => onDraftChange({ ...draft, syncMode })}
+                options={syncChoices}
+              />
+              {draft.syncMode === 'force' && (
+                <div
+                  role='note'
+                  className={cn(
+                    'mt-3 flex gap-2.5 rounded-sm border px-3 py-2.5 text-[13px]',
+                    'border-fk-amber-border bg-fk-amber-soft/50 text-neutral-700 dark:text-neutral-300'
+                  )}
+                >
+                  <AlertTriangle className='mt-0.5 size-4 shrink-0 text-fk-amber' />
+                  <div className='space-y-1'>
+                    <p className='font-medium'>{t('mappers.force_warning.title')}</p>
+                    <p>{t('mappers.force_warning.removal')}</p>
+                    <p>{t('mappers.force_warning.manual_grant')}</p>
+                    <p>{t('mappers.force_warning.preexisting')}</p>
+                  </div>
                 </div>
-              </div>
+              )}
+            </FormField>
+
+            {descriptor?.fields.map(renderField)}
+
+            {submitError && (
+              <p role='alert' className='text-sm text-fk-danger'>
+                {submitError}
+              </p>
             )}
-          </FormField>
-
-          {descriptor?.fields.map(renderField)}
-
-          {submitError && (
-            <p role='alert' className='text-sm text-fk-danger'>
-              {submitError}
-            </p>
-          )}
+          </fieldset>
         </DialogBody>
 
         <DialogFooter>
