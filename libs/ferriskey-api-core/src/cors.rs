@@ -350,6 +350,7 @@ pub struct CorsOriginResolver<R> {
     root_path: String,
     static_origins: HashSet<Origin>,
     cache: Arc<RealmOriginCache>,
+    lookup_budget: Option<Duration>,
 }
 
 impl<R: WebOriginResolver> CorsOriginResolver<R> {
@@ -369,7 +370,13 @@ impl<R: WebOriginResolver> CorsOriginResolver<R> {
             root_path,
             static_origins,
             cache,
+            lookup_budget: None,
         })
+    }
+
+    pub fn bounded_by(mut self, lookup_budget: Option<Duration>) -> Self {
+        self.lookup_budget = lookup_budget;
+        self
     }
 
     pub fn invalidate(&self, realm_name: &str) {
@@ -405,11 +412,22 @@ impl<R: WebOriginResolver> CorsOriginResolver<R> {
             return Some(cached);
         }
 
-        match self
-            .resolver
-            .resolve_realm_origins(realm_name.to_string())
-            .await
-        {
+        let lookup = self.resolver.resolve_realm_origins(realm_name.to_string());
+        let outcome = match self.lookup_budget {
+            Some(budget) => match tokio::time::timeout(budget, lookup).await {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    warn!(
+                        realm = realm_name,
+                        "web origin lookup exceeded its budget, refusing cross-origin request"
+                    );
+                    return None;
+                }
+            },
+            None => lookup.await,
+        };
+
+        match outcome {
             Ok(origins) => {
                 let origins = Arc::new(origins);
                 self.cache
@@ -436,6 +454,7 @@ mod resolver_tests {
         origins: HashMap<String, Vec<String>>,
         calls: AtomicUsize,
         fails: bool,
+        delay: Duration,
     }
 
     impl FakeStore {
@@ -447,6 +466,7 @@ mod resolver_tests {
                 )]),
                 calls: AtomicUsize::new(0),
                 fails: false,
+                delay: Duration::ZERO,
             }
         }
 
@@ -455,7 +475,13 @@ mod resolver_tests {
                 origins: HashMap::new(),
                 calls: AtomicUsize::new(0),
                 fails: true,
+                delay: Duration::ZERO,
             }
+        }
+
+        fn slow(mut self, delay: Duration) -> Self {
+            self.delay = delay;
+            self
         }
 
         fn calls(&self) -> usize {
@@ -469,6 +495,10 @@ mod resolver_tests {
             realm_name: String,
         ) -> Result<HashSet<Origin>, CoreError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+
+            if !self.delay.is_zero() {
+                tokio::time::sleep(self.delay).await;
+            }
 
             if self.fails {
                 return Err(CoreError::InternalServerError);
@@ -656,6 +686,63 @@ mod resolver_tests {
             .await;
 
         assert_eq!(store.calls(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lookup_slower_than_its_budget_refuses_the_origin() {
+        let store = Arc::new(
+            FakeStore::holding("tenant-a", &["https://a.example.com"])
+                .slow(Duration::from_secs(10)),
+        );
+        let resolver = resolver(store, &[]).bounded_by(Some(Duration::from_secs(2)));
+
+        assert!(
+            !resolver
+                .is_allowed("/realms/tenant-a/clients", "https://a.example.com")
+                .await
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_slow_lookup_is_not_cached() {
+        let slow = Arc::new(
+            FakeStore::holding("tenant-a", &["https://a.example.com"])
+                .slow(Duration::from_secs(10)),
+        );
+        let cache = Arc::new(RealmOriginCache::new(Duration::from_secs(30)));
+        let refusing = CorsOriginResolver::new(slow, String::new(), &[], Arc::clone(&cache))
+            .expect("valid")
+            .bounded_by(Some(Duration::from_secs(2)));
+        assert!(
+            !refusing
+                .is_allowed("/realms/tenant-a/clients", "https://a.example.com")
+                .await
+        );
+
+        let fast = Arc::new(FakeStore::holding("tenant-a", &["https://a.example.com"]));
+        let answering = CorsOriginResolver::new(fast, String::new(), &[], cache)
+            .expect("valid")
+            .bounded_by(Some(Duration::from_secs(2)));
+        assert!(
+            answering
+                .is_allowed("/realms/tenant-a/clients", "https://a.example.com")
+                .await
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resolver_without_a_budget_waits_for_a_slow_lookup() {
+        let store = Arc::new(
+            FakeStore::holding("tenant-a", &["https://a.example.com"])
+                .slow(Duration::from_secs(120)),
+        );
+        let resolver = resolver(store, &[]).bounded_by(None);
+
+        assert!(
+            resolver
+                .is_allowed("/realms/tenant-a/clients", "https://a.example.com")
+                .await
+        );
     }
 
     #[test]

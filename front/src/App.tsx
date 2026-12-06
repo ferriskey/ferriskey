@@ -1,6 +1,6 @@
 import type { AxiosInstance } from 'axios'
 import axios from 'axios'
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { fetcher } from './api'
@@ -8,6 +8,8 @@ import { createApiClient } from './api/api.client'
 import { TanstackQueryApiClient } from './api/api.tanstack'
 import { useGetConfig } from './api/config.api'
 import './App.css'
+import { PageLoadFailed } from './components/page-load-failed'
+import { RouteErrorBoundary } from './components/route-error-boundary'
 import { useTheme } from './components/theme-provider'
 import { Toaster } from './components/ui/sonner'
 import { BasicSpinner } from './components/ui/spinner'
@@ -24,6 +26,16 @@ function RouteFallback() {
     <div className='h-screen flex items-center justify-center text-gray-500'>
       <BasicSpinner />
     </div>
+  )
+}
+
+function LazyRoute({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation()
+
+  return (
+    <RouteErrorBoundary resetKey={pathname} fallback={<PageLoadFailed className='h-screen' />}>
+      <Suspense fallback={<RouteFallback />}>{children}</Suspense>
+    </RouteErrorBoundary>
   )
 }
 
@@ -291,17 +303,17 @@ function AppRoutes() {
           <Route
             path='authentication/*'
             element={
-              <Suspense fallback={<RouteFallback />}>
+              <LazyRoute>
                 <PageAuthentication />
-              </Suspense>
+              </LazyRoute>
             }
           />
           <Route
             path='*'
             element={
-              <Suspense fallback={<RouteFallback />}>
+              <LazyRoute>
                 <IamApp />
-              </Suspense>
+              </LazyRoute>
             }
           />
         </Route>

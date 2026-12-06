@@ -58,9 +58,10 @@ fn pool_options(
     idle: Duration,
     mut settings: Vec<(&'static str, String)>,
 ) -> ConnectOptions {
-    if let Some(timeout) = config.statement_timeout {
-        settings.push(("statement_timeout", timeout.as_millis().to_string()));
-    }
+    let budget = config
+        .statement_timeout
+        .map_or(0, |timeout| timeout.as_millis());
+    settings.push(("statement_timeout", budget.to_string()));
 
     let mut opt = ConnectOptions::new(config.database_url.clone());
     opt.max_connections(config.max_connections)
@@ -246,12 +247,13 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn spec_2028_3_without_a_budget_the_server_default_applies() {
+    async fn spec_2028_3_without_a_budget_an_inherited_limit_is_lifted() {
         let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
             "postgres://ferriskey:ferriskey@localhost:5432/ferriskey".to_string()
         });
+        let separator = if database_url.contains('?') { '&' } else { '?' };
         let postgres = Postgres::new(PostgresConfig {
-            database_url,
+            database_url: format!("{database_url}{separator}options=-c statement_timeout=5000"),
             max_connections: 2,
             min_connections: 1,
             async_refresh_tokens: false,
@@ -260,7 +262,9 @@ mod tests {
         .await
         .expect("connect");
 
-        assert_eq!(setting(&postgres.get_db(), "statement_timeout").await, "0");
+        for db in [postgres.get_db(), postgres.get_async_commit_db()] {
+            assert_eq!(setting(&db, "statement_timeout").await, "0");
+        }
     }
 
     async fn synchronous_commit(db: &DatabaseConnection) -> String {

@@ -89,7 +89,8 @@ pub fn router(state: AppState) -> Result<Router, anyhow::Error> {
             &state.args.server.allowed_origins,
             state.web_origin_cache.clone(),
         )
-        .map_err(|error| anyhow::anyhow!("Invalid origin in ALLOWED_ORIGINS: {error}"))?,
+        .map_err(|error| anyhow::anyhow!("Invalid origin in ALLOWED_ORIGINS: {error}"))?
+        .bounded_by(state.args.server.request_timeout()),
     );
 
     debug!(

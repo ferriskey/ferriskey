@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use ferriskey_mail::email_verification::ports::EmailVerificationTokenRepository;
 use ferriskey_security::jwt::ports::{AccessTokenRepository, RefreshTokenRepository};
 
+use crate::domain::abyss::identity_provider::broker::BrokerAuthSessionRepository;
 use crate::domain::authentication::ports::AuthSessionRepository;
 use crate::domain::session::ports::UserSessionRepository;
 
@@ -23,14 +24,16 @@ pub struct Swept {
     pub user_sessions: u64,
     pub auth_sessions: u64,
     pub email_verification_tokens: u64,
+    pub broker_auth_sessions: u64,
 }
 
-pub struct ExpiringRows<A, R, S, L, V> {
+pub struct ExpiringRows<A, R, S, L, V, B> {
     pub access_tokens: A,
     pub refresh_tokens: R,
     pub user_sessions: S,
     pub auth_sessions: L,
     pub email_verification_tokens: V,
+    pub broker_auth_sessions: B,
 }
 
 pub(crate) async fn purge_in_batches<F, Fut, E>(table: &str, batch: u64, mut delete_batch: F) -> u64
@@ -64,8 +67,8 @@ where
     purged
 }
 
-pub async fn sweep_expired_rows<A, R, S, L, V>(
-    rows: &ExpiringRows<A, R, S, L, V>,
+pub async fn sweep_expired_rows<A, R, S, L, V, B>(
+    rows: &ExpiringRows<A, R, S, L, V, B>,
     before: DateTime<Utc>,
     batch: u64,
 ) -> Swept
@@ -75,6 +78,7 @@ where
     S: UserSessionRepository,
     L: AuthSessionRepository,
     V: EmailVerificationTokenRepository,
+    B: BrokerAuthSessionRepository,
 {
     Swept {
         access_tokens: purge_in_batches("access_tokens", batch, || {
@@ -89,6 +93,10 @@ where
             rows.user_sessions.delete_expired(before, batch)
         })
         .await,
+        broker_auth_sessions: purge_in_batches("broker_auth_sessions", batch, || {
+            rows.broker_auth_sessions.delete_expired(before, batch)
+        })
+        .await,
         auth_sessions: purge_in_batches("auth_sessions", batch, || {
             rows.auth_sessions.delete_expired(before, batch)
         })
@@ -100,13 +108,14 @@ where
     }
 }
 
-pub async fn expired_rows_retention_task<A, R, S, L, V>(rows: ExpiringRows<A, R, S, L, V>)
+pub async fn expired_rows_retention_task<A, R, S, L, V, B>(rows: ExpiringRows<A, R, S, L, V, B>)
 where
     A: AccessTokenRepository,
     R: RefreshTokenRepository,
     S: UserSessionRepository,
     L: AuthSessionRepository,
     V: EmailVerificationTokenRepository,
+    B: BrokerAuthSessionRepository,
 {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -124,6 +133,7 @@ where
                 user_sessions = swept.user_sessions,
                 auth_sessions = swept.auth_sessions,
                 email_verification_tokens = swept.email_verification_tokens,
+                broker_auth_sessions = swept.broker_auth_sessions,
                 retention_days = EXPIRED_ROW_RETENTION_DAYS,
                 "Retention: purged rows expired past the retention window"
             );
@@ -142,6 +152,11 @@ mod db_tests {
     use ferriskey_mail::email_verification::ports::{
         CreateEmailVerificationTokenInput, EmailVerificationTokenRepository,
     };
+
+    use crate::domain::abyss::identity_provider::broker::{
+        BrokerAuthSessionRepository, CreateBrokerAuthSessionRequest,
+    };
+    use crate::infrastructure::identity_provider::repositories::broker_auth_session_repository::PostgresBrokerAuthSessionRepository;
 
     use super::{ExpiringRows, Swept, sweep_expired_rows};
     use crate::domain::authentication::entities::{AuthProtocol, AuthSession, AuthSessionParams};
@@ -162,10 +177,13 @@ mod db_tests {
             PostgresUserSessionRepository,
             PostgresAuthSessionRepository,
             PostgresEmailVerificationTokenRepository,
+            PostgresBrokerAuthSessionRepository,
         >,
+        pool: sqlx::PgPool,
         realm_id: Uuid,
         user_id: Uuid,
         client_id: Uuid,
+        identity_provider_id: Uuid,
     }
 
     async fn setup() -> Fixture {
@@ -225,6 +243,17 @@ mod db_tests {
         .await
         .expect("insert client");
 
+        let identity_provider_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO identity_providers (id, realm_id, alias, provider_id) \
+             VALUES ($1, $2, 'test-idp', 'oidc')",
+        )
+        .bind(identity_provider_id)
+        .bind(realm_id)
+        .execute(&pool)
+        .await
+        .expect("insert identity provider");
+
         let db = SeaOrmDatabase::connect(&schema_url)
             .await
             .expect("sea-orm connect");
@@ -235,11 +264,16 @@ mod db_tests {
                 refresh_tokens: PostgresRefreshTokenRepository::new(db.clone()),
                 user_sessions: PostgresUserSessionRepository::new(db.clone()),
                 auth_sessions: PostgresAuthSessionRepository::new(db.clone()),
-                email_verification_tokens: PostgresEmailVerificationTokenRepository::new(db),
+                email_verification_tokens: PostgresEmailVerificationTokenRepository::new(
+                    db.clone(),
+                ),
+                broker_auth_sessions: PostgresBrokerAuthSessionRepository::new(db),
             },
+            pool,
             realm_id,
             user_id,
             client_id,
+            identity_provider_id,
         }
     }
 
@@ -353,6 +387,48 @@ mod db_tests {
         token_hash
     }
 
+    async fn broker_session(
+        fixture: &Fixture,
+        expires_at: chrono::DateTime<Utc>,
+        auth_session_id: Option<Uuid>,
+    ) -> Uuid {
+        fixture
+            .rows
+            .broker_auth_sessions
+            .create(CreateBrokerAuthSessionRequest {
+                realm_id: fixture.realm_id,
+                identity_provider_id: fixture.identity_provider_id,
+                client_id: fixture.client_id,
+                redirect_uri: "http://localhost/callback".into(),
+                response_type: "code".into(),
+                scope: "openid".into(),
+                state: None,
+                nonce: None,
+                broker_state: format!("state-{}", Uuid::new_v4().simple()),
+                code_verifier: None,
+                code_challenge: None,
+                code_challenge_method: None,
+                auth_session_id,
+                expires_at,
+            })
+            .await
+            .expect("create broker session")
+            .id
+    }
+
+    async fn find_broker_session(
+        fixture: &Fixture,
+        id: Uuid,
+    ) -> Option<crate::domain::abyss::identity_provider::broker::BrokerAuthSession> {
+        fixture
+            .rows
+            .broker_auth_sessions
+            .get_by_id(id)
+            .await
+            .expect("read")
+            .map(|session| session.across_realms())
+    }
+
     async fn has_auth_session(fixture: &Fixture, id: Uuid) -> bool {
         fixture
             .rows
@@ -395,6 +471,62 @@ mod db_tests {
         assert!(!has_email_verification_token(&fixture, &stale_token).await);
         assert!(has_email_verification_token(&fixture, &recent_token).await);
         assert!(has_email_verification_token(&fixture, &live_token).await);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn spec_2030_the_broker_reference_to_an_auth_session_is_indexed() {
+        let fixture = setup().await;
+
+        let definitions: Vec<String> = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() AND tablename = 'broker_auth_sessions'",
+        )
+        .fetch_all(&fixture.pool)
+        .await
+        .expect("read indexes");
+
+        assert!(
+            definitions
+                .iter()
+                .any(|definition| definition.ends_with("(auth_session_id)")),
+            "{definitions:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn spec_2030_a_sweep_removes_broker_sessions_past_the_cutoff() {
+        let fixture = setup().await;
+        let now = Utc::now();
+
+        let abandoned = broker_session(&fixture, now - Duration::days(10), None).await;
+        let recent = broker_session(&fixture, now - Duration::hours(1), None).await;
+        let live = broker_session(&fixture, now + Duration::minutes(10), None).await;
+
+        let swept = sweep_expired_rows(&fixture.rows, now - Duration::days(7), 1).await;
+
+        assert_eq!(swept.broker_auth_sessions, 1);
+        assert!(find_broker_session(&fixture, abandoned).await.is_none());
+        assert!(find_broker_session(&fixture, recent).await.is_some());
+        assert!(find_broker_session(&fixture, live).await.is_some());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn spec_2030_an_auth_session_named_by_a_broker_session_is_still_purged() {
+        let fixture = setup().await;
+        let now = Utc::now();
+
+        let auth = auth_session(&fixture, now - Duration::days(10)).await;
+        let broker = broker_session(&fixture, now + Duration::minutes(10), Some(auth)).await;
+
+        let swept = sweep_expired_rows(&fixture.rows, now - Duration::days(7), 1).await;
+
+        assert_eq!(swept.auth_sessions, 1);
+        assert!(!has_auth_session(&fixture, auth).await);
+        let kept = find_broker_session(&fixture, broker).await.expect("kept");
+        assert_eq!(kept.auth_session_id, None);
     }
 
     #[tokio::test]
