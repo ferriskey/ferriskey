@@ -7,10 +7,12 @@ use tokio::time::{Instant, interval, sleep, timeout};
 use tracing::warn;
 use uuid::Uuid;
 
+use super::change::{self, Change};
 use super::state::{ChangeFeed, TokenState};
 
 const CHANNEL: &str = "ferriskey_token_state";
 const HEARTBEAT_PREFIX: &str = "ping:";
+const CHANGES_MARK: char = '|';
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(15);
 const SILENCE_LIMIT: Duration = Duration::from_secs(45);
 const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -60,11 +62,11 @@ async fn publish(pool: PgPool, origin: String, mut feed: ChangeFeed) {
 
     loop {
         tokio::select! {
-            more = feed.next() => {
-                if !more {
+            changes = feed.next() => {
+                let Some(changes) = changes else {
                     return;
-                }
-                announce_until_sent(&pool, &origin).await;
+                };
+                announce_until_sent(&pool, &announcement(&origin, &changes)).await;
             }
             _ = heartbeat.tick() => {
                 let _ = announce(&pool, &format!("{HEARTBEAT_PREFIX}{origin}")).await;
@@ -112,7 +114,7 @@ async fn listen(pool: PgPool, origin: String, state: Arc<TokenState>) {
         match subscribe(&pool).await {
             Ok(mut listener) => {
                 retry = FIRST_RETRY;
-                state.changed_elsewhere();
+                state.changed_elsewhere(&Change::Everything).await;
                 state.set_synced(true);
                 relay(&mut listener, &origin, &state, SILENCE_LIMIT).await;
                 state.set_synced(false);
@@ -139,8 +141,8 @@ async fn relay(listener: &mut PgListener, origin: &str, state: &TokenState, sile
     loop {
         tokio::select! {
             received = listener.try_recv() => match received {
-                Ok(Some(notification)) => react(notification.payload(), origin, state),
-                Ok(None) => state.changed_elsewhere(),
+                Ok(Some(notification)) => react(notification.payload(), origin, state).await,
+                Ok(None) => state.changed_elsewhere(&Change::Everything).await,
                 Err(error) => {
                     warn!(%error, "the token and session change listener stopped");
                     return;
@@ -155,8 +157,8 @@ async fn relay(listener: &mut PgListener, origin: &str, state: &TokenState, sile
     }
 }
 
-fn react(payload: &str, origin: &str, state: &TokenState) {
-    if payload == origin || payload.starts_with(HEARTBEAT_PREFIX) {
+async fn react(payload: &str, origin: &str, state: &TokenState) {
+    if payload.starts_with(HEARTBEAT_PREFIX) || replica_of(payload) == replica_of(origin) {
         return;
     }
 
@@ -170,7 +172,37 @@ fn react(payload: &str, origin: &str, state: &TokenState) {
         return;
     }
 
-    state.changed_elsewhere();
+    for change in changes_of(payload) {
+        state.changed_elsewhere(&change).await;
+    }
+}
+
+fn announcement(origin: &str, changes: &[Change]) -> String {
+    let (replica, schema) = match origin.split_once('/') {
+        Some((replica, _)) => (replica, &origin[replica.len()..]),
+        None => (origin, ""),
+    };
+
+    format!("{replica}{CHANGES_MARK}{}{schema}", change::encode(changes))
+}
+
+fn head_of(announcement: &str) -> &str {
+    announcement
+        .split_once('/')
+        .map_or(announcement, |(head, _)| head)
+}
+
+fn replica_of(announcement: &str) -> &str {
+    let head = head_of(announcement);
+    head.split_once(CHANGES_MARK)
+        .map_or(head, |(replica, _)| replica)
+}
+
+fn changes_of(announcement: &str) -> Vec<Change> {
+    head_of(announcement).split_once(CHANGES_MARK).map_or_else(
+        || vec![Change::Everything],
+        |(_, changes)| change::decode(changes),
+    )
 }
 
 /// A comma marks a `search_path` list.
@@ -233,48 +265,126 @@ mod tests {
     const LISTENING_AT_LAST: Duration = Duration::from_secs(20);
 
     #[test]
-    fn a_foreign_announcement_empties_the_caches() {
-        let (state, _feed) = TokenState::new(Duration::from_secs(60));
+    fn spec_2027_7_an_announcement_names_its_replica_then_its_changes_then_its_schema() {
+        let session = Uuid::new_v4();
+        let origin = new_origin("public");
+        let replica = replica_of(&origin).to_owned();
 
-        react("another-replica", "this-replica", &state);
+        let sent = announcement(&origin, &[Change::Session(session)]);
 
-        assert_eq!(state.generation(), 1);
+        assert_eq!(sent, format!("{replica}|s:{session}/public"));
+        assert_eq!(replica_of(&sent), replica);
+        assert_eq!(changes_of(&sent), vec![Change::Session(session)]);
+        assert_eq!(schema_of(&sent), schema_of(&origin));
     }
 
     #[test]
-    fn a_replica_ignores_its_own_announcement_and_every_heartbeat() {
-        let (state, _feed) = TokenState::new(Duration::from_secs(60));
+    fn spec_2027_7_a_replica_without_a_schema_still_names_its_changes() {
+        let user = Uuid::new_v4();
+        let origin = new_origin("public,public");
 
-        react("this-replica", "this-replica", &state);
-        react("ping:another-replica", "this-replica", &state);
-        react("ping:this-replica", "this-replica", &state);
+        let sent = announcement(&origin, &[Change::User(user)]);
+
+        assert_eq!(schema_of(&sent), None);
+        assert_eq!(changes_of(&sent), vec![Change::User(user)]);
+    }
+
+    #[test]
+    fn spec_2027_8_an_announcement_of_an_older_replica_empties_everything() {
+        assert_eq!(
+            changes_of("another-replica/public"),
+            vec![Change::Everything]
+        );
+        assert_eq!(changes_of("another-replica"), vec![Change::Everything]);
+    }
+
+    #[test]
+    fn spec_2027_8_an_older_replica_reads_the_schema_of_a_new_announcement() {
+        let origin = new_origin("public");
+
+        let sent = announcement(&origin, &[Change::Session(Uuid::new_v4())]);
+
+        assert_eq!(
+            sent.split_once('/').map(|(_, schema)| schema),
+            Some("public")
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_2027_9_a_replica_ignores_its_own_targeted_announcement() {
+        let (state, _feed) = TokenState::new(Duration::from_secs(60));
+        let origin = new_origin("public");
+
+        react(
+            &announcement(&origin, &[Change::Session(Uuid::new_v4())]),
+            &origin,
+            &state,
+        )
+        .await;
 
         assert_eq!(state.generation(), 0);
     }
 
-    #[test]
-    fn an_announcement_of_another_schema_leaves_the_caches_alone() {
+    #[tokio::test]
+    async fn spec_2027_9_a_targeted_announcement_of_another_replica_is_applied_once_per_change() {
+        let (state, _feed) = TokenState::new(Duration::from_secs(60));
+        let changes = [Change::Session(Uuid::new_v4()), Change::Subjects];
+
+        react(
+            &announcement(&new_origin("public"), &changes),
+            &new_origin("public"),
+            &state,
+        )
+        .await;
+
+        assert_eq!(state.generation(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_foreign_announcement_empties_the_caches() {
+        let (state, _feed) = TokenState::new(Duration::from_secs(60));
+
+        react("another-replica", "this-replica", &state).await;
+
+        assert_eq!(state.generation(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_replica_ignores_its_own_announcement_and_every_heartbeat() {
+        let (state, _feed) = TokenState::new(Duration::from_secs(60));
+
+        react("this-replica", "this-replica", &state).await;
+        react("ping:another-replica", "this-replica", &state).await;
+        react("ping:this-replica", "this-replica", &state).await;
+
+        assert_eq!(state.generation(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_announcement_of_another_schema_leaves_the_caches_alone() {
         let (state, _feed) = TokenState::new(Duration::from_secs(60));
 
         react(
             "another-replica/oidc_other",
             "this-replica/oidc_mine",
             &state,
-        );
+        )
+        .await;
 
         assert_eq!(state.generation(), 0);
     }
 
-    #[test]
-    fn an_announcement_of_the_same_schema_or_without_one_empties_the_caches() {
+    #[tokio::test]
+    async fn an_announcement_of_the_same_schema_or_without_one_empties_the_caches() {
         let (state, _feed) = TokenState::new(Duration::from_secs(60));
 
         react(
             "another-replica/oidc_mine",
             "this-replica/oidc_mine",
             &state,
-        );
-        react("another-replica", "this-replica/oidc_mine", &state);
+        )
+        .await;
+        react("another-replica", "this-replica/oidc_mine", &state).await;
 
         assert_eq!(state.generation(), 2);
     }
@@ -293,44 +403,46 @@ mod tests {
         assert_eq!(canonical_schema("\"public\""), canonical_schema("PUBLIC"));
     }
 
-    #[test]
-    fn announcements_of_two_spellings_of_one_schema_empty_the_caches() {
+    #[tokio::test]
+    async fn announcements_of_two_spellings_of_one_schema_empty_the_caches() {
         let (state, _feed) = TokenState::new(Duration::from_secs(60));
 
-        react(&new_origin("PUBLIC"), &new_origin("public"), &state);
+        react(&new_origin("PUBLIC"), &new_origin("public"), &state).await;
 
         assert_eq!(state.generation(), 1);
     }
 
-    #[test]
-    fn a_change_from_a_schema_named_like_a_heartbeat_empties_the_caches() {
+    #[tokio::test]
+    async fn a_change_from_a_schema_named_like_a_heartbeat_empties_the_caches() {
         let (state, _feed) = TokenState::new(Duration::from_secs(60));
 
         react(
             &new_origin("\"ping:tenant\""),
             &new_origin("\"ping:tenant\""),
             &state,
-        );
+        )
+        .await;
 
         assert_eq!(state.generation(), 1);
     }
 
-    #[test]
-    fn a_heartbeat_is_ignored_whatever_the_schema_of_its_replica() {
+    #[tokio::test]
+    async fn a_heartbeat_is_ignored_whatever_the_schema_of_its_replica() {
         let schemas = ["public", "other", "\"ping:tenant\"", "public,public"];
 
-        let emptied: Vec<_> = schemas
-            .into_iter()
-            .filter(|schema| {
-                let (state, _feed) = TokenState::new(Duration::from_secs(60));
-                react(
-                    &format!("{HEARTBEAT_PREFIX}{}", new_origin(schema)),
-                    &new_origin(schema),
-                    &state,
-                );
-                state.generation() > 0
-            })
-            .collect();
+        let mut emptied = Vec::new();
+        for schema in schemas {
+            let (state, _feed) = TokenState::new(Duration::from_secs(60));
+            react(
+                &format!("{HEARTBEAT_PREFIX}{}", new_origin(schema)),
+                &new_origin(schema),
+                &state,
+            )
+            .await;
+            if state.generation() > 0 {
+                emptied.push(schema);
+            }
+        }
 
         assert!(
             emptied.is_empty(),
@@ -338,37 +450,38 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_schema_with_a_slash_is_compared_whole() {
+    #[tokio::test]
+    async fn a_schema_with_a_slash_is_compared_whole() {
         let (state, _feed) = TokenState::new(Duration::from_secs(60));
 
-        react(&new_origin("\"a/b\""), &new_origin("\"a\""), &state);
+        react(&new_origin("\"a/b\""), &new_origin("\"a\""), &state).await;
         assert_eq!(state.generation(), 0);
 
-        react(&new_origin("\"a/b\""), &new_origin("\"a/b\""), &state);
+        react(&new_origin("\"a/b\""), &new_origin("\"a/b\""), &state).await;
         assert_eq!(state.generation(), 1);
     }
 
-    #[test]
-    fn a_schema_list_and_a_single_schema_empty_each_other() {
+    #[tokio::test]
+    async fn a_schema_list_and_a_single_schema_empty_each_other() {
         let (state, _feed) = TokenState::new(Duration::from_secs(60));
 
-        react(&new_origin("public,public"), &new_origin("public"), &state);
-        react(&new_origin("public"), &new_origin("public,public"), &state);
+        react(&new_origin("public,public"), &new_origin("public"), &state).await;
+        react(&new_origin("public"), &new_origin("public,public"), &state).await;
         react(
             &new_origin("public,public"),
             &new_origin("public,public"),
             &state,
-        );
+        )
+        .await;
 
         assert_eq!(state.generation(), 3);
     }
 
-    #[test]
-    fn a_quoted_name_holding_a_comma_is_taken_for_a_list() {
+    #[tokio::test]
+    async fn a_quoted_name_holding_a_comma_is_taken_for_a_list() {
         let (state, _feed) = TokenState::new(Duration::from_secs(60));
 
-        react(&new_origin("\"a,b\""), &new_origin("other"), &state);
+        react(&new_origin("\"a,b\""), &new_origin("other"), &state).await;
 
         assert_eq!(state.generation(), 1);
     }
@@ -413,8 +526,8 @@ mod tests {
         assert!(schema_of(&new_origin("\"$user\"")).is_none());
     }
 
-    #[test]
-    fn a_unicode_space_stays_part_of_the_name() {
+    #[tokio::test]
+    async fn a_unicode_space_stays_part_of_the_name() {
         for space in ['\u{a0}', '\u{85}', '\u{3000}'] {
             let (state, _feed) = TokenState::new(Duration::from_secs(60));
 
@@ -422,20 +535,21 @@ mod tests {
                 &new_origin(&format!("public{space}")),
                 &new_origin(&format!("\"public{space}\"")),
                 &state,
-            );
+            )
+            .await;
 
             assert_eq!(state.generation(), 1, "U+{:04X} was trimmed", space as u32);
         }
     }
 
-    #[test]
-    fn two_spellings_of_one_overlong_name_empty_the_caches() {
+    #[tokio::test]
+    async fn two_spellings_of_one_overlong_name_empty_the_caches() {
         let (state, _feed) = TokenState::new(Duration::from_secs(60));
         let kept = "a".repeat(63);
         let spelled_longer = format!("{kept}b");
 
-        react(&new_origin(&spelled_longer), &new_origin(&kept), &state);
-        react(&new_origin(&kept), &new_origin(&spelled_longer), &state);
+        react(&new_origin(&spelled_longer), &new_origin(&kept), &state).await;
+        react(&new_origin(&kept), &new_origin(&spelled_longer), &state).await;
 
         assert_eq!(state.generation(), 2);
     }
@@ -466,6 +580,49 @@ mod tests {
         PgPool::connect(&url).await.expect("connect")
     }
 
+    async fn checked_against_the_store(state: &TokenState, session_id: Uuid) -> bool {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::infrastructure::common::Retention;
+        use crate::infrastructure::token_state::state::TokenVerdict;
+
+        let loaded = AtomicBool::new(false);
+        state
+            .unrevoked()
+            .load(session_id.to_string().as_str(), || async {
+                loaded.store(true, Ordering::SeqCst);
+                let verdict = TokenVerdict {
+                    revoked: false,
+                    user_id: Uuid::nil(),
+                    session_id: Some(session_id),
+                };
+                Ok::<_, String>((verdict, Retention::Keep))
+            })
+            .await
+            .expect("load");
+        loaded.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn spec_2027_10_a_logout_on_one_replica_drops_only_that_session_on_the_other() {
+        let pool = pool().await;
+        let schema = format!("token_state_{}", Uuid::new_v4().simple());
+        let first = replica(&pool, &schema).await;
+        let second = replica(&pool, &schema).await;
+        let (logged_out, untouched) = (Uuid::new_v4(), Uuid::new_v4());
+        checked_against_the_store(&second, logged_out).await;
+        checked_against_the_store(&second, untouched).await;
+        let mut watching = second.subscribe();
+        let seen = second.generation();
+
+        first.changed(Change::Session(logged_out)).await;
+
+        wait_past(&mut watching, seen).await;
+        assert!(checked_against_the_store(&second, logged_out).await);
+        assert!(!checked_against_the_store(&second, untouched).await);
+    }
+
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
     async fn a_change_on_one_replica_empties_the_other() {
@@ -475,7 +632,7 @@ mod tests {
         let mut watching = second.subscribe();
         let seen = second.generation();
 
-        first.changed();
+        first.changed(Change::Everything).await;
 
         wait_past(&mut watching, seen).await;
         assert!(second.synced());
@@ -491,7 +648,7 @@ mod tests {
         let mut watching = second.subscribe();
         let seen = second.generation();
 
-        first.changed();
+        first.changed(Change::Everything).await;
 
         wait_past(&mut watching, seen).await;
     }
@@ -506,7 +663,7 @@ mod tests {
         let mut watching = second.subscribe();
         let seen = second.generation();
 
-        first.changed();
+        first.changed(Change::Everything).await;
 
         wait_past(&mut watching, seen).await;
     }
@@ -523,7 +680,7 @@ mod tests {
         let (mut sibling_moves, sibling_seen) = (sibling.subscribe(), sibling.generation());
         let (mut stranger_moves, stranger_seen) = (stranger.subscribe(), stranger.generation());
 
-        first.changed();
+        first.changed(Change::Everything).await;
 
         // The sibling hearing the change proves it was sent.
         // The stranger shares the channel, so it heard it too.
