@@ -142,7 +142,7 @@ impl<R: ClientRepository> ClientRepository for InvalidatingClientRepository<R> {
 
     async fn delete_by_id(&self, client: &Scoped<Client>) -> Result<(), CoreError> {
         let deleted = self.inner.delete_by_id(client).await;
-        self.state.changed(Change::Subjects).await;
+        self.state.changed(Change::Everything).await;
         deleted
     }
 
@@ -179,12 +179,16 @@ impl<R: ClientRepository> ClientRepository for InvalidatingClientRepository<R> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use ferriskey_domain::authentication::entities::AuthProtocol;
     use ferriskey_domain::client::entities::{ClientConfig, ClientType};
     use ferriskey_domain::client::ports::MockClientRepository;
     use ferriskey_domain::role::ports::MockRoleRepository;
 
     use super::*;
+    use crate::infrastructure::common::Retention;
+    use crate::infrastructure::token_state::state::CachedSession;
     use crate::infrastructure::token_state::test_support::{role, scoped, synced_state};
 
     fn client() -> Client {
@@ -320,6 +324,37 @@ mod tests {
         assert_eq!(state.generation(), 1);
         repository.delete_by_id(&target).await.expect("delete");
         assert_eq!(state.generation(), 2);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_client_empties_the_session_cache() {
+        let state = synced_state();
+        let mut inner = MockClientRepository::new();
+        inner
+            .expect_delete_by_id()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let repository = InvalidatingClientRepository::new(inner, state.clone());
+        let session_id = Uuid::new_v4();
+        let loads = AtomicUsize::new(0);
+        let find_session = || async {
+            state
+                .sessions()
+                .load(&session_id, || async {
+                    loads.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, String>((CachedSession::new(None), Retention::Keep))
+                })
+                .await
+                .expect("load");
+        };
+        find_session().await;
+
+        repository
+            .delete_by_id(&scoped(client()))
+            .await
+            .expect("delete");
+        find_session().await;
+
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
