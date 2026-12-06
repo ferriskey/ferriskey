@@ -288,7 +288,10 @@ type FederationRepo = FederationRepositoryImpl;
 type BrokerAuthSessionRepo = PostgresBrokerAuthSessionRepository;
 type IdentityProviderLinkRepo = PostgresIdentityProviderLinkRepository;
 type OAuthClientImpl = ReqwestOAuthClient;
-type IdentityProviderMapperRepo = PostgresIdentityProviderMapperRepository;
+type IdentityProviderMapperRepo =
+    crate::infrastructure::token_state::InvalidatingIdentityProviderMapperRepository<
+        PostgresIdentityProviderMapperRepository,
+    >;
 type ClientScopeRepo = CachedClientScopeRepository<PostgresClientScopeRepository>;
 type ProtocolMapperRepo = CachedProtocolMapperRepository<PostgresProtocolMapperRepository>;
 type ScopeMappingRepo = CachedScopeMappingRepository<PostgresScopeMappingRepository>;

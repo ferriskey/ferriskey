@@ -592,6 +592,9 @@ fn complete_email_from_userinfo(
     }
 
     from_token.claims = std::mem::take(&mut from_token.claims).overlaid_with(from_userinfo.claims);
+    if from_token.email_verified.is_some() {
+        return from_token;
+    }
 
     match (&from_token.email, from_userinfo.email) {
         (None, upstream_email @ Some(_)) => {
@@ -2462,6 +2465,17 @@ mod tests {
 
         assert_eq!(merged.email.as_deref(), Some("jane@example.com"));
         assert_eq!(merged.email_verified, None);
+    }
+
+    #[test]
+    fn userinfo_without_email_verified_keeps_the_id_token_verification() {
+        let merged = complete_email_from_userinfo(
+            brokered("42", Some("jane@example.com"), Some(true)),
+            brokered("42", Some("jane@example.com"), None),
+        );
+
+        assert_eq!(merged.email.as_deref(), Some("jane@example.com"));
+        assert_eq!(merged.email_verified, Some(true));
     }
 
     #[test]
