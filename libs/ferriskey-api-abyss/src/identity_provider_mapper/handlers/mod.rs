@@ -1,0 +1,6 @@
+pub mod create_identity_provider_mapper;
+pub mod delete_identity_provider_mapper;
+pub mod get_identity_provider_mapper;
+pub mod list_identity_provider_mapper_types;
+pub mod list_identity_provider_mappers;
+pub mod update_identity_provider_mapper;
