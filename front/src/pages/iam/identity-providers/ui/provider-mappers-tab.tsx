@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Pencil, Plus, Trash2, Workflow } from 'lucide-react'
+import { Pencil, Plus, Trash2, TriangleAlert, Workflow } from 'lucide-react'
 import { Button } from '@/components/kit/button'
 import { EmptyState, Pill, Section } from '@/components/kit'
 import { ConfirmDeleteAlert } from '@/components/confirm-delete-alert'
@@ -12,6 +12,8 @@ type Mapper = Schemas.IdentityProviderMapperResponse
 export interface ProviderMappersTabProps {
   mappers: Mapper[]
   isLoading: boolean
+  isError: boolean
+  onRetry: () => void
   typeName: (type: string) => string
   renderTarget: (mapper: Mapper) => React.ReactNode
   onCreate: () => void
@@ -22,6 +24,8 @@ export interface ProviderMappersTabProps {
 export default function ProviderMappersTab({
   mappers,
   isLoading,
+  isError,
+  onRetry,
   typeName,
   renderTarget,
   onCreate,
@@ -85,6 +89,18 @@ export default function ProviderMappersTab({
               </li>
             ))}
           </ul>
+        ) : isError ? (
+          <EmptyState
+            icon={TriangleAlert}
+            compact
+            label={t('mappers.load_error.title')}
+            hint={t('mappers.load_error.hint')}
+            action={
+              <Button size='sm' variant='outline' onClick={onRetry}>
+                {t('mappers.load_error.retry')}
+              </Button>
+            }
+          />
         ) : isLoading ? (
           <div className='h-16 animate-pulse rounded-sm bg-neutral-100 dark:bg-fk-raised' />
         ) : (

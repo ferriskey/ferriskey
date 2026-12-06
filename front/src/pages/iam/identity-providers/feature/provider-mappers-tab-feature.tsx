@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { Schemas } from '@/api/api.client'
@@ -62,8 +62,17 @@ function MapperTarget({ realm, mapper }: { realm: string; mapper: Mapper }) {
 
 export default function ProviderMappersTabFeature({ realm, alias }: ProviderMappersTabFeatureProps) {
   const { t } = useTranslation('identity-provider')
-  const { data, isLoading } = useIdentityProviderMappers({ realm, alias })
-  const { data: catalog } = useIdentityProviderMapperTypes({ realm })
+  const {
+    data,
+    isLoading,
+    isError: listFailed,
+    refetch: refetchList,
+  } = useIdentityProviderMappers({ realm, alias })
+  const {
+    data: catalog,
+    isError: catalogFailed,
+    refetch: refetchCatalog,
+  } = useIdentityProviderMapperTypes({ realm })
   const { mutate: createMapper, isPending: creating } = useCreateIdentityProviderMapper()
   const { mutate: updateMapper, isPending: updating } = useUpdateIdentityProviderMapper()
   const { mutate: deleteMapper } = useDeleteIdentityProviderMapper()
@@ -72,6 +81,16 @@ export default function ProviderMappersTabFeature({ realm, alias }: ProviderMapp
   const [draft, setDraft] = useState<MapperDraft>(emptyDraft)
   const [attempted, setAttempted] = useState(false)
   const [submitError, setSubmitError] = useState<string | undefined>()
+
+  const dialogRef = useRef<DialogState>(null)
+  useEffect(() => {
+    dialogRef.current = dialog
+  }, [dialog])
+
+  const handleRetry = () => {
+    if (listFailed) void refetchList()
+    if (catalogFailed) void refetchCatalog()
+  }
 
   const descriptor = catalog?.types.find((entry) => entry.type === draft.type)
   const validation = validateMapperDraft(draft, descriptor)
@@ -98,16 +117,18 @@ export default function ProviderMappersTabFeature({ realm, alias }: ProviderMapp
 
   const handleSubmit = () => {
     setAttempted(true)
+    setSubmitError(undefined)
     if (!descriptor || Object.keys(validation).length > 0 || !dialog) return
 
+    const submitted = dialog
     const body = buildMapperBody(draft, descriptor)
     const onSuccess = (message: string) => () => {
-      setDialog(null)
+      setDialog((current) => (current === submitted ? null : current))
       toast.success(message)
     }
     const onError = (fallback: string) => (error: unknown) => {
       const message = apiErrorMessage(error, fallback)
-      setSubmitError(message)
+      if (dialogRef.current === submitted) setSubmitError(message)
       toast.error(message)
     }
 
@@ -139,6 +160,8 @@ export default function ProviderMappersTabFeature({ realm, alias }: ProviderMapp
       <ProviderMappersTab
         mappers={data?.data ?? []}
         isLoading={isLoading}
+        isError={listFailed || catalogFailed}
+        onRetry={handleRetry}
         typeName={typeName}
         renderTarget={(mapper) => <MapperTarget realm={realm} mapper={mapper} />}
         onCreate={openCreate}
@@ -155,7 +178,10 @@ export default function ProviderMappersTabFeature({ realm, alias }: ProviderMapp
         errors={errors}
         pending={creating || updating}
         submitError={submitError}
-        onDraftChange={setDraft}
+        onDraftChange={(next) => {
+          setSubmitError(undefined)
+          setDraft(next)
+        }}
         onOpenChange={(open) => !open && setDialog(null)}
         onSubmit={handleSubmit}
       />

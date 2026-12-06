@@ -124,7 +124,7 @@ export default function PageProviderDetailFeature() {
       callbackUrl={callbackUrl}
       tab={tab}
       tabs={tabs}
-      mappers={<ProviderMappersTabFeature realm={realm} alias={providerAlias} />}
+      mappers={<ProviderMappersTabFeature key={`${realm}:${providerAlias}`} realm={realm} alias={providerAlias} />}
       dirtyCount={dirtyCount}
       canSave={canSave}
       onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
