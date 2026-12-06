@@ -2044,6 +2044,41 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn an_import_restoring_a_deleted_assignment_keeps_it_revocable() {
+        let world = world().await;
+        let role_id = insert_role(&world.schema.pool, world.realm_id, "admin").await;
+        let on_role = stored_mapper(&world, "on-role", hardcoded_role(role_id)).await;
+        let target = MapperTarget::Role(role_id);
+        apply(&world, vec![grant(on_role.id, target.clone())])
+            .await
+            .expect("first grant");
+        let cipher = make_exportable(&world).await;
+        let bundle = export_realm(&world, &cipher).await;
+        apply(&world, vec![revoke_effect(on_role.id, target.clone())])
+            .await
+            .expect("revoke");
+        apply(&world, vec![grant(on_role.id, target.clone())])
+            .await
+            .expect("second grant");
+        run(
+            &world.schema.pool,
+            "DELETE FROM user_role WHERE user_id = $1 AND role_id = $2",
+            &[world.user_id, role_id],
+        )
+        .await;
+
+        import_realm(&world.schema.pool, world.realm_id, bundle, &cipher).await;
+        assert!(holds_role(&world, role_id).await);
+        let revoked = apply(&world, vec![revoke_effect(on_role.id, target)])
+            .await
+            .expect("revoke after import");
+
+        assert_eq!(outcomes(&revoked), vec![EffectOutcome::Applied]);
+        assert!(!holds_role(&world, role_id).await);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
     async fn a_realm_export_and_import_keeps_the_mappers_and_their_grants() {
         let source = world().await;
         let target = migrated_schema("idp_mapper_repository_target").await;
