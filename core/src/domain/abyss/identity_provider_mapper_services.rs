@@ -8,7 +8,7 @@ use crate::domain::abyss::identity_provider::mapper::{
     CreateIdentityProviderMapperInput, DeleteIdentityProviderMapperInput,
     GetIdentityProviderMapperInput, IdentityProviderMapper, IdentityProviderMapperRepository,
     IdentityProviderMapperService, IdpMapperConfig, IdpMapperError,
-    ListIdentityProviderMappersInput, UpdateIdentityProviderMapperInput,
+    ListIdentityProviderMappersInput, UpdateIdentityProviderMapperInput, targets_kept_on_update,
 };
 use crate::domain::abyss::identity_provider::{
     IdentityProvider, IdentityProviderPolicy, IdentityProviderRepository,
@@ -25,6 +25,20 @@ use crate::domain::realm::ports::RealmRepository;
 use crate::domain::role::ports::{RolePolicy, RoleRepository};
 
 const MAX_NAME_LEN: usize = 255;
+
+fn ensure_name_free(
+    siblings: &[IdentityProviderMapper],
+    name: &str,
+    except: Option<Uuid>,
+) -> Result<(), CoreError> {
+    let taken = siblings
+        .iter()
+        .any(|mapper| mapper.name == name && Some(mapper.id) != except);
+    if taken {
+        return Err(IdpMapperError::DuplicateName.into());
+    }
+    Ok(())
+}
 
 fn stored_now() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(6)
@@ -183,24 +197,6 @@ where
         Ok(())
     }
 
-    async fn ensure_name_free(
-        &self,
-        provider: &IdentityProvider,
-        name: &str,
-        except: Option<Uuid>,
-    ) -> Result<(), CoreError> {
-        let taken = self
-            .mapper_repository
-            .list_by_provider(provider.id)
-            .await?
-            .iter()
-            .any(|mapper| mapper.name == name && Some(mapper.id) != except);
-        if taken {
-            return Err(IdpMapperError::DuplicateName.into());
-        }
-        Ok(())
-    }
-
     async fn find_mapper(
         &self,
         provider: &IdentityProvider,
@@ -247,7 +243,8 @@ where
         let provider = self.resolve_provider(&scope, &input.alias).await?;
         self.validate_write(&identity, &scope, &input.name, &input.config)
             .await?;
-        self.ensure_name_free(&provider, &input.name, None).await?;
+        let siblings = self.mapper_repository.list_by_provider(provider.id).await?;
+        ensure_name_free(&siblings, &input.name, None)?;
 
         let now = stored_now();
         let mapper = IdentityProviderMapper {
@@ -337,8 +334,8 @@ where
         let existing = self.find_mapper(&provider, input.mapper_id).await?;
         self.validate_write(&identity, &scope, &input.name, &input.config)
             .await?;
-        self.ensure_name_free(&provider, &input.name, Some(existing.id))
-            .await?;
+        let siblings = self.mapper_repository.list_by_provider(provider.id).await?;
+        ensure_name_free(&siblings, &input.name, Some(existing.id))?;
 
         let mapper = IdentityProviderMapper {
             name: input.name,
@@ -347,7 +344,8 @@ where
             updated_at: stored_now(),
             ..existing
         };
-        self.mapper_repository.update(&mapper).await
+        let revoke_all_but = targets_kept_on_update(&mapper, &siblings);
+        self.mapper_repository.update(&mapper, revoke_all_but).await
     }
 
     #[instrument(
@@ -383,7 +381,7 @@ mod tests {
     use super::*;
     use crate::domain::abyss::identity_provider::mapper::ports::MockIdentityProviderMapperRepository;
     use crate::domain::abyss::identity_provider::mapper::{
-        ClaimCondition, ClaimMatch, ClaimPath, Conditions, IdpMapperSyncMode,
+        ClaimCondition, ClaimMatch, ClaimPath, Conditions, IdpMapperSyncMode, MapperTarget,
     };
     use crate::domain::abyss::identity_provider::ports::MockIdentityProviderRepository;
     use crate::domain::abyss::identity_provider::{
@@ -944,9 +942,13 @@ mod tests {
         mocks
             .mappers
             .expect_update()
-            .withf(move |mapper| mapper.id == existing_id && mapper.created_at == created_at)
+            .withf(move |mapper, revoke_all_but| {
+                mapper.id == existing_id
+                    && mapper.created_at == created_at
+                    && revoke_all_but == &Some(Vec::new())
+            })
             .times(1)
-            .returning(|mapper| {
+            .returning(|mapper, _| {
                 let mapper = mapper.clone();
                 Box::pin(async move { Ok(mapper) })
             });
@@ -972,5 +974,94 @@ mod tests {
             .expect("updated");
 
         assert_eq!(updated.id, existing_id);
+    }
+
+    fn attribute_update(
+        sync_mode: IdpMapperSyncMode,
+        mapper_id: Uuid,
+    ) -> UpdateIdentityProviderMapperInput {
+        UpdateIdentityProviderMapperInput {
+            realm_name: "test-realm".to_string(),
+            alias: "idp".to_string(),
+            mapper_id,
+            name: "m".to_string(),
+            sync_mode,
+            config: IdpMapperConfig::ClaimToAttribute {
+                claim: ClaimPath::try_from("office").expect("path"),
+                attribute: "office".to_string(),
+            },
+        }
+    }
+
+    fn updating(
+        realm: &Realm,
+        existing: IdentityProviderMapper,
+        sibling: IdentityProviderMapper,
+        expected: Option<Vec<MapperTarget>>,
+    ) -> TestService {
+        let mut mocks = Mocks {
+            providers: provider_found(realm),
+            ..Mocks::default()
+        };
+        let for_get = existing.clone();
+        mocks.mappers.expect_get().returning(move |_, _| {
+            let found = for_get.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        });
+        mocks.mappers.expect_list_by_provider().returning(move |_| {
+            let listed = vec![existing.clone(), sibling.clone()];
+            Box::pin(async move { Ok(listed) })
+        });
+        mocks
+            .mappers
+            .expect_update()
+            .withf(move |_, revoke_all_but| revoke_all_but == &expected)
+            .times(1)
+            .returning(|mapper, _| {
+                let mapper = mapper.clone();
+                Box::pin(async move { Ok(mapper) })
+            });
+        service(realm, manager(), mocks)
+    }
+
+    #[tokio::test]
+    async fn a_force_update_revokes_all_but_its_target_and_those_of_its_siblings() {
+        let (realm, identity) = fixture();
+        let existing = stored(&realm, "m");
+        let existing_id = existing.id;
+        let sibling = stored(&realm, "other");
+        let IdpMapperConfig::HardcodedRole { role_id } = sibling.config else {
+            panic!("hardcoded role fixture");
+        };
+        let expected = Some(vec![
+            MapperTarget::Attribute("office".to_string()),
+            MapperTarget::Role(role_id),
+        ]);
+        let service = updating(&realm, existing, sibling, expected);
+
+        service
+            .update_mapper(
+                identity,
+                attribute_update(IdpMapperSyncMode::Force, existing_id),
+            )
+            .await
+            .expect("updated");
+    }
+
+    #[tokio::test]
+    async fn an_import_update_revokes_nothing() {
+        let (realm, identity) = fixture();
+        let existing = stored(&realm, "m");
+        let existing_id = existing.id;
+        let sibling = stored(&realm, "other");
+        let service = updating(&realm, existing, sibling, None);
+
+        service
+            .update_mapper(
+                identity,
+                attribute_update(IdpMapperSyncMode::Import, existing_id),
+            )
+            .await
+            .expect("updated");
     }
 }

@@ -6,7 +6,9 @@ use ferriskey_domain::auth::Identity;
 use ferriskey_domain::common::app_errors::CoreError;
 use ferriskey_domain::realm::RealmId;
 
-use super::entities::{AppliedPlan, IdentityProviderMapper, MapperGrant, MappingPlan};
+use super::entities::{
+    AppliedPlan, IdentityProviderMapper, MapperGrant, MapperTarget, MappingPlan,
+};
 use super::value_objects::{
     CreateIdentityProviderMapperInput, DeleteIdentityProviderMapperInput,
     GetIdentityProviderMapperInput, ListIdentityProviderMappersInput,
@@ -30,6 +32,7 @@ pub trait IdentityProviderMapperRepository: Send + Sync {
     fn update(
         &self,
         mapper: &IdentityProviderMapper,
+        revoke_all_but: Option<Vec<MapperTarget>>,
     ) -> impl Future<Output = Result<IdentityProviderMapper, CoreError>> + Send;
 
     fn delete(

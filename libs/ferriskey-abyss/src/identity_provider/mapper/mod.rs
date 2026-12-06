@@ -13,7 +13,7 @@ pub use entities::{
     MapperTarget, MappingEffect, MappingPlan,
 };
 pub use error::{IdpMapperError, MapperSkip};
-pub use plan::plan_mappers;
+pub use plan::{plan_mappers, targets_kept_on_update};
 pub use ports::{IdentityProviderMapperRepository, IdentityProviderMapperService};
 pub use value_objects::{
     CreateIdentityProviderMapperInput, DeleteIdentityProviderMapperInput,

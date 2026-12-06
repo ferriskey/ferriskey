@@ -418,6 +418,54 @@ async fn revoke(
     }
 }
 
+async fn revoke_all_grants_but(
+    txn: &DatabaseTransaction,
+    mapper_id: Uuid,
+    kept: &[MapperTarget],
+) -> Result<(), CoreError> {
+    let kept: Vec<serde_json::Value> = kept
+        .iter()
+        .filter_map(target_columns)
+        .map(|(kind, key)| serde_json::json!([kind, key]))
+        .collect();
+    txn.execute(statement(
+        "WITH released AS ( \
+             DELETE FROM identity_provider_mapper_grants AS g \
+             WHERE g.mapper_id = $1 \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM jsonb_array_elements($2::text::jsonb) AS k \
+                 WHERE k->>0 = g.target_kind AND k->>1 = g.target_key) \
+             RETURNING g.user_id, g.target_kind, g.target_key, g.assignment_id \
+         ), roles AS ( \
+             DELETE FROM user_role AS ur USING released AS r \
+             WHERE r.target_kind = 'role' AND ur.user_id = r.user_id \
+               AND ur.role_id::text = r.target_key \
+               AND ((EXTRACT(EPOCH FROM ur.created_at) * 1000000)::BIGINT)::text = r.assignment_id \
+             RETURNING 1 \
+         ), groups AS ( \
+             DELETE FROM organization_group_members AS m USING released AS r \
+             WHERE r.target_kind = 'group' AND m.id::text = r.assignment_id \
+               AND m.user_id = r.user_id \
+               AND m.group_id::text = split_part(r.target_key, ':', 2) \
+             RETURNING 1 \
+         ), attributes AS ( \
+             DELETE FROM user_attributes AS a USING released AS r \
+             WHERE r.target_kind = 'attribute' AND a.id::text = r.assignment_id \
+               AND a.user_id = r.user_id AND a.key = r.target_key \
+             RETURNING 1 \
+         ) \
+         SELECT (SELECT COUNT(*) FROM roles) + (SELECT COUNT(*) FROM groups) \
+              + (SELECT COUNT(*) FROM attributes)",
+        vec![
+            mapper_id.into(),
+            serde_json::Value::Array(kept).to_string().into(),
+        ],
+    ))
+    .await
+    .map_err(storage_error("revoke retargeted grants"))?;
+    Ok(())
+}
+
 async fn apply_effect(
     txn: &DatabaseTransaction,
     user_id: Uuid,
@@ -507,10 +555,11 @@ impl IdentityProviderMapperRepository for PostgresIdentityProviderMapperReposito
             .transpose()
     }
 
-    #[instrument(skip(self, mapper), fields(mapper.id = %mapper.id, idp_id = %mapper.identity_provider_id))]
+    #[instrument(skip(self, mapper, revoke_all_but), fields(mapper.id = %mapper.id, idp_id = %mapper.identity_provider_id))]
     async fn update(
         &self,
         mapper: &IdentityProviderMapper,
+        revoke_all_but: Option<Vec<MapperTarget>>,
     ) -> Result<IdentityProviderMapper, CoreError> {
         let (mapper_type, config) = mapper.config.to_wire();
         let changes = rows::ActiveModel {
@@ -522,16 +571,21 @@ impl IdentityProviderMapperRepository for PostgresIdentityProviderMapperReposito
             ..Default::default()
         };
 
+        let txn = self.db.begin().await.map_err(storage_error("begin"))?;
         let result = rows::Entity::update_many()
             .set(changes)
             .filter(rows::Column::Id.eq(mapper.id))
             .filter(rows::Column::IdentityProviderId.eq(Uuid::from(mapper.identity_provider_id)))
-            .exec(&self.db)
+            .exec(&txn)
             .await
             .map_err(write_error("update"))?;
         if result.rows_affected == 0 {
             return Err(CoreError::NotFound);
         }
+        if let Some(kept) = revoke_all_but {
+            revoke_all_grants_but(&txn, mapper.id, &kept).await?;
+        }
+        txn.commit().await.map_err(storage_error("commit"))?;
         Ok(mapper.clone())
     }
 
@@ -925,7 +979,11 @@ mod tests {
             updated_at: Utc::now(),
             ..fetched
         };
-        world.repository.update(&renamed).await.expect("update");
+        world
+            .repository
+            .update(&renamed, None)
+            .await
+            .expect("update");
         let reread = world
             .repository
             .get(provider, created.id)
@@ -981,10 +1039,13 @@ mod tests {
         let other = stored_mapper(&world, "other", hardcoded_role(role_id)).await;
         let clash = world
             .repository
-            .update(&IdentityProviderMapper {
-                name: "same".to_string(),
-                ..other
-            })
+            .update(
+                &IdentityProviderMapper {
+                    name: "same".to_string(),
+                    ..other
+                },
+                None,
+            )
             .await;
         assert!(matches!(clash, Err(CoreError::AlreadyExists)), "{clash:?}");
 
@@ -998,6 +1059,210 @@ mod tests {
             .create(&elsewhere)
             .await
             .expect("the same name on another provider");
+    }
+
+    async fn grant_to(world: &World, user_id: Uuid, mapper_id: Uuid, target: MapperTarget) {
+        world
+            .repository
+            .apply_plan(
+                user_id,
+                RealmId::from(world.realm_id),
+                &plan(vec![grant(mapper_id, target)]),
+            )
+            .await
+            .expect("grant");
+    }
+
+    async fn role_holders(world: &World, role_id: Uuid) -> i64 {
+        count(
+            &world.schema.pool,
+            "SELECT COUNT(*) FROM user_role WHERE role_id = $1",
+            &[role_id],
+        )
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_retargeted_role_mapper_revokes_what_it_owns_for_every_user() {
+        let world = world().await;
+        let pool = &world.schema.pool;
+        let admin = insert_role(pool, world.realm_id, "admin").await;
+        let editor = insert_role(pool, world.realm_id, "editor").await;
+        let on_role = stored_mapper(&world, "on-role", hardcoded_role(admin)).await;
+        let bob = insert_user(pool, world.realm_id, "bob").await;
+        let carol = insert_user(pool, world.realm_id, "carol").await;
+        grant_to(&world, world.user_id, on_role.id, MapperTarget::Role(admin)).await;
+        grant_to(&world, bob, on_role.id, MapperTarget::Role(admin)).await;
+        run(
+            pool,
+            "INSERT INTO user_role (user_id, role_id, created_at, updated_at) VALUES ($1, $2, NOW(), NOW())",
+            &[carol, admin],
+        )
+        .await;
+
+        world
+            .repository
+            .update(&on_role, Some(vec![MapperTarget::Role(admin)]))
+            .await
+            .expect("update keeping the target");
+        assert_eq!(role_holders(&world, admin).await, 3);
+
+        let retargeted = IdentityProviderMapper {
+            config: hardcoded_role(editor),
+            ..on_role
+        };
+        world
+            .repository
+            .update(&retargeted, Some(vec![MapperTarget::Role(editor)]))
+            .await
+            .expect("retarget");
+
+        assert_eq!(role_holders(&world, admin).await, 1);
+        assert_eq!(
+            count(
+                pool,
+                "SELECT COUNT(*) FROM user_role WHERE user_id = $1 AND role_id = $2",
+                &[carol, admin],
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                pool,
+                "SELECT COUNT(*) FROM identity_provider_mapper_grants WHERE mapper_id = $1",
+                &[on_role.id],
+            )
+            .await,
+            0
+        );
+        let stored = world
+            .repository
+            .get(IdentityProviderId::from(world.provider_id), on_role.id)
+            .await
+            .expect("get")
+            .expect("stored");
+        assert_eq!(stored.config, hardcoded_role(editor));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_retarget_revokes_owned_groups_and_attributes_and_leaves_other_mappers_alone() {
+        let world = world().await;
+        let pool = &world.schema.pool;
+        let (organization_id, group_id) = insert_group(pool, world.realm_id).await;
+        let group = MapperTarget::Group {
+            organization_id,
+            group_id,
+        };
+        let shared = insert_role(pool, world.realm_id, "shared").await;
+        let on_group =
+            stored_mapper(&world, "on-group", group_config(organization_id, group_id)).await;
+        let on_team = stored_mapper(&world, "on-team", attribute_config("team")).await;
+        let on_shared = stored_mapper(&world, "on-shared", hardcoded_role(shared)).await;
+        grant_to(&world, world.user_id, on_group.id, group.clone()).await;
+        grant_to(
+            &world,
+            world.user_id,
+            on_shared.id,
+            MapperTarget::Role(shared),
+        )
+        .await;
+        world
+            .repository
+            .apply_plan(
+                world.user_id,
+                RealmId::from(world.realm_id),
+                &plan(vec![MappingEffect::Set {
+                    mapper_id: on_team.id,
+                    target: MapperTarget::Attribute("team".to_string()),
+                    value: "core".to_string(),
+                }]),
+            )
+            .await
+            .expect("set");
+
+        world
+            .repository
+            .update(
+                &IdentityProviderMapper {
+                    config: attribute_config("office"),
+                    ..on_team
+                },
+                Some(vec![MapperTarget::Attribute("office".to_string())]),
+            )
+            .await
+            .expect("retarget the attribute");
+        world
+            .repository
+            .update(
+                &IdentityProviderMapper {
+                    config: hardcoded_role(shared),
+                    ..on_group
+                },
+                Some(vec![MapperTarget::Role(shared)]),
+            )
+            .await
+            .expect("retarget the group");
+
+        assert_eq!(
+            count(
+                pool,
+                "SELECT COUNT(*) FROM user_attributes WHERE user_id = $1 AND key = 'team'",
+                &[world.user_id],
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                pool,
+                "SELECT COUNT(*) FROM organization_group_members WHERE user_id = $1 AND group_id = $2",
+                &[world.user_id, group_id],
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                pool,
+                "SELECT COUNT(*) FROM organization_members WHERE user_id = $1 AND organization_id = $2",
+                &[world.user_id, organization_id],
+            )
+            .await,
+            1
+        );
+        assert!(holds_role(&world, shared).await);
+        assert_eq!(grants_of(&world).await, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_retarget_of_a_mapper_on_another_provider_changes_and_revokes_nothing() {
+        let world = world().await;
+        let pool = &world.schema.pool;
+        let admin = insert_role(pool, world.realm_id, "admin").await;
+        let editor = insert_role(pool, world.realm_id, "editor").await;
+        let on_role = stored_mapper(&world, "on-role", hardcoded_role(admin)).await;
+        grant_to(&world, world.user_id, on_role.id, MapperTarget::Role(admin)).await;
+        let other_provider = insert_provider(pool, world.realm_id, "other").await;
+
+        let result = world
+            .repository
+            .update(
+                &IdentityProviderMapper {
+                    identity_provider_id: IdentityProviderId::from(other_provider),
+                    config: hardcoded_role(editor),
+                    ..on_role
+                },
+                Some(vec![MapperTarget::Role(editor)]),
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::NotFound)), "{result:?}");
+        assert!(holds_role(&world, admin).await);
+        assert_eq!(grants_of(&world).await, 1);
     }
 
     #[tokio::test]
