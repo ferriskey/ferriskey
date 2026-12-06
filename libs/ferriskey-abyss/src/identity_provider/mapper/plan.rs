@@ -15,7 +15,8 @@ pub fn plan_mappers(
     contact: FirstContact,
     owned: &[MapperGrant],
 ) -> MappingPlan {
-    let owned: HashSet<(Uuid, &MapperTarget)> = owned
+    let grants = owned;
+    let owned: HashSet<(Uuid, &MapperTarget)> = grants
         .iter()
         .map(|grant| (grant.mapper_id, &grant.target))
         .collect();
@@ -34,6 +35,9 @@ pub fn plan_mappers(
         }
         let force = mapper.sync_mode == IdpMapperSyncMode::Force;
         plan_one(mapper, claims, force, &owned, &mut effects);
+        if force {
+            revoke_retargeted(mapper, grants, &mut effects);
+        }
     }
 
     MappingPlan {
@@ -107,6 +111,44 @@ fn plan_one(
                     value,
                 });
             }
+        }
+    }
+}
+
+fn current_target(config: &IdpMapperConfig) -> Option<MapperTarget> {
+    match config {
+        IdpMapperConfig::ClaimToRole { role_id, .. }
+        | IdpMapperConfig::HardcodedRole { role_id } => Some(MapperTarget::Role(*role_id)),
+        IdpMapperConfig::ClaimToGroup {
+            organization_id,
+            group_id,
+            ..
+        } => Some(MapperTarget::Group {
+            organization_id: *organization_id,
+            group_id: *group_id,
+        }),
+        IdpMapperConfig::ClaimToAttribute { attribute, .. } => {
+            Some(MapperTarget::Attribute(attribute.clone()))
+        }
+        IdpMapperConfig::ClaimToProperty { .. } => None,
+    }
+}
+
+fn revoke_retargeted(
+    mapper: &IdentityProviderMapper,
+    grants: &[MapperGrant],
+    effects: &mut Vec<MappingEffect>,
+) {
+    let current = current_target(&mapper.config);
+    for grant in grants {
+        let retargeted = grant.mapper_id == mapper.id
+            && current.as_ref() != Some(&grant.target)
+            && !matches!(grant.target, MapperTarget::Property(_));
+        if retargeted {
+            effects.push(MappingEffect::Revoke {
+                mapper_id: mapper.id,
+                target: grant.target.clone(),
+            });
         }
     }
 }
@@ -282,6 +324,53 @@ mod tests {
             &[owned_admin(1)],
         );
         assert_eq!(plan.effects, vec![revoke(1)]);
+    }
+
+    #[test]
+    fn force_mapper_with_a_new_target_revokes_the_previous_one() {
+        let editor = Uuid::from_u128(501);
+        let retargeted = mapper(
+            1,
+            IdpMapperSyncMode::Force,
+            IdpMapperConfig::ClaimToRole {
+                conditions: contains("groups", "data-admins"),
+                role_id: editor,
+            },
+        );
+        let plan = plan_mappers(
+            &[retargeted],
+            &claims(json!({"groups": ["data-admins"]})),
+            FirstContact::No,
+            &[owned_admin(1)],
+        );
+        assert_eq!(
+            plan.effects,
+            vec![
+                MappingEffect::Grant {
+                    mapper_id: Uuid::from_u128(1),
+                    target: MapperTarget::Role(editor),
+                },
+                revoke(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn import_mapper_with_a_new_target_keeps_the_previous_one() {
+        let retargeted = mapper(
+            1,
+            IdpMapperSyncMode::Import,
+            IdpMapperConfig::HardcodedRole {
+                role_id: Uuid::from_u128(501),
+            },
+        );
+        let plan = plan_mappers(
+            &[retargeted],
+            &claims(json!({})),
+            FirstContact::No,
+            &[owned_admin(1)],
+        );
+        assert!(plan.effects.is_empty());
     }
 
     #[test]

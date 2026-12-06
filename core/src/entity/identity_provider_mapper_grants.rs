@@ -17,6 +17,7 @@ pub struct Model {
     pub user_id: Uuid,
     pub target_kind: String,
     pub target_key: String,
+    pub assignment_id: String,
     pub created_at: DateTimeWithTimeZone,
 }
 
@@ -26,6 +27,7 @@ pub enum Column {
     UserId,
     TargetKind,
     TargetKey,
+    AssignmentId,
     CreatedAt,
 }
 
@@ -58,6 +60,7 @@ impl ColumnTrait for Column {
             Self::UserId => ColumnType::Uuid.def(),
             Self::TargetKind => ColumnType::String(StringLen::N(16u32)).def(),
             Self::TargetKey => ColumnType::Text.def(),
+            Self::AssignmentId => ColumnType::Text.def(),
             Self::CreatedAt => ColumnType::TimestampWithTimeZone.def(),
         }
     }

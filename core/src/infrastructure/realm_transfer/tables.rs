@@ -165,7 +165,8 @@ pub(super) const TABLES: &[TableSpec] = &[
     TableSpec::new(
         "identity_provider_mapper_grants",
         "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm}) \
-         AND {a}.mapper_id IN (SELECT id FROM identity_provider_mappers WHERE realm_id = {realm})",
+         AND {a}.mapper_id IN (SELECT id FROM identity_provider_mappers WHERE realm_id = {realm} \
+             AND identity_provider_id IN (SELECT id FROM identity_providers WHERE realm_id = {realm}))",
     ),
     TableSpec::new(
         "user_token_revocations",

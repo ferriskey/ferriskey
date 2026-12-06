@@ -116,18 +116,30 @@ async fn affected(
         .map_err(storage_error("write"))
 }
 
+const MAX_PROPERTY_LEN: usize = 255;
+
 async fn record_grant(
     txn: &DatabaseTransaction,
     mapper_id: Uuid,
     user_id: Uuid,
     kind: &str,
     key: &str,
+    assignment_id: String,
 ) -> Result<(), CoreError> {
     affected(
         txn,
-        "INSERT INTO identity_provider_mapper_grants (mapper_id, user_id, target_kind, target_key) \
-         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-        vec![mapper_id.into(), user_id.into(), kind.into(), key.into()],
+        "INSERT INTO identity_provider_mapper_grants \
+         (mapper_id, user_id, target_kind, target_key, assignment_id) \
+         VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT (mapper_id, user_id, target_kind, target_key) DO UPDATE \
+         SET assignment_id = EXCLUDED.assignment_id, created_at = NOW()",
+        vec![
+            mapper_id.into(),
+            user_id.into(),
+            kind.into(),
+            key.into(),
+            assignment_id.into(),
+        ],
     )
     .await
     .map(|_| ())
@@ -139,15 +151,20 @@ async fn release_grant(
     user_id: Uuid,
     kind: &str,
     key: &str,
-) -> Result<bool, CoreError> {
-    affected(
-        txn,
-        "DELETE FROM identity_provider_mapper_grants \
-         WHERE mapper_id = $1 AND user_id = $2 AND target_kind = $3 AND target_key = $4",
-        vec![mapper_id.into(), user_id.into(), kind.into(), key.into()],
-    )
-    .await
-    .map(|deleted| deleted > 0)
+) -> Result<Option<String>, CoreError> {
+    let released = txn
+        .query_one(statement(
+            "DELETE FROM identity_provider_mapper_grants \
+             WHERE mapper_id = $1 AND user_id = $2 AND target_kind = $3 AND target_key = $4 \
+             RETURNING assignment_id",
+            vec![mapper_id.into(), user_id.into(), kind.into(), key.into()],
+        ))
+        .await
+        .map_err(storage_error("release grant"))?;
+    released
+        .map(|row| row.try_get::<String>("", "assignment_id"))
+        .transpose()
+        .map_err(storage_error("read released grant"))
 }
 
 async fn grant_role(
@@ -159,7 +176,7 @@ async fn grant_role(
 ) -> Result<EffectOutcome, CoreError> {
     let role_exists = exists(
         txn,
-        "SELECT 1 FROM roles WHERE id = $1 AND realm_id = $2",
+        "SELECT 1 FROM roles WHERE id = $1 AND realm_id = $2 FOR KEY SHARE",
         vec![role_id.into(), realm_id.into()],
     )
     .await?;
@@ -167,17 +184,29 @@ async fn grant_role(
         return Ok(EffectOutcome::Skipped(MapperSkip::TargetDeleted));
     }
 
-    let inserted = exists(
+    let inserted = txn
+        .query_one(statement(
+            "INSERT INTO user_role (user_id, role_id) VALUES ($1, $2) \
+             ON CONFLICT (user_id, role_id) DO NOTHING RETURNING id",
+            vec![user_id.into(), role_id.into()],
+        ))
+        .await
+        .map_err(storage_error("grant role"))?;
+    let Some(inserted) = inserted else {
+        return Ok(EffectOutcome::AlreadyPresent);
+    };
+    let assignment_id: i64 = inserted
+        .try_get("", "id")
+        .map_err(storage_error("read role assignment"))?;
+    record_grant(
         txn,
-        "INSERT INTO user_role (user_id, role_id) VALUES ($1, $2) \
-         ON CONFLICT (user_id, role_id) DO NOTHING RETURNING id",
-        vec![user_id.into(), role_id.into()],
+        mapper_id,
+        user_id,
+        KIND_ROLE,
+        &role_id.to_string(),
+        assignment_id.to_string(),
     )
     .await?;
-    if !inserted {
-        return Ok(EffectOutcome::AlreadyPresent);
-    }
-    record_grant(txn, mapper_id, user_id, KIND_ROLE, &role_id.to_string()).await?;
     Ok(EffectOutcome::Applied)
 }
 
@@ -193,7 +222,8 @@ async fn grant_group(
         txn,
         "SELECT 1 FROM organization_groups g \
          JOIN organizations o ON o.id = g.organization_id \
-         WHERE g.id = $1 AND g.organization_id = $2 AND o.realm_id = $3",
+         WHERE g.id = $1 AND g.organization_id = $2 AND o.realm_id = $3 \
+         FOR KEY SHARE",
         vec![group_id.into(), organization_id.into(), realm_id.into()],
     )
     .await?;
@@ -213,18 +243,27 @@ async fn grant_group(
     )
     .await?;
 
+    let membership_id = generate_uuid_v7();
     let inserted = exists(
         txn,
         "INSERT INTO organization_group_members (id, group_id, user_id) VALUES ($1, $2, $3) \
          ON CONFLICT (group_id, user_id) DO NOTHING RETURNING id",
-        vec![generate_uuid_v7().into(), group_id.into(), user_id.into()],
+        vec![membership_id.into(), group_id.into(), user_id.into()],
     )
     .await?;
     if !inserted {
         return Ok(EffectOutcome::AlreadyPresent);
     }
     let key = format!("{organization_id}:{group_id}");
-    record_grant(txn, mapper_id, user_id, KIND_GROUP, &key).await?;
+    record_grant(
+        txn,
+        mapper_id,
+        user_id,
+        KIND_GROUP,
+        &key,
+        membership_id.to_string(),
+    )
+    .await?;
     Ok(EffectOutcome::Applied)
 }
 
@@ -243,7 +282,7 @@ async fn set_attribute(
              ON CONFLICT (user_id, key) DO UPDATE \
              SET value = EXCLUDED.value, updated_at = NOW() \
              WHERE user_attributes.value IS DISTINCT FROM EXCLUDED.value \
-             RETURNING (xmax = 0) AS inserted",
+             RETURNING id, (xmax = 0) AS inserted",
             vec![
                 generate_uuid_v7().into(),
                 user_id.into(),
@@ -262,7 +301,18 @@ async fn set_attribute(
         .try_get("", "inserted")
         .map_err(storage_error("read attribute outcome"))?;
     if inserted {
-        record_grant(txn, mapper_id, user_id, KIND_ATTRIBUTE, key).await?;
+        let attribute_id: Uuid = written
+            .try_get("", "id")
+            .map_err(storage_error("read attribute id"))?;
+        record_grant(
+            txn,
+            mapper_id,
+            user_id,
+            KIND_ATTRIBUTE,
+            key,
+            attribute_id.to_string(),
+        )
+        .await?;
     }
     Ok(EffectOutcome::Applied)
 }
@@ -274,6 +324,9 @@ async fn set_property(
     property: UserProperty,
     value: &str,
 ) -> Result<EffectOutcome, CoreError> {
+    if value.chars().count() > MAX_PROPERTY_LEN {
+        return Ok(EffectOutcome::Skipped(MapperSkip::ClaimShape));
+    }
     let sql = match property {
         UserProperty::FirstName => {
             "UPDATE users SET firstname = $1, updated_at = NOW() WHERE id = $2 AND realm_id = $3"
@@ -303,32 +356,46 @@ async fn revoke(
     let Some((kind, key)) = target_columns(target) else {
         return Ok(EffectOutcome::Skipped(MapperSkip::ClaimShape));
     };
-    if !release_grant(txn, mapper_id, user_id, kind, &key).await? {
+    let Some(assignment_id) = release_grant(txn, mapper_id, user_id, kind, &key).await? else {
         return Ok(EffectOutcome::AlreadyPresent);
-    }
+    };
 
     let removed = match target {
         MapperTarget::Role(role_id) => {
+            let Ok(assignment_id) = assignment_id.parse::<i64>() else {
+                return Ok(EffectOutcome::AlreadyPresent);
+            };
             affected(
                 txn,
-                "DELETE FROM user_role WHERE user_id = $1 AND role_id = $2",
-                vec![user_id.into(), (*role_id).into()],
+                "DELETE FROM user_role WHERE id = $1 AND user_id = $2 AND role_id = $3",
+                vec![assignment_id.into(), user_id.into(), (*role_id).into()],
             )
             .await?
         }
         MapperTarget::Group { group_id, .. } => {
+            let Ok(assignment_id) = Uuid::parse_str(&assignment_id) else {
+                return Ok(EffectOutcome::AlreadyPresent);
+            };
             affected(
                 txn,
-                "DELETE FROM organization_group_members WHERE user_id = $1 AND group_id = $2",
-                vec![user_id.into(), (*group_id).into()],
+                "DELETE FROM organization_group_members \
+                 WHERE id = $1 AND user_id = $2 AND group_id = $3",
+                vec![assignment_id.into(), user_id.into(), (*group_id).into()],
             )
             .await?
         }
         MapperTarget::Attribute(attribute) => {
+            let Ok(assignment_id) = Uuid::parse_str(&assignment_id) else {
+                return Ok(EffectOutcome::AlreadyPresent);
+            };
             affected(
                 txn,
-                "DELETE FROM user_attributes WHERE user_id = $1 AND key = $2",
-                vec![user_id.into(), attribute.as_str().into()],
+                "DELETE FROM user_attributes WHERE id = $1 AND user_id = $2 AND key = $3",
+                vec![
+                    assignment_id.into(),
+                    user_id.into(),
+                    attribute.as_str().into(),
+                ],
             )
             .await?
         }
@@ -551,6 +618,40 @@ impl IdentityProviderMapperRepository for PostgresIdentityProviderMapperReposito
         }
         let realm_id = Uuid::from(realm_id);
         let txn = self.db.begin().await.map_err(storage_error("begin"))?;
+
+        exists(
+            &txn,
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+            vec![user_id.into()],
+        )
+        .await?;
+        let user_in_realm = exists(
+            &txn,
+            "SELECT 1 FROM users WHERE id = $1 AND realm_id = $2",
+            vec![user_id.into(), realm_id.into()],
+        )
+        .await?;
+        if !user_in_realm {
+            return Err(CoreError::Forbidden(
+                "the user does not belong to the mapper realm".to_string(),
+            ));
+        }
+        let mut mapper_ids: Vec<Uuid> = plan.effects.iter().map(MappingEffect::mapper_id).collect();
+        mapper_ids.sort_unstable();
+        mapper_ids.dedup();
+        for mapper_id in mapper_ids {
+            let mapper_in_realm = exists(
+                &txn,
+                "SELECT 1 FROM identity_provider_mappers WHERE id = $1 AND realm_id = $2",
+                vec![mapper_id.into(), realm_id.into()],
+            )
+            .await?;
+            if !mapper_in_realm {
+                return Err(CoreError::Forbidden(
+                    "a mapper in the plan belongs to another realm".to_string(),
+                ));
+            }
+        }
 
         let mut applied = Vec::with_capacity(plan.effects.len());
         for effect in &plan.effects {
@@ -1057,6 +1158,117 @@ mod tests {
 
         assert_eq!(outcomes(&revoked), vec![EffectOutcome::AlreadyPresent]);
         assert_eq!(grants_of(&world).await, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_revoke_keeps_a_manual_assignment_that_replaced_the_mapper_one() {
+        let world = world().await;
+        let role_id = insert_role(&world.schema.pool, world.realm_id, "admin").await;
+        let on_role = stored_mapper(&world, "on-role", hardcoded_role(role_id)).await;
+        apply(&world, vec![grant(on_role.id, MapperTarget::Role(role_id))])
+            .await
+            .expect("apply");
+        run(
+            &world.schema.pool,
+            "DELETE FROM user_role WHERE user_id = $1 AND role_id = $2",
+            &[world.user_id, role_id],
+        )
+        .await;
+        run(
+            &world.schema.pool,
+            "INSERT INTO user_role (user_id, role_id) VALUES ($1, $2)",
+            &[world.user_id, role_id],
+        )
+        .await;
+
+        let revoked = apply(
+            &world,
+            vec![revoke_effect(on_role.id, MapperTarget::Role(role_id))],
+        )
+        .await
+        .expect("revoke");
+
+        assert_eq!(outcomes(&revoked), vec![EffectOutcome::AlreadyPresent]);
+        assert!(holds_role(&world, role_id).await);
+        assert_eq!(grants_of(&world).await, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_plan_for_a_user_of_another_realm_writes_nothing() {
+        let world = world().await;
+        let other_realm = Uuid::now_v7();
+        run(
+            &world.schema.pool,
+            "INSERT INTO realms (id, name, created_at, updated_at) VALUES ($1, $1::text, NOW(), NOW())",
+            &[other_realm],
+        )
+        .await;
+        let outsider = insert_user(&world.schema.pool, other_realm, "mallory").await;
+        let role_id = insert_role(&world.schema.pool, world.realm_id, "admin").await;
+        let on_role = stored_mapper(&world, "on-role", hardcoded_role(role_id)).await;
+
+        let refused = world
+            .repository
+            .apply_plan(
+                outsider,
+                RealmId::from(world.realm_id),
+                &plan(vec![grant(on_role.id, MapperTarget::Role(role_id))]),
+            )
+            .await;
+
+        assert!(matches!(refused, Err(CoreError::Forbidden(_))));
+        assert_eq!(
+            count(
+                &world.schema.pool,
+                "SELECT COUNT(*) FROM user_role WHERE user_id = $1",
+                &[outsider],
+            )
+            .await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_property_too_long_for_its_column_is_skipped_without_failing_the_plan() {
+        let world = world().await;
+        let role_id = insert_role(&world.schema.pool, world.realm_id, "admin").await;
+        let on_role = stored_mapper(&world, "on-role", hardcoded_role(role_id)).await;
+        let on_name = stored_mapper(
+            &world,
+            "on-name",
+            IdpMapperConfig::from_wire(
+                "claim-to-property",
+                &json!({"claim": "given_name", "property": "firstname"}),
+            )
+            .expect("property mapper"),
+        )
+        .await;
+
+        let applied = apply(
+            &world,
+            vec![
+                grant(on_role.id, MapperTarget::Role(role_id)),
+                MappingEffect::Set {
+                    mapper_id: on_name.id,
+                    target: MapperTarget::Property(UserProperty::FirstName),
+                    value: "x".repeat(256),
+                },
+            ],
+        )
+        .await
+        .expect("apply");
+
+        assert_eq!(
+            outcomes(&applied),
+            vec![
+                EffectOutcome::Applied,
+                EffectOutcome::Skipped(MapperSkip::ClaimShape),
+            ]
+        );
+        assert!(holds_role(&world, role_id).await);
     }
 
     #[tokio::test]

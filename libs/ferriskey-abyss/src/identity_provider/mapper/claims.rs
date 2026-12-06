@@ -81,12 +81,15 @@ impl BoundedRegex {
         if pattern.is_empty() || pattern.len() > MAX_PATTERN_LEN {
             return Err(IdpMapperError::InvalidRegex);
         }
-        let anchored = format!(r"\A(?:{pattern})\z");
-        let compiled = RegexBuilder::new(&anchored)
-            .size_limit(REGEX_SIZE_LIMIT)
-            .dfa_size_limit(REGEX_SIZE_LIMIT)
-            .build()
-            .map_err(|_| IdpMapperError::InvalidRegex)?;
+        let build = |source: &str| {
+            RegexBuilder::new(source)
+                .size_limit(REGEX_SIZE_LIMIT)
+                .dfa_size_limit(REGEX_SIZE_LIMIT)
+                .build()
+                .map_err(|_| IdpMapperError::InvalidRegex)
+        };
+        build(pattern)?;
+        let compiled = build(&format!(r"\A(?:{pattern})\z"))?;
         Ok(Self {
             pattern: pattern.to_string(),
             compiled,
@@ -296,6 +299,14 @@ mod tests {
 
         assert_eq!(
             BoundedRegex::new("(").err(),
+            Some(IdpMapperError::InvalidRegex)
+        );
+    }
+
+    #[test]
+    fn regex_that_only_compiles_once_wrapped_is_rejected() {
+        assert_eq!(
+            BoundedRegex::new("a)|(?:b").err(),
             Some(IdpMapperError::InvalidRegex)
         );
     }
