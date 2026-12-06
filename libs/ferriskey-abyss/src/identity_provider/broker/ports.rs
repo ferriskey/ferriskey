@@ -1,5 +1,6 @@
 use std::future::Future;
 
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::identity_provider::IdentityProvider;
@@ -41,7 +42,11 @@ pub trait BrokerAuthSessionRepository: Send + Sync {
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
     /// Deletes expired broker auth sessions (cleanup)
-    fn delete_expired(&self) -> impl Future<Output = Result<u64, CoreError>> + Send;
+    fn delete_expired(
+        &self,
+        before: DateTime<Utc>,
+        limit: u64,
+    ) -> impl Future<Output = Result<u64, CoreError>> + Send;
 }
 
 /// Repository trait for IdentityProviderLink persistence
