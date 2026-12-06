@@ -350,7 +350,7 @@ pub struct DatabaseArgs {
         env = "DATABASE_STATEMENT_TIMEOUT_SECONDS",
         default_value_t = DEFAULT_DATABASE_STATEMENT_TIMEOUT_SECONDS,
         name = "DATABASE_STATEMENT_TIMEOUT_SECONDS",
-        long_help = "How long the database may run one statement before cancelling it (seconds), so a slow query or a held lock does not keep a pooled connection. Keep it below SERVER_REQUEST_TIMEOUT_SECONDS. 0 leaves statements unbounded."
+        long_help = "How long the database may run one statement before cancelling it (seconds), so a slow query or a held lock does not keep a pooled connection. A request answered 503 keeps its connection until its running statement ends, at most this long after that statement began. Keep it below SERVER_REQUEST_TIMEOUT_SECONDS. 0 leaves statements unbounded, whatever the role or database default."
     )]
     pub statement_timeout_seconds: u64,
 }
