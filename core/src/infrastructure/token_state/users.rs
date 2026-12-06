@@ -578,6 +578,31 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_user_read_overtaken_by_a_logout_is_kept() {
+        let stored = user();
+        let state = synced_state();
+        let racing = Arc::clone(&state);
+        let mut inner = MockUserRepository::new();
+        inner.expect_get_by_id().times(1).returning(move |_| {
+            let racing = Arc::clone(&racing);
+            let user = Unscoped::new(stored.clone());
+            Box::pin(async move {
+                racing.changed(Change::Session(Uuid::new_v4())).await;
+                Ok(user)
+            })
+        });
+        let repository = CachedUserRepository::new(Arc::new(inner), state);
+
+        for _ in 0..2 {
+            repository
+                .get_by_id(Uuid::nil())
+                .await
+                .expect("read")
+                .across_realms();
+        }
+    }
+
     fn finding_roles(calls: usize) -> MockUserRoleRepository {
         let mut inner = MockUserRoleRepository::new();
         inner.expect_get_user_roles().times(calls).returning(|_| {

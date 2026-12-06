@@ -82,15 +82,15 @@ impl TokenState {
             return load().await;
         }
 
-        let read_at = self.generation();
+        let read_at = self.subject_generation();
         let load = &load;
         cache
             .load_while(
                 key,
-                move || self.generation() == read_at,
+                move || self.subject_generation() == read_at,
                 move || async move {
                     let value = load().await?;
-                    let retention = if keepable(&value) && self.generation() == read_at {
+                    let retention = if keepable(&value) && self.subject_generation() == read_at {
                         Retention::Keep
                     } else {
                         Retention::Own

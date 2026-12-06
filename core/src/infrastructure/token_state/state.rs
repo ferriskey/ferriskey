@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use ferriskey_domain::realm::scope::Unscoped;
@@ -42,6 +42,9 @@ pub struct TokenState {
     unrevoked: TtlCache<String, TokenVerdict>,
     subject: SubjectCaches,
     generation: watch::Sender<u64>,
+    token_generation: AtomicU64,
+    subject_generation: AtomicU64,
+    key_generation: AtomicU64,
     outbox: mpsc::UnboundedSender<Change>,
     synced: AtomicBool,
 }
@@ -72,6 +75,9 @@ impl TokenState {
             unrevoked: TtlCache::selectively_invalidated(ttl),
             subject: SubjectCaches::new(ttl),
             generation: watch::channel(0).0,
+            token_generation: AtomicU64::new(0),
+            subject_generation: AtomicU64::new(0),
+            key_generation: AtomicU64::new(0),
             outbox,
             synced: AtomicBool::new(false),
         };
@@ -95,6 +101,18 @@ impl TokenState {
         *self.generation.borrow()
     }
 
+    pub(super) fn token_generation(&self) -> u64 {
+        self.token_generation.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn subject_generation(&self) -> u64 {
+        self.subject_generation.load(Ordering::SeqCst)
+    }
+
+    pub fn key_generation(&self) -> u64 {
+        self.key_generation.load(Ordering::SeqCst)
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.generation.subscribe()
     }
@@ -115,28 +133,46 @@ impl TokenState {
     pub async fn changed_elsewhere(&self, change: &Change) {
         self.generation.send_modify(|generation| *generation += 1);
         match *change {
-            Change::Token(ref hash) => self.unrevoked.invalidate(hash.as_str()).await,
+            Change::Token(ref hash) => {
+                moved(&self.token_generation);
+                self.unrevoked.invalidate(hash.as_str()).await;
+            }
             Change::Session(session_id) => {
+                moved(&self.token_generation);
                 self.sessions.invalidate(&session_id).await;
                 self.unrevoked
                     .invalidate_where(move |_, verdict| verdict.session_id == Some(session_id));
             }
             Change::UserSessions(user_id) => {
+                moved(&self.token_generation);
                 self.sessions.invalidate_where(move |_, cached| {
                     cached.owner.is_none_or(|owner| owner == user_id)
                 });
                 self.unrevoked
                     .invalidate_where(move |_, verdict| verdict.user_id == user_id);
             }
-            Change::User(user_id) => self.subject.forget_user(user_id).await,
-            Change::Subjects => self.subject.clear(),
+            Change::User(user_id) => {
+                moved(&self.subject_generation);
+                self.subject.forget_user(user_id).await;
+            }
+            Change::Subjects => {
+                moved(&self.subject_generation);
+                self.subject.clear();
+            }
             Change::Everything => {
+                moved(&self.token_generation);
+                moved(&self.subject_generation);
+                moved(&self.key_generation);
                 self.sessions.clear();
                 self.unrevoked.clear();
                 self.subject.clear();
             }
         }
     }
+}
+
+fn moved(generation: &AtomicU64) {
+    generation.fetch_add(1, Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -373,6 +409,35 @@ mod tests {
         reloads(&state, &token).await;
 
         assert_eq!(reloads(&state, &token).await, (false, false, false));
+    }
+
+    #[tokio::test]
+    async fn each_change_moves_only_the_generations_of_the_caches_it_can_alter() {
+        let id = Uuid::new_v4();
+        let cases = [
+            (Change::Token("hash".to_owned()), (1, 0, 0)),
+            (Change::Session(id), (1, 0, 0)),
+            (Change::UserSessions(id), (1, 0, 0)),
+            (Change::User(id), (0, 1, 0)),
+            (Change::Subjects, (0, 1, 0)),
+            (Change::Everything, (1, 1, 1)),
+        ];
+
+        for (change, moved) in cases {
+            let state = synced();
+
+            state.changed_elsewhere(&change).await;
+
+            assert_eq!(
+                (
+                    state.token_generation(),
+                    state.subject_generation(),
+                    state.key_generation()
+                ),
+                moved,
+                "{change:?}"
+            );
+        }
     }
 
     #[tokio::test]

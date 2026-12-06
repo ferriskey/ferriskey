@@ -58,18 +58,18 @@ impl<R: AccessTokenRepository> AccessTokenRepository for CachedAccessTokenReposi
                 .await;
         }
 
-        let read_at = self.state.generation();
+        let read_at = self.state.token_generation();
         self.state
             .unrevoked()
             .load_while(
                 token_hash.as_str(),
-                || self.state.generation() == read_at,
+                || self.state.token_generation() == read_at,
                 || async {
                     let revoked = self
                         .inner
                         .is_revoked(token_hash.clone(), user_id, session_id, issued_at)
                         .await?;
-                    let retention = match (revoked, self.state.generation() == read_at) {
+                    let retention = match (revoked, self.state.token_generation() == read_at) {
                         (true, _) => Retention::Share,
                         (false, true) => Retention::Keep,
                         (false, false) => Retention::Own,
@@ -263,6 +263,35 @@ mod tests {
                 let racing = Arc::clone(&racing);
                 Box::pin(async move {
                     racing.changed(Change::Everything).await;
+                    Ok(false)
+                })
+            });
+        let repository = CachedAccessTokenRepository::new(inner, state);
+        let user = Uuid::new_v4();
+
+        repository
+            .is_revoked("hash".to_string(), user, None, 10)
+            .await
+            .expect("first");
+        repository
+            .is_revoked("hash".to_string(), user, None, 10)
+            .await
+            .expect("second");
+    }
+
+    #[tokio::test]
+    async fn an_answer_overtaken_by_a_change_to_a_user_is_kept() {
+        let (state, _feed) = TokenState::new(TTL);
+        state.set_synced(true);
+        let racing = Arc::clone(&state);
+        let mut inner = MockAccessTokenRepository::new();
+        inner
+            .expect_is_revoked()
+            .times(1)
+            .returning(move |_, _, _, _| {
+                let racing = Arc::clone(&racing);
+                Box::pin(async move {
+                    racing.changed(Change::User(Uuid::new_v4())).await;
                     Ok(false)
                 })
             });

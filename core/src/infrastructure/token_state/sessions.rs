@@ -61,15 +61,16 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
             return self.inner.find_by_id(session_id).await;
         }
 
-        let read_at = self.state.generation();
+        let read_at = self.state.token_generation();
         self.state
             .sessions()
             .load_while(
                 &session_id,
-                || self.state.generation() == read_at,
+                || self.state.token_generation() == read_at,
                 || async {
                     let session = self.inner.find_by_id(session_id).await?;
-                    let retention = if session.is_some() && self.state.generation() == read_at {
+                    let retention = if session.is_some() && self.state.token_generation() == read_at
+                    {
                         Retention::Keep
                     } else {
                         Retention::Own
@@ -329,6 +330,28 @@ mod tests {
             let stored = stored.clone();
             Box::pin(async move {
                 racing.changed(Change::Everything).await;
+                Ok(Some(Unscoped::new(stored)))
+            })
+        });
+        let repository = CachedUserSessionRepository::new(Arc::new(inner), state);
+
+        repository.find_by_id(live.id).await.expect("first");
+        repository.find_by_id(live.id).await.expect("second");
+    }
+
+    #[tokio::test]
+    async fn a_read_overtaken_by_a_change_to_a_user_is_kept() {
+        let live = session(Uuid::new_v4());
+        let (state, _feed) = TokenState::new(TTL);
+        state.set_synced(true);
+        let racing = Arc::clone(&state);
+        let stored = live.clone();
+        let mut inner = MockUserSessionRepository::new();
+        inner.expect_find_by_id().times(1).returning(move |_| {
+            let racing = Arc::clone(&racing);
+            let stored = stored.clone();
+            Box::pin(async move {
+                racing.changed(Change::User(Uuid::new_v4())).await;
                 Ok(Some(Unscoped::new(stored)))
             })
         });
