@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -18,7 +19,13 @@ use crate::domain::abyss::identity_provider::broker::{
     CreateIdentityProviderLinkRequest, IdentityProviderLink, IdentityProviderLinkRepository,
     OAuthClient, OAuthProviderConfig, OAuthTokenResponse,
 };
-use crate::domain::abyss::identity_provider::{IdentityProvider, IdentityProviderRepository};
+use crate::domain::abyss::identity_provider::mapper::{
+    AppliedPlan, EffectOutcome, FirstContact, IdentityProviderMapper,
+    IdentityProviderMapperRepository, MapperSkip, MappingEffect, UpstreamClaims, plan_mappers,
+};
+use crate::domain::abyss::identity_provider::{
+    IdentityProvider, IdentityProviderId, IdentityProviderRepository,
+};
 use crate::domain::authentication::assurance::{AuthenticationFactor, VerifiedFactor};
 use crate::domain::authentication::entities::{
     AuthProtocol, AuthSession, AuthSessionParams, AuthenticationError,
@@ -30,8 +37,11 @@ use crate::domain::authentication::value_objects::CodeChallengeMethod;
 use crate::domain::client::ports::{ClientRepository, RedirectUriRepository};
 use crate::domain::client::redirect_uri_matching::redirect_uri_matches_any;
 use crate::domain::common::entities::app_errors::CoreError;
-use crate::domain::realm::entities::{RealmScope, Scoped, UnscopedOption};
+use crate::domain::realm::entities::{RealmId, RealmScope, Scoped, UnscopedOption};
 use crate::domain::realm::ports::RealmRepository;
+use crate::domain::seawatch::{
+    ActorType, EventStatus, SecurityEvent, SecurityEventRepository, SecurityEventType,
+};
 use crate::domain::user::entities::User;
 use crate::domain::user::ports::UserRepository;
 use crate::domain::user::value_objects::{CreateUserRequest, EmailReconciliation};
@@ -49,7 +59,7 @@ const ID_TOKEN_ALGORITHMS: &[jsonwebtoken::Algorithm] = &[
 
 /// Implementation of the BrokerService trait
 #[derive(Clone, Debug)]
-pub struct BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM>
+pub struct BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM, MR, SR>
 where
     RR: RealmRepository,
     IR: IdentityProviderRepository,
@@ -61,6 +71,8 @@ where
     ASR: AuthSessionRepository,
     OC: OAuthClient,
     ADM: LoginAdmissionPort,
+    MR: IdentityProviderMapperRepository,
+    SR: SecurityEventRepository,
 {
     realm_repository: Arc<RR>,
     identity_provider_repository: Arc<IR>,
@@ -72,7 +84,27 @@ where
     auth_session_repository: Arc<ASR>,
     oauth_client: Arc<OC>,
     admission: Arc<ADM>,
+    mapper_repository: Arc<MR>,
+    security_event_repository: Arc<SR>,
     flow_recorder: FlowRecorder,
+}
+
+struct ExtractedUserInfo {
+    info: BrokeredUserInfo,
+    userinfo_incomplete: bool,
+}
+
+fn mappers_need_userinfo(
+    configured: &Result<Vec<IdentityProviderMapper>, CoreError>,
+    config: &OAuthProviderConfig,
+) -> bool {
+    config.userinfo_url.is_some() && configured.as_ref().is_ok_and(|list| !list.is_empty())
+}
+
+struct ResolvedUser {
+    user: User,
+    is_new: bool,
+    first_contact: FirstContact,
 }
 
 fn evaluate_redirect_uri(allowed: &[String], redirect_uri: &str) -> Result<(), CoreError> {
@@ -87,8 +119,8 @@ fn evaluate_redirect_uri(allowed: &[String], redirect_uri: &str) -> Result<(), C
     }
 }
 
-impl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM>
-    BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM>
+impl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM, MR, SR>
+    BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM, MR, SR>
 where
     RR: RealmRepository,
     IR: IdentityProviderRepository,
@@ -100,6 +132,8 @@ where
     ASR: AuthSessionRepository,
     OC: OAuthClient,
     ADM: LoginAdmissionPort,
+    MR: IdentityProviderMapperRepository,
+    SR: SecurityEventRepository,
 {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -113,6 +147,8 @@ where
         auth_session_repository: Arc<ASR>,
         oauth_client: Arc<OC>,
         admission: Arc<ADM>,
+        mapper_repository: Arc<MR>,
+        security_event_repository: Arc<SR>,
         flow_recorder: FlowRecorder,
     ) -> Self {
         Self {
@@ -126,6 +162,8 @@ where
             auth_session_repository,
             oauth_client,
             admission,
+            mapper_repository,
+            security_event_repository,
             flow_recorder,
         }
     }
@@ -226,7 +264,7 @@ where
         idp: &Scoped<IdentityProvider>,
         user_info: &BrokeredUserInfo,
         access_token: Option<&str>,
-    ) -> Result<(User, bool), CoreError> {
+    ) -> Result<ResolvedUser, CoreError> {
         let realm_id = scope.id();
 
         // 1. Check if user is already linked to this IdP
@@ -261,7 +299,11 @@ where
             )
             .await?;
 
-            return Ok((user, false));
+            return Ok(ResolvedUser {
+                user,
+                is_new: false,
+                first_contact: FirstContact::No,
+            });
         }
 
         if let Some(email) = &user_info.email
@@ -274,7 +316,11 @@ where
         {
             self.create_idp_link(&user, idp, user_info, access_token)
                 .await?;
-            return Ok((user, false));
+            return Ok(ResolvedUser {
+                user,
+                is_new: false,
+                first_contact: FirstContact::Yes,
+            });
         }
 
         if idp.get().link_only {
@@ -303,7 +349,11 @@ where
         self.create_idp_link(&user, idp, user_info, access_token)
             .await?;
 
-        Ok((user, true))
+        Ok(ResolvedUser {
+            user,
+            is_new: true,
+            first_contact: FirstContact::Yes,
+        })
     }
 
     /// Creates a link between a user and an identity provider
@@ -333,6 +383,78 @@ where
         };
 
         self.link_repository.create(request).await
+    }
+
+    async fn extract_user_info_for(
+        &self,
+        config: &OAuthProviderConfig,
+        token_response: &OAuthTokenResponse,
+        expected_nonce: Option<&str>,
+        mappers_need_userinfo: bool,
+    ) -> Result<ExtractedUserInfo, CoreError> {
+        let complete = |info| ExtractedUserInfo {
+            info,
+            userinfo_incomplete: false,
+        };
+
+        if let Some(id_token) = &token_response.id_token
+            && config.jwks_url.is_some()
+            && config.issuer.is_some()
+        {
+            let claims = self
+                .verify_id_token(id_token, config, expected_nonce)
+                .await?;
+            let from_token = user_info_from_claims(claims)?;
+            let email_needs_userinfo = from_token.email_verified.is_none();
+
+            let Some(userinfo_url) = &config.userinfo_url else {
+                return Ok(complete(from_token));
+            };
+            if !email_needs_userinfo && !mappers_need_userinfo {
+                return Ok(complete(from_token));
+            }
+
+            let fetched = self
+                .oauth_client
+                .fetch_userinfo(
+                    userinfo_url,
+                    &token_response.access_token,
+                    config.provider_id.as_deref(),
+                )
+                .await;
+            return Ok(match fetched {
+                Ok(from_userinfo) => {
+                    let same_subject = from_userinfo.subject == from_token.subject;
+                    ExtractedUserInfo {
+                        info: complete_email_from_userinfo(from_token, from_userinfo),
+                        userinfo_incomplete: mappers_need_userinfo && !same_subject,
+                    }
+                }
+                Err(error) => {
+                    warn!(%error, "userinfo lookup failed, keeping id_token claims");
+                    ExtractedUserInfo {
+                        info: from_token,
+                        userinfo_incomplete: mappers_need_userinfo,
+                    }
+                }
+            });
+        }
+
+        if let Some(userinfo_url) = &config.userinfo_url {
+            return self
+                .oauth_client
+                .fetch_userinfo(
+                    userinfo_url,
+                    &token_response.access_token,
+                    config.provider_id.as_deref(),
+                )
+                .await
+                .map(complete);
+        }
+
+        Err(CoreError::IdpUserInfoFailed(
+            "No ID token and no userinfo endpoint configured".to_string(),
+        ))
     }
 
     async fn verify_id_token(
@@ -432,7 +554,7 @@ fn verify_id_token_against_jwks(
 }
 
 fn user_info_from_claims(claims: serde_json::Value) -> Result<BrokeredUserInfo, CoreError> {
-    Ok(BrokeredUserInfo {
+    let mut info = BrokeredUserInfo {
         subject: claims["sub"]
             .as_str()
             .ok_or(CoreError::InvalidIdToken)?
@@ -444,7 +566,14 @@ fn user_info_from_claims(claims: serde_json::Value) -> Result<BrokeredUserInfo, 
         family_name: claims["family_name"].as_str().map(|s| s.to_string()),
         preferred_username: claims["preferred_username"].as_str().map(|s| s.to_string()),
         picture: claims["picture"].as_str().map(|s| s.to_string()),
-    })
+        claims: UpstreamClaims::default(),
+    };
+
+    if let serde_json::Value::Object(map) = claims {
+        info.claims = UpstreamClaims::new(map);
+    }
+
+    Ok(info)
 }
 
 fn complete_email_from_userinfo(
@@ -453,6 +582,11 @@ fn complete_email_from_userinfo(
 ) -> BrokeredUserInfo {
     if from_userinfo.subject != from_token.subject {
         warn!("userinfo subject does not match the id_token subject, ignoring userinfo");
+        return from_token;
+    }
+
+    from_token.claims = std::mem::take(&mut from_token.claims).overlaid_with(from_userinfo.claims);
+    if from_token.email_verified.is_some() {
         return from_token;
     }
 
@@ -611,8 +745,8 @@ where
     Ok(CodeIssue::Issued)
 }
 
-impl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM> BrokerService
-    for BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM>
+impl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM, MR, SR> BrokerService
+    for BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM, MR, SR>
 where
     RR: RealmRepository,
     IR: IdentityProviderRepository,
@@ -624,6 +758,8 @@ where
     ASR: AuthSessionRepository,
     OC: OAuthClient,
     ADM: LoginAdmissionPort,
+    MR: IdentityProviderMapperRepository,
+    SR: SecurityEventRepository,
 {
     #[instrument(
         skip(self, input),
@@ -921,18 +1057,46 @@ where
         };
 
         // 7. Extract user info from tokens
-        let user_info = self
-            .extract_user_info(&oauth_config, &token_response, session.nonce.as_deref())
+        let configured_mappers = self.mapper_repository.list_by_provider(idp.get().id).await;
+        let ExtractedUserInfo {
+            info: user_info,
+            userinfo_incomplete,
+        } = self
+            .extract_user_info_for(
+                &oauth_config,
+                &token_response,
+                session.nonce.as_deref(),
+                mappers_need_userinfo(&configured_mappers, &oauth_config),
+            )
             .await?;
 
         // 8. Find or create user
-        let (user, is_new_user) = self
+        let ResolvedUser {
+            user,
+            is_new: is_new_user,
+            first_contact,
+        } = self
             .find_or_create_user(&scope, &idp, &user_info, Some(&token_response.access_token))
             .await?;
 
         if !user.enabled {
             return Err(CoreError::UserDisabled);
         }
+
+        apply_identity_provider_mappers(
+            self.mapper_repository.as_ref(),
+            self.security_event_repository.as_ref(),
+            MapperRun {
+                realm_id: scope.id(),
+                provider_id: idp.get().id,
+                user_id: user.id,
+                claims: &user_info.claims,
+                first_contact,
+            },
+            configured_mappers,
+            userinfo_incomplete,
+        )
+        .await;
 
         // 9. Create or update auth session with authorization code
         let authorization_code = Self::generate_random_string(32);
@@ -1036,54 +1200,9 @@ where
         token_response: &OAuthTokenResponse,
         expected_nonce: Option<&str>,
     ) -> Result<BrokeredUserInfo, CoreError> {
-        if let Some(id_token) = &token_response.id_token
-            && config.jwks_url.is_some()
-            && config.issuer.is_some()
-        {
-            let claims = self
-                .verify_id_token(id_token, config, expected_nonce)
-                .await?;
-            let from_token = user_info_from_claims(claims)?;
-
-            if from_token.email_verified.is_some() {
-                return Ok(from_token);
-            }
-            let Some(userinfo_url) = &config.userinfo_url else {
-                return Ok(from_token);
-            };
-
-            return match self
-                .oauth_client
-                .fetch_userinfo(
-                    userinfo_url,
-                    &token_response.access_token,
-                    config.provider_id.as_deref(),
-                )
-                .await
-            {
-                Ok(from_userinfo) => Ok(complete_email_from_userinfo(from_token, from_userinfo)),
-                Err(error) => {
-                    warn!(%error, "userinfo lookup for email_verified failed, keeping id_token claims");
-                    Ok(from_token)
-                }
-            };
-        }
-
-        // Fall back to userinfo endpoint
-        if let Some(userinfo_url) = &config.userinfo_url {
-            return self
-                .oauth_client
-                .fetch_userinfo(
-                    userinfo_url,
-                    &token_response.access_token,
-                    config.provider_id.as_deref(),
-                )
-                .await;
-        }
-
-        Err(CoreError::IdpUserInfoFailed(
-            "No ID token and no userinfo endpoint configured".to_string(),
-        ))
+        self.extract_user_info_for(config, token_response, expected_nonce, false)
+            .await
+            .map(|extracted| extracted.info)
     }
 }
 
@@ -1160,6 +1279,172 @@ fn may_link_by_email(
     local_email_verified: bool,
 ) -> bool {
     trust_email && upstream_email_verified.unwrap_or(false) && local_email_verified
+}
+
+const MAPPER_TARGET: &str = "identity_provider_mapper";
+const PROVIDER_TARGET: &str = "identity_provider";
+const REASON_LOOKUP: &str = "lookup_failed";
+const REASON_USERINFO: &str = "userinfo_failed";
+const REASON_TRANSACTION: &str = "transaction_failed";
+
+struct MapperRun<'a> {
+    realm_id: RealmId,
+    provider_id: IdentityProviderId,
+    user_id: Uuid,
+    claims: &'a UpstreamClaims,
+    first_contact: FirstContact,
+}
+
+#[derive(Default)]
+struct AppliedSummary {
+    granted: usize,
+    set: usize,
+    revoked: usize,
+    mapper_ids: BTreeSet<Uuid>,
+}
+
+impl AppliedSummary {
+    fn of(applied: &AppliedPlan) -> Option<Self> {
+        let mut summary = Self::default();
+        for done in applied
+            .effects
+            .iter()
+            .filter(|done| done.outcome == EffectOutcome::Applied)
+        {
+            match done.effect {
+                MappingEffect::Grant { .. } => summary.granted += 1,
+                MappingEffect::Set { .. } => summary.set += 1,
+                MappingEffect::Revoke { .. } => summary.revoked += 1,
+            }
+            summary.mapper_ids.insert(done.effect.mapper_id());
+        }
+        (summary.granted + summary.set + summary.revoked > 0).then_some(summary)
+    }
+}
+
+fn skip_reason(skip: MapperSkip) -> &'static str {
+    match skip {
+        MapperSkip::TargetDeleted => "target_deleted",
+        MapperSkip::ClaimShape => "claim_shape",
+    }
+}
+
+fn mapper_applied_event(run: &MapperRun<'_>, summary: &AppliedSummary) -> SecurityEvent {
+    let provider_id = Uuid::from(run.provider_id);
+    SecurityEvent::without_actor(
+        run.realm_id,
+        SecurityEventType::IdentityProviderMapperApplied,
+        EventStatus::Success,
+    )
+    .with_actor(run.user_id, ActorType::User)
+    .with_target(PROVIDER_TARGET.to_string(), provider_id, None)
+    .with_details(serde_json::json!({
+        "identity_provider_id": provider_id,
+        "granted": summary.granted,
+        "set": summary.set,
+        "revoked": summary.revoked,
+        "mapper_ids": summary.mapper_ids,
+    }))
+}
+
+fn mapper_failed_event(
+    run: &MapperRun<'_>,
+    mapper_id: Option<Uuid>,
+    reason: &'static str,
+) -> SecurityEvent {
+    let provider_id = Uuid::from(run.provider_id);
+    let event = SecurityEvent::without_actor(
+        run.realm_id,
+        SecurityEventType::IdentityProviderMapperFailed,
+        EventStatus::Failure,
+    )
+    .with_actor(run.user_id, ActorType::User);
+    let event = match mapper_id {
+        Some(id) => event.with_target(MAPPER_TARGET.to_string(), id, None),
+        None => event.with_target(PROVIDER_TARGET.to_string(), provider_id, None),
+    };
+    event.with_details(serde_json::json!({
+        "identity_provider_id": provider_id,
+        "mapper_id": mapper_id,
+        "reason": reason,
+    }))
+}
+
+async fn record_mapper_event<SR>(events: &SR, event: SecurityEvent)
+where
+    SR: SecurityEventRepository,
+{
+    if let Err(error) = events.store_event(event).await {
+        warn!(%error, "could not record an identity provider mapper event");
+    }
+}
+
+async fn apply_identity_provider_mappers<MR, SR>(
+    mappers: &MR,
+    events: &SR,
+    run: MapperRun<'_>,
+    configured: Result<Vec<IdentityProviderMapper>, CoreError>,
+    userinfo_incomplete: bool,
+) where
+    MR: IdentityProviderMapperRepository,
+    SR: SecurityEventRepository,
+{
+    let provider_id = Uuid::from(run.provider_id);
+
+    let configured = match configured {
+        Ok(configured) if configured.is_empty() => return,
+        Ok(configured) => configured,
+        Err(error) => {
+            warn!(%provider_id, %error, "identity provider mappers could not be loaded; the login continues");
+            record_mapper_event(events, mapper_failed_event(&run, None, REASON_LOOKUP)).await;
+            return;
+        }
+    };
+
+    if userinfo_incomplete {
+        warn!(%provider_id, "userinfo could not complete the upstream claims; mappers skipped for this login");
+        record_mapper_event(events, mapper_failed_event(&run, None, REASON_USERINFO)).await;
+        return;
+    }
+
+    let owned = match mappers.list_owned(run.provider_id, run.user_id).await {
+        Ok(owned) => owned,
+        Err(error) => {
+            warn!(%provider_id, %error, "mapper grants could not be loaded; the login continues");
+            record_mapper_event(events, mapper_failed_event(&run, None, REASON_LOOKUP)).await;
+            return;
+        }
+    };
+
+    let plan = plan_mappers(&configured, run.claims, run.first_contact, &owned);
+    if plan.is_empty() {
+        return;
+    }
+
+    let applied = match mappers.apply_plan(run.user_id, run.realm_id, &plan).await {
+        Ok(applied) => applied,
+        Err(error) => {
+            warn!(%provider_id, %error, "identity provider mappers were rolled back; the login continues");
+            record_mapper_event(events, mapper_failed_event(&run, None, REASON_TRANSACTION)).await;
+            return;
+        }
+    };
+
+    for done in &applied.effects {
+        if let EffectOutcome::Skipped(skip) = done.outcome {
+            let mapper_id = done.effect.mapper_id();
+            warn!(%provider_id, %mapper_id, reason = skip_reason(skip), "identity provider mapper skipped");
+            record_mapper_event(
+                events,
+                mapper_failed_event(&run, Some(mapper_id), skip_reason(skip)),
+            )
+            .await;
+        }
+    }
+
+    if let Some(summary) = AppliedSummary::of(&applied) {
+        record_mapper_event(events, mapper_applied_event(&run, &summary)).await;
+    }
 }
 
 #[cfg(test)]
@@ -2116,6 +2401,17 @@ mod tests {
     }
 
     #[test]
+    fn userinfo_without_email_verified_keeps_the_id_token_verification() {
+        let merged = complete_email_from_userinfo(
+            brokered("42", Some("jane@example.com"), Some(true)),
+            brokered("42", Some("jane@example.com"), None),
+        );
+
+        assert_eq!(merged.email.as_deref(), Some("jane@example.com"));
+        assert_eq!(merged.email_verified, Some(true));
+    }
+
+    #[test]
     fn userinfo_for_another_subject_is_ignored() {
         let merged = complete_email_from_userinfo(
             brokered("42", None, None),
@@ -2336,5 +2632,886 @@ mod tests {
         .await
         .unwrap();
         assert!(!reconciled.email_verified);
+    }
+}
+
+#[cfg(test)]
+mod mapper_step_tests {
+    use std::sync::Mutex;
+
+    use chrono::{TimeZone, Utc};
+    use serde_json::json;
+
+    use super::*;
+    use crate::domain::abyss::identity_provider::broker::BrokerAuthSession;
+    use crate::domain::abyss::identity_provider::broker::entities::IdentityProviderLinkParams;
+    use crate::domain::abyss::identity_provider::broker::ports::MockIdentityProviderLinkRepository;
+    use crate::domain::abyss::identity_provider::mapper::ports::MockIdentityProviderMapperRepository;
+    use crate::domain::abyss::identity_provider::mapper::{
+        AppliedEffect, ClaimCondition, ClaimMatch, ClaimPath, Conditions, IdentityProviderMapper,
+        IdpMapperConfig, IdpMapperSyncMode, MapperTarget,
+    };
+    use crate::domain::abyss::identity_provider::ports::MockIdentityProviderRepository;
+    use crate::domain::abyss::identity_provider::{
+        IdentityProviderConfig, IdentityProviderCreationConfig,
+    };
+    use crate::domain::authentication::ports::{MockAuthSessionRepository, MockLoginAdmissionPort};
+    use crate::domain::client::ports::{MockClientRepository, MockRedirectUriRepository};
+    use crate::domain::common::services::tests::{
+        create_test_realm_with_name, create_test_user_with_realm,
+    };
+    use crate::domain::realm::entities::Unscoped;
+    use crate::domain::realm::ports::MockRealmRepository;
+    use crate::domain::seawatch::ports::MockSecurityEventRepository;
+    use crate::domain::user::ports::MockUserRepository;
+    use ferriskey_compass::recorder::FlowRecorder;
+
+    type Captured = Arc<Mutex<Vec<SecurityEvent>>>;
+
+    const ADMIN_ROLE: u128 = 500;
+
+    fn provider_id() -> IdentityProviderId {
+        IdentityProviderId::new(Uuid::from_u128(1000))
+    }
+
+    fn realm_id() -> RealmId {
+        RealmId::new(Uuid::from_u128(2000))
+    }
+
+    fn user_id() -> Uuid {
+        Uuid::from_u128(3000)
+    }
+
+    fn claims(value: serde_json::Value) -> UpstreamClaims {
+        match value {
+            serde_json::Value::Object(map) => UpstreamClaims::new(map),
+            _ => UpstreamClaims::default(),
+        }
+    }
+
+    fn admin_mapper(n: u128, sync_mode: IdpMapperSyncMode) -> IdentityProviderMapper {
+        let conditions = Conditions::try_from(vec![ClaimCondition {
+            claim: ClaimPath::try_from("groups").unwrap(),
+            matches: ClaimMatch::Contains("data-admins".to_string()),
+        }])
+        .unwrap();
+        let at = Utc.timestamp_opt(1_700_000_000 + n as i64, 0).unwrap();
+        IdentityProviderMapper {
+            id: Uuid::from_u128(n),
+            identity_provider_id: provider_id(),
+            realm_id: realm_id(),
+            name: format!("mapper-{n}"),
+            sync_mode,
+            config: IdpMapperConfig::ClaimToRole {
+                conditions,
+                role_id: Uuid::from_u128(ADMIN_ROLE),
+            },
+            created_at: at,
+            updated_at: at,
+        }
+    }
+
+    fn admin_grant(mapper: u128) -> MappingEffect {
+        MappingEffect::Grant {
+            mapper_id: Uuid::from_u128(mapper),
+            target: MapperTarget::Role(Uuid::from_u128(ADMIN_ROLE)),
+        }
+    }
+
+    fn applied(effect: MappingEffect, outcome: EffectOutcome) -> AppliedPlan {
+        AppliedPlan {
+            effects: vec![AppliedEffect { effect, outcome }],
+        }
+    }
+
+    fn recording_events(store_fails: bool) -> (MockSecurityEventRepository, Captured) {
+        let captured = Captured::default();
+        let sink = Arc::clone(&captured);
+        let mut events = MockSecurityEventRepository::new();
+        events.expect_store_event().returning(move |event| {
+            sink.lock().unwrap().push(event);
+            Box::pin(async move {
+                if store_fails {
+                    Err(CoreError::InternalServerError)
+                } else {
+                    Ok(())
+                }
+            })
+        });
+        (events, captured)
+    }
+
+    fn silent_events() -> MockSecurityEventRepository {
+        let mut events = MockSecurityEventRepository::new();
+        events.expect_store_event().never();
+        events
+    }
+
+    fn mappers_listing(
+        configured: Vec<IdentityProviderMapper>,
+    ) -> MockIdentityProviderMapperRepository {
+        let mut mappers = MockIdentityProviderMapperRepository::new();
+        mappers
+            .expect_list_by_provider()
+            .times(1)
+            .returning(move |_| {
+                let configured = configured.clone();
+                Box::pin(async move { Ok(configured) })
+            });
+        mappers
+    }
+
+    async fn apply_all<MR, SR>(mappers: &MR, events: &SR, run: MapperRun<'_>)
+    where
+        MR: IdentityProviderMapperRepository,
+        SR: SecurityEventRepository,
+    {
+        let configured = mappers.list_by_provider(run.provider_id).await;
+        apply_identity_provider_mappers(mappers, events, run, configured, false).await;
+    }
+
+    fn run(claims: &UpstreamClaims, first_contact: FirstContact) -> MapperRun<'_> {
+        MapperRun {
+            realm_id: realm_id(),
+            provider_id: provider_id(),
+            user_id: user_id(),
+            claims,
+            first_contact,
+        }
+    }
+
+    fn matching_claims() -> UpstreamClaims {
+        claims(json!({"groups": ["a", "data-admins"]}))
+    }
+
+    fn event_types(captured: &Captured) -> Vec<SecurityEventType> {
+        captured
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|event| event.event_type.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn first_contact_applies_the_import_mappers() {
+        let mut mappers = mappers_listing(vec![admin_mapper(1, IdpMapperSyncMode::Import)]);
+        mappers
+            .expect_list_owned()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+        mappers
+            .expect_apply_plan()
+            .times(1)
+            .withf(|user, realm, plan| {
+                *user == user_id() && *realm == realm_id() && plan.effects == [admin_grant(1)]
+            })
+            .returning(|_, _, _| {
+                Box::pin(async { Ok(applied(admin_grant(1), EffectOutcome::Applied)) })
+            });
+        let (events, captured) = recording_events(false);
+        let claims = matching_claims();
+
+        apply_all(&mappers, &events, run(&claims, FirstContact::Yes)).await;
+
+        assert_eq!(
+            event_types(&captured),
+            vec![SecurityEventType::IdentityProviderMapperApplied]
+        );
+        let stored = captured.lock().unwrap();
+        let details = stored[0].details.as_ref().unwrap();
+        assert_eq!(details["granted"], 1);
+        assert_eq!(details["set"], 0);
+        assert_eq!(details["revoked"], 0);
+        assert_eq!(details["mapper_ids"], json!([Uuid::from_u128(1)]));
+    }
+
+    #[tokio::test]
+    async fn a_returning_login_with_only_import_mappers_applies_nothing() {
+        let mut mappers = mappers_listing(vec![admin_mapper(1, IdpMapperSyncMode::Import)]);
+        mappers
+            .expect_list_owned()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+        mappers.expect_apply_plan().never();
+        let claims = matching_claims();
+
+        apply_all(&mappers, &silent_events(), run(&claims, FirstContact::No)).await;
+    }
+
+    #[tokio::test]
+    async fn a_login_without_mappers_loads_nothing_else() {
+        let mut mappers = mappers_listing(Vec::new());
+        mappers.expect_list_owned().never();
+        mappers.expect_apply_plan().never();
+        let claims = matching_claims();
+
+        apply_all(&mappers, &silent_events(), run(&claims, FirstContact::Yes)).await;
+    }
+
+    #[tokio::test]
+    async fn a_failing_transaction_records_one_failed_event_and_returns() {
+        let mut mappers = mappers_listing(vec![admin_mapper(1, IdpMapperSyncMode::Force)]);
+        mappers
+            .expect_list_owned()
+            .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+        mappers
+            .expect_apply_plan()
+            .times(1)
+            .returning(|_, _, _| Box::pin(async { Err(CoreError::InternalServerError) }));
+        let (events, captured) = recording_events(false);
+        let claims = matching_claims();
+
+        apply_all(&mappers, &events, run(&claims, FirstContact::No)).await;
+
+        assert_eq!(
+            event_types(&captured),
+            vec![SecurityEventType::IdentityProviderMapperFailed]
+        );
+        let stored = captured.lock().unwrap();
+        assert_eq!(
+            stored[0].details.as_ref().unwrap()["reason"],
+            REASON_TRANSACTION
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deleted_target_records_a_failed_event_naming_the_mapper() {
+        let mut mappers = mappers_listing(vec![admin_mapper(7, IdpMapperSyncMode::Import)]);
+        mappers
+            .expect_list_owned()
+            .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+        mappers.expect_apply_plan().times(1).returning(|_, _, _| {
+            Box::pin(async {
+                Ok(applied(
+                    admin_grant(7),
+                    EffectOutcome::Skipped(MapperSkip::TargetDeleted),
+                ))
+            })
+        });
+        let (events, captured) = recording_events(false);
+        let claims = matching_claims();
+
+        apply_all(&mappers, &events, run(&claims, FirstContact::Yes)).await;
+
+        assert_eq!(
+            event_types(&captured),
+            vec![SecurityEventType::IdentityProviderMapperFailed]
+        );
+        let stored = captured.lock().unwrap();
+        let details = stored[0].details.as_ref().unwrap();
+        assert_eq!(details["reason"], "target_deleted");
+        assert_eq!(details["mapper_id"], json!(Uuid::from_u128(7)));
+        assert_eq!(stored[0].target_id, Some(Uuid::from_u128(7)));
+        assert_eq!(stored[0].status, EventStatus::Failure);
+    }
+
+    #[tokio::test]
+    async fn an_already_present_effect_records_no_event() {
+        let mut mappers = mappers_listing(vec![admin_mapper(1, IdpMapperSyncMode::Import)]);
+        mappers
+            .expect_list_owned()
+            .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+        mappers.expect_apply_plan().times(1).returning(|_, _, _| {
+            Box::pin(async { Ok(applied(admin_grant(1), EffectOutcome::AlreadyPresent)) })
+        });
+        let claims = matching_claims();
+
+        apply_all(&mappers, &silent_events(), run(&claims, FirstContact::Yes)).await;
+    }
+
+    #[tokio::test]
+    async fn a_failing_event_store_does_not_stop_the_login_path() {
+        let mut mappers = mappers_listing(vec![admin_mapper(1, IdpMapperSyncMode::Import)]);
+        mappers
+            .expect_list_owned()
+            .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+        mappers
+            .expect_apply_plan()
+            .returning(|_, _, _| Box::pin(async { Err(CoreError::InternalServerError) }));
+        let (events, captured) = recording_events(true);
+        let claims = matching_claims();
+
+        apply_all(&mappers, &events, run(&claims, FirstContact::Yes)).await;
+
+        assert_eq!(captured.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_mapper_list_records_a_failed_event() {
+        let mut mappers = MockIdentityProviderMapperRepository::new();
+        mappers
+            .expect_list_by_provider()
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+        mappers.expect_apply_plan().never();
+        let (events, captured) = recording_events(false);
+        let claims = matching_claims();
+
+        apply_all(&mappers, &events, run(&claims, FirstContact::Yes)).await;
+
+        assert_eq!(
+            event_types(&captured),
+            vec![SecurityEventType::IdentityProviderMapperFailed]
+        );
+    }
+
+    #[tokio::test]
+    async fn events_never_carry_claim_values() {
+        let mut mappers = mappers_listing(vec![admin_mapper(1, IdpMapperSyncMode::Import)]);
+        mappers
+            .expect_list_owned()
+            .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+        mappers.expect_apply_plan().returning(|_, _, _| {
+            Box::pin(async {
+                Ok(AppliedPlan {
+                    effects: vec![
+                        AppliedEffect {
+                            effect: admin_grant(1),
+                            outcome: EffectOutcome::Applied,
+                        },
+                        AppliedEffect {
+                            effect: MappingEffect::Set {
+                                mapper_id: Uuid::from_u128(1),
+                                target: MapperTarget::Attribute("department".to_string()),
+                                value: "finance-secret".to_string(),
+                            },
+                            outcome: EffectOutcome::Skipped(MapperSkip::ClaimShape),
+                        },
+                    ],
+                })
+            })
+        });
+        let (events, captured) = recording_events(false);
+        let claims = claims(json!({"groups": ["data-admins"], "department": "finance-secret"}));
+
+        apply_all(&mappers, &events, run(&claims, FirstContact::Yes)).await;
+
+        let rendered = format!("{:?}", captured.lock().unwrap());
+        assert!(!rendered.contains("finance-secret"));
+        assert_eq!(captured.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn userinfo_overrides_profile_claims_but_never_the_token_owned_ones() {
+        let token = BrokeredUserInfo {
+            subject: "42".to_string(),
+            claims: claims(json!({"sub": "42", "iss": "https://idp", "department": "from-token"})),
+            ..Default::default()
+        };
+        let userinfo = BrokeredUserInfo {
+            subject: "42".to_string(),
+            claims: claims(
+                json!({"sub": "42", "iss": "https://evil", "department": "from-userinfo", "groups": ["g"]}),
+            ),
+            ..Default::default()
+        };
+
+        let merged = complete_email_from_userinfo(token, userinfo);
+
+        let read = |raw: &str| {
+            merged
+                .claims
+                .get(&ClaimPath::try_from(raw).unwrap())
+                .cloned()
+        };
+        assert_eq!(read("department"), Some(json!("from-userinfo")));
+        assert_eq!(read("groups"), Some(json!(["g"])));
+        assert_eq!(read("iss"), Some(json!("https://idp")));
+    }
+
+    #[test]
+    fn userinfo_for_another_subject_contributes_no_claims() {
+        let token = BrokeredUserInfo {
+            subject: "42".to_string(),
+            claims: claims(json!({"sub": "42"})),
+            ..Default::default()
+        };
+        let userinfo = BrokeredUserInfo {
+            subject: "43".to_string(),
+            claims: claims(json!({"groups": ["g"]})),
+            ..Default::default()
+        };
+
+        let merged = complete_email_from_userinfo(token, userinfo);
+
+        assert_eq!(
+            merged.claims.get(&ClaimPath::try_from("groups").unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn id_token_claims_are_kept_whole() {
+        let info =
+            user_info_from_claims(json!({"sub": "42", "groups": ["g"], "n": {"a": 1}})).unwrap();
+
+        assert_eq!(
+            info.claims.get(&ClaimPath::try_from("n.a").unwrap()),
+            Some(&json!(1))
+        );
+        assert_eq!(
+            info.claims.get(&ClaimPath::try_from("groups").unwrap()),
+            Some(&json!(["g"]))
+        );
+    }
+
+    #[test]
+    fn the_debug_output_of_the_claims_holds_keys_and_no_values() {
+        let info = BrokeredUserInfo {
+            subject: "42".to_string(),
+            claims: claims(json!({"department": "finance-secret"})),
+            ..Default::default()
+        };
+
+        let printed = format!("{info:?}");
+
+        assert!(printed.contains("department"));
+        assert!(!printed.contains("finance-secret"));
+    }
+
+    struct NoBrokerSessions;
+
+    impl BrokerAuthSessionRepository for NoBrokerSessions {
+        async fn create(
+            &self,
+            _request: CreateBrokerAuthSessionRequest,
+        ) -> Result<BrokerAuthSession, CoreError> {
+            Err(CoreError::InternalServerError)
+        }
+
+        async fn get_by_broker_state(
+            &self,
+            _broker_state: &str,
+        ) -> Result<Option<Unscoped<BrokerAuthSession>>, CoreError> {
+            Ok(None)
+        }
+
+        async fn get_by_id(
+            &self,
+            _id: Uuid,
+        ) -> Result<Option<Unscoped<BrokerAuthSession>>, CoreError> {
+            Ok(None)
+        }
+
+        async fn delete(&self, _session: &Scoped<BrokerAuthSession>) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        async fn delete_expired(&self) -> Result<u64, CoreError> {
+            Ok(0)
+        }
+    }
+
+    struct NoOAuth;
+
+    impl OAuthClient for NoOAuth {
+        async fn exchange_code(
+            &self,
+            _token_url: &str,
+            _code: &str,
+            _redirect_uri: &str,
+            _client_id: &str,
+            _client_secret: &str,
+            _code_verifier: Option<&str>,
+        ) -> Result<OAuthTokenResponse, CoreError> {
+            Err(CoreError::InternalServerError)
+        }
+
+        async fn fetch_userinfo(
+            &self,
+            _userinfo_url: &str,
+            _access_token: &str,
+            _provider_id: Option<&str>,
+        ) -> Result<BrokeredUserInfo, CoreError> {
+            Err(CoreError::InternalServerError)
+        }
+
+        async fn fetch_jwks(&self, _jwks_url: &str) -> Result<serde_json::Value, CoreError> {
+            Err(CoreError::InternalServerError)
+        }
+    }
+
+    type TestBroker = BrokerServiceImpl<
+        MockRealmRepository,
+        MockIdentityProviderRepository,
+        NoBrokerSessions,
+        MockIdentityProviderLinkRepository,
+        MockClientRepository,
+        MockRedirectUriRepository,
+        MockUserRepository,
+        MockAuthSessionRepository,
+        NoOAuth,
+        MockLoginAdmissionPort,
+        MockIdentityProviderMapperRepository,
+        MockSecurityEventRepository,
+    >;
+
+    fn broker(users: MockUserRepository, links: MockIdentityProviderLinkRepository) -> TestBroker {
+        BrokerServiceImpl::new(
+            Arc::new(MockRealmRepository::new()),
+            Arc::new(MockIdentityProviderRepository::new()),
+            Arc::new(NoBrokerSessions),
+            Arc::new(links),
+            Arc::new(MockClientRepository::new()),
+            Arc::new(MockRedirectUriRepository::new()),
+            Arc::new(users),
+            Arc::new(MockAuthSessionRepository::new()),
+            Arc::new(NoOAuth),
+            Arc::new(MockLoginAdmissionPort::new()),
+            Arc::new(MockIdentityProviderMapperRepository::new()),
+            Arc::new(MockSecurityEventRepository::new()),
+            FlowRecorder::disabled(),
+        )
+    }
+
+    fn scope() -> RealmScope {
+        RealmScope::from_realm(create_test_realm_with_name("realm"))
+    }
+
+    fn provider(scope: &RealmScope, trust_email: bool) -> Scoped<IdentityProvider> {
+        let provider = IdentityProvider::new(IdentityProviderCreationConfig {
+            realm_id: scope.id(),
+            alias: "idp".to_string(),
+            provider_id: "oidc".to_string(),
+            enabled: true,
+            display_name: None,
+            first_broker_login_flow_alias: None,
+            post_broker_login_flow_alias: None,
+            store_token: false,
+            add_read_token_role_on_create: false,
+            trust_email,
+            link_only: false,
+            config: IdentityProviderConfig {
+                client_id: Some("client".to_string()),
+                client_secret: None,
+                extra: json!({}),
+            },
+        });
+        Unscoped::new(provider).in_realm(scope).unwrap()
+    }
+
+    fn link_for(user: &User, idp: &Scoped<IdentityProvider>) -> IdentityProviderLink {
+        IdentityProviderLink::new(IdentityProviderLinkParams {
+            user_id: user.id,
+            identity_provider_id: idp.get().id,
+            identity_provider_user_id: "42".to_string(),
+            identity_provider_username: "jane".to_string(),
+            token: None,
+        })
+    }
+
+    fn created_link() -> MockIdentityProviderLinkRepository {
+        let mut links = MockIdentityProviderLinkRepository::new();
+        links
+            .expect_get_by_provider_and_external_id()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        links.expect_create().times(1).returning(|request| {
+            let link = IdentityProviderLink::new(IdentityProviderLinkParams {
+                user_id: request.user_id,
+                identity_provider_id: IdentityProviderId::new(request.identity_provider_id),
+                identity_provider_user_id: request.identity_provider_user_id,
+                identity_provider_username: request.identity_provider_username,
+                token: None,
+            });
+            Box::pin(async move { Ok(link) })
+        });
+        links
+    }
+
+    #[tokio::test]
+    async fn a_user_linked_by_trusted_email_on_this_login_is_a_first_contact() {
+        let scope = scope();
+        let idp = provider(&scope, true);
+        let mut local = create_test_user_with_realm(scope.realm());
+        local.email = Some("jane@example.com".to_string());
+        local.email_verified = true;
+        let mut users = MockUserRepository::new();
+        let found = local.clone();
+        users.expect_get_by_email().returning(move |_, _| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        });
+        let info = BrokeredUserInfo {
+            subject: "42".to_string(),
+            email: Some("jane@example.com".to_string()),
+            email_verified: Some(true),
+            ..Default::default()
+        };
+
+        let resolved = broker(users, created_link())
+            .find_or_create_user(&scope, &idp, &info, None)
+            .await
+            .unwrap();
+
+        assert_eq!(resolved.user.id, local.id);
+        assert!(!resolved.is_new);
+        assert_eq!(resolved.first_contact, FirstContact::Yes);
+    }
+
+    #[tokio::test]
+    async fn a_new_user_is_a_first_contact() {
+        let scope = scope();
+        let idp = provider(&scope, false);
+        let created = create_test_user_with_realm(scope.realm());
+        let mut users = MockUserRepository::new();
+        users.expect_create_user().times(1).returning(move |_| {
+            let created = created.clone();
+            Box::pin(async move { Ok(created) })
+        });
+        let info = BrokeredUserInfo {
+            subject: "42".to_string(),
+            ..Default::default()
+        };
+
+        let resolved = broker(users, created_link())
+            .find_or_create_user(&scope, &idp, &info, None)
+            .await
+            .unwrap();
+
+        assert!(resolved.is_new);
+        assert_eq!(resolved.first_contact, FirstContact::Yes);
+    }
+
+    #[tokio::test]
+    async fn a_user_with_an_existing_link_is_a_returning_login() {
+        let scope = scope();
+        let idp = provider(&scope, false);
+        let local = create_test_user_with_realm(scope.realm());
+        let link = link_for(&local, &idp);
+        let mut links = MockIdentityProviderLinkRepository::new();
+        links
+            .expect_get_by_provider_and_external_id()
+            .returning(move |_, _| {
+                let link = link.clone();
+                Box::pin(async move { Ok(Some(link)) })
+            });
+        links.expect_create().never();
+        let mut users = MockUserRepository::new();
+        let found = local.clone();
+        users.expect_get_by_id().returning(move |_| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Unscoped::new(found)) })
+        });
+        let info = BrokeredUserInfo {
+            subject: "42".to_string(),
+            ..Default::default()
+        };
+
+        let resolved = broker(users, links)
+            .find_or_create_user(&scope, &idp, &info, None)
+            .await
+            .unwrap();
+
+        assert!(!resolved.is_new);
+        assert_eq!(resolved.first_contact, FirstContact::No);
+    }
+
+    struct StubOAuth {
+        jwks: serde_json::Value,
+        userinfo: Option<BrokeredUserInfo>,
+        userinfo_calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl OAuthClient for StubOAuth {
+        async fn exchange_code(
+            &self,
+            _token_url: &str,
+            _code: &str,
+            _redirect_uri: &str,
+            _client_id: &str,
+            _client_secret: &str,
+            _code_verifier: Option<&str>,
+        ) -> Result<OAuthTokenResponse, CoreError> {
+            Err(CoreError::InternalServerError)
+        }
+
+        async fn fetch_userinfo(
+            &self,
+            _userinfo_url: &str,
+            _access_token: &str,
+            _provider_id: Option<&str>,
+        ) -> Result<BrokeredUserInfo, CoreError> {
+            self.userinfo_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.userinfo
+                .clone()
+                .ok_or_else(|| CoreError::IdpUserInfoFailed("upstream request failed".to_string()))
+        }
+
+        async fn fetch_jwks(&self, _jwks_url: &str) -> Result<serde_json::Value, CoreError> {
+            Ok(self.jwks.clone())
+        }
+    }
+
+    const ISSUER: &str = "https://idp.example.com";
+    const AUDIENCE: &str = "ferriskey-client";
+
+    fn oauth_config() -> OAuthProviderConfig {
+        OAuthProviderConfig::try_from(json!({
+            "client_id": AUDIENCE,
+            "client_secret": "s",
+            "authorization_url": "https://idp.example.com/authorize",
+            "token_url": "https://idp.example.com/token",
+            "userinfo_url": "https://idp.example.com/userinfo",
+            "jwks_url": "https://idp.example.com/jwks",
+            "issuer": ISSUER,
+            "scopes": ["openid"],
+        }))
+        .unwrap()
+    }
+
+    fn signed_token_and_jwks() -> (String, serde_json::Value) {
+        use ferriskey_security::jwt::entities::JwtKeyPair;
+        let (private_pem, public_pem) = JwtKeyPair::generate().unwrap();
+        let pair =
+            JwtKeyPair::from_pem(&private_pem, &public_pem, "", Uuid::nil(), Uuid::nil()).unwrap();
+        let public = pair.to_jwk_key().unwrap();
+        let jwks = json!({"keys": [{
+            "kty": "RSA", "use": "sig", "kid": "k", "alg": "RS256",
+            "n": public.n, "e": public.e,
+        }]});
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some("k".to_string());
+        let claims = json!({
+            "sub": "42", "iss": ISSUER, "aud": AUDIENCE,
+            "exp": (Utc::now() + chrono::Duration::minutes(5)).timestamp(),
+            "iat": Utc::now().timestamp(),
+            "email_verified": true,
+            "department": "from-token",
+        });
+        (
+            jsonwebtoken::encode(&header, &claims, &pair.encoding_key).unwrap(),
+            jwks,
+        )
+    }
+
+    fn userinfo_with(sub: &str) -> BrokeredUserInfo {
+        BrokeredUserInfo {
+            subject: sub.to_string(),
+            claims: claims(
+                json!({"sub": sub, "groups": ["data-admins"], "department": "from-userinfo"}),
+            ),
+            ..Default::default()
+        }
+    }
+
+    async fn extract(
+        userinfo: Option<BrokeredUserInfo>,
+        mappers_need_userinfo: bool,
+    ) -> (ExtractedUserInfo, usize) {
+        let (id_token, jwks) = signed_token_and_jwks();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let broker = BrokerServiceImpl::new(
+            Arc::new(MockRealmRepository::new()),
+            Arc::new(MockIdentityProviderRepository::new()),
+            Arc::new(NoBrokerSessions),
+            Arc::new(MockIdentityProviderLinkRepository::new()),
+            Arc::new(MockClientRepository::new()),
+            Arc::new(MockRedirectUriRepository::new()),
+            Arc::new(MockUserRepository::new()),
+            Arc::new(MockAuthSessionRepository::new()),
+            Arc::new(StubOAuth {
+                jwks,
+                userinfo,
+                userinfo_calls: Arc::clone(&calls),
+            }),
+            Arc::new(MockLoginAdmissionPort::new()),
+            Arc::new(MockIdentityProviderMapperRepository::new()),
+            Arc::new(MockSecurityEventRepository::new()),
+            FlowRecorder::disabled(),
+        );
+        let tokens = OAuthTokenResponse {
+            access_token: "at".to_string(),
+            token_type: "Bearer".to_string(),
+            expires_in: None,
+            refresh_token: None,
+            id_token: Some(id_token),
+            scope: None,
+        };
+        let extracted = broker
+            .extract_user_info_for(&oauth_config(), &tokens, None, mappers_need_userinfo)
+            .await
+            .unwrap();
+        (extracted, calls.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn mappers_present_fetch_userinfo_even_when_the_id_token_has_email_verified() {
+        let (extracted, calls) = extract(Some(userinfo_with("42")), true).await;
+
+        assert_eq!(calls, 1);
+        assert!(!extracted.userinfo_incomplete);
+        let read = |raw: &str| {
+            extracted
+                .info
+                .claims
+                .get(&ClaimPath::try_from(raw).unwrap())
+                .cloned()
+        };
+        assert_eq!(read("groups"), Some(json!(["data-admins"])));
+        assert_eq!(read("department"), Some(json!("from-userinfo")));
+    }
+
+    #[tokio::test]
+    async fn no_mappers_means_no_userinfo_call() {
+        let (extracted, calls) = extract(Some(userinfo_with("42")), false).await;
+
+        assert_eq!(calls, 0);
+        assert!(!extracted.userinfo_incomplete);
+    }
+
+    #[test]
+    fn userinfo_is_wanted_only_with_mappers_and_a_userinfo_url() {
+        let with_url = oauth_config();
+        let mut without_url = oauth_config();
+        without_url.userinfo_url = None;
+        let one = Ok(vec![admin_mapper(1, IdpMapperSyncMode::Force)]);
+
+        assert!(mappers_need_userinfo(&one, &with_url));
+        assert!(!mappers_need_userinfo(&one, &without_url));
+        assert!(!mappers_need_userinfo(&Ok(Vec::new()), &with_url));
+        assert!(!mappers_need_userinfo(
+            &Err(CoreError::InternalServerError),
+            &with_url
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_failing_userinfo_keeps_the_login_but_flags_the_claims_incomplete() {
+        let (failed, _) = extract(None, true).await;
+        let (mismatch, _) = extract(Some(userinfo_with("43")), true).await;
+
+        for extracted in [failed, mismatch] {
+            assert!(extracted.userinfo_incomplete);
+            assert_eq!(extracted.info.subject, "42");
+        }
+    }
+
+    #[tokio::test]
+    async fn incomplete_claims_skip_every_mapper_query_and_record_userinfo_failed() {
+        let mut mappers = MockIdentityProviderMapperRepository::new();
+        mappers.expect_list_owned().never();
+        mappers.expect_apply_plan().never();
+        let (events, captured) = recording_events(false);
+        let claims = matching_claims();
+
+        apply_identity_provider_mappers(
+            &mappers,
+            &events,
+            run(&claims, FirstContact::No),
+            Ok(vec![admin_mapper(1, IdpMapperSyncMode::Force)]),
+            true,
+        )
+        .await;
+
+        assert_eq!(
+            event_types(&captured),
+            vec![SecurityEventType::IdentityProviderMapperFailed]
+        );
+        let stored = captured.lock().unwrap();
+        assert_eq!(
+            stored[0].details.as_ref().unwrap()["reason"],
+            "userinfo_failed"
+        );
     }
 }

@@ -1,5 +1,6 @@
 mod access_tokens;
 mod groups;
+mod identity_provider_mappers;
 mod listener;
 mod organizations;
 mod realms;
@@ -16,6 +17,7 @@ pub use groups::{
     CachedGroupTokenRepository, InvalidatingGroupMemberRepository, InvalidatingGroupRepository,
     InvalidatingGroupRoleRepository,
 };
+pub use identity_provider_mappers::InvalidatingIdentityProviderMapperRepository;
 pub use listener::spawn_token_state_sync;
 pub use organizations::{
     CachedOrganizationAttributeRepository, CachedOrganizationMemberRepository,

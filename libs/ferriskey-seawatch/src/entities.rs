@@ -128,6 +128,12 @@ pub enum SecurityEventType {
     #[serde(rename = "realm_imported")]
     RealmImported,
 
+    #[serde(rename = "identity_provider_mapper_applied")]
+    IdentityProviderMapperApplied,
+
+    #[serde(rename = "identity_provider_mapper_failed")]
+    IdentityProviderMapperFailed,
+
     /// A row whose persisted `event_type` does not match any known variant —
     /// a typo, a variant removed in a refactor, or a row written by a newer
     /// version. Never constructed by write-path code; the read path falls
@@ -181,6 +187,8 @@ impl SecurityEventType {
             "signing_key_revoked" => Self::SigningKeyRevoked,
             "realm_exported" => Self::RealmExported,
             "realm_imported" => Self::RealmImported,
+            "identity_provider_mapper_applied" => Self::IdentityProviderMapperApplied,
+            "identity_provider_mapper_failed" => Self::IdentityProviderMapperFailed,
             _ => Self::Unknown,
         }
     }
@@ -235,6 +243,12 @@ impl Display for SecurityEventType {
             SecurityEventType::SigningKeyRevoked => write!(f, "signing_key_revoked"),
             SecurityEventType::RealmExported => write!(f, "realm_exported"),
             SecurityEventType::RealmImported => write!(f, "realm_imported"),
+            SecurityEventType::IdentityProviderMapperApplied => {
+                write!(f, "identity_provider_mapper_applied")
+            }
+            SecurityEventType::IdentityProviderMapperFailed => {
+                write!(f, "identity_provider_mapper_failed")
+            }
             SecurityEventType::Unknown => write!(f, "unknown"),
         }
     }
