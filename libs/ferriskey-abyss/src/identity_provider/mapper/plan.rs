@@ -115,6 +115,24 @@ fn plan_one(
     }
 }
 
+pub fn targets_kept_on_update(
+    updated: &IdentityProviderMapper,
+    siblings: &[IdentityProviderMapper],
+) -> Option<Vec<MapperTarget>> {
+    if updated.sync_mode != IdpMapperSyncMode::Force {
+        return None;
+    }
+    let mut kept: Vec<MapperTarget> = current_target(&updated.config).into_iter().collect();
+    for sibling in siblings.iter().filter(|sibling| sibling.id != updated.id) {
+        if let Some(target) = current_target(&sibling.config)
+            && !kept.contains(&target)
+        {
+            kept.push(target);
+        }
+    }
+    Some(kept)
+}
+
 fn current_target(config: &IdpMapperConfig) -> Option<MapperTarget> {
     match config {
         IdpMapperConfig::ClaimToRole { role_id, .. }
@@ -371,6 +389,43 @@ mod tests {
             &[owned_admin(1)],
         );
         assert!(plan.effects.is_empty());
+    }
+
+    #[test]
+    fn an_updated_import_mapper_revokes_nothing() {
+        let updated = admin_mapper(1, IdpMapperSyncMode::Import);
+        assert_eq!(targets_kept_on_update(&updated, &[]), None);
+    }
+
+    #[test]
+    fn an_updated_force_mapper_keeps_its_target_and_those_of_its_siblings() {
+        let editor = Uuid::from_u128(501);
+        let updated = mapper(
+            1,
+            IdpMapperSyncMode::Force,
+            IdpMapperConfig::HardcodedRole { role_id: editor },
+        );
+        let stale_self = admin_mapper(1, IdpMapperSyncMode::Force);
+        let sibling = admin_mapper(2, IdpMapperSyncMode::Import);
+        let same_target = mapper(
+            3,
+            IdpMapperSyncMode::Force,
+            IdpMapperConfig::HardcodedRole { role_id: editor },
+        );
+
+        assert_eq!(
+            targets_kept_on_update(&updated, &[stale_self, sibling, same_target]),
+            Some(vec![
+                MapperTarget::Role(editor),
+                MapperTarget::Role(admin())
+            ])
+        );
+    }
+
+    #[test]
+    fn an_updated_force_property_mapper_keeps_only_its_siblings_targets() {
+        let updated = property_mapper(1, "given_name", UserProperty::FirstName);
+        assert_eq!(targets_kept_on_update(&updated, &[]), Some(Vec::new()));
     }
 
     #[test]
