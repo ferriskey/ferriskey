@@ -280,6 +280,9 @@ async fn set_attribute(
     key: &str,
     value: &str,
 ) -> Result<EffectOutcome, CoreError> {
+    if value.contains('\0') {
+        return Ok(EffectOutcome::Skipped(MapperSkip::ClaimShape));
+    }
     let written = txn
         .query_one(statement(
             "INSERT INTO user_attributes (id, user_id, realm_id, key, value) \
@@ -329,7 +332,7 @@ async fn set_property(
     property: UserProperty,
     value: &str,
 ) -> Result<EffectOutcome, CoreError> {
-    if value.chars().count() > MAX_PROPERTY_LEN {
+    if value.contains('\0') || value.chars().count() > MAX_PROPERTY_LEN {
         return Ok(EffectOutcome::Skipped(MapperSkip::ClaimShape));
     }
     let sql = match property {
@@ -685,6 +688,7 @@ mod tests {
     use crate::infrastructure::sealed_secrets_testing::{
         TestSchema, migrated_schema, sealing_cipher,
     };
+    use ferriskey_security::crypto::secret_cipher::SecretCipher;
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
@@ -1029,21 +1033,32 @@ mod tests {
         let world = world().await;
         let role_id = insert_role(&world.schema.pool, world.realm_id, "admin").await;
         let first = stored_mapper(&world, "first", hardcoded_role(role_id)).await;
-        let unknown_mapper = Uuid::now_v7();
-        let other_role = insert_role(&world.schema.pool, world.realm_id, "auditor").await;
+        let second = stored_mapper(&world, "second", attribute_config("department")).await;
+        run(
+            &world.schema.pool,
+            "ALTER TABLE user_attributes ADD CONSTRAINT test_rejects_this_value CHECK (value <> 'rejected')",
+            &[],
+        )
+        .await;
 
         let result = apply(
             &world,
             vec![
                 grant(first.id, MapperTarget::Role(role_id)),
-                grant(unknown_mapper, MapperTarget::Role(other_role)),
+                MappingEffect::Set {
+                    mapper_id: second.id,
+                    target: MapperTarget::Attribute("department".to_string()),
+                    value: "rejected".to_string(),
+                },
             ],
         )
         .await;
 
-        assert!(result.is_err(), "{result:?}");
+        assert!(
+            matches!(result, Err(CoreError::InternalServerError)),
+            "{result:?}"
+        );
         assert!(!holds_role(&world, role_id).await);
-        assert!(!holds_role(&world, other_role).await);
         assert_eq!(grants_of(&world).await, 0);
     }
 
@@ -1271,6 +1286,55 @@ mod tests {
             outcomes(&applied),
             vec![
                 EffectOutcome::Applied,
+                EffectOutcome::Skipped(MapperSkip::ClaimShape),
+            ]
+        );
+        assert!(holds_role(&world, role_id).await);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_value_with_a_nul_character_is_skipped_without_failing_the_plan() {
+        let world = world().await;
+        let role_id = insert_role(&world.schema.pool, world.realm_id, "admin").await;
+        let on_role = stored_mapper(&world, "on-role", hardcoded_role(role_id)).await;
+        let on_name = stored_mapper(
+            &world,
+            "on-name",
+            IdpMapperConfig::from_wire(
+                "claim-to-property",
+                &json!({"claim": "given_name", "property": "firstname"}),
+            )
+            .expect("property mapper"),
+        )
+        .await;
+        let on_department =
+            stored_mapper(&world, "department", attribute_config("department")).await;
+
+        let applied = apply(
+            &world,
+            vec![
+                grant(on_role.id, MapperTarget::Role(role_id)),
+                MappingEffect::Set {
+                    mapper_id: on_name.id,
+                    target: MapperTarget::Property(UserProperty::FirstName),
+                    value: "Ali\0ce".to_string(),
+                },
+                MappingEffect::Set {
+                    mapper_id: on_department.id,
+                    target: MapperTarget::Attribute("department".to_string()),
+                    value: "fin\0ance".to_string(),
+                },
+            ],
+        )
+        .await
+        .expect("apply");
+
+        assert_eq!(
+            outcomes(&applied),
+            vec![
+                EffectOutcome::Applied,
+                EffectOutcome::Skipped(MapperSkip::ClaimShape),
                 EffectOutcome::Skipped(MapperSkip::ClaimShape),
             ]
         );
@@ -1619,6 +1683,100 @@ mod tests {
             .expect("dump")
     }
 
+    async fn make_exportable(world: &World) -> SecretCipher {
+        let cipher = sealing_cipher();
+        let key_id = Uuid::now_v7();
+        let sealed = cipher
+            .seal(
+                PRIVATE_KEY_PURPOSE,
+                &key_id.to_string(),
+                "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+            )
+            .expect("seal");
+        sqlx::query(
+            "INSERT INTO jwt_keys (id, realm_id, private_key, public_key, created_at) VALUES ($1, $2, $3, 'public', NOW())",
+        )
+        .bind(key_id)
+        .bind(world.realm_id)
+        .bind(sealed)
+        .execute(&world.schema.pool)
+        .await
+        .expect("key");
+        run(
+            &world.schema.pool,
+            "INSERT INTO realm_settings (id, realm_id, updated_at) VALUES ($1, $2, NOW())",
+            &[Uuid::now_v7(), world.realm_id],
+        )
+        .await;
+        cipher
+    }
+
+    async fn export_realm(world: &World, cipher: &SecretCipher) -> Vec<BundleRow> {
+        let mut collected = Collected(Vec::new());
+        PostgresRealmArchiveRepository::new(world.schema.pool.clone(), cipher.clone())
+            .export_rows(RealmId::from(world.realm_id), &mut collected)
+            .await
+            .expect("export");
+        collected.0
+    }
+
+    async fn import_realm(
+        pool: &PgPool,
+        realm_id: Uuid,
+        rows: Vec<BundleRow>,
+        cipher: &SecretCipher,
+    ) {
+        let realm = BundleRealm {
+            id: realm_id,
+            name: format!("realm-{}", realm_id.simple()),
+        };
+        PostgresRealmArchiveRepository::new(pool.clone(), cipher.clone())
+            .import_rows(
+                &BundleHeader::new(realm, 0, Utc::now()),
+                ImportMode::Update,
+                &mut Feed(rows.into_iter()),
+            )
+            .await
+            .expect("import");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn an_older_bundle_imported_over_a_mapper_role_keeps_it_revocable() {
+        let world = world().await;
+        let role_id = insert_role(&world.schema.pool, world.realm_id, "admin").await;
+        let on_role = stored_mapper(&world, "on-role", hardcoded_role(role_id)).await;
+        run(
+            &world.schema.pool,
+            "INSERT INTO user_role (user_id, role_id, created_at, updated_at) \
+             VALUES ($1, $2, NOW() - INTERVAL '1 day', NOW() - INTERVAL '1 day')",
+            &[world.user_id, role_id],
+        )
+        .await;
+        let cipher = make_exportable(&world).await;
+        let older = export_realm(&world, &cipher).await;
+        run(
+            &world.schema.pool,
+            "DELETE FROM user_role WHERE user_id = $1 AND role_id = $2",
+            &[world.user_id, role_id],
+        )
+        .await;
+        apply(&world, vec![grant(on_role.id, MapperTarget::Role(role_id))])
+            .await
+            .expect("grant");
+
+        import_realm(&world.schema.pool, world.realm_id, older, &cipher).await;
+        let revoked = apply(
+            &world,
+            vec![revoke_effect(on_role.id, MapperTarget::Role(role_id))],
+        )
+        .await
+        .expect("revoke");
+
+        assert_eq!(outcomes(&revoked), vec![EffectOutcome::Applied]);
+        assert!(!holds_role(&world, role_id).await);
+    }
+
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
     async fn a_realm_export_and_import_keeps_the_mappers_and_their_grants() {
@@ -1633,51 +1791,9 @@ mod tests {
         .await
         .expect("apply");
 
-        let cipher = sealing_cipher();
-        let key_id = Uuid::now_v7();
-        let sealed = cipher
-            .seal(
-                PRIVATE_KEY_PURPOSE,
-                &key_id.to_string(),
-                "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
-            )
-            .expect("seal");
-        sqlx::query(
-            "INSERT INTO jwt_keys (id, realm_id, private_key, public_key, created_at) VALUES ($1, $2, $3, 'public', NOW())",
-        )
-        .bind(key_id)
-        .bind(source.realm_id)
-        .bind(sealed)
-        .execute(&source.schema.pool)
-        .await
-        .expect("key");
-        run(
-            &source.schema.pool,
-            "INSERT INTO realm_settings (id, realm_id, updated_at) VALUES ($1, $2, NOW())",
-            &[Uuid::now_v7(), source.realm_id],
-        )
-        .await;
-
-        let exporter =
-            PostgresRealmArchiveRepository::new(source.schema.pool.clone(), cipher.clone());
-        let mut collected = Collected(Vec::new());
-        exporter
-            .export_rows(RealmId::from(source.realm_id), &mut collected)
-            .await
-            .expect("export");
-        let importer = PostgresRealmArchiveRepository::new(target.pool.clone(), cipher);
-        let realm = BundleRealm {
-            id: source.realm_id,
-            name: format!("realm-{}", source.realm_id.simple()),
-        };
-        importer
-            .import_rows(
-                &BundleHeader::new(realm, 0, Utc::now()),
-                ImportMode::Update,
-                &mut Feed(collected.0.into_iter()),
-            )
-            .await
-            .expect("import");
+        let cipher = make_exportable(&source).await;
+        let rows = export_realm(&source, &cipher).await;
+        import_realm(&target.pool, source.realm_id, rows, &cipher).await;
 
         let mappers = "SELECT id, identity_provider_id, realm_id, name, mapper_type, sync_mode, config, created_at, updated_at \
                        FROM identity_provider_mappers WHERE realm_id = $1 ORDER BY id";

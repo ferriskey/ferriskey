@@ -388,7 +388,7 @@ impl Import<'_> {
             .join(", ");
         let mut updates: Vec<String> = columns
             .iter()
-            .filter(|column| !conflict.contains(column))
+            .filter(|column| !conflict.contains(column) && !spec.kept.contains(column))
             .map(|column| format!("{0} = EXCLUDED.{0}", quote(column)))
             .collect();
         if updates.is_empty() {

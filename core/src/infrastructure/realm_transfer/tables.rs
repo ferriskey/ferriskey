@@ -17,6 +17,7 @@ pub(super) struct TableSpec {
     pub scope: &'static str,
     pub conflict: Option<&'static [&'static str]>,
     pub dropped: &'static [&'static str],
+    pub kept: &'static [&'static str],
     pub tree_parent: Option<&'static str>,
 }
 
@@ -27,6 +28,7 @@ impl TableSpec {
             scope,
             conflict: None,
             dropped: &[],
+            kept: &[],
             tree_parent: None,
         }
     }
@@ -38,6 +40,11 @@ impl TableSpec {
 
     const fn without(mut self, dropped: &'static [&'static str]) -> Self {
         self.dropped = dropped;
+        self
+    }
+
+    const fn keeping(mut self, kept: &'static [&'static str]) -> Self {
+        self.kept = kept;
         self
     }
 
@@ -151,7 +158,8 @@ pub(super) const TABLES: &[TableSpec] = &[
          AND {a}.role_id IN (SELECT id FROM roles WHERE realm_id = {realm})",
     )
     .matched_on(&["user_id", "role_id"])
-    .without(&["id"]),
+    .without(&["id"])
+    .keeping(&["created_at"]),
     TableSpec::new(
         "user_federation_mappings",
         "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm}) \
@@ -167,7 +175,8 @@ pub(super) const TABLES: &[TableSpec] = &[
         "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm}) \
          AND {a}.mapper_id IN (SELECT id FROM identity_provider_mappers WHERE realm_id = {realm} \
              AND identity_provider_id IN (SELECT id FROM identity_providers WHERE realm_id = {realm}))",
-    ),
+    )
+    .keeping(&["assignment_id"]),
     TableSpec::new(
         "user_token_revocations",
         "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm})",
