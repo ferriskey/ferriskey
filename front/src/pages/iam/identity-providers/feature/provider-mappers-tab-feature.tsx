@@ -179,6 +179,7 @@ export default function ProviderMappersTabFeature({ realm, alias }: ProviderMapp
         pending={creating || updating}
         submitError={submitError}
         onDraftChange={(next) => {
+          if (creating || updating) return
           setSubmitError(undefined)
           setDraft(next)
         }}
