@@ -217,6 +217,16 @@ impl UpstreamClaims {
 
     #[must_use]
     pub fn overlaid_with(mut self, userinfo: Self) -> Self {
+        let same_email = match (self.0.get("email"), userinfo.0.get("email")) {
+            (_, None) => true,
+            (Some(Value::String(ours)), Some(Value::String(theirs))) => {
+                ours.eq_ignore_ascii_case(theirs)
+            }
+            _ => false,
+        };
+        if !same_email && !userinfo.0.contains_key("email_verified") {
+            self.0.remove("email_verified");
+        }
         for (name, value) in userinfo.0 {
             if !TOKEN_OWNED_CLAIMS.contains(&name.as_str()) {
                 self.0.insert(name, value);
@@ -424,5 +434,20 @@ mod tests {
     fn userinfo_cannot_add_token_owned_claims_the_token_lacks() {
         let merged = claims(json!({"sub": "s"})).overlaid_with(claims(json!({"iss": "x"})));
         assert_eq!(merged.get(&path("iss")), None);
+    }
+
+    #[test]
+    fn token_email_verification_never_carries_over_to_another_email() {
+        let token = || claims(json!({"email": "a@corp.test", "email_verified": true}));
+
+        let changed = token().overlaid_with(claims(json!({"email": "b@corp.test"})));
+        assert_eq!(changed.get(&path("email")), Some(&json!("b@corp.test")));
+        assert_eq!(changed.get(&path("email_verified")), None);
+
+        let same = token().overlaid_with(claims(json!({"email": "A@corp.test"})));
+        assert_eq!(same.get(&path("email_verified")), Some(&json!(true)));
+
+        let absent = token().overlaid_with(claims(json!({"name": "n"})));
+        assert_eq!(absent.get(&path("email_verified")), Some(&json!(true)));
     }
 }

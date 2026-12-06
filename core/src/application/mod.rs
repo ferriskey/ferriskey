@@ -51,9 +51,9 @@ use crate::infrastructure::token_state::{
     CachedUserAttributeRepository, CachedUserRepository, CachedUserRoleRepository,
     CachedUserSessionRepository, InvalidatingClientRepository, InvalidatingGroupMemberRepository,
     InvalidatingGroupRepository, InvalidatingGroupRoleRepository,
-    InvalidatingOrganizationMemberRoleRepository, InvalidatingRealmRepository,
-    InvalidatingRoleRepository, InvalidatingUserRequiredActionRepository, TokenState,
-    spawn_token_state_sync,
+    InvalidatingIdentityProviderMapperRepository, InvalidatingOrganizationMemberRoleRepository,
+    InvalidatingRealmRepository, InvalidatingRoleRepository,
+    InvalidatingUserRequiredActionRepository, TokenState, spawn_token_state_sync,
 };
 use crate::{
     domain::{
@@ -461,8 +461,11 @@ pub async fn create_service_with_secrets(
     let identity_provider_link = Arc::new(PostgresIdentityProviderLinkRepository::new(
         postgres.get_db(),
     ));
-    let identity_provider_mapper = Arc::new(PostgresIdentityProviderMapperRepository::new(
-        postgres.get_db(),
+    let identity_provider_mapper = Arc::new(InvalidatingIdentityProviderMapperRepository::new(
+        Arc::new(PostgresIdentityProviderMapperRepository::new(
+            postgres.get_db(),
+        )),
+        token_state.clone(),
     ));
     let oauth_client = Arc::new(ReqwestOAuthClient::new(private_endpoints));
     let magic_link = Arc::new(PostgresMagicLinkRepository::new(postgres.get_db()));
