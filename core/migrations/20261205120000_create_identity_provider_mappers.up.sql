@@ -15,11 +15,12 @@ CREATE TABLE identity_provider_mappers (
 CREATE INDEX idx_identity_provider_mappers_realm_id ON identity_provider_mappers (realm_id);
 
 CREATE TABLE identity_provider_mapper_grants (
-    mapper_id   UUID        NOT NULL REFERENCES identity_provider_mappers (id) ON DELETE CASCADE,
-    user_id     UUID        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    target_kind VARCHAR(16) NOT NULL,
-    target_key  TEXT        NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    mapper_id     UUID        NOT NULL REFERENCES identity_provider_mappers (id) ON DELETE CASCADE,
+    user_id       UUID        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    target_kind   VARCHAR(16) NOT NULL,
+    target_key    TEXT        NOT NULL,
+    assignment_id TEXT        NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT pk_identity_provider_mapper_grants PRIMARY KEY (mapper_id, user_id, target_kind, target_key),
     CONSTRAINT ck_identity_provider_mapper_grants_kind CHECK (target_kind IN ('role', 'group', 'attribute'))
 );

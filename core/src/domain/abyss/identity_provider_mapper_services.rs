@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, SubsecRound, Utc};
 use tracing::instrument;
 use uuid::Uuid;
 
@@ -22,16 +22,20 @@ use crate::domain::organization::ports::{
 };
 use crate::domain::realm::entities::{RealmScope, Unscoped};
 use crate::domain::realm::ports::RealmRepository;
-use crate::domain::role::ports::RoleRepository;
+use crate::domain::role::ports::{RolePolicy, RoleRepository};
 
 const MAX_NAME_LEN: usize = 255;
+
+fn stored_now() -> DateTime<Utc> {
+    Utc::now().trunc_subsecs(6)
+}
 
 #[derive(Clone, Debug)]
 pub struct IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G>
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
-    P: IdentityProviderPolicy,
+    P: IdentityProviderPolicy + RolePolicy,
     RR: RealmRepository,
     RO: RoleRepository,
     O: OrganizationRepository,
@@ -50,7 +54,7 @@ impl<M, IP, P, RR, RO, O, G> IdentityProviderMapperServiceImpl<M, IP, P, RR, RO,
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
-    P: IdentityProviderPolicy,
+    P: IdentityProviderPolicy + RolePolicy,
     RR: RealmRepository,
     RO: RoleRepository,
     O: OrganizationRepository,
@@ -90,20 +94,31 @@ where
             .map(|provider| provider.into_inner())
     }
 
-    async fn ensure_role_in_realm(
+    async fn ensure_role_grantable(
         &self,
+        identity: &Identity,
         scope: &RealmScope,
         role_id: Uuid,
-    ) -> Result<(), IdpMapperError> {
+    ) -> Result<(), CoreError> {
         let role = self
             .role_repository
             .get_by_id(role_id)
             .await
-            .map_err(|_| IdpMapperError::TargetNotInRealm)?;
-        role.ok_or(IdpMapperError::TargetNotInRealm)?
+            .map_err(|_| IdpMapperError::TargetNotInRealm)?
+            .ok_or(IdpMapperError::TargetNotInRealm)?
             .in_realm(scope)
-            .map(|_| ())
-            .map_err(|_| IdpMapperError::TargetNotInRealm)
+            .map_err(|_| IdpMapperError::TargetNotInRealm)?
+            .into_inner();
+        if !self
+            .policy
+            .can_grant_permissions(identity, scope.realm(), &role.permissions)
+            .await?
+        {
+            return Err(CoreError::Forbidden(
+                "cannot map a role granting permissions you do not hold".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     async fn ensure_group_in_realm(
@@ -137,6 +152,7 @@ where
 
     async fn validate_write(
         &self,
+        identity: &Identity,
         scope: &RealmScope,
         name: &str,
         config: &IdpMapperConfig,
@@ -151,7 +167,8 @@ where
         match config {
             IdpMapperConfig::ClaimToRole { role_id, .. }
             | IdpMapperConfig::HardcodedRole { role_id } => {
-                self.ensure_role_in_realm(scope, *role_id).await?
+                self.ensure_role_grantable(identity, scope, *role_id)
+                    .await?
             }
             IdpMapperConfig::ClaimToGroup {
                 organization_id,
@@ -201,7 +218,7 @@ impl<M, IP, P, RR, RO, O, G> IdentityProviderMapperService
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
-    P: IdentityProviderPolicy,
+    P: IdentityProviderPolicy + RolePolicy,
     RR: RealmRepository,
     RO: RoleRepository,
     O: OrganizationRepository,
@@ -228,11 +245,11 @@ where
             "insufficient permissions to manage identity provider mappers",
         )?;
         let provider = self.resolve_provider(&scope, &input.alias).await?;
-        self.validate_write(&scope, &input.name, &input.config)
+        self.validate_write(&identity, &scope, &input.name, &input.config)
             .await?;
         self.ensure_name_free(&provider, &input.name, None).await?;
 
-        let now = Utc::now();
+        let now = stored_now();
         let mapper = IdentityProviderMapper {
             id: generate_uuid_v7(),
             identity_provider_id: provider.id,
@@ -318,7 +335,7 @@ where
         )?;
         let provider = self.resolve_provider(&scope, &input.alias).await?;
         let existing = self.find_mapper(&provider, input.mapper_id).await?;
-        self.validate_write(&scope, &input.name, &input.config)
+        self.validate_write(&identity, &scope, &input.name, &input.config)
             .await?;
         self.ensure_name_free(&provider, &input.name, Some(existing.id))
             .await?;
@@ -327,7 +344,7 @@ where
             name: input.name,
             sync_mode: input.sync_mode,
             config: input.config,
-            updated_at: Utc::now(),
+            updated_at: stored_now(),
             ..existing
         };
         self.mapper_repository.update(&mapper).await
@@ -355,7 +372,6 @@ where
             "insufficient permissions to manage identity provider mappers",
         )?;
         let provider = self.resolve_provider(&scope, &input.alias).await?;
-        self.find_mapper(&provider, input.mapper_id).await?;
         self.mapper_repository
             .delete(provider.id, input.mapper_id)
             .await
@@ -634,6 +650,33 @@ mod tests {
             .expect("created");
 
         assert_eq!(created.name, "m");
+        assert_eq!(created.created_at.timestamp_subsec_nanos() % 1_000, 0);
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_role_granting_permissions_the_caller_lacks() {
+        let (realm, identity) = fixture();
+        let role_id = Uuid::new_v4();
+        let powerful = role(realm.id, role_id, vec![Permissions::ManageRealm.name()]);
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        mocks.roles.expect_get_by_id().returning(move |_| {
+            let powerful = powerful.clone();
+            Box::pin(async move { Ok(Some(Unscoped::new(powerful))) })
+        });
+        mocks.mappers.expect_create().never();
+        let service = service(&realm, manager(), mocks);
+
+        let result = service
+            .create_mapper(
+                identity,
+                create_input(IdpMapperConfig::HardcodedRole { role_id }),
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::Forbidden(_))));
     }
 
     #[tokio::test]
