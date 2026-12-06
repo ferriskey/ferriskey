@@ -56,6 +56,9 @@ shell:
   navigation: Navigation
   open_navigation: Ouvrir la navigation
   close_navigation: Fermer la navigation
+  page_load_failed:
+    title: Cette page n'a pas pu être chargée
+    hint: Une nouvelle version a peut-être été déployée. Rechargez pour réessayer.
   sidebar:
     # {{version}} est la version publiée, jamais un nombre.
     version: 'v{{version}}'

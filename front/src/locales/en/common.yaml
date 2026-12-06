@@ -50,6 +50,9 @@ shell:
   navigation: Navigation
   open_navigation: Open navigation
   close_navigation: Close navigation
+  page_load_failed:
+    title: This page could not be loaded
+    hint: A new version may have been deployed. Reload to try again.
   sidebar:
     # {{version}} is the release string, never a number. Keep the "v" prefix if the language uses one.
     version: 'v{{version}}'
