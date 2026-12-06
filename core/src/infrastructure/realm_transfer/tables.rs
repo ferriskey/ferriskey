@@ -17,6 +17,8 @@ pub(super) struct TableSpec {
     pub scope: &'static str,
     pub conflict: Option<&'static [&'static str]>,
     pub dropped: &'static [&'static str],
+    pub kept: &'static [&'static str],
+    pub merged: &'static [(&'static str, &'static str)],
     pub tree_parent: Option<&'static str>,
 }
 
@@ -27,6 +29,8 @@ impl TableSpec {
             scope,
             conflict: None,
             dropped: &[],
+            kept: &[],
+            merged: &[],
             tree_parent: None,
         }
     }
@@ -41,6 +45,16 @@ impl TableSpec {
         self
     }
 
+    const fn keeping(mut self, kept: &'static [&'static str]) -> Self {
+        self.kept = kept;
+        self
+    }
+
+    const fn merging(mut self, merged: &'static [(&'static str, &'static str)]) -> Self {
+        self.merged = merged;
+        self
+    }
+
     const fn parents_first(mut self, parent: &'static str) -> Self {
         self.tree_parent = Some(parent);
         self
@@ -52,6 +66,16 @@ impl TableSpec {
 }
 
 const IN_REALM: &str = "{a}.realm_id = {realm}";
+
+const LIVE_ASSIGNMENT_OR_INCOMING: &str = "CASE WHEN \
+    (t.target_kind = 'role' AND EXISTS (SELECT 1 FROM user_role ur \
+        WHERE ur.user_id = t.user_id AND ur.role_id::text = t.target_key \
+        AND ((EXTRACT(EPOCH FROM ur.created_at) * 1000000)::BIGINT)::text = t.assignment_id)) \
+    OR (t.target_kind = 'group' AND EXISTS (SELECT 1 FROM organization_group_members m \
+        WHERE m.id::text = t.assignment_id AND m.user_id = t.user_id)) \
+    OR (t.target_kind = 'attribute' AND EXISTS (SELECT 1 FROM user_attributes a \
+        WHERE a.id::text = t.assignment_id AND a.user_id = t.user_id)) \
+    THEN t.assignment_id ELSE EXCLUDED.assignment_id END";
 
 pub(super) const TABLES: &[TableSpec] = &[
     TableSpec::new("realms", "{a}.id = {realm}"),
@@ -75,6 +99,11 @@ pub(super) const TABLES: &[TableSpec] = &[
     TableSpec::new("smtp_configs", IN_REALM),
     TableSpec::new("user_federation_providers", IN_REALM),
     TableSpec::new("identity_providers", IN_REALM),
+    TableSpec::new(
+        "identity_provider_mappers",
+        "{a}.realm_id = {realm} \
+         AND {a}.identity_provider_id IN (SELECT id FROM identity_providers WHERE realm_id = {realm})",
+    ),
     TableSpec::new("clients", IN_REALM),
     TableSpec::new(
         "redirect_uris",
@@ -146,7 +175,8 @@ pub(super) const TABLES: &[TableSpec] = &[
          AND {a}.role_id IN (SELECT id FROM roles WHERE realm_id = {realm})",
     )
     .matched_on(&["user_id", "role_id"])
-    .without(&["id"]),
+    .without(&["id"])
+    .keeping(&["created_at"]),
     TableSpec::new(
         "user_federation_mappings",
         "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm}) \
@@ -157,6 +187,13 @@ pub(super) const TABLES: &[TableSpec] = &[
         "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm}) \
          AND {a}.identity_provider_id IN (SELECT id FROM identity_providers WHERE realm_id = {realm})",
     ),
+    TableSpec::new(
+        "identity_provider_mapper_grants",
+        "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm}) \
+         AND {a}.mapper_id IN (SELECT id FROM identity_provider_mappers WHERE realm_id = {realm} \
+             AND identity_provider_id IN (SELECT id FROM identity_providers WHERE realm_id = {realm}))",
+    )
+    .merging(&[("assignment_id", LIVE_ASSIGNMENT_OR_INCOMING)]),
     TableSpec::new(
         "user_token_revocations",
         "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm})",

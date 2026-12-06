@@ -30,6 +30,8 @@ pub use super::device_sessions::Entity as DeviceSessions;
 pub use super::email_templates::Entity as EmailTemplates;
 pub use super::email_verification_tokens::Entity as EmailVerificationTokens;
 pub use super::identity_provider_links::Entity as IdentityProviderLinks;
+pub use super::identity_provider_mapper_grants::Entity as IdentityProviderMapperGrants;
+pub use super::identity_provider_mappers::Entity as IdentityProviderMappers;
 pub use super::identity_providers::Entity as IdentityProviders;
 pub use super::jwt_keys::Entity as JwtKeys;
 pub use super::jwt_keys_superseded::Entity as JwtKeysSuperseded;
