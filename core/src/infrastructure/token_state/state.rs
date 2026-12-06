@@ -1,3 +1,4 @@
+use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -125,9 +126,23 @@ impl TokenState {
         self.synced.store(synced, Ordering::SeqCst);
     }
 
-    pub async fn changed(&self, change: Change) {
-        self.changed_elsewhere(&change).await;
-        let _ = self.outbox.send(change);
+    pub async fn changed(self: &Arc<Self>, change: Change) {
+        self.changed_together([change]).await;
+    }
+
+    pub async fn changed_together<C>(self: &Arc<Self>, changes: C)
+    where
+        C: IntoIterator<Item = Change> + Send + 'static,
+        C::IntoIter: Send,
+    {
+        let state = Arc::clone(self);
+        run_to_completion(async move {
+            for change in changes {
+                state.changed_elsewhere(&change).await;
+                let _ = state.outbox.send(change);
+            }
+        })
+        .await;
     }
 
     pub async fn changed_elsewhere(&self, change: &Change) {
@@ -175,6 +190,17 @@ fn moved(generation: &AtomicU64) {
     generation.fetch_add(1, Ordering::SeqCst);
 }
 
+async fn run_to_completion<F>(work: F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    if let Err(failure) = tokio::spawn(work).await
+        && failure.is_panic()
+    {
+        resume_unwind(failure.into_panic());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -185,9 +211,15 @@ mod tests {
     use ferriskey_domain::session::entities::UserSession;
     use uuid::Uuid;
 
-    use super::{CachedSession, MOST_TARGETED_CHANGES, TokenState, TokenVerdict};
+    use tokio::sync::oneshot;
+    use tokio::task::yield_now;
+
+    use super::{
+        CachedSession, MOST_TARGETED_CHANGES, TokenState, TokenVerdict, run_to_completion,
+    };
     use crate::infrastructure::common::Retention;
     use crate::infrastructure::token_state::Change;
+    use crate::infrastructure::token_state::test_support::abandoned_after_one_poll;
 
     const TTL: Duration = Duration::from_secs(60);
 
@@ -449,6 +481,36 @@ mod tests {
         assert_eq!(state.generation(), 1);
         drop(state);
         assert_eq!(feed.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_change_is_announced_after_its_caller_gives_up() {
+        let (state, mut feed) = TokenState::new(TTL);
+        let logged_out = Uuid::new_v4();
+
+        abandoned_after_one_poll(state.changed(Change::Session(logged_out))).await;
+        drop(state);
+
+        assert_eq!(feed.next().await, Some(vec![Change::Session(logged_out)]));
+    }
+
+    #[tokio::test]
+    async fn work_goes_on_after_its_caller_gives_up() {
+        let (finished, done) = oneshot::channel();
+        let work = run_to_completion(async move {
+            yield_now().await;
+            let _ = finished.send(());
+        });
+
+        abandoned_after_one_poll(work).await;
+
+        assert_eq!(done.await, Ok(()));
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "the work failed")]
+    async fn a_panic_in_the_work_reaches_its_caller() {
+        run_to_completion(async { panic!("the work failed") }).await;
     }
 
     #[test]

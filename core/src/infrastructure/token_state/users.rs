@@ -106,17 +106,15 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
                 .collect(),
         );
         let deleted = self.inner.bulk_delete_user(realm_id, ids).await;
-        for change in changes {
-            self.state.changed(change).await;
-        }
+        self.state.changed_together(changes).await;
         deleted
     }
 
     async fn delete_user(&self, user: &Scoped<User>) -> Result<u64, CoreError> {
         let deleted = self.inner.delete_user(user).await;
-        self.state.changed(Change::User(user.get().id)).await;
+        let id = user.get().id;
         self.state
-            .changed(Change::UserSessions(user.get().id))
+            .changed_together([Change::User(id), Change::UserSessions(id)])
             .await;
         deleted
     }
@@ -328,6 +326,8 @@ impl<R: UserRequiredActionRepository> UserRequiredActionRepository
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use ferriskey_domain::user::ports::{
         MockUserAttributeRepository, MockUserRepository, MockUserRequiredActionRepository,
         MockUserRoleRepository,
@@ -335,8 +335,10 @@ mod tests {
 
     use super::*;
     use crate::infrastructure::token_state::test_support::{
-        disabled_state, role, scoped, synced_state, unsynced_state, user,
+        abandoned_after_one_poll, disabled_state, role, scoped, synced_state, unsynced_state, user,
     };
+
+    const TTL: Duration = Duration::from_secs(60);
 
     fn finding_user(stored: &User, calls: usize) -> MockUserRepository {
         let stored = stored.clone();
@@ -485,6 +487,53 @@ mod tests {
             .bulk_delete_user(stored.realm_id, vec![stored.id])
             .await
             .expect("bulk delete");
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_announces_both_changes_after_its_caller_gives_up() {
+        let deleted = scoped(user());
+        let id = deleted.get().id;
+        let mut inner = MockUserRepository::new();
+        inner
+            .expect_delete_user()
+            .returning(|_| Box::pin(async { Ok(1) }));
+        let (state, mut feed) = TokenState::new(TTL);
+        let repository = CachedUserRepository::new(Arc::new(inner), state);
+
+        abandoned_after_one_poll(repository.delete_user(&deleted)).await;
+        drop(repository);
+
+        assert_eq!(
+            feed.next().await,
+            Some(vec![Change::User(id), Change::UserSessions(id)])
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_users_in_bulk_announces_every_change_after_its_caller_gives_up() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut inner = MockUserRepository::new();
+        inner
+            .expect_bulk_delete_user()
+            .returning(|_, _| Box::pin(async { Ok(2) }));
+        let (state, mut feed) = TokenState::new(TTL);
+        let repository = CachedUserRepository::new(Arc::new(inner), state);
+
+        abandoned_after_one_poll(
+            repository.bulk_delete_user(RealmId::default(), vec![first, second]),
+        )
+        .await;
+        drop(repository);
+
+        assert_eq!(
+            feed.next().await,
+            Some(vec![
+                Change::User(first),
+                Change::UserSessions(first),
+                Change::User(second),
+                Change::UserSessions(second),
+            ])
+        );
     }
 
     #[tokio::test]

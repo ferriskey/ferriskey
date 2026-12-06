@@ -166,6 +166,15 @@ impl PostgresRealmArchiveRepository {
         self
     }
 
+    async fn forget_cached_state(&self) {
+        if let Some(caches) = &self.caches {
+            caches.clear();
+        }
+        if let Some(changes) = &self.changes {
+            changes.changed(Change::Everything).await;
+        }
+    }
+
     async fn shapes(connection: &mut PgConnection) -> Result<Shapes, CoreError> {
         let mut shapes = Shapes::new();
 
@@ -545,12 +554,7 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
         }
 
         tx.commit().await.map_err(database)?;
-        if let Some(changes) = &self.changes {
-            changes.changed(Change::Everything).await;
-        }
-        if let Some(caches) = &self.caches {
-            caches.clear();
-        }
+        self.forget_cached_state().await;
 
         Ok(ImportReport {
             realm_id,
@@ -565,9 +569,52 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
-    use super::object_size;
+    use ferriskey_domain::client::ports::MockClientRepository;
+    use ferriskey_security::crypto::secret_cipher::SecretCipher;
+    use serde_json::json;
+    use sqlx::PgPool;
+
+    use super::{PostgresRealmArchiveRepository, object_size};
+    use crate::domain::realm::entities::Realm;
+    use crate::domain::realm::ports::{MockRealmRepository, RealmRepository};
+    use crate::infrastructure::aegis::cache::AegisConfigCache;
+    use crate::infrastructure::client::cache::CachedClientRepository;
+    use crate::infrastructure::realm::cache::CachedRealmRepository;
+    use crate::infrastructure::realm_transfer::caches::ConfigCaches;
+    use crate::infrastructure::token_state::TokenState;
+    use crate::infrastructure::token_state::test_support::abandoned_after_one_poll;
+
+    const TTL: Duration = Duration::from_secs(60);
+
+    #[tokio::test]
+    async fn an_import_empties_the_config_caches_after_its_caller_gives_up() {
+        let loads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&loads);
+        let mut inner = MockRealmRepository::new();
+        inner.expect_get_by_name().returning(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(Some(Realm::new("imported".to_string()))) })
+        });
+        let realms = CachedRealmRepository::new(inner, TTL);
+        let unreached = PgPool::connect_lazy("postgres://localhost/unreached").expect("a pool");
+        let archive = PostgresRealmArchiveRepository::new(unreached, SecretCipher::disabled())
+            .announcing_changes(TokenState::new(TTL).0)
+            .clearing(ConfigCaches {
+                realm: realms.caches(),
+                client: CachedClientRepository::new(MockClientRepository::new(), TTL).caches(),
+                aegis: Arc::new(AegisConfigCache::new(TTL)),
+            });
+        realms.get_by_name("imported").await.expect("first read");
+
+        abandoned_after_one_poll(archive.forget_cached_state()).await;
+        realms.get_by_name("imported").await.expect("second read");
+
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn a_row_size_estimate_is_never_below_its_serialized_size() {
