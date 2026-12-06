@@ -144,6 +144,32 @@ describe('buildMapperBody', () => {
   })
 })
 
+describe('buildMapperBody trimming', () => {
+  it('trims claim paths and string fields but not condition values', () => {
+    const draft = {
+      ...emptyDraft(),
+      name: 'n',
+      type: 'claim-to-role',
+      values: { role_id: ` ${ROLE} ` },
+      conditions: [{ claim: ' roles ', match: 'equals', value: ' a ' }],
+    }
+    assert.deepEqual(buildMapperBody(draft, claimToRole).config, {
+      conditions: [{ claim: 'roles', match: 'equals', value: ' a ' }],
+      role_id: ROLE,
+    })
+    const attribute = {
+      ...emptyDraft(),
+      name: 'n',
+      type: 'claim-to-attribute',
+      values: { claim: ' c ', attribute: ' dept ' },
+    }
+    assert.deepEqual(buildMapperBody(attribute, claimToAttribute).config, {
+      claim: 'c',
+      attribute: 'dept',
+    })
+  })
+})
+
 describe('draftFromMapper', () => {
   it('round-trips every wire config', () => {
     const cases: Array<[MapperTypeDescriptor, Record<string, unknown>]> = [
@@ -267,12 +293,40 @@ describe('validateMapperDraft', () => {
     assert.equal(errors.conditions, 'mappers.validation.condition_incomplete')
   })
 
-  it('rejects a regex longer than 1024 characters', () => {
+  it('rejects a regex longer than 1024 bytes', () => {
     const errors = validateMapperDraft(
       { ...base, conditions: [{ claim: 'c', match: 'regex', value: 'a'.repeat(1025) }] },
       claimToRole
     )
     assert.equal(errors.conditions, 'mappers.validation.regex_too_long')
+  })
+
+  it('measures the regex length in UTF-8 bytes', () => {
+    const within = validateMapperDraft(
+      { ...base, conditions: [{ claim: 'c', match: 'regex', value: 'a'.repeat(1024) }] },
+      claimToRole
+    )
+    assert.equal(within.conditions, undefined)
+    const over = validateMapperDraft(
+      { ...base, conditions: [{ claim: 'c', match: 'regex', value: 'é'.repeat(513) }] },
+      claimToRole
+    )
+    assert.equal(over.conditions, 'mappers.validation.regex_too_long')
+  })
+
+  it('accepts an empty value for equals and contains but not for regex', () => {
+    for (const match of ['equals', 'contains']) {
+      const errors = validateMapperDraft(
+        { ...base, conditions: [{ claim: 'c', match, value: '' }] },
+        claimToRole
+      )
+      assert.equal(errors.conditions, undefined)
+    }
+    const errors = validateMapperDraft(
+      { ...base, conditions: [{ claim: 'c', match: 'regex', value: '' }] },
+      claimToRole
+    )
+    assert.equal(errors.conditions, 'mappers.validation.condition_incomplete')
   })
 
   it('rejects malformed claim paths', () => {

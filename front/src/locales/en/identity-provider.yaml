@@ -326,6 +326,10 @@ mappers:
   empty:
     title: No mapper yet
     hint: Without a mapper, a brokered login creates the user but grants nothing from the claims of the provider.
+  load_error:
+    title: Could not load the mappers
+    hint: The mapper list or the mapper types could not be loaded.
+    retry: Retry
   delete:
     title: Delete mapper
     description: The mapper "{{name}}" stops applying from the next login. Roles, groups and attributes it already granted stay on the users.
@@ -348,7 +352,7 @@ mappers:
       description: Applies at the first login only; later logins never change what it granted.
     force:
       label: Force
-      description: Applies at every login and removes what it granted when the claim stops matching.
+      description: Applies at every login. Removes the roles, groups and attributes the mapper granted when the claim no longer matches. A user property it set stays unchanged.
   force_warning:
     title: Force mode removes grants
     removal: A role or group granted by this mapper is removed at the next login where the claim no longer matches.
@@ -381,7 +385,7 @@ mappers:
       placeholder: department
     conditions:
       label: Conditions
-      description: The mapper applies when at least one of these conditions matches.
+      description: The mapper applies only when all of these conditions match.
       claim: Claim
       match: Match
       value: Value
@@ -417,8 +421,8 @@ mappers:
     attribute_required: An attribute name is required
     attribute_too_long: The attribute name is limited to 255 characters
     conditions_required: Add at least one condition
-    condition_incomplete: Every condition needs a claim and a value
-    regex_too_long: A regex is limited to 1024 characters
+    condition_incomplete: Every condition needs a claim, and a regex needs a pattern
+    regex_too_long: A regex is limited to 1024 UTF-8 bytes
   toast:
     create_success: Mapper added
     create_error: Failed to add the mapper

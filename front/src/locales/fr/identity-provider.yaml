@@ -336,6 +336,10 @@ mappers:
   empty:
     title: Aucun mapper pour l'instant
     hint: Sans mapper, une connexion fédérée crée l'utilisateur mais n'accorde rien à partir des claims du fournisseur.
+  load_error:
+    title: Impossible de charger les mappers
+    hint: La liste des mappers ou les types de mapper n'ont pas pu être chargés.
+    retry: Réessayer
   delete:
     title: Supprimer le mapper
     description: Le mapper « {{name}} » cesse de s'appliquer dès la prochaine connexion. Les rôles, groupes et attributs qu'il a déjà accordés restent sur les utilisateurs.
@@ -358,7 +362,7 @@ mappers:
       description: S'applique à la première connexion seulement ; les connexions suivantes ne modifient jamais ce qu'il a accordé.
     force:
       label: Force
-      description: S'applique à chaque connexion et retire ce qu'il a accordé quand le claim ne correspond plus.
+      description: S'applique à chaque connexion. Retire les rôles, groupes et attributs accordés par le mapper quand le claim ne correspond plus. Une propriété utilisateur qu'il a définie reste inchangée.
   force_warning:
     title: Le mode Force retire des droits
     removal: Un rôle ou un groupe accordé par ce mapper est retiré à la prochaine connexion où le claim ne correspond plus.
@@ -391,7 +395,7 @@ mappers:
       placeholder: department
     conditions:
       label: Conditions
-      description: Le mapper s'applique dès qu'au moins une de ces conditions correspond.
+      description: Le mapper s'applique uniquement quand toutes ces conditions correspondent.
       claim: Claim
       match: Comparaison
       value: Valeur
@@ -427,8 +431,8 @@ mappers:
     attribute_required: Un nom d'attribut est requis
     attribute_too_long: Le nom de l'attribut est limité à 255 caractères
     conditions_required: Ajoutez au moins une condition
-    condition_incomplete: Chaque condition a besoin d'un claim et d'une valeur
-    regex_too_long: Une expression régulière est limitée à 1024 caractères
+    condition_incomplete: Chaque condition a besoin d'un claim, et une expression régulière d'un motif
+    regex_too_long: Une expression régulière est limitée à 1024 octets UTF-8
   toast:
     create_success: Mapper ajouté
     create_error: Échec de l'ajout du mapper

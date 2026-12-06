@@ -137,8 +137,12 @@ export const buildMapperBody = (
   for (const field of descriptor.fields) {
     config[field.name] =
       field.kind === 'conditions'
-        ? draft.conditions.map(({ claim, match, value }) => ({ claim, match, value }))
-        : (draft.values[field.name] ?? '')
+        ? draft.conditions.map(({ claim, match, value }) => ({
+            claim: claim.trim(),
+            match,
+            value,
+          }))
+        : (draft.values[field.name] ?? '').trim()
   }
   return {
     name: draft.name.trim(),
@@ -170,11 +174,11 @@ export const isValidClaimPath = (path: string): boolean => {
 const conditionsError = (conditions: ConditionDraft[]): string | undefined => {
   if (conditions.length === 0) return `${KEY_PREFIX}.conditions_required`
   for (const condition of conditions) {
-    if (condition.claim.trim() === '' || condition.value === '') {
+    if (condition.claim.trim() === '' || (condition.match === 'regex' && condition.value === '')) {
       return `${KEY_PREFIX}.condition_incomplete`
     }
     if (!isValidClaimPath(condition.claim.trim())) return `${KEY_PREFIX}.claim_invalid`
-    if (condition.match === 'regex' && condition.value.length > MAX_PATTERN_LEN) {
+    if (condition.match === 'regex' && new TextEncoder().encode(condition.value).length > MAX_PATTERN_LEN) {
       return `${KEY_PREFIX}.regex_too_long`
     }
   }

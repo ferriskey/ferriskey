@@ -327,6 +327,10 @@ mappers:
   empty:
     title: 暂无映射器
     hint: 没有映射器时，联合登录只会创建用户，不会根据提供商的声明授予任何内容。
+  load_error:
+    title: 无法加载映射器
+    hint: 无法加载映射器列表或映射器类型。
+    retry: 重试
   delete:
     title: 删除映射器
     description: 映射器“{{name}}”将从下次登录起不再生效。它已授予的角色、群组和属性会保留在用户身上。
@@ -349,7 +353,7 @@ mappers:
       description: 仅在首次登录时生效；之后的登录不会更改它已授予的内容。
     force:
       label: 强制
-      description: 每次登录都会生效，并在声明不再匹配时移除它已授予的内容。
+      description: 每次登录都会生效。当声明不再匹配时，会移除映射器已授予的角色、组和属性；由其设置的用户属性保持不变。
   force_warning:
     title: 强制模式会移除授权
     removal: 在声明不再匹配的下一次登录时，由此映射器授予的角色或群组会被移除。
@@ -382,7 +386,7 @@ mappers:
       placeholder: department
     conditions:
       label: 条件
-      description: 只要其中任意一个条件匹配，映射器就会生效。
+      description: 只有当所有条件都匹配时，映射器才会生效。
       claim: 声明
       match: 匹配方式
       value: 值
@@ -418,8 +422,8 @@ mappers:
     attribute_required: 属性名为必填项
     attribute_too_long: 属性名最多 255 个字符
     conditions_required: 请至少添加一个条件
-    condition_incomplete: 每个条件都需要声明和值
-    regex_too_long: 正则表达式最多 1024 个字符
+    condition_incomplete: 每个条件都需要声明，正则表达式还需要模式
+    regex_too_long: 正则表达式最多 1024 个 UTF-8 字节
   toast:
     create_success: 映射器已添加
     create_error: 添加映射器失败
