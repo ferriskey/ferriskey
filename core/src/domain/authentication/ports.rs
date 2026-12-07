@@ -55,6 +55,11 @@ pub trait AuthSessionService: Send + Sync {
 
 #[cfg_attr(test, mockall::automock)]
 pub trait AuthSessionRepository: Send + Sync {
+    fn delete_expired(
+        &self,
+        before: chrono::DateTime<chrono::Utc>,
+        limit: u64,
+    ) -> impl Future<Output = Result<u64, AuthenticationError>> + Send;
     fn create(
         &self,
         session: &AuthSession,

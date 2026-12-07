@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_broker_auth_sessions_auth_session_id;
