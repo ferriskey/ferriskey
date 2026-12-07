@@ -223,6 +223,7 @@ impl TestApp {
             schema,
             max_connections: 100,
             min_connections: 5,
+            statement_timeout: None,
         };
 
         let service = create_service_with_secrets(
@@ -311,6 +312,7 @@ impl TestApp {
                 database: DatabaseConfig {
                     max_connections: 10,
                     min_connections: 1,
+                    statement_timeout: None,
                     ..self.database.clone()
                 },
             },
