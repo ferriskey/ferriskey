@@ -18,6 +18,7 @@ use ferriskey_domain::user::value_objects::{
 };
 use uuid::Uuid;
 
+use super::change::{Change, widened};
 use super::state::TokenState;
 
 #[derive(Debug, Clone)]
@@ -99,14 +100,22 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
     }
 
     async fn bulk_delete_user(&self, realm_id: RealmId, ids: Vec<Uuid>) -> Result<u64, CoreError> {
+        let changes = widened(
+            ids.iter()
+                .flat_map(|&user_id| [Change::User(user_id), Change::UserSessions(user_id)])
+                .collect(),
+        );
         let deleted = self.inner.bulk_delete_user(realm_id, ids).await;
-        self.state.changed();
+        self.state.changed_together(changes).await;
         deleted
     }
 
     async fn delete_user(&self, user: &Scoped<User>) -> Result<u64, CoreError> {
         let deleted = self.inner.delete_user(user).await;
-        self.state.changed();
+        let id = user.get().id;
+        self.state
+            .changed_together([Change::User(id), Change::UserSessions(id)])
+            .await;
         deleted
     }
 
@@ -116,7 +125,7 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
         dto: UpdateUserRequest,
     ) -> Result<User, CoreError> {
         let updated = self.inner.update_user(user, dto).await;
-        self.state.changed();
+        self.state.changed(Change::User(user.get().id)).await;
         updated
     }
 
@@ -126,7 +135,7 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
         locale: Option<String>,
     ) -> Result<User, CoreError> {
         let updated = self.inner.update_locale(user, locale).await;
-        self.state.changed();
+        self.state.changed(Change::User(user.get().id)).await;
         updated
     }
 
@@ -136,7 +145,7 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
         reconciliation: EmailReconciliation,
     ) -> Result<User, CoreError> {
         let updated = self.inner.reconcile_email(user, reconciliation).await;
-        self.state.changed();
+        self.state.changed(Change::User(user.get().id)).await;
         updated
     }
 
@@ -157,7 +166,7 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
 
     async fn unlock_user(&self, user: &Scoped<User>) -> Result<(), CoreError> {
         let unlocked = self.inner.unlock_user(user).await;
-        self.state.changed();
+        self.state.changed(Change::User(user.get().id)).await;
         unlocked
     }
 }
@@ -177,13 +186,13 @@ impl<R> CachedUserRoleRepository<R> {
 impl<R: UserRoleRepository> UserRoleRepository for CachedUserRoleRepository<R> {
     async fn assign_role(&self, user_id: Uuid, role_id: Uuid) -> Result<(), CoreError> {
         let assigned = self.inner.assign_role(user_id, role_id).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         assigned
     }
 
     async fn revoke_role(&self, user_id: Uuid, role_id: Uuid) -> Result<(), CoreError> {
         let revoked = self.inner.revoke_role(user_id, role_id).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         revoked
     }
 
@@ -255,13 +264,13 @@ impl<R: UserAttributeRepository> UserAttributeRepository for CachedUserAttribute
         attributes: HashMap<String, String>,
     ) -> Result<Vec<UserAttribute>, CoreError> {
         let upserted = self.inner.upsert_many(user_id, realm_id, attributes).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         upserted
     }
 
     async fn delete_by_key(&self, user_id: Uuid, key: String) -> Result<(), CoreError> {
         let deleted = self.inner.delete_by_key(user_id, key).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         deleted
     }
 }
@@ -287,7 +296,7 @@ impl<R: UserRequiredActionRepository> UserRequiredActionRepository
         action: RequiredAction,
     ) -> Result<(), RequiredActionError> {
         let added = self.inner.add_required_action(user_id, action).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         added
     }
 
@@ -297,7 +306,7 @@ impl<R: UserRequiredActionRepository> UserRequiredActionRepository
         action: RequiredAction,
     ) -> Result<(), RequiredActionError> {
         let removed = self.inner.remove_required_action(user_id, action).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         removed
     }
 
@@ -310,13 +319,15 @@ impl<R: UserRequiredActionRepository> UserRequiredActionRepository
 
     async fn clear_required_actions(&self, user_id: Uuid) -> Result<u64, RequiredActionError> {
         let cleared = self.inner.clear_required_actions(user_id).await;
-        self.state.changed();
+        self.state.changed(Change::User(user_id)).await;
         cleared
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use ferriskey_domain::user::ports::{
         MockUserAttributeRepository, MockUserRepository, MockUserRequiredActionRepository,
         MockUserRoleRepository,
@@ -324,8 +335,10 @@ mod tests {
 
     use super::*;
     use crate::infrastructure::token_state::test_support::{
-        disabled_state, role, scoped, synced_state, unsynced_state, user,
+        abandoned_after_one_poll, disabled_state, role, scoped, synced_state, unsynced_state, user,
     };
+
+    const TTL: Duration = Duration::from_secs(60);
 
     fn finding_user(stored: &User, calls: usize) -> MockUserRepository {
         let stored = stored.clone();
@@ -477,6 +490,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deleting_a_user_announces_both_changes_after_its_caller_gives_up() {
+        let deleted = scoped(user());
+        let id = deleted.get().id;
+        let mut inner = MockUserRepository::new();
+        inner
+            .expect_delete_user()
+            .returning(|_| Box::pin(async { Ok(1) }));
+        let (state, mut feed) = TokenState::new(TTL);
+        let repository = CachedUserRepository::new(Arc::new(inner), state);
+
+        abandoned_after_one_poll(repository.delete_user(&deleted)).await;
+        drop(repository);
+
+        assert_eq!(
+            feed.next().await,
+            Some(vec![Change::User(id), Change::UserSessions(id)])
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_users_in_bulk_announces_every_change_after_its_caller_gives_up() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut inner = MockUserRepository::new();
+        inner
+            .expect_bulk_delete_user()
+            .returning(|_, _| Box::pin(async { Ok(2) }));
+        let (state, mut feed) = TokenState::new(TTL);
+        let repository = CachedUserRepository::new(Arc::new(inner), state);
+
+        abandoned_after_one_poll(
+            repository.bulk_delete_user(RealmId::default(), vec![first, second]),
+        )
+        .await;
+        drop(repository);
+
+        assert_eq!(
+            feed.next().await,
+            Some(vec![
+                Change::User(first),
+                Change::UserSessions(first),
+                Change::User(second),
+                Change::UserSessions(second),
+            ])
+        );
+    }
+
+    #[tokio::test]
     async fn lockout_writes_keep_the_cache() {
         let stored = user();
         let mut inner = finding_user(&stored, 1);
@@ -549,9 +609,37 @@ mod tests {
         let racing = Arc::clone(&state);
         let mut inner = MockUserRepository::new();
         inner.expect_get_by_id().times(2).returning(move |_| {
-            racing.changed();
+            let racing = Arc::clone(&racing);
             let user = Unscoped::new(stored.clone());
-            Box::pin(async move { Ok(user) })
+            Box::pin(async move {
+                racing.changed(Change::Everything).await;
+                Ok(user)
+            })
+        });
+        let repository = CachedUserRepository::new(Arc::new(inner), state);
+
+        for _ in 0..2 {
+            repository
+                .get_by_id(Uuid::nil())
+                .await
+                .expect("read")
+                .across_realms();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_user_read_overtaken_by_a_logout_is_kept() {
+        let stored = user();
+        let state = synced_state();
+        let racing = Arc::clone(&state);
+        let mut inner = MockUserRepository::new();
+        inner.expect_get_by_id().times(1).returning(move |_| {
+            let racing = Arc::clone(&racing);
+            let user = Unscoped::new(stored.clone());
+            Box::pin(async move {
+                racing.changed(Change::Session(Uuid::new_v4())).await;
+                Ok(user)
+            })
         });
         let repository = CachedUserRepository::new(Arc::new(inner), state);
 
@@ -592,8 +680,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assigning_or_revoking_a_role_makes_the_next_read_go_to_the_store() {
-        let mut inner = finding_roles(3);
+    async fn assigning_or_revoking_a_role_reloads_the_roles_of_that_user_only() {
+        let mut inner = MockUserRoleRepository::new();
+        inner.expect_get_user_roles().times(3).returning(|_| {
+            let roles = vec![role()];
+            Box::pin(async move { Ok(roles) })
+        });
+        inner.expect_get_roles_by_ids().times(1).returning(|_| {
+            let roles = vec![role()];
+            Box::pin(async move { Ok(roles) })
+        });
         inner
             .expect_assign_role()
             .times(1)

@@ -13,6 +13,7 @@ use ferriskey_organization::{
 };
 use uuid::Uuid;
 
+use super::change::Change;
 use super::state::TokenState;
 
 #[derive(Debug, Clone)]
@@ -73,7 +74,7 @@ impl<R: OrganizationRepository> OrganizationRepository for CachedOrganizationRep
         params: UpdateOrganizationParams,
     ) -> Result<Organization, CoreError> {
         let updated = self.inner.update_organization(organization, params).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         updated
     }
 
@@ -82,7 +83,7 @@ impl<R: OrganizationRepository> OrganizationRepository for CachedOrganizationRep
         organization: &Scoped<Organization>,
     ) -> Result<(), CoreError> {
         let deleted = self.inner.delete_organization(organization).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         deleted
     }
 
@@ -136,7 +137,7 @@ impl<R: OrganizationAttributeRepository> OrganizationAttributeRepository
             .inner
             .upsert_attribute(organization_id, key, value)
             .await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         upserted
     }
 
@@ -146,7 +147,7 @@ impl<R: OrganizationAttributeRepository> OrganizationAttributeRepository
         key: &str,
     ) -> Result<(), CoreError> {
         let deleted = self.inner.delete_attribute(organization_id, key).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         deleted
     }
 }
@@ -172,7 +173,7 @@ impl<R: OrganizationMemberRepository> OrganizationMemberRepository
         user_id: Uuid,
     ) -> Result<OrganizationMember, CoreError> {
         let added = self.inner.add_member(organization_id, user_id).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         added
     }
 
@@ -182,7 +183,7 @@ impl<R: OrganizationMemberRepository> OrganizationMemberRepository
         user_id: Uuid,
     ) -> Result<(), CoreError> {
         let removed = self.inner.remove_member(organization_id, user_id).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         removed
     }
 
@@ -239,7 +240,7 @@ impl<R: OrganizationMemberRoleRepository> OrganizationMemberRoleRepository
         role: &Scoped<Role>,
     ) -> Result<(), CoreError> {
         let assigned = self.inner.assign_role(organization_member_id, role).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         assigned
     }
 
@@ -249,7 +250,7 @@ impl<R: OrganizationMemberRoleRepository> OrganizationMemberRoleRepository
         role: &Scoped<Role>,
     ) -> Result<(), CoreError> {
         let revoked = self.inner.revoke_role(organization_member_id, role).await;
-        self.state.changed();
+        self.state.changed(Change::Subjects).await;
         revoked
     }
 

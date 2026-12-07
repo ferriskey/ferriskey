@@ -23,7 +23,7 @@ use crate::domain::{
     jwt::{JwtError, entities::JwtKeyPair},
 };
 use crate::entity::{jwt_keys, realms};
-use crate::infrastructure::token_state::TokenState;
+use crate::infrastructure::token_state::{Change, TokenState};
 
 pub const PRIVATE_KEY_PURPOSE: &str = "jwt_keys.private_key";
 
@@ -122,7 +122,7 @@ impl PostgresKeyStoreRepository {
     fn generation(&self) -> u64 {
         self.changes
             .as_ref()
-            .map_or(0, |changes| changes.generation())
+            .map_or(0, |changes| changes.key_generation())
     }
 
     fn private_key_of(&self, key: &jwt_keys::Model) -> Result<String, JwtError> {
@@ -169,7 +169,7 @@ impl PostgresKeyStoreRepository {
         }
     }
 
-    fn key_set_changed(&self, realm_id: Uuid) {
+    async fn key_set_changed(&self, realm_id: Uuid) {
         if let Ok(mut sets) = self.sets.write()
             && let Some(cached) = sets.get_mut(&realm_id)
         {
@@ -177,7 +177,7 @@ impl PostgresKeyStoreRepository {
         }
 
         if let Some(changes) = &self.changes {
-            changes.changed();
+            changes.changed(Change::Everything).await;
         }
     }
 
@@ -414,7 +414,7 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
             .map_err(storage_error)?;
 
         transaction.commit().await.map_err(storage_error)?;
-        self.key_set_changed(realm_id);
+        self.key_set_changed(realm_id).await;
 
         Ok(signing_key_of(&new_key, now))
     }
@@ -460,7 +460,7 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
         }
 
         transaction.commit().await.map_err(storage_error)?;
-        self.key_set_changed(realm_id);
+        self.key_set_changed(realm_id).await;
 
         Ok(Some(signing_key_of(&revoked, now)))
     }
@@ -1035,7 +1035,7 @@ mod tests {
             .get_or_generate_key(realm_id)
             .await
             .expect("replica still trusts its copy");
-        elsewhere.changed_elsewhere();
+        elsewhere.changed_elsewhere(&Change::Everything).await;
         let fresh = replica
             .get_or_generate_key(realm_id)
             .await
@@ -1043,6 +1043,35 @@ mod tests {
 
         assert_eq!(stale.id, before.id);
         assert_eq!(fresh.id, rotated.kid);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn another_replica_keeps_its_key_set_when_a_logout_is_announced() {
+        let fixture = setup().await;
+        let realm_id = insert_realm(&fixture.pool, "tenant-logged-out").await;
+        let (elsewhere, _feed) = TokenState::new(Duration::from_secs(30));
+        let replica = PostgresKeyStoreRepository::new(fixture.repository.db.clone())
+            .announcing_changes(Arc::clone(&elsewhere));
+        let before = replica
+            .get_or_generate_key(realm_id)
+            .await
+            .expect("replica loads the key");
+        fixture
+            .repository
+            .rotate_key(realm_id, DAY)
+            .await
+            .expect("rotate");
+
+        elsewhere
+            .changed_elsewhere(&Change::Session(Uuid::new_v4()))
+            .await;
+        let kept = replica
+            .get_or_generate_key(realm_id)
+            .await
+            .expect("replica still trusts its copy");
+
+        assert_eq!(kept.id, before.id);
     }
 
     #[tokio::test]
