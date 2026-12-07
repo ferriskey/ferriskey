@@ -47,6 +47,9 @@ shell:
   navigation: 导航
   open_navigation: 打开导航
   close_navigation: 关闭导航
+  page_load_failed:
+    title: 无法加载此页面
+    hint: 可能已部署新版本。请重新加载后重试。
   sidebar:
     version: v{{version}}
     expand_hint: 展开导航

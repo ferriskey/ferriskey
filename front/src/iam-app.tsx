@@ -1,25 +1,35 @@
+import { lazy, Suspense } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
 import { AppShell } from './components/shell/iam/app-shell'
-import ConsoleApp from './console-app'
-import PageRole from './pages/iam/role/page-role'
-import PageOverview from './pages/iam/overview/page-overview'
-import PageClients from './pages/iam/client/page-client'
-import PageUsers from './pages/iam/user/page-user'
-import PageClientScopes from './pages/iam/client-scope/page-client-scope'
-import PageOrganizations from './pages/iam/organization/page-organization'
-import PageRealmSettings from './pages/iam/realm/page-realm'
-import PagePortal from './pages/iam/portal/page-portal'
-import PageEmailTemplates from './pages/iam/email-template/page-email-template'
-import PageWebhooks from './pages/iam/webhook/page-webhook'
-import PageIdentityProviders from './pages/iam/identity-providers/page-identity-providers'
-import PageUserFederation from './pages/iam/user-federation/page-user-federation'
-import PageSeaWatch from './pages/iam/seawatch/page-seawatch'
-import PageCompass from './pages/iam/compass/page-compass'
-import PageAccount from './pages/iam/account/page-account'
+import { BasicSpinner } from './components/ui/spinner'
+
+const ConsoleApp = lazy(() => import('./console-app'))
+const PageRole = lazy(() => import('./pages/iam/role/page-role'))
+const PageOverview = lazy(() => import('./pages/iam/overview/page-overview'))
+const PageClients = lazy(() => import('./pages/iam/client/page-client'))
+const PageUsers = lazy(() => import('./pages/iam/user/page-user'))
+const PageClientScopes = lazy(() => import('./pages/iam/client-scope/page-client-scope'))
+const PageOrganizations = lazy(() => import('./pages/iam/organization/page-organization'))
+const PageRealmSettings = lazy(() => import('./pages/iam/realm/page-realm'))
+const PagePortal = lazy(() => import('./pages/iam/portal/page-portal'))
+const PageEmailTemplates = lazy(() => import('./pages/iam/email-template/page-email-template'))
+const PageWebhooks = lazy(() => import('./pages/iam/webhook/page-webhook'))
+const PageIdentityProviders = lazy(() => import('./pages/iam/identity-providers/page-identity-providers'))
+const PageUserFederation = lazy(() => import('./pages/iam/user-federation/page-user-federation'))
+const PageSeaWatch = lazy(() => import('./pages/iam/seawatch/page-seawatch'))
+const PageCompass = lazy(() => import('./pages/iam/compass/page-compass'))
+const PageAccount = lazy(() => import('./pages/iam/account/page-account'))
 
 export default function IamApp() {
   return (
-    <Routes>
+    <Suspense
+      fallback={
+        <div className='h-full flex items-center justify-center text-gray-500'>
+          <BasicSpinner />
+        </div>
+      }
+    >
+      <Routes>
       <Route path='console/*' element={<ConsoleApp />} />
 
       <Route element={<AppShell />}>
@@ -41,5 +51,6 @@ export default function IamApp() {
         <Route path='account/*' element={<PageAccount />} />
       </Route>
     </Routes>
+    </Suspense>
   )
 }
