@@ -3166,7 +3166,11 @@ mod mapper_step_tests {
             Ok(())
         }
 
-        async fn delete_expired(&self) -> Result<u64, CoreError> {
+        async fn delete_expired(
+            &self,
+            _before: DateTime<Utc>,
+            _limit: u64,
+        ) -> Result<u64, CoreError> {
             Ok(0)
         }
     }

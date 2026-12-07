@@ -9,6 +9,7 @@ use ferriskey_domain::common::app_errors::CoreError;
 use ferriskey_domain::realm::RealmId;
 use uuid::Uuid;
 
+use super::change::Change;
 use super::state::TokenState;
 
 #[derive(Debug, Clone)]
@@ -49,7 +50,7 @@ impl<R: IdentityProviderMapperRepository> IdentityProviderMapperRepository
         let revoking = revoke_all_but.is_some();
         let updated = self.inner.update(mapper, revoke_all_but).await?;
         if revoking {
-            self.state.changed();
+            self.state.changed(Change::Subjects).await;
         }
         Ok(updated)
     }
@@ -89,7 +90,7 @@ impl<R: IdentityProviderMapperRepository> IdentityProviderMapperRepository
             .iter()
             .any(|effect| effect.outcome == EffectOutcome::Applied);
         if wrote {
-            self.state.changed();
+            self.state.changed(Change::Subjects).await;
         }
         Ok(applied)
     }

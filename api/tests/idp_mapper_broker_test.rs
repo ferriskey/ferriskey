@@ -222,6 +222,7 @@ async fn boot() -> Harness {
                 schema,
                 max_connections: 50,
                 min_connections: 2,
+                statement_timeout: None,
             },
         },
         "",
