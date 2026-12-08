@@ -102,13 +102,18 @@ mod tests {
             .to_string()
     }
 
-    async fn sign_in_through_provider(
+    struct ProviderLogin {
+        broker_state: String,
+        cookies: Vec<Cookie<'static>>,
+    }
+
+    async fn start_provider_login(
         app: &TestApp,
         server: &TestServer,
         alias: &str,
         client: &SeededClient,
         state: &str,
-    ) -> TestResponse {
+    ) -> ProviderLogin {
         let authorized = authorize(server, app, &client.client_id, &[("state", state)]).await;
         assert_eq!(
             authorized.status_code(),
@@ -131,15 +136,44 @@ mod tests {
             "the provider button did not redirect: {}",
             provider.text()
         );
-        let broker_state =
-            query_param(&location_of(&provider), "state").expect("broker state in Location");
 
-        let callback = server
+        ProviderLogin {
+            broker_state: query_param(&location_of(&provider), "state")
+                .expect("broker state in Location"),
+            cookies: [Some(login), provider.maybe_cookie("FERRISKEY_BROKER")]
+                .into_iter()
+                .flatten()
+                .collect(),
+        }
+    }
+
+    async fn provider_callback(
+        app: &TestApp,
+        server: &TestServer,
+        alias: &str,
+        broker_state: &str,
+        cookies: &[Cookie<'static>],
+    ) -> TestResponse {
+        let mut request = server
             .get(&app.path(&format!("/broker/{alias}/endpoint")))
             .add_query_param("code", "upstream-code")
-            .add_query_param("state", &broker_state)
-            .add_cookie(login)
-            .await;
+            .add_query_param("state", broker_state);
+        for cookie in cookies {
+            request = request.add_cookie(cookie.clone());
+        }
+        request.await
+    }
+
+    async fn sign_in_through_provider(
+        app: &TestApp,
+        server: &TestServer,
+        alias: &str,
+        client: &SeededClient,
+        state: &str,
+    ) -> TestResponse {
+        let login = start_provider_login(app, server, alias, client, state).await;
+        let callback =
+            provider_callback(app, server, alias, &login.broker_state, &login.cookies).await;
         assert_eq!(
             callback.status_code(),
             302,
@@ -247,6 +281,57 @@ mod tests {
                     .expect("access_token"),
             );
             assert_eq!(claims["sid"].as_str(), Some(opened.to_string().as_str()));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test broker_login_sso_session_test -- --ignored"]
+    fn a_callback_opened_in_another_browser_is_refused_and_leaves_the_login_usable() {
+        rt().block_on(async {
+            let app = app().sibling_reaching_private_endpoints().await;
+            let server = app.server();
+            let alias = identity_provider(&app, &server).await;
+            let client = app.client(ClientSpec::public()).await;
+            let login = start_provider_login(&app, &server, &alias, &client, "state-1").await;
+
+            let elsewhere =
+                provider_callback(&app, &server, &alias, &login.broker_state, &[]).await;
+
+            assert_eq!(elsewhere.status_code(), 400, "{}", elsewhere.text());
+            assert!(
+                elsewhere.maybe_cookie("FERRISKEY_SSO").is_none(),
+                "a browser that did not start the login gets no session"
+            );
+
+            let own =
+                provider_callback(&app, &server, &alias, &login.broker_state, &login.cookies).await;
+            assert_eq!(own.status_code(), 302, "{}", own.text());
+            assert!(own.maybe_cookie("FERRISKEY_SSO").is_some());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test broker_login_sso_session_test -- --ignored"]
+    fn a_callback_is_refused_in_a_browser_that_started_another_login() {
+        rt().block_on(async {
+            let app = app().sibling_reaching_private_endpoints().await;
+            let server = app.server();
+            let alias = identity_provider(&app, &server).await;
+            let client = app.client(ClientSpec::public()).await;
+            let planted = start_provider_login(&app, &server, &alias, &client, "state-1").await;
+            let victim = start_provider_login(&app, &server, &alias, &client, "state-2").await;
+
+            let callback = provider_callback(
+                &app,
+                &server,
+                &alias,
+                &planted.broker_state,
+                &victim.cookies,
+            )
+            .await;
+
+            assert_eq!(callback.status_code(), 400, "{}", callback.text());
+            assert!(callback.maybe_cookie("FERRISKEY_SSO").is_none());
         });
     }
 }

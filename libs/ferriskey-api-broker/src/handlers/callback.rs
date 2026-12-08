@@ -23,6 +23,7 @@ use ferriskey_api_core::{
 };
 
 use super::super::validators::BrokerCallbackQuery;
+use crate::browser_binding;
 
 /// Handles the callback from the external identity provider
 ///
@@ -70,6 +71,7 @@ pub async fn broker_callback(
             webapp_base_url: webapp_url.clone(),
             ip_address: context.ip_address,
             user_agent: context.user_agent,
+            initiated_session_id: browser_binding::initiated_session(&cookie),
         })
         .await
     {
@@ -97,6 +99,10 @@ pub async fn broker_callback(
 
     let is_secure = base_url.starts_with("https://");
     let mut headers = HeaderMap::new();
+    headers.append(
+        SET_COOKIE,
+        browser_binding::clear(&state.args.server.root_path, &realm_name, is_secure)?,
+    );
 
     if let Some(session) = result.sso_session {
         attach_login(

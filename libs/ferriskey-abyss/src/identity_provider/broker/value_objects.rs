@@ -184,6 +184,8 @@ pub struct BrokerCallbackInput {
     pub ip_address: Option<String>,
 
     pub user_agent: Option<String>,
+
+    pub initiated_session_id: Option<Uuid>,
 }
 
 /// Output from broker callback handling

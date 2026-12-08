@@ -841,6 +841,11 @@ where
 
         let session = broker_session.get();
 
+        if input.initiated_session_id != Some(session.id) {
+            warn!("refused a broker callback: this browser did not start the login");
+            return Err(CoreError::BrokerSessionNotFound);
+        }
+
         // 4. Check expiration
         if session.is_expired() {
             self.broker_session_repository
