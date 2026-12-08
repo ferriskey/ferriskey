@@ -119,6 +119,27 @@ impl std::fmt::Debug for RegistrationSsoCookie {
     }
 }
 
+/// An SSO session just opened for a login, with the secret for the browser's
+/// `FERRISKEY_SSO` cookie. Only its hash is stored.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OpenedSsoSession {
+    pub session_id: Uuid,
+    pub cookie: String,
+    /// `None` for a cookie that dies with the browser.
+    pub max_age_secs: Option<i64>,
+}
+
+/// The cookie is a bearer secret: keep it out of logs.
+impl std::fmt::Debug for OpenedSsoSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenedSsoSession")
+            .field("session_id", &self.session_id)
+            .field("cookie", &"<redacted>")
+            .field("max_age_secs", &self.max_age_secs)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "status", content = "data", rename_all = "snake_case")]
 pub enum RegisterUserOutput {
