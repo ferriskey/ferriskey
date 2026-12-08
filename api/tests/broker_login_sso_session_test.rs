@@ -361,4 +361,27 @@ mod tests {
             assert_eq!(later.status_code(), 302, "{}", later.text());
         });
     }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test broker_login_sso_session_test -- --ignored"]
+    fn an_upstream_error_sent_from_another_browser_does_not_cancel_the_login() {
+        rt().block_on(async {
+            let app = app().sibling_reaching_private_endpoints().await;
+            let server = app.server();
+            let alias = identity_provider(&app, &server).await;
+            let client = app.client(ClientSpec::public()).await;
+            let login = start_provider_login(&app, &server, &alias, &client, "state-1").await;
+
+            let elsewhere = server
+                .get(&app.path(&format!("/broker/{alias}/endpoint")))
+                .add_query_param("error", "access_denied")
+                .add_query_param("state", &login.broker_state)
+                .await;
+            assert_eq!(elsewhere.status_code(), 400, "{}", elsewhere.text());
+
+            let own =
+                provider_callback(&app, &server, &alias, &login.broker_state, &login.cookies).await;
+            assert_eq!(own.status_code(), 302, "{}", own.text());
+        });
+    }
 }

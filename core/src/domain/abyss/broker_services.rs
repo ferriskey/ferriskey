@@ -792,16 +792,21 @@ where
     ) -> Result<BrokerCallbackOutput, CoreError> {
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
 
+        let broker_session = self
+            .broker_session_repository
+            .get_by_broker_state(&input.state)
+            .await?
+            .in_realm(&scope)
+            .map_err(|_| CoreError::BrokerSessionNotFound)?
+            .ok_or(CoreError::BrokerSessionNotFound)?;
+
+        if input.initiated_session_id != Some(broker_session.get().id) {
+            warn!("refused a broker callback: this browser did not start the login");
+            return Err(CoreError::BrokerSessionNotFound);
+        }
+
         // 1. Handle IdP errors - redirect to client with error
         if let Some(error) = &input.error {
-            let broker_session = self
-                .broker_session_repository
-                .get_by_broker_state(&input.state)
-                .await?
-                .in_realm(&scope)
-                .map_err(|_| CoreError::BrokerSessionNotFound)?
-                .ok_or(CoreError::BrokerSessionNotFound)?;
-
             let error_desc = input.error_description.as_deref().unwrap_or("");
             let mut redirect_url = broker_session.get().redirect_uri.clone();
             redirect_url.push_str(&format!(
@@ -830,21 +835,7 @@ where
             .as_ref()
             .ok_or(CoreError::MissingAuthorizationCode)?;
 
-        // 3. Lookup broker session by state
-        let broker_session = self
-            .broker_session_repository
-            .get_by_broker_state(&input.state)
-            .await?
-            .in_realm(&scope)
-            .map_err(|_| CoreError::BrokerSessionNotFound)?
-            .ok_or(CoreError::BrokerSessionNotFound)?;
-
         let session = broker_session.get();
-
-        if input.initiated_session_id != Some(session.id) {
-            warn!("refused a broker callback: this browser did not start the login");
-            return Err(CoreError::BrokerSessionNotFound);
-        }
 
         // 4. Check expiration
         if session.is_expired() {
