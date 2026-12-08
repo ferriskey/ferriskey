@@ -24,7 +24,8 @@ use crate::domain::authentication::entities::{
     AuthProtocol, AuthSession, AuthSessionParams, AuthenticationError,
 };
 use crate::domain::authentication::ports::{
-    AdmitLoginInput, AuthSessionRepository, LoginAdmission, LoginAdmissionPort,
+    AdmitLoginInput, AuthSessionRepository, LoginAdmission, LoginAdmissionPort, OpenedSsoSession,
+    SsoSessionPort,
 };
 use crate::domain::authentication::value_objects::CodeChallengeMethod;
 use crate::domain::client::ports::{ClientRepository, RedirectUriRepository};
@@ -49,7 +50,7 @@ const ID_TOKEN_ALGORITHMS: &[jsonwebtoken::Algorithm] = &[
 
 /// Implementation of the BrokerService trait
 #[derive(Clone, Debug)]
-pub struct BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM>
+pub struct BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM, SSO>
 where
     RR: RealmRepository,
     IR: IdentityProviderRepository,
@@ -61,6 +62,7 @@ where
     ASR: AuthSessionRepository,
     OC: OAuthClient,
     ADM: LoginAdmissionPort,
+    SSO: SsoSessionPort,
 {
     realm_repository: Arc<RR>,
     identity_provider_repository: Arc<IR>,
@@ -72,6 +74,7 @@ where
     auth_session_repository: Arc<ASR>,
     oauth_client: Arc<OC>,
     admission: Arc<ADM>,
+    sso_session: Arc<SSO>,
     flow_recorder: FlowRecorder,
 }
 
@@ -87,8 +90,8 @@ fn evaluate_redirect_uri(allowed: &[String], redirect_uri: &str) -> Result<(), C
     }
 }
 
-impl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM>
-    BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM>
+impl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM, SSO>
+    BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM, SSO>
 where
     RR: RealmRepository,
     IR: IdentityProviderRepository,
@@ -100,6 +103,7 @@ where
     ASR: AuthSessionRepository,
     OC: OAuthClient,
     ADM: LoginAdmissionPort,
+    SSO: SsoSessionPort,
 {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -113,6 +117,7 @@ where
         auth_session_repository: Arc<ASR>,
         oauth_client: Arc<OC>,
         admission: Arc<ADM>,
+        sso_session: Arc<SSO>,
         flow_recorder: FlowRecorder,
     ) -> Self {
         Self {
@@ -126,6 +131,7 @@ where
             auth_session_repository,
             oauth_client,
             admission,
+            sso_session,
             flow_recorder,
         }
     }
@@ -532,7 +538,9 @@ enum CodeTarget {
 
 #[derive(Debug, PartialEq, Eq)]
 enum CodeIssue {
-    Issued,
+    Issued {
+        sso_session: OpenedSsoSession,
+    },
     ConsentRequired {
         redirect_url: String,
         browser_session_id: Option<Uuid>,
@@ -540,9 +548,10 @@ enum CodeIssue {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn issue_login_code<ASR, ADM>(
+async fn issue_login_code<ASR, ADM, SSO>(
     sessions: &ASR,
     admission: &ADM,
+    sso: &SSO,
     scope: &RealmScope,
     user_id: Uuid,
     target: CodeTarget,
@@ -553,6 +562,7 @@ async fn issue_login_code<ASR, ADM>(
 where
     ASR: AuthSessionRepository,
     ADM: LoginAdmissionPort,
+    SSO: SsoSessionPort,
 {
     let brokered = VerifiedFactor::now(user_id, AuthenticationFactor::IdentityProvider);
     let (auth_session, opened_here) = match target {
@@ -580,6 +590,10 @@ where
     };
 
     let auth_session_id = auth_session.id;
+    let client_id = auth_session.client_id;
+    let remember_me = auth_session.remember_me;
+    let reauth_session_id = auth_session.reauth_session_id;
+    let factors = auth_session.factors_of(user_id);
     let admitted = admission
         .admit(AdmitLoginInput {
             user_id,
@@ -596,11 +610,24 @@ where
         });
     }
 
-    if !opened_here {
-        sessions.update_user_id(auth_session_id, user_id).await?;
-    }
+    let sso_session = sso
+        .open_for_login(
+            scope,
+            user_id,
+            client_id,
+            remember_me,
+            reauth_session_id,
+            factors,
+        )
+        .await?;
+
     sessions
-        .update_code(auth_session_id, authorization_code.to_string())
+        .complete_login(
+            auth_session_id,
+            authorization_code.to_string(),
+            user_id,
+            sso_session.session_id,
+        )
         .await?;
     if let Some(flow_id) = compass_flow_id.filter(|_| !opened_here) {
         sessions
@@ -608,11 +635,11 @@ where
             .await?;
     }
 
-    Ok(CodeIssue::Issued)
+    Ok(CodeIssue::Issued { sso_session })
 }
 
-impl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM> BrokerService
-    for BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM>
+impl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM, SSO> BrokerService
+    for BrokerServiceImpl<RR, IR, BR, LR, CR, RUR, UR, ASR, OC, ADM, SSO>
 where
     RR: RealmRepository,
     IR: IdentityProviderRepository,
@@ -624,6 +651,7 @@ where
     ASR: AuthSessionRepository,
     OC: OAuthClient,
     ADM: LoginAdmissionPort,
+    SSO: SsoSessionPort,
 {
     #[instrument(
         skip(self, input),
@@ -981,6 +1009,7 @@ where
         let issue = issue_login_code(
             self.auth_session_repository.as_ref(),
             self.admission.as_ref(),
+            self.sso_session.as_ref(),
             &scope,
             user.id,
             target,
@@ -995,20 +1024,23 @@ where
             .delete(&broker_session)
             .await?;
 
-        if let CodeIssue::ConsentRequired {
-            redirect_url,
-            browser_session_id,
-        } = issue
-        {
-            return Ok(BrokerCallbackOutput {
+        let sso_session = match issue {
+            CodeIssue::Issued { sso_session } => sso_session,
+            CodeIssue::ConsentRequired {
                 redirect_url,
-                authorization_code: None,
-                user_id: user.id,
-                is_new_user,
-                client_id: client.client_id,
                 browser_session_id,
-            });
-        }
+            } => {
+                return Ok(BrokerCallbackOutput {
+                    redirect_url,
+                    authorization_code: None,
+                    user_id: user.id,
+                    is_new_user,
+                    client_id: client.client_id,
+                    browser_session_id,
+                    sso_session: None,
+                });
+            }
+        };
 
         // 11. Build redirect URL back to client
         let mut redirect_url = session.redirect_uri.clone();
@@ -1027,6 +1059,7 @@ where
             is_new_user,
             client_id: client.client_id,
             browser_session_id: None,
+            sso_session: Some(sso_session),
         })
     }
 
@@ -1494,7 +1527,9 @@ mod tests {
     }
 
     use crate::domain::authentication::entities::AuthSession;
-    use crate::domain::authentication::ports::{MockAuthSessionRepository, MockLoginAdmissionPort};
+    use crate::domain::authentication::ports::{
+        MockAuthSessionRepository, MockLoginAdmissionPort, MockSsoSessionPort,
+    };
     use crate::domain::realm::entities::Unscoped;
 
     fn scope_and_session() -> (RealmScope, AuthSession) {
@@ -1547,6 +1582,56 @@ mod tests {
         admission
     }
 
+    fn opening_nothing() -> MockSsoSessionPort {
+        let mut sso = MockSsoSessionPort::new();
+        sso.expect_open_for_login().never();
+        sso
+    }
+
+    fn opened(session_id: Uuid) -> OpenedSsoSession {
+        OpenedSsoSession {
+            session_id,
+            cookie: "sso-secret".to_string(),
+            max_age_secs: None,
+        }
+    }
+
+    fn opening(session: &AuthSession, user_id: Uuid, sso_session_id: Uuid) -> MockSsoSessionPort {
+        let client_id = session.client_id;
+        let mut sso = MockSsoSessionPort::new();
+        sso.expect_open_for_login()
+            .withf(move |_, user, client, remember_me, reauth, factors| {
+                *user == user_id
+                    && *client == client_id
+                    && !*remember_me
+                    && reauth.is_none()
+                    && factors
+                        .iter()
+                        .any(|used| used.factor == AuthenticationFactor::IdentityProvider)
+            })
+            .times(1)
+            .returning(move |_, _, _, _, _, _| Box::pin(async move { Ok(opened(sso_session_id)) }));
+        sso
+    }
+
+    fn completing(
+        sessions: &mut MockAuthSessionRepository,
+        session_id: Uuid,
+        user_id: Uuid,
+        sso_session_id: Uuid,
+    ) {
+        sessions
+            .expect_complete_login()
+            .withf(move |id, code, user, sso_session| {
+                *id == session_id
+                    && code == "the-code"
+                    && *user == user_id
+                    && *sso_session == sso_session_id
+            })
+            .times(1)
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
+    }
+
     #[tokio::test]
     async fn a_brokered_login_that_needs_consent_gets_no_code_on_an_existing_session() {
         let (scope, session) = scope_and_session();
@@ -1560,12 +1645,12 @@ mod tests {
         sessions
             .expect_record_verified_factor()
             .returning(|_, _| Box::pin(async { Ok(()) }));
-        sessions.expect_update_code().never();
-        sessions.expect_update_user_id().never();
+        sessions.expect_complete_login().never();
 
         let issue = issue_login_code(
             &sessions,
             &consenting(),
+            &opening_nothing(),
             &scope,
             Uuid::new_v4(),
             CodeTarget::Existing(session_id),
@@ -1586,11 +1671,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_admitted_brokered_login_stamps_the_code_on_the_existing_session() {
+    async fn an_admitted_brokered_login_binds_its_code_to_the_sso_session_it_opens() {
         let (scope, session) = scope_and_session();
-        let stored = session.clone();
         let session_id = session.id;
         let user_id = Uuid::new_v4();
+        let sso_session_id = Uuid::new_v4();
         let mut sessions = MockAuthSessionRepository::new();
         let found = session.clone();
         sessions.expect_get_by_session_code().returning(move |_| {
@@ -1606,32 +1691,12 @@ mod tests {
             })
             .times(1)
             .returning(|_, _| Box::pin(async { Ok(()) }));
-        sessions
-            .expect_update_user_id()
-            .withf(move |id, user| *id == session_id && *user == user_id)
-            .times(1)
-            .returning({
-                let stored = stored.clone();
-                move |_, _| {
-                    let stored = stored.clone();
-                    Box::pin(async move { Ok(stored) })
-                }
-            });
-        sessions
-            .expect_update_code()
-            .withf(move |id, code| *id == session_id && code == "the-code")
-            .times(1)
-            .returning({
-                let stored = stored.clone();
-                move |_, _| {
-                    let stored = stored.clone();
-                    Box::pin(async move { Ok(stored) })
-                }
-            });
+        completing(&mut sessions, session_id, user_id, sso_session_id);
 
         let issue = issue_login_code(
             &sessions,
             &admitting(),
+            &opening(&session, user_id, sso_session_id),
             &scope,
             user_id,
             CodeTarget::Existing(session_id),
@@ -1642,7 +1707,12 @@ mod tests {
         .await
         .expect("an admitted login gets its code");
 
-        assert_eq!(issue, CodeIssue::Issued);
+        assert_eq!(
+            issue,
+            CodeIssue::Issued {
+                sso_session: opened(sso_session_id)
+            }
+        );
     }
 
     #[tokio::test]
@@ -1662,11 +1732,12 @@ mod tests {
                     Box::pin(async move { Ok(stored) })
                 }
             });
-        sessions.expect_update_code().never();
+        sessions.expect_complete_login().never();
 
         let issue = issue_login_code(
             &sessions,
             &consenting(),
+            &opening_nothing(),
             &scope,
             Uuid::new_v4(),
             CodeTarget::New(Box::new(session)),
@@ -1687,10 +1758,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_admitted_brokered_login_stamps_the_code_on_the_session_it_opened() {
+    async fn an_admitted_brokered_login_binds_the_session_it_opened_to_an_sso_session() {
         let (scope, session) = scope_and_session();
         let stored = session.clone();
         let session_id = session.id;
+        let user_id = Uuid::new_v4();
+        let sso_session_id = Uuid::new_v4();
         let mut sessions = MockAuthSessionRepository::new();
         sessions.expect_create().times(1).returning({
             let stored = stored.clone();
@@ -1699,23 +1772,15 @@ mod tests {
                 Box::pin(async move { Ok(stored) })
             }
         });
-        sessions
-            .expect_update_code()
-            .withf(move |id, code| *id == session_id && code == "the-code")
-            .times(1)
-            .returning({
-                let stored = stored.clone();
-                move |_, _| {
-                    let stored = stored.clone();
-                    Box::pin(async move { Ok(stored) })
-                }
-            });
+        completing(&mut sessions, session_id, user_id, sso_session_id);
+        let sso = opening(&session, user_id, sso_session_id);
 
         let issue = issue_login_code(
             &sessions,
             &admitting(),
+            &sso,
             &scope,
-            Uuid::new_v4(),
+            user_id,
             CodeTarget::New(Box::new(session)),
             "https://app.example",
             "the-code",
@@ -1724,7 +1789,12 @@ mod tests {
         .await
         .expect("an admitted login gets its code");
 
-        assert_eq!(issue, CodeIssue::Issued);
+        assert_eq!(
+            issue,
+            CodeIssue::Issued {
+                sso_session: opened(sso_session_id)
+            }
+        );
     }
 
     #[tokio::test]
@@ -1739,7 +1809,7 @@ mod tests {
                 Box::pin(async move { Ok(stored) })
             }
         });
-        sessions.expect_update_code().never();
+        sessions.expect_complete_login().never();
         let mut admission = MockLoginAdmissionPort::new();
         admission
             .expect_admit()
@@ -1748,6 +1818,7 @@ mod tests {
         let result = issue_login_code(
             &sessions,
             &admission,
+            &opening_nothing(),
             &scope,
             Uuid::new_v4(),
             CodeTarget::New(Box::new(session)),
@@ -1979,14 +2050,14 @@ mod tests {
         session.expires_at = Utc::now() - Duration::seconds(1);
         let session_id = session.id;
         let mut sessions = sessions_holding(&session);
-        sessions.expect_update_code().never();
-        sessions.expect_update_user_id().never();
+        sessions.expect_complete_login().never();
         let mut admission = MockLoginAdmissionPort::new();
         admission.expect_admit().never();
 
         let result = issue_login_code(
             &sessions,
             &admission,
+            &opening_nothing(),
             &scope,
             Uuid::new_v4(),
             CodeTarget::Existing(session_id),

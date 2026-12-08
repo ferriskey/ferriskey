@@ -1,5 +1,6 @@
 use crate::identity_provider::IdentityProviderConfig;
 use chrono::{DateTime, Utc};
+use ferriskey_domain::authentication::value_objects::OpenedSsoSession;
 use ferriskey_domain::common::app_errors::CoreError;
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
@@ -204,6 +205,9 @@ pub struct BrokerCallbackOutput {
     pub client_id: String,
 
     pub browser_session_id: Option<Uuid>,
+
+    #[serde(skip)]
+    pub sso_session: Option<OpenedSsoSession>,
 }
 
 /// User info extracted from IdP tokens

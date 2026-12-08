@@ -1,18 +1,21 @@
 use axum::{
     extract::{Path, Query, State},
     http::{
-        HeaderValue, StatusCode,
+        HeaderMap, HeaderValue, StatusCode,
         header::{LOCATION, SET_COOKIE},
     },
     response::IntoResponse,
 };
+use axum_cookie::CookieManager;
 
 use ferriskey_core::domain::abyss::identity_provider::broker::{
     BrokerCallbackInput, BrokerService,
 };
 use ferriskey_core::domain::common::entities::app_errors::CoreError;
 
+use ferriskey_api_core::device_cookie::{attach_login, device_token};
 use ferriskey_api_core::request_context::RequestContext;
+use ferriskey_api_core::sso_cookie;
 use ferriskey_api_core::url::{FullUrl, WebappUrl};
 use ferriskey_api_core::{
     api_entities::api_error::{ApiError, ApiErrorResponse},
@@ -50,6 +53,7 @@ pub async fn broker_callback(
     FullUrl(_, base_url): FullUrl,
     WebappUrl(webapp_url): WebappUrl,
     context: RequestContext,
+    cookie: CookieManager,
     Query(params): Query<BrokerCallbackQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let root_scoped_base_url = format!("{base_url}{}", state.args.server.root_path);
@@ -91,20 +95,38 @@ pub async fn broker_callback(
         Err(e) => return Err(e.into()),
     };
 
-    let mut response = (StatusCode::FOUND, [(LOCATION, result.redirect_url)]).into_response();
+    let is_secure = base_url.starts_with("https://");
+    let mut headers = HeaderMap::new();
+
+    if let Some(session) = result.sso_session {
+        attach_login(
+            &state,
+            &realm_name,
+            device_token(&cookie),
+            &session.cookie,
+            is_secure,
+            &mut headers,
+        )
+        .await;
+        headers.append(
+            SET_COOKIE,
+            sso_cookie::set(session.cookie, session.max_age_secs, is_secure)?,
+        );
+    }
 
     if let Some(session_id) = result.browser_session_id {
-        let secure = if base_url.starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
+        let secure = if is_secure { "; Secure" } else { "" };
         let cookie =
             format!("FERRISKEY_SESSION={session_id}; Path=/; HttpOnly; SameSite=Lax{secure}");
         if let Ok(value) = HeaderValue::from_str(&cookie) {
-            response.headers_mut().append(SET_COOKIE, value);
+            headers.append(SET_COOKIE, value);
         }
     }
 
-    Ok(response)
+    Ok((
+        StatusCode::FOUND,
+        headers,
+        [(LOCATION, result.redirect_url)],
+    )
+        .into_response())
 }
