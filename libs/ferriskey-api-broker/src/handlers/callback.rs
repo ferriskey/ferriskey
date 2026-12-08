@@ -99,10 +99,6 @@ pub async fn broker_callback(
 
     let is_secure = base_url.starts_with("https://");
     let mut headers = HeaderMap::new();
-    headers.append(
-        SET_COOKIE,
-        browser_binding::clear(&state.args.server.root_path, &realm_name, is_secure)?,
-    );
 
     if let Some(session) = result.sso_session {
         attach_login(

@@ -20,30 +20,10 @@ pub fn set(
     realm_name: &str,
     is_secure: bool,
 ) -> Result<HeaderValue, ApiError> {
-    header(
-        &broker_session_id.to_string(),
-        MAX_AGE_SECS,
-        root_path,
-        realm_name,
-        is_secure,
-    )
-}
-
-pub fn clear(root_path: &str, realm_name: &str, is_secure: bool) -> Result<HeaderValue, ApiError> {
-    header("", 0, root_path, realm_name, is_secure)
-}
-
-fn header(
-    value: &str,
-    max_age_secs: i64,
-    root_path: &str,
-    realm_name: &str,
-    is_secure: bool,
-) -> Result<HeaderValue, ApiError> {
     let secure = if is_secure { "; Secure" } else { "" };
 
     HeaderValue::from_str(&format!(
-        "{BROKER_COOKIE}={value}; Path={}; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}",
+        "{BROKER_COOKIE}={broker_session_id}; Path={}; Max-Age={MAX_AGE_SECS}; HttpOnly; SameSite=Lax{secure}",
         cookie_path(root_path, realm_name)
     ))
     .map_err(|_| ApiError::InternalServerError("Invalid cookie header".into()))
@@ -80,15 +60,5 @@ mod tests {
         let cookie = text(set(Uuid::new_v4(), "", "master", true).expect("cookie"));
 
         assert!(cookie.ends_with("; Secure"), "{cookie}");
-    }
-
-    #[test]
-    fn clearing_expires_the_cookie_on_the_path_it_was_set_on() {
-        let cookie = text(clear("", "master", false).expect("cookie"));
-
-        assert_eq!(
-            cookie,
-            "FERRISKEY_BROKER=; Path=/realms/master/broker; Max-Age=0; HttpOnly; SameSite=Lax"
-        );
     }
 }

@@ -334,4 +334,31 @@ mod tests {
             assert!(callback.maybe_cookie("FERRISKEY_SSO").is_none());
         });
     }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test broker_login_sso_session_test -- --ignored"]
+    fn a_finished_login_leaves_the_binding_of_a_login_started_meanwhile() {
+        rt().block_on(async {
+            let app = app().sibling_reaching_private_endpoints().await;
+            let server = app.server();
+            let alias = identity_provider(&app, &server).await;
+            let client = app.client(ClientSpec::public()).await;
+            let first = start_provider_login(&app, &server, &alias, &client, "state-1").await;
+            let second = start_provider_login(&app, &server, &alias, &client, "state-2").await;
+
+            let finished =
+                provider_callback(&app, &server, &alias, &first.broker_state, &first.cookies).await;
+
+            assert_eq!(finished.status_code(), 302, "{}", finished.text());
+            assert!(
+                finished.maybe_cookie("FERRISKEY_BROKER").is_none(),
+                "the callback does not touch the binding cookie the browser holds"
+            );
+
+            let later =
+                provider_callback(&app, &server, &alias, &second.broker_state, &second.cookies)
+                    .await;
+            assert_eq!(later.status_code(), 302, "{}", later.text());
+        });
+    }
 }
