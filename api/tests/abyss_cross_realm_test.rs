@@ -600,20 +600,18 @@ mod tests {
         realm: &str,
         state: &str,
         outcome: &[(&str, &str)],
-        binding: Option<&Cookie<'static>>,
+        binding: &Cookie<'static>,
     ) -> TestResponse {
         let mut request = server
             .get(&format!(
                 "/realms/{}/broker/{}/endpoint",
                 realm, BROKER_IDP_ALIAS
             ))
-            .add_query_param("state", state);
+            .add_query_param("state", state)
+            .add_cookie(binding.clone());
 
         for (key, value) in outcome {
             request = request.add_query_param(key, value);
-        }
-        if let Some(binding) = binding {
-            request = request.add_cookie(binding.clone());
         }
 
         request.await
@@ -1118,7 +1116,7 @@ mod tests {
                 TENANT_A,
                 &login.state,
                 &[("error", "access_denied"), ("error_description", "nope")],
-                None,
+                &login.binding,
             )
             .await;
             let foreign_body = foreign.text();
@@ -1146,7 +1144,7 @@ mod tests {
                 TENANT_B,
                 &login.state,
                 &[("error", "access_denied"), ("error_description", "nope")],
-                Some(&login.binding),
+                &login.binding,
             )
             .await;
 
@@ -1174,7 +1172,7 @@ mod tests {
                 TENANT_A,
                 &login.state,
                 &[("code", "an-authorization-code-tenant-a-never-received")],
-                None,
+                &login.binding,
             )
             .await;
             let foreign_body = foreign.text();
@@ -1196,7 +1194,7 @@ mod tests {
                 TENANT_B,
                 &login.state,
                 &[("error", "access_denied"), ("error_description", "nope")],
-                Some(&login.binding),
+                &login.binding,
             )
             .await;
 
