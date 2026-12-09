@@ -3,6 +3,7 @@ use axum::extract::{Path, State};
 use ferriskey_api_core::api_entities::api_error::{ApiError, ApiErrorResponse};
 use ferriskey_api_core::api_entities::response::Response;
 use ferriskey_api_core::app_state::AppState;
+use ferriskey_api_core::args::ServerArgs;
 use ferriskey_api_core::url::{FullUrl, root_scoped_base_url};
 use ferriskey_core::domain::authentication::client_assertion::entities::assertion_signing_algorithms;
 use ferriskey_core::domain::client::entities::auth_method::TokenEndpointAuthMethod;
@@ -37,6 +38,46 @@ pub fn supported_token_endpoint_auth_methods() -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+pub struct MtlsEndpointAliases {
+    pub token_endpoint: String,
+    pub revocation_endpoint: String,
+    pub introspection_endpoint: String,
+    pub device_authorization_endpoint: String,
+    pub pushed_authorization_request_endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub userinfo_endpoint: Option<String>,
+}
+
+impl MtlsEndpointAliases {
+    pub fn under(mtls_issuer: &str) -> Self {
+        Self {
+            token_endpoint: format!("{mtls_issuer}/protocol/openid-connect/token"),
+            revocation_endpoint: format!("{mtls_issuer}/protocol/openid-connect/revoke"),
+            introspection_endpoint: format!(
+                "{mtls_issuer}/protocol/openid-connect/token/introspect"
+            ),
+            device_authorization_endpoint: format!(
+                "{mtls_issuer}/protocol/openid-connect/auth/device"
+            ),
+            pushed_authorization_request_endpoint: format!(
+                "{mtls_issuer}{PUSHED_AUTHORIZATION_REQUEST_PATH}"
+            ),
+            userinfo_endpoint: None,
+        }
+    }
+}
+
+pub fn mtls_issuer(server: &ServerArgs, realm_name: &str) -> Option<String> {
+    if !server.client_certificates_enabled() {
+        return None;
+    }
+
+    let mtls_public_url = server.mtls_public_url.as_deref()?.trim_end_matches('/');
+
+    Some(realm_issuer(mtls_public_url, &server.root_path, realm_name))
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
 pub struct AuthorizationServerMetadata {
     pub issuer: String,
     pub authorization_endpoint: String,
@@ -60,6 +101,8 @@ pub struct AuthorizationServerMetadata {
     /// RFC 9126 §5.
     pub pushed_authorization_request_endpoint: String,
     pub require_pushed_authorization_requests: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtls_endpoint_aliases: Option<MtlsEndpointAliases>,
 }
 
 #[utoipa::path(
@@ -110,6 +153,8 @@ pub async fn get_authorization_server_metadata(
             "{issuer}{PUSHED_AUTHORIZATION_REQUEST_PATH}"
         ),
         require_pushed_authorization_requests: settings.require_pushed_authorization_requests,
+        mtls_endpoint_aliases: mtls_issuer(&state.args.server, &realm_name)
+            .map(|mtls_issuer| MtlsEndpointAliases::under(&mtls_issuer)),
         issuer,
     }))
 }

@@ -1,6 +1,7 @@
 use super::auth::PROMPT_VALUES;
 use super::authorization_server_metadata::{
-    realm_issuer, supported_grant_types, supported_token_endpoint_auth_methods,
+    MtlsEndpointAliases, mtls_issuer, realm_issuer, supported_grant_types,
+    supported_token_endpoint_auth_methods,
 };
 use super::pushed_authorization::PUSHED_AUTHORIZATION_REQUEST_PATH;
 use axum::extract::{Path, State};
@@ -52,6 +53,8 @@ pub struct GetOpenIdConfigurationResponse {
     /// RFC 9126 §5.
     pub pushed_authorization_request_endpoint: String,
     pub require_pushed_authorization_requests: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtls_endpoint_aliases: Option<MtlsEndpointAliases>,
 }
 
 #[utoipa::path(
@@ -119,6 +122,12 @@ pub async fn get_openid_configuration(
             "{issuer}{PUSHED_AUTHORIZATION_REQUEST_PATH}"
         ),
         require_pushed_authorization_requests: settings.require_pushed_authorization_requests,
+        mtls_endpoint_aliases: mtls_issuer(&state.args.server, &realm_name).map(|mtls_issuer| {
+            MtlsEndpointAliases {
+                userinfo_endpoint: Some(format!("{mtls_issuer}/protocol/openid-connect/userinfo")),
+                ..MtlsEndpointAliases::under(&mtls_issuer)
+            }
+        }),
         issuer,
     }))
 }

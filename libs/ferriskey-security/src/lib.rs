@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+pub mod certificate;
 pub mod crypto;
 pub mod jwt;
 
