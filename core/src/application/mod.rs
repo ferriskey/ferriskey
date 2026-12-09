@@ -963,6 +963,7 @@ pub async fn create_service_with_secrets(
             auth_session.clone(),
             oauth_client.clone(),
             login_admission.clone(),
+            sso_session.clone(),
             flow_recorder.clone(),
         ),
         client_scope_service: ClientScopeServiceImpl::new(

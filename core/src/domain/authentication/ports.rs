@@ -386,31 +386,12 @@ pub trait LoginActionTokenRepository: Send + Sync {
     fn consume(&self, jti: Uuid) -> impl Future<Output = Result<bool, AuthenticationError>> + Send;
 }
 
-/// An SSO session just opened for a login, with the secret for the browser's
-/// `FERRISKEY_SSO` cookie. Only its hash is stored.
-#[derive(Clone, PartialEq, Eq)]
-pub struct OpenedSsoSession {
-    pub session_id: Uuid,
-    pub cookie: String,
-    /// `None` for a cookie that dies with the browser.
-    pub max_age_secs: Option<i64>,
-}
+pub use ferriskey_domain::authentication::value_objects::OpenedSsoSession;
 
 pub struct ConsentRedirect {
     pub redirect_url: String,
     pub sso_cookie: Option<String>,
     pub sso_session_max_age_secs: Option<i64>,
-}
-
-/// The cookie is a bearer secret: keep it out of logs.
-impl std::fmt::Debug for OpenedSsoSession {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OpenedSsoSession")
-            .field("session_id", &self.session_id)
-            .field("cookie", &"<redacted>")
-            .field("max_age_secs", &self.max_age_secs)
-            .finish()
-    }
 }
 
 /// Opens the SSO session a login completes into, for the login steps that do

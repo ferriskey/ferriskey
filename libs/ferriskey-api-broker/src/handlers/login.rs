@@ -1,6 +1,9 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{StatusCode, header::LOCATION},
+    http::{
+        StatusCode,
+        header::{LOCATION, SET_COOKIE},
+    },
     response::IntoResponse,
 };
 
@@ -16,6 +19,7 @@ use ferriskey_api_core::{
 };
 
 use super::super::validators::BrokerLoginRequest;
+use crate::browser_binding;
 
 /// Initiates SSO login via an external identity provider
 ///
@@ -49,11 +53,13 @@ pub async fn broker_login(
     let cookie_session_id = cookie
         .get("FERRISKEY_SESSION")
         .and_then(|cookie| Uuid::parse_str(cookie.value()).ok());
-    let base_url = format!("{base_url}{}", state.args.server.root_path);
+    let is_secure = base_url.starts_with("https://");
+    let root_path = &state.args.server.root_path;
+    let base_url = format!("{base_url}{root_path}");
     let result = state
         .service
         .initiate_login(BrokerLoginInput {
-            realm_name,
+            realm_name: realm_name.clone(),
             alias,
             client_id: params.client_id,
             redirect_uri: params.redirect_uri,
@@ -68,5 +74,12 @@ pub async fn broker_login(
         })
         .await?;
 
-    Ok((StatusCode::FOUND, [(LOCATION, result.authorization_url)]))
+    let binding =
+        browser_binding::set(result.broker_session_id, root_path, &realm_name, is_secure)?;
+
+    Ok((
+        StatusCode::FOUND,
+        [(SET_COOKIE, binding)],
+        [(LOCATION, result.authorization_url)],
+    ))
 }
