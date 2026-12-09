@@ -300,6 +300,7 @@ pub struct IntrospectTokenInput {
     pub realm_name: String,
     pub client_id: String,
     pub client_credential: ClientCredential,
+    pub client_certificate: Option<crate::certificate::ClientCertificate>,
     pub token: String,
     pub token_type_hint: Option<String>,
 }
@@ -308,6 +309,7 @@ pub struct RevokeTokenInput {
     pub realm_name: String,
     pub client_id: String,
     pub client_credential: ClientCredential,
+    pub client_certificate: Option<crate::certificate::ClientCertificate>,
     pub token: String,
     pub token_type_hint: Option<String>,
 }

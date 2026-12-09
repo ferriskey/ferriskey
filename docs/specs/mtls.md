@@ -56,7 +56,7 @@ The extractor `PresentedCertificate(Option<ClientCertificate>)` lives in `ferris
 
 - `ferriskey-domain::certificate`: `ClientCertificate`, `CertificateThumbprint`, later `DistinguishedName`, `SubjectAlternativeNames`, `CertificatePublicKey`. Plain data, no parser.
 - `ferriskey-security::certificate`: `parse_client_certificate(der) -> Result<ClientCertificate, CertificateError>` on `x509-parser`, thumbprint on `aws-lc-rs`.
-- `ClientCredential` is unchanged. The certificate travels beside it, because a secret or assertion client can still ask for bound tokens.
+- `ClientCredential` is unchanged. The certificate travels beside it in `ClientPresentation`, because a secret or assertion client can still ask for bound tokens.
 
 ### Ports
 
@@ -84,7 +84,8 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 4. Introspection returns `cnf` and stays `active`. The caller is the resource server with its own certificate (RFC 8705 §3.2). This departs from the acceptance line first written in #2132.
 5. Refresh tokens are bound for public clients only. A confidential client rotates its certificate and keeps its refresh tokens; it authenticates on every refresh.
 6. Realm rules (#2133) apply to confidential clients. A browser client cannot present a certificate, and the console is one.
-7. Acceptance lines are `spec_<issue>_<n>_*` tests in `api/tests/mtls_*_test.rs`. No new cucumber binary: the CI script special-cases `harness = false` binaries by name.
+7. Certificate methods are refused at the HTTP boundary while certificate handling is off (`check_certificate_method`): whether a certificate can arrive is a property of the deployment, not of the realm. A client imported with such a method fails closed.
+8. Acceptance lines are `spec_<issue>_<n>_*` tests in `api/tests/mtls_*_test.rs`. No new cucumber binary: the CI script special-cases `harness = false` binaries by name.
 
 ## Acceptance
 
@@ -171,8 +172,8 @@ Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. 
 
 | Order | Issue | Branch | Status |
 |---|---|---|---|
-| 1 | #2127 | `feat/2127-mtls-client-certificate-header` | in flight |
-| 2 | #2128 | `feat/2128-mtls-self-signed-client-auth` | pending |
+| 1 | #2127 | `feat/2127-mtls-client-certificate-header` | PR #2138 |
+| 2 | #2128 | `feat/2128-mtls-self-signed-client-auth` | in review |
 | 3 | #2129 | `feat/2129-mtls-pki-client-auth` | pending |
 | 4 | #2130 | `feat/2130-mtls-revocation` | pending |
 | 5 | #2131 | `feat/2131-mtls-subject-dn-pattern` | pending |

@@ -31,10 +31,12 @@ pub fn supported_grant_types() -> Vec<String> {
     .to_vec()
 }
 
-pub fn supported_token_endpoint_auth_methods() -> Vec<String> {
+pub fn supported_token_endpoint_auth_methods(server: &ServerArgs) -> Vec<String> {
     TokenEndpointAuthMethod::ALL
+        .into_iter()
+        .filter(|method| !method.requires_certificate() || server.client_certificates_enabled())
         .map(|method| method.as_str().to_string())
-        .to_vec()
+        .collect()
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
@@ -145,7 +147,9 @@ pub async fn get_authorization_server_metadata(
         response_types_supported: vec!["code".to_string()],
         grant_types_supported: supported_grant_types(),
         code_challenge_methods_supported: vec!["S256".to_string()],
-        token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(),
+        token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(
+            &state.args.server,
+        ),
         token_endpoint_auth_signing_alg_values_supported: assertion_signing_algorithms(),
         authorization_response_iss_parameter_supported: true,
         acr_values_supported: settings.acr_values_supported,

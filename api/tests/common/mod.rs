@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod mtls;
+
 use ferriskey_core::domain::common::PasswordHashingCost;
 use std::{
     env,

@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use super::auth::root_scoped_base_url;
 use super::authorization_server_metadata::realm_issuer;
 use crate::client_credentials::{
-    ClientAuthParams, TOKEN_ENDPOINT_PATH, assertion_audiences, presented_client,
+    ClientAuthParams, PresentedClient, TOKEN_ENDPOINT_PATH, assertion_audiences, presented_client,
 };
 use crate::validators::TokenRequestValidator;
 use axum::{
@@ -16,15 +16,16 @@ use ferriskey_api_core::api_entities::api_error::ApiError;
 use ferriskey_api_core::api_entities::api_error::ApiErrorResponse;
 use ferriskey_api_core::api_entities::api_error::OAuth2ErrorResponse;
 use ferriskey_api_core::app_state::AppState;
+use ferriskey_api_core::client_certificate::PresentedCertificate;
 use ferriskey_api_core::request_context::RequestContext;
 use ferriskey_api_core::url::FullUrl;
-use ferriskey_core::domain::authentication::client_authentication::ClientCredential;
 use ferriskey_core::domain::authentication::device_flow::error::DeviceFlowError;
 use ferriskey_core::domain::authentication::entities::{GrantType, JwtToken};
 use ferriskey_core::domain::authentication::token_exchange::{
     TokenExchangeError, TokenExchangeInput, TokenExchangeOutput,
 };
 use ferriskey_core::domain::authentication::{entities::ExchangeTokenInput, ports::AuthService};
+use ferriskey_core::domain::certificate::ClientCertificate;
 use ferriskey_core::domain::common::entities::app_errors::CoreError;
 use ferriskey_core::domain::common::rate_limit::{ClientAuthAttempt, ThrottleKey};
 use serde::Serialize;
@@ -113,11 +114,17 @@ pub async fn exchange_token(
     State(state): State<AppState>,
     FullUrl(_, base_url): FullUrl,
     context: RequestContext,
+    PresentedCertificate(certificate): PresentedCertificate,
     headers: HeaderMap,
     payload: Result<Form<TokenRequestValidator>, FormRejection>,
 ) -> Response {
+    let caller = TokenCaller {
+        context,
+        certificate,
+        headers,
+    };
     let mut response = match payload {
-        Ok(Form(payload)) => token_response(realm_name, state, base_url, context, headers, payload)
+        Ok(Form(payload)) => token_response(realm_name, state, base_url, caller, payload)
             .await
             .unwrap_or_else(IntoResponse::into_response),
         Err(rejection) => malformed_token_request(&rejection.body_text()).into_response(),
@@ -210,8 +217,14 @@ fn token_endpoint_error(error: CoreError) -> ApiError {
     }
 }
 
+struct TokenCaller {
+    context: RequestContext,
+    certificate: Option<ClientCertificate>,
+    headers: HeaderMap,
+}
+
 #[instrument(
-    skip(state, payload, headers, context),
+    skip(state, payload, caller),
     fields(
         realm_name = %realm_name,
         grant_type = ?payload.grant_type,
@@ -225,8 +238,7 @@ async fn token_response(
     realm_name: String,
     state: AppState,
     base_url: String,
-    context: RequestContext,
-    headers: HeaderMap,
+    caller: TokenCaller,
     payload: TokenRequestValidator,
 ) -> Result<Response, ApiError> {
     let _admitted = if payload.grant_type == GrantType::Credentials {
@@ -242,7 +254,7 @@ async fn token_response(
 
     let issuer = realm_issuer(&base_url, &state.args.server.root_path, &realm_name);
     let presented = presented_client(
-        &headers,
+        &caller.headers,
         ClientAuthParams {
             client_id: payload.client_id.as_deref(),
             client_secret: payload.client_secret.as_deref(),
@@ -253,6 +265,8 @@ async fn token_response(
     )?;
     let client_id = presented.client_id;
     let client_credential = presented.credential;
+    let client_certificate = caller.certificate;
+    let context = caller.context;
 
     let attempt = reserve_client_auth(
         &state,
@@ -267,11 +281,13 @@ async fn token_response(
         let response = exchange_subject_token(
             &state,
             realm_name.clone(),
-            client_id.clone(),
-            client_credential,
+            PresentedClient {
+                client_id: client_id.clone(),
+                credential: client_credential,
+                certificate: client_certificate,
+            },
             payload,
-            context.ip_address,
-            context.user_agent,
+            context,
         )
         .await;
         if matches!(&response, Err(ApiError::OAuthUnauthorized { error, .. }) if error == "invalid_client")
@@ -304,6 +320,7 @@ async fn token_response(
         realm_name: realm_name.clone(),
         client_id: client_id.clone(),
         client_credential,
+        client_certificate,
         code: payload.code,
         username: payload.username,
         password: payload.password,
@@ -368,12 +385,20 @@ async fn token_response(
 async fn exchange_subject_token(
     state: &AppState,
     realm_name: String,
-    client_id: String,
-    client_credential: ClientCredential,
+    client: PresentedClient,
     payload: TokenRequestValidator,
-    ip_address: Option<String>,
-    user_agent: Option<String>,
+    context: RequestContext,
 ) -> Result<impl IntoResponse, ApiError> {
+    let PresentedClient {
+        client_id,
+        credential: client_credential,
+        certificate: client_certificate,
+    } = client;
+    let RequestContext {
+        ip_address,
+        user_agent,
+    } = context;
+
     let (Some(subject_token), Some(subject_token_type)) =
         (payload.subject_token, payload.subject_token_type)
     else {
@@ -395,7 +420,13 @@ async fn exchange_subject_token(
 
     let output = state
         .service
-        .exchange_subject_token(realm_name, client_id.clone(), client_credential, input)
+        .exchange_subject_token(
+            realm_name,
+            client_id.clone(),
+            client_credential,
+            client_certificate,
+            input,
+        )
         .await
         .inspect_err(|error| {
             warn!(client_id = %client_id, error = ?error, "Subject token exchange failed");

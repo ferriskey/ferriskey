@@ -1,9 +1,13 @@
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use ferriskey_core::domain::authentication::client_assertion::ports::ClientAssertionVerifier;
+use ferriskey_core::domain::authentication::client_assertion::ports::{
+    ClientAssertionVerifier, ClientCertificateVerifier,
+};
 use ferriskey_core::domain::authentication::client_authentication::{
-    ClientAssertion, ClientCredential, ClientGrant, ClientProof, authenticate_client,
+    ClientAssertion, ClientCredential, ClientGrant, ClientPresentation, ClientProof,
+    authenticate_client,
 };
 use ferriskey_core::domain::authentication::entities::AuthProtocol;
+use ferriskey_core::domain::certificate::ClientCertificate;
 use ferriskey_core::domain::client::entities::{Client, ClientConfig, ClientType};
 use ferriskey_core::domain::common::entities::app_errors::CoreError;
 use ferriskey_domain::realm::RealmId;
@@ -46,6 +50,23 @@ impl ClientAssertionVerifier for SecretsOnly {
     }
 }
 
+impl ClientCertificateVerifier for SecretsOnly {
+    async fn verify_certificate(
+        &self,
+        _client: &Client,
+        _certificate: &ClientCertificate,
+    ) -> Result<ClientProof, CoreError> {
+        Err(CoreError::ClientAuthenticationFailed)
+    }
+}
+
+fn only(credential: &ClientCredential) -> ClientPresentation<'_> {
+    ClientPresentation {
+        credential,
+        certificate: None,
+    }
+}
+
 fn ready<F: Future>(future: F) -> F::Output {
     match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(output) => output,
@@ -65,7 +86,7 @@ fn client_credentials(c: &mut Criterion) {
                 ready(authenticate_client(
                     &SecretsOnly,
                     black_box(&client),
-                    black_box(&secret),
+                    only(black_box(&secret)),
                     ClientGrant::ClientCredentials,
                 ))
                 .expect("the secret matches")
@@ -78,7 +99,7 @@ fn client_credentials(c: &mut Criterion) {
             ready(authenticate_client(
                 &SecretsOnly,
                 black_box(&client),
-                black_box(&wrong),
+                only(black_box(&wrong)),
                 ClientGrant::ClientCredentials,
             ))
             .is_err()
