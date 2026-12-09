@@ -144,4 +144,23 @@ impl EmailVerificationTokenRepository for PostgresEmailVerificationTokenReposito
 
         Ok(result.rows_affected)
     }
+
+    async fn delete_expired(&self, before: DateTime<Utc>, limit: u64) -> Result<u64, CoreError> {
+        let oldest = sea_orm::sea_query::Query::select()
+            .column(EvtColumn::Id)
+            .from(EvtEntity)
+            .and_where(EvtColumn::ExpiresAt.lt(before.fixed_offset()))
+            .limit(limit)
+            .to_owned();
+        let result = EvtEntity::delete_many()
+            .filter(EvtColumn::Id.in_subquery(oldest))
+            .exec(&self.db)
+            .await
+            .map_err(|e| {
+                error!("Failed to delete expired email verification tokens: {}", e);
+                CoreError::InternalServerError
+            })?;
+
+        Ok(result.rows_affected)
+    }
 }

@@ -186,6 +186,7 @@ async fn boot_async(config_cache_ttl_seconds: u64, replicas: usize) -> Deploymen
                     schema: schema.clone(),
                     max_connections: 20,
                     min_connections: 1,
+                    statement_timeout: None,
                 },
             },
             "",

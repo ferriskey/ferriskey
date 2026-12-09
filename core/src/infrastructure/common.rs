@@ -64,6 +64,40 @@ where
         Self { entries }
     }
 
+    pub fn selectively_invalidated(ttl: Duration) -> Self {
+        let entries = (!ttl.is_zero()).then(|| {
+            Cache::builder()
+                .max_capacity(DEFAULT_CACHE_CAPACITY)
+                .time_to_live(ttl.min(LONGEST_CACHE_TTL))
+                .support_invalidation_closures()
+                .build()
+        });
+
+        Self { entries }
+    }
+
+    pub async fn invalidate<Q>(&self, key: &Q)
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        if let Some(entries) = &self.entries {
+            entries.invalidate(key).await;
+        }
+    }
+
+    pub fn invalidate_where<F>(&self, matches: F)
+    where
+        F: Fn(&K, &V) -> bool + Send + Sync + 'static,
+    {
+        let Some(entries) = &self.entries else {
+            return;
+        };
+        if entries.invalidate_entries_if(matches).is_err() {
+            entries.invalidate_all();
+        }
+    }
+
     pub async fn load<Q, E, F, Fut>(&self, key: &Q, load: F) -> Result<V, E>
     where
         K: Borrow<Q>,

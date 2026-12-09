@@ -1,4 +1,7 @@
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -11,6 +14,15 @@ use uuid::Uuid;
 use super::TokenState;
 
 const TTL: Duration = Duration::from_secs(60);
+
+pub(crate) async fn abandoned_after_one_poll<F: Future>(future: F) {
+    let mut future = pin!(future);
+    poll_fn(|context| {
+        let _ = future.as_mut().poll(context);
+        Poll::Ready(())
+    })
+    .await;
+}
 
 pub(super) fn synced_state() -> Arc<TokenState> {
     let (state, _feed) = TokenState::new(TTL);

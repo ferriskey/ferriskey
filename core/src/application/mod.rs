@@ -15,7 +15,7 @@ use crate::infrastructure::aegis::cache::{
 };
 use crate::infrastructure::client::cache::CachedClientRepository;
 use crate::infrastructure::realm::cache::CachedRealmRepository;
-use crate::infrastructure::retention::expired_rows_retention_task;
+use crate::infrastructure::retention::{ExpiringRows, expired_rows_retention_task};
 
 use crate::domain::authentication::client_assertion::services::ClientAssertionVerifierImpl;
 use crate::domain::authentication::pushed_authorization::services::PushedAuthorizationServiceImpl;
@@ -279,6 +279,7 @@ pub async fn create_service_with_secrets(
         min_connections: config.database.min_connections,
         async_refresh_tokens: config.refresh_token_commit
             == crate::domain::common::RefreshTokenCommit::Async,
+        statement_timeout: config.database.statement_timeout,
     })
     .await
     .map_err(|e| CoreError::ServiceUnavailable(e.to_string()))?;
@@ -692,11 +693,14 @@ pub async fn create_service_with_secrets(
         device_flow_service.clone(),
         DEVICE_SESSION_PURGE_PERIOD,
     ));
-    tokio::spawn(expired_rows_retention_task(
-        stored_access_tokens,
-        refresh_token.as_ref().clone(),
-        PostgresUserSessionRepository::new(postgres.get_db()),
-    ));
+    tokio::spawn(expired_rows_retention_task(ExpiringRows {
+        access_tokens: stored_access_tokens,
+        refresh_tokens: refresh_token.as_ref().clone(),
+        user_sessions: PostgresUserSessionRepository::new(postgres.get_db()),
+        auth_sessions: PostgresAuthSessionRepository::new(postgres.get_db()),
+        email_verification_tokens: PostgresEmailVerificationTokenRepository::new(postgres.get_db()),
+        broker_auth_sessions: PostgresBrokerAuthSessionRepository::new(postgres.get_db()),
+    }));
 
     let app = ApplicationService {
         maintenance_service: MaintenanceServiceImpl::new(
@@ -959,6 +963,7 @@ pub async fn create_service_with_secrets(
             auth_session.clone(),
             oauth_client.clone(),
             login_admission.clone(),
+            sso_session.clone(),
             flow_recorder.clone(),
         ),
         client_scope_service: ClientScopeServiceImpl::new(
@@ -1156,6 +1161,7 @@ mod tests {
                 schema: schema.clone(),
                 max_connections: 100,
                 min_connections: 5,
+                statement_timeout: None,
             },
             webapp_url: "http://localhost:5555".to_string(),
         })
@@ -1377,6 +1383,7 @@ mod tests {
                 schema: schema.clone(),
                 max_connections: 100,
                 min_connections: 5,
+                statement_timeout: None,
             },
             webapp_url: "http://localhost:5555".to_string(),
         })

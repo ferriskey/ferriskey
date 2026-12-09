@@ -5,9 +5,17 @@ import { BrowserRouter } from 'react-router'
 import App from './App.tsx'
 import './index.css'
 import './lib/i18n'
+import { recoverFromMissingChunks } from './lib/chunk-recovery.ts'
 
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
 import { ThemeProvider } from './components/theme-provider.tsx'
+
+recoverFromMissingChunks({
+  events: window,
+  storage: () => window.sessionStorage,
+  now: Date.now,
+  reload: () => window.location.reload(),
+})
 
 const container = document.getElementById('root') || (document.createElement('div') as HTMLElement)
 const root = createRoot(container)

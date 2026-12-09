@@ -4,6 +4,7 @@ mod tests {
     use std::{env, sync::Arc};
 
     use axum::{Router, http::HeaderValue};
+    use axum_extra::extract::cookie::Cookie;
     use axum_test::{TestResponse, TestServer};
     use ferriskey_api::{
         application::http::server::{app_state::AppState, http_server::router},
@@ -160,6 +161,7 @@ mod tests {
                 schema: schema.clone(),
                 max_connections: 100,
                 min_connections: 5,
+                statement_timeout: None,
             },
         })
         .await
@@ -537,7 +539,12 @@ mod tests {
             .await
     }
 
-    async fn issue_broker_state(server: &TestServer) -> String {
+    struct BrokerLogin {
+        state: String,
+        binding: Cookie<'static>,
+    }
+
+    async fn issue_broker_state(server: &TestServer) -> BrokerLogin {
         let response = broker_login_location(
             server,
             TENANT_B,
@@ -562,7 +569,10 @@ mod tests {
             .expect("Location is valid UTF-8")
             .to_string();
 
-        broker_state_of(&location)
+        BrokerLogin {
+            state: broker_state_of(&location),
+            binding: response.cookie("FERRISKEY_BROKER"),
+        }
     }
 
     fn broker_state_of(location: &str) -> String {
@@ -590,13 +600,15 @@ mod tests {
         realm: &str,
         state: &str,
         outcome: &[(&str, &str)],
+        binding: &Cookie<'static>,
     ) -> TestResponse {
         let mut request = server
             .get(&format!(
                 "/realms/{}/broker/{}/endpoint",
                 realm, BROKER_IDP_ALIAS
             ))
-            .add_query_param("state", state);
+            .add_query_param("state", state)
+            .add_cookie(binding.clone());
 
         for (key, value) in outcome {
             request = request.add_query_param(key, value);
@@ -1097,13 +1109,14 @@ mod tests {
         rt().block_on(async {
             let server = make_server();
 
-            let state = issue_broker_state(&server).await;
+            let login = issue_broker_state(&server).await;
 
             let foreign = broker_callback(
                 &server,
                 TENANT_A,
-                &state,
+                &login.state,
                 &[("error", "access_denied"), ("error_description", "nope")],
+                &login.binding,
             )
             .await;
             let foreign_body = foreign.text();
@@ -1129,8 +1142,9 @@ mod tests {
             let own = broker_callback(
                 &server,
                 TENANT_B,
-                &state,
+                &login.state,
                 &[("error", "access_denied"), ("error_description", "nope")],
+                &login.binding,
             )
             .await;
 
@@ -1151,13 +1165,14 @@ mod tests {
         rt().block_on(async {
             let server = make_server();
 
-            let state = issue_broker_state(&server).await;
+            let login = issue_broker_state(&server).await;
 
             let foreign = broker_callback(
                 &server,
                 TENANT_A,
-                &state,
+                &login.state,
                 &[("code", "an-authorization-code-tenant-a-never-received")],
+                &login.binding,
             )
             .await;
             let foreign_body = foreign.text();
@@ -1177,8 +1192,9 @@ mod tests {
             let own = broker_callback(
                 &server,
                 TENANT_B,
-                &state,
+                &login.state,
                 &[("error", "access_denied"), ("error_description", "nope")],
+                &login.binding,
             )
             .await;
 

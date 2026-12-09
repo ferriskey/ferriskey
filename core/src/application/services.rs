@@ -688,6 +688,7 @@ pub struct ApplicationService {
         AuthSessionRepo,
         OAuthClientImpl,
         ApplicationAuthService,
+        ApplicationSsoSession,
     >,
     pub(crate) client_scope_service: ClientScopeServiceImpl<
         RealmRepo,

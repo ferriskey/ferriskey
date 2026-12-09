@@ -11,7 +11,7 @@ import {
 } from '@/api/auth.api'
 import { apiErrorMessage, apiErrorReason } from '@/lib/api-error'
 import { useForgotPassword, useResetPassword } from '@/api/password-reset.api'
-import { useSendMagicLink, useSetupOtp, useVerifyOtp } from '@/api/trident.api'
+import { useChallengeOtp, useSendMagicLink, useSetupOtp, useVerifyOtp } from '@/api/trident.api'
 import { useDeviceVerify } from '@/api/device.api'
 import { useSubmitConsent } from '@/api/consent.api'
 import type { Schemas } from '@/api/api.client'
@@ -33,25 +33,17 @@ export type DeviceVerifyResult = 'approved' | 'denied' | null
 const DEFAULT_AUTHENTICATOR_LABEL = 'Authenticator'
 
 /**
- * Returns an `onSubmit(FormData)` handler tailored to the portal page type.
- * The wrapper passes this to the renderer when the realm admin has built a
- * custom page tree; the renderer wraps the tree in a <form> and the submit
- * block triggers this handler with the inputs' name-keyed values.
- *
- * `onFormError` is invoked whenever a submit fails with a user-meaningful
- * message — the wrapper hoists this into a `form_error_banner` block so
- * the page can show the error inline (mirrors what the React default
- * theme does with a red banner above the form). When the handler omits
- * the callback or the user fixes the field, callers can pass `null` to
- * clear the banner.
+ * The magic link is verified by the route, above the portal wrapper. A custom
+ * `magic_link_verify` page gets the route's state through this, and its submit
+ * button runs the verification again.
  */
-export function usePortalPageSubmit(
-  pageType: Schemas.PortalPageType,
-  options?: {
-    onFormError?: (message: string | null) => void
-    consentOptionalScopes?: ConsentScopeView[]
-  },
-): {
+export interface MagicLinkVerifyOptions {
+  isVerifying: boolean
+  errorMessage: string | null
+  onVerify: () => void
+}
+
+type PortalPageSubmit = {
   onSubmit?: (data: FormData) => void
   /**
    * `true` while the current page's submit network call is in flight.
@@ -76,8 +68,31 @@ export function usePortalPageSubmit(
   /** Device-verify only: clears the result so the user can verify another code. */
   onDeviceReset?: () => void
   onConsentDeny?: (data: FormData) => void
-} {
+}
+
+/**
+ * Returns an `onSubmit(FormData)` handler tailored to the portal page type.
+ * The wrapper passes this to the renderer when the realm admin has built a
+ * custom page tree; the renderer wraps the tree in a <form> and the submit
+ * block triggers this handler with the inputs' name-keyed values.
+ *
+ * `onFormError` is invoked whenever a submit fails with a user-meaningful
+ * message — the wrapper hoists this into a `form_error_banner` block so
+ * the page can show the error inline (mirrors what the React default
+ * theme does with a red banner above the form). When the handler omits
+ * the callback or the user fixes the field, callers can pass `null` to
+ * clear the banner.
+ */
+export function usePortalPageSubmit(
+  pageType: Schemas.PortalPageType,
+  options?: {
+    onFormError?: (message: string | null) => void
+    consentOptionalScopes?: ConsentScopeView[]
+    magicLinkVerify?: MagicLinkVerifyOptions
+  },
+): PortalPageSubmit {
   const onFormError = options?.onFormError
+  const magicLinkVerify = options?.magicLinkVerify
   const optionalScopesOption = options?.consentOptionalScopes
   const consentOptionalScopes = useMemo(
     () => optionalScopesOption ?? [],
@@ -473,6 +488,30 @@ export function usePortalPageSubmit(
     [realm_name, verifyOtp, t],
   )
 
+  // OTP challenge: the second step of a sign-in. Same call and same continuation as the React
+  // `PageOtpChallengeFeature`, which a custom `totp` tree replaces.
+  const { mutate: challengeOtp, isPending: isChallengingOtp } = useChallengeOtp()
+  const totpChallengeSubmit = useCallback(
+    (data: FormData) => {
+      const code = String(data.get('totp') ?? '').trim()
+      if (!code) {
+        onFormError?.(t('form.otp_code_required'))
+        return
+      }
+      onFormError?.(null)
+      challengeOtp(
+        { data: { code }, realm: realm_name },
+        {
+          onSuccess: (response) => continueLogin(response, navigate, realm_name),
+          onError: () => onFormError?.(t('otp.invalid')),
+        },
+      )
+    },
+    [challengeOtp, navigate, onFormError, realm_name, t],
+  )
+
+  const magicLinkVerifySubmit = magicLinkVerify?.onVerify
+
   const { mutate: submitConsentDecision, isPending: isSubmittingConsentDecision } =
     useSubmitConsent()
   const runConsentSubmit = useCallback(
@@ -517,43 +556,54 @@ export function usePortalPageSubmit(
   // *this* page, so the `submit_button` block knows when to show its
   // loader without leaking unrelated busy states (e.g. a magic-link send
   // doesn't affect the totp-setup page's submit button).
-  if (pageType === 'login') {
-    return { onSubmit: loginSubmit, isSubmitting: isAuthenticating }
-  }
-  if (pageType === 'magic_link_request') {
-    return { onSubmit: magicLinkSubmit, isSubmitting: isSendingMagicLink }
-  }
-  if (pageType === 'register') {
-    return { onSubmit: registerSubmit, isSubmitting: isRegistering }
-  }
-  if (pageType === 'verify_email') {
-    return { onSubmit: verifyEmailSubmit, isSubmitting: isResendingVerification }
-  }
-  if (pageType === 'totp_setup') {
-    return { onSubmit: totpSetupSubmit, isSubmitting: isVerifyingOtp }
-  }
-  if (pageType === 'forgot_password') {
-    return { onSubmit: forgotPasswordSubmit, isSubmitting: isForgotPasswordPending }
-  }
-  if (pageType === 'reset_password') {
-    return { onSubmit: resetPasswordSubmit, isSubmitting: isResetPasswordPending }
-  }
-  if (pageType === 'device_verify') {
-    return {
-      onSubmit: deviceApproveSubmit,
-      onDeviceDeny: deviceDenySubmit,
-      deviceResult,
-      onDeviceReset: deviceReset,
-      isSubmitting: isVerifyingDevice,
+  //
+  // The switch is exhaustive on purpose: a new page type does not compile
+  // until someone decides what its submit button does. A page whose button
+  // has no handler looks fine and does nothing when clicked.
+  switch (pageType) {
+    case 'login':
+      return { onSubmit: loginSubmit, isSubmitting: isAuthenticating }
+    case 'magic_link_request':
+      return { onSubmit: magicLinkSubmit, isSubmitting: isSendingMagicLink }
+    case 'magic_link_verify':
+      return {
+        onSubmit: magicLinkVerifySubmit,
+        isSubmitting: magicLinkVerify?.isVerifying ?? false,
+      }
+    case 'register':
+      return { onSubmit: registerSubmit, isSubmitting: isRegistering }
+    case 'verify_email':
+      return { onSubmit: verifyEmailSubmit, isSubmitting: isResendingVerification }
+    case 'totp':
+      return { onSubmit: totpChallengeSubmit, isSubmitting: isChallengingOtp }
+    case 'totp_setup':
+      return { onSubmit: totpSetupSubmit, isSubmitting: isVerifyingOtp }
+    case 'forgot_password':
+      return { onSubmit: forgotPasswordSubmit, isSubmitting: isForgotPasswordPending }
+    case 'reset_password':
+      return { onSubmit: resetPasswordSubmit, isSubmitting: isResetPasswordPending }
+    case 'device_verify':
+      return {
+        onSubmit: deviceApproveSubmit,
+        onDeviceDeny: deviceDenySubmit,
+        deviceResult,
+        onDeviceReset: deviceReset,
+        isSubmitting: isVerifyingDevice,
+      }
+    case 'consent':
+      return {
+        onSubmit: consentAllowSubmit,
+        onConsentDeny: consentDenySubmit,
+        isSubmitting: isSubmittingConsentDecision,
+      }
+    // No form to submit: these pages only inform, or act through their own buttons.
+    case 'email_verified':
+    case 'device_verified':
+    case 'account_chooser':
+      return { isSubmitting: false }
+    default: {
+      const unhandled: never = pageType
+      return unhandled
     }
   }
-  if (pageType === 'consent') {
-    return {
-      onSubmit: consentAllowSubmit,
-      onConsentDeny: consentDenySubmit,
-      isSubmitting: isSubmittingConsentDecision,
-    }
-  }
-
-  return { isSubmitting: false }
 }

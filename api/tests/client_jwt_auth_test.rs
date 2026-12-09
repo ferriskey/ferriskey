@@ -96,6 +96,7 @@ mod tests {
                 schema,
                 max_connections: 20,
                 min_connections: 1,
+                statement_timeout: None,
             },
         })
         .await

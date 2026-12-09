@@ -4,6 +4,7 @@ use ferriskey_domain::authentication::assurance::AcrLoaMap;
 use ferriskey_domain::realm::LoginAliases;
 use uuid::Uuid;
 
+use super::change::Change;
 use super::state::TokenState;
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::locale::SupportedLocales;
@@ -62,13 +63,13 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
             .inner
             .update_realm(realm_name, name, display_name)
             .await;
-        self.state.changed();
+        self.state.changed(Change::Everything).await;
         updated
     }
 
     async fn delete_by_name(&self, name: &str) -> Result<(), CoreError> {
         let deleted = self.inner.delete_by_name(name).await;
-        self.state.changed();
+        self.state.changed(Change::Everything).await;
         deleted
     }
 
@@ -165,7 +166,7 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
                 acr_loa_map,
             )
             .await;
-        self.state.changed();
+        self.state.changed(Change::Everything).await;
         updated
     }
 
