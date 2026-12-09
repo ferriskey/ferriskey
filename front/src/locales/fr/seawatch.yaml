@@ -47,6 +47,8 @@ event:
   session_revoked: Session révoquée
   webhook_delivery_exhausted: Livraison du webhook abandonnée
   identity_provider_link_removed: Lien du fournisseur d'identité retiré
+  identity_provider_mapper_applied: Mappers du fournisseur d'identité appliqués
+  identity_provider_mapper_failed: Échec d'un mapper du fournisseur d'identité
   token_exchanged: Jeton échangé
   account_selected: Compte sélectionné
   account_selection_denied: Sélection du compte refusée

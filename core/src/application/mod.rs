@@ -51,9 +51,9 @@ use crate::infrastructure::token_state::{
     CachedUserAttributeRepository, CachedUserRepository, CachedUserRoleRepository,
     CachedUserSessionRepository, InvalidatingClientRepository, InvalidatingGroupMemberRepository,
     InvalidatingGroupRepository, InvalidatingGroupRoleRepository,
-    InvalidatingOrganizationMemberRoleRepository, InvalidatingRealmRepository,
-    InvalidatingRoleRepository, InvalidatingUserRequiredActionRepository, TokenState,
-    spawn_token_state_sync,
+    InvalidatingIdentityProviderMapperRepository, InvalidatingOrganizationMemberRoleRepository,
+    InvalidatingRealmRepository, InvalidatingRoleRepository,
+    InvalidatingUserRequiredActionRepository, TokenState, spawn_token_state_sync,
 };
 use crate::{
     domain::{
@@ -133,7 +133,8 @@ use crate::{
         health::repositories::PostgresHealthCheckRepository,
         identity_provider::{
             PostgresBrokerAuthSessionRepository, PostgresIdentityProviderLinkRepository,
-            PostgresIdentityProviderRepository, ReqwestOAuthClient,
+            PostgresIdentityProviderMapperRepository, PostgresIdentityProviderRepository,
+            ReqwestOAuthClient,
         },
         maintenance::repositories::{
             maintenance_whitelist_repository::PostgresMaintenanceWhitelistRepository,
@@ -460,6 +461,12 @@ pub async fn create_service_with_secrets(
     let broker_auth_session = Arc::new(PostgresBrokerAuthSessionRepository::new(postgres.get_db()));
     let identity_provider_link = Arc::new(PostgresIdentityProviderLinkRepository::new(
         postgres.get_db(),
+    ));
+    let identity_provider_mapper = Arc::new(InvalidatingIdentityProviderMapperRepository::new(
+        Arc::new(PostgresIdentityProviderMapperRepository::new(
+            postgres.get_db(),
+        )),
+        token_state.clone(),
     ));
     let oauth_client = Arc::new(ReqwestOAuthClient::new(private_endpoints));
     let magic_link = Arc::new(PostgresMagicLinkRepository::new(postgres.get_db()));
@@ -964,6 +971,8 @@ pub async fn create_service_with_secrets(
             oauth_client.clone(),
             login_admission.clone(),
             sso_session.clone(),
+            identity_provider_mapper.clone(),
+            security_event.clone(),
             flow_recorder.clone(),
         ),
         client_scope_service: ClientScopeServiceImpl::new(
