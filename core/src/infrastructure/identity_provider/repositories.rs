@@ -1,5 +1,7 @@
 pub mod broker_auth_session_repository;
 pub mod identity_provider_link_repository;
+#[allow(dead_code)]
+pub mod identity_provider_mapper_repository;
 pub mod identity_provider_postgres_repository;
 pub mod oauth_client;
 
