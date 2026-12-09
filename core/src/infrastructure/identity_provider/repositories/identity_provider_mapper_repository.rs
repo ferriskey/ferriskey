@@ -431,7 +431,11 @@ async fn revoke_all_grants_but(
     txn.execute(statement(
         "WITH released AS ( \
              DELETE FROM identity_provider_mapper_grants AS g \
-             WHERE g.mapper_id = $1 \
+             USING identity_provider_mappers AS updated, identity_provider_mappers AS owner \
+             WHERE updated.id = $1 \
+               AND owner.identity_provider_id = updated.identity_provider_id \
+               AND owner.sync_mode = 'force' \
+               AND g.mapper_id = owner.id \
                AND NOT EXISTS ( \
                  SELECT 1 FROM jsonb_array_elements($2::text::jsonb) AS k \
                  WHERE k->>0 = g.target_kind AND k->>1 = g.target_key) \
@@ -1190,7 +1194,11 @@ mod tests {
                     config: attribute_config("office"),
                     ..on_team
                 },
-                Some(vec![MapperTarget::Attribute("office".to_string())]),
+                Some(vec![
+                    MapperTarget::Attribute("office".to_string()),
+                    group.clone(),
+                    MapperTarget::Role(shared),
+                ]),
             )
             .await
             .expect("retarget the attribute");
@@ -1201,7 +1209,10 @@ mod tests {
                     config: hardcoded_role(shared),
                     ..on_group
                 },
-                Some(vec![MapperTarget::Role(shared)]),
+                Some(vec![
+                    MapperTarget::Role(shared),
+                    MapperTarget::Attribute("office".to_string()),
+                ]),
             )
             .await
             .expect("retarget the group");
@@ -1234,6 +1245,97 @@ mod tests {
             1
         );
         assert!(holds_role(&world, shared).await);
+        assert_eq!(grants_of(&world).await, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn retargeting_the_last_mapper_on_a_role_revokes_the_grant_a_sibling_owns() {
+        let world = world().await;
+        let pool = &world.schema.pool;
+        let shared = insert_role(pool, world.realm_id, "shared").await;
+        let editor = insert_role(pool, world.realm_id, "editor").await;
+        let viewer = insert_role(pool, world.realm_id, "viewer").await;
+        let first = stored_mapper(&world, "first", hardcoded_role(shared)).await;
+        let second = stored_mapper(&world, "second", hardcoded_role(shared)).await;
+        apply(
+            &world,
+            vec![
+                grant(first.id, MapperTarget::Role(shared)),
+                grant(second.id, MapperTarget::Role(shared)),
+            ],
+        )
+        .await
+        .expect("both mappers grant the role");
+        assert_eq!(grants_of(&world).await, 1);
+
+        world
+            .repository
+            .update(
+                &IdentityProviderMapper {
+                    config: hardcoded_role(editor),
+                    ..first
+                },
+                Some(vec![MapperTarget::Role(editor), MapperTarget::Role(shared)]),
+            )
+            .await
+            .expect("retarget the owner");
+        assert!(holds_role(&world, shared).await);
+
+        world
+            .repository
+            .update(
+                &IdentityProviderMapper {
+                    config: hardcoded_role(viewer),
+                    ..second
+                },
+                Some(vec![MapperTarget::Role(viewer), MapperTarget::Role(editor)]),
+            )
+            .await
+            .expect("retarget the last mapper on the role");
+
+        assert!(!holds_role(&world, shared).await);
+        assert_eq!(grants_of(&world).await, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_force_update_leaves_the_grants_of_an_import_mapper() {
+        let world = world().await;
+        let pool = &world.schema.pool;
+        let imported = insert_role(pool, world.realm_id, "imported").await;
+        let admin = insert_role(pool, world.realm_id, "admin").await;
+        let editor = insert_role(pool, world.realm_id, "editor").await;
+        let on_import = world
+            .repository
+            .create(&IdentityProviderMapper {
+                sync_mode: IdpMapperSyncMode::Import,
+                ..mapper(&world, "on-import", hardcoded_role(imported))
+            })
+            .await
+            .expect("create the import mapper");
+        let on_force = stored_mapper(&world, "on-force", hardcoded_role(admin)).await;
+        grant_to(
+            &world,
+            world.user_id,
+            on_import.id,
+            MapperTarget::Role(imported),
+        )
+        .await;
+
+        world
+            .repository
+            .update(
+                &IdentityProviderMapper {
+                    config: hardcoded_role(editor),
+                    ..on_force
+                },
+                Some(vec![MapperTarget::Role(editor)]),
+            )
+            .await
+            .expect("retarget the force mapper");
+
+        assert!(holds_role(&world, imported).await);
         assert_eq!(grants_of(&world).await, 1);
     }
 
