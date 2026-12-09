@@ -18,7 +18,7 @@ use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::generate_uuid_v7;
 use crate::domain::common::policies::ensure_policy;
 use crate::domain::organization::ports::{
-    GroupId, GroupRepository, OrganizationId, OrganizationRepository,
+    GroupId, GroupRepository, OrganizationId, OrganizationPolicy, OrganizationRepository,
 };
 use crate::domain::realm::entities::{RealmScope, Unscoped};
 use crate::domain::realm::ports::RealmRepository;
@@ -49,7 +49,7 @@ pub struct IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G>
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
-    P: IdentityProviderPolicy + RolePolicy,
+    P: IdentityProviderPolicy + RolePolicy + OrganizationPolicy,
     RR: RealmRepository,
     RO: RoleRepository,
     O: OrganizationRepository,
@@ -68,7 +68,7 @@ impl<M, IP, P, RR, RO, O, G> IdentityProviderMapperServiceImpl<M, IP, P, RR, RO,
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
-    P: IdentityProviderPolicy + RolePolicy,
+    P: IdentityProviderPolicy + RolePolicy + OrganizationPolicy,
     RR: RealmRepository,
     RO: RoleRepository,
     O: OrganizationRepository,
@@ -177,6 +177,12 @@ where
             )
             .into());
         }
+        if name.contains('\0') {
+            return Err(IdpMapperError::InvalidConfig(
+                "name must not contain a NUL character".to_string(),
+            )
+            .into());
+        }
         config.validate()?;
         match config {
             IdpMapperConfig::ClaimToRole { role_id, .. }
@@ -189,6 +195,15 @@ where
                 group_id,
                 ..
             } => {
+                if !self
+                    .policy
+                    .can_manage_members(identity, scope.realm())
+                    .await?
+                {
+                    return Err(CoreError::Forbidden(
+                        "cannot map a group whose members you do not manage".to_string(),
+                    ));
+                }
                 self.ensure_group_in_realm(scope, *organization_id, *group_id)
                     .await?
             }
@@ -214,7 +229,7 @@ impl<M, IP, P, RR, RO, O, G> IdentityProviderMapperService
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
-    P: IdentityProviderPolicy + RolePolicy,
+    P: IdentityProviderPolicy + RolePolicy + OrganizationPolicy,
     RR: RealmRepository,
     RO: RoleRepository,
     O: OrganizationRepository,
@@ -677,11 +692,31 @@ mod tests {
         assert!(matches!(result, Err(CoreError::Forbidden(_))));
     }
 
-    #[tokio::test]
-    async fn create_refuses_a_group_outside_the_organization() {
-        let (realm, identity) = fixture();
-        let organization_id = Uuid::new_v4();
-        let group_id = Uuid::new_v4();
+    fn group_manager() -> Vec<String> {
+        vec![
+            Permissions::ManageIdentityProviders.name(),
+            Permissions::ManageOrganizations.name(),
+        ]
+    }
+
+    fn group_config(organization_id: Uuid, group_id: Uuid) -> IdpMapperConfig {
+        IdpMapperConfig::ClaimToGroup {
+            conditions: Conditions::try_from(vec![ClaimCondition {
+                claim: ClaimPath::try_from("groups").expect("path"),
+                matches: ClaimMatch::Equals("a".to_string()),
+            }])
+            .expect("conditions"),
+            organization_id,
+            group_id,
+        }
+    }
+
+    fn group_found(
+        realm: &Realm,
+        organization_id: Uuid,
+        group_id: Uuid,
+        group_organization_id: Uuid,
+    ) -> Mocks {
         let organization = Organization {
             id: organization_id.into(),
             realm_id: realm.id,
@@ -696,7 +731,7 @@ mod tests {
         };
         let group = Group {
             id: group_id.into(),
-            organization_id: Uuid::new_v4().into(),
+            organization_id: group_organization_id.into(),
             parent_group_id: None,
             name: "g".to_string(),
             description: None,
@@ -704,7 +739,7 @@ mod tests {
             updated_at: Utc::now(),
         };
         let mut mocks = Mocks {
-            providers: provider_found(&realm),
+            providers: provider_found(realm),
             ..Mocks::default()
         };
         mocks
@@ -718,23 +753,160 @@ mod tests {
             let group = group.clone();
             Box::pin(async move { Ok(Some(group)) })
         });
-        let service = service(&realm, manager(), mocks);
-        let config = IdpMapperConfig::ClaimToGroup {
-            conditions: Conditions::try_from(vec![ClaimCondition {
-                claim: ClaimPath::try_from("groups").expect("path"),
-                matches: ClaimMatch::Equals("a".to_string()),
-            }])
-            .expect("conditions"),
-            organization_id,
-            group_id,
-        };
+        mocks
+    }
 
-        let result = service.create_mapper(identity, create_input(config)).await;
+    #[tokio::test]
+    async fn create_refuses_a_group_outside_the_organization() {
+        let (realm, identity) = fixture();
+        let organization_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        let mut mocks = group_found(&realm, organization_id, group_id, Uuid::new_v4());
+        mocks.mappers.expect_create().never();
+        let service = service(&realm, group_manager(), mocks);
+
+        let result = service
+            .create_mapper(
+                identity,
+                create_input(group_config(organization_id, group_id)),
+            )
+            .await;
 
         assert!(matches!(
             result,
             Err(CoreError::InvalidProviderConfiguration(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_group_whose_members_the_caller_does_not_manage() {
+        let (realm, identity) = fixture();
+        let organization_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        let mut mocks = group_found(&realm, organization_id, group_id, organization_id);
+        mocks.mappers.expect_create().never();
+        let service = service(&realm, manager(), mocks);
+
+        let result = service
+            .create_mapper(
+                identity,
+                create_input(group_config(organization_id, group_id)),
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_stores_a_group_mapper_for_a_caller_who_manages_members() {
+        let (realm, identity) = fixture();
+        let organization_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        let mut mocks = group_found(&realm, organization_id, group_id, organization_id);
+        mocks
+            .mappers
+            .expect_list_by_provider()
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        mocks.mappers.expect_create().times(1).returning(|mapper| {
+            let mapper = mapper.clone();
+            Box::pin(async move { Ok(mapper) })
+        });
+        let service = service(&realm, group_manager(), mocks);
+
+        let created = service
+            .create_mapper(
+                identity,
+                create_input(group_config(organization_id, group_id)),
+            )
+            .await
+            .expect("created");
+
+        assert_eq!(created.config, group_config(organization_id, group_id));
+    }
+
+    #[tokio::test]
+    async fn update_refuses_a_group_whose_members_the_caller_does_not_manage() {
+        let (realm, identity) = fixture();
+        let organization_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        let existing = stored(&realm, "m");
+        let mapper_id = existing.id;
+        let mut mocks = group_found(&realm, organization_id, group_id, organization_id);
+        mocks.mappers.expect_get().returning(move |_, _| {
+            let found = existing.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        });
+        mocks.mappers.expect_update().never();
+        let service = service(&realm, manager(), mocks);
+
+        let result = service
+            .update_mapper(
+                identity,
+                UpdateIdentityProviderMapperInput {
+                    realm_name: "test-realm".to_string(),
+                    alias: "idp".to_string(),
+                    mapper_id,
+                    name: "m".to_string(),
+                    sync_mode: IdpMapperSyncMode::Force,
+                    config: group_config(organization_id, group_id),
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_name_with_a_nul_character() {
+        let (realm, identity) = fixture();
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        mocks.mappers.expect_create().never();
+        let service = service(&realm, manager(), mocks);
+        let input = CreateIdentityProviderMapperInput {
+            name: "m\0".to_string(),
+            ..create_input(IdpMapperConfig::ClaimToAttribute {
+                claim: ClaimPath::try_from("a").expect("path"),
+                attribute: "a".to_string(),
+            })
+        };
+
+        let result = service.create_mapper(identity, input).await;
+
+        assert!(
+            matches!(result, Err(CoreError::InvalidProviderConfiguration(_))),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_nul_character_in_the_configuration() {
+        let (realm, identity) = fixture();
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        mocks.mappers.expect_create().never();
+        let service = service(&realm, manager(), mocks);
+        let config = IdpMapperConfig::ClaimToAttribute {
+            claim: ClaimPath::try_from("a\0").expect("path"),
+            attribute: "a".to_string(),
+        };
+
+        let result = service.create_mapper(identity, create_input(config)).await;
+
+        assert!(
+            matches!(result, Err(CoreError::InvalidProviderConfiguration(_))),
+            "got {result:?}"
+        );
     }
 
     #[tokio::test]

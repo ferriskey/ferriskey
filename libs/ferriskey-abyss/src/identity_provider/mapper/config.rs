@@ -173,20 +173,50 @@ fn conditions_json(conditions: &Conditions) -> Value {
     )
 }
 
+fn reject_nul(text: &str, field: &str) -> Result<(), IdpMapperError> {
+    if text.contains('\0') {
+        return Err(IdpMapperError::InvalidConfig(format!(
+            "{field} must not contain a NUL character"
+        )));
+    }
+    Ok(())
+}
+
 pub fn validate_attribute_name(attribute: &str) -> Result<(), IdpMapperError> {
     if attribute.is_empty() || attribute.chars().count() > MAX_ATTRIBUTE_LEN {
         return Err(IdpMapperError::InvalidConfig(
             "attribute must be 1 to 255 characters".to_string(),
         ));
     }
-    Ok(())
+    reject_nul(attribute, "attribute")
+}
+
+fn validate_claim_path(claim: &ClaimPath) -> Result<(), IdpMapperError> {
+    claim
+        .segments()
+        .iter()
+        .try_for_each(|segment| reject_nul(segment, "claim"))
+}
+
+fn validate_conditions(conditions: &Conditions) -> Result<(), IdpMapperError> {
+    conditions.as_slice().iter().try_for_each(|condition| {
+        validate_claim_path(&condition.claim)?;
+        reject_nul(condition.matches.operand(), "condition value")
+    })
 }
 
 impl IdpMapperConfig {
     pub fn validate(&self) -> Result<(), IdpMapperError> {
         match self {
-            Self::ClaimToAttribute { attribute, .. } => validate_attribute_name(attribute),
-            _ => Ok(()),
+            Self::ClaimToRole { conditions, .. } | Self::ClaimToGroup { conditions, .. } => {
+                validate_conditions(conditions)
+            }
+            Self::HardcodedRole { .. } => Ok(()),
+            Self::ClaimToAttribute { claim, attribute } => {
+                validate_claim_path(claim)?;
+                validate_attribute_name(attribute)
+            }
+            Self::ClaimToProperty { claim, .. } => validate_claim_path(claim),
         }
     }
 
@@ -401,6 +431,69 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    fn path(raw: &str) -> ClaimPath {
+        ClaimPath::try_from(raw).expect("path")
+    }
+
+    fn one_condition(claim: &str, value: &str) -> Conditions {
+        Conditions::try_from(vec![ClaimCondition {
+            claim: path(claim),
+            matches: ClaimMatch::Equals(value.to_string()),
+        }])
+        .expect("conditions")
+    }
+
+    #[test]
+    fn validate_rejects_a_nul_character_in_every_stored_string() {
+        let rejected = [
+            IdpMapperConfig::ClaimToRole {
+                conditions: one_condition("a\0", "x"),
+                role_id: role_id(),
+            },
+            IdpMapperConfig::ClaimToRole {
+                conditions: one_condition("a", "x\0"),
+                role_id: role_id(),
+            },
+            IdpMapperConfig::ClaimToGroup {
+                conditions: one_condition("a.b\0", "x"),
+                organization_id: Uuid::from_u128(8),
+                group_id: Uuid::from_u128(9),
+            },
+            IdpMapperConfig::ClaimToGroup {
+                conditions: one_condition("a", "\0"),
+                organization_id: Uuid::from_u128(8),
+                group_id: Uuid::from_u128(9),
+            },
+            IdpMapperConfig::ClaimToAttribute {
+                claim: path("a\0"),
+                attribute: "a".to_string(),
+            },
+            IdpMapperConfig::ClaimToAttribute {
+                claim: path("a"),
+                attribute: "a\0".to_string(),
+            },
+            IdpMapperConfig::ClaimToProperty {
+                claim: path("a\0"),
+                property: UserProperty::LastName,
+            },
+        ];
+
+        for config in rejected {
+            assert!(
+                matches!(config.validate(), Err(IdpMapperError::InvalidConfig(_))),
+                "{config:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_accepts_every_sample() {
+        for (mapper_type, config) in samples() {
+            let parsed = IdpMapperConfig::from_wire(mapper_type, &config).expect("parses");
+            assert_eq!(parsed.validate(), Ok(()), "{mapper_type}");
+        }
     }
 
     #[test]
