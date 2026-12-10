@@ -6,6 +6,7 @@ use der::Decode;
 use webpki::{CertRevocationList, OwnedCertRevocationList};
 use x509_cert::crl::CertificateList;
 
+use super::CLOCK_SKEW_MINUTES;
 use super::transport::RevocationTransport;
 
 pub(crate) const MAX_CRL_BYTES: usize = 5 * 1024 * 1024;
@@ -64,11 +65,21 @@ impl CachedCrl {
     fn is_usable(&self, at: DateTime<Utc>) -> bool {
         self.expires_at.is_none_or(|expires_at| at < expires_at)
     }
+
+    fn is_in_force(&self, at: DateTime<Utc>) -> bool {
+        self.published_at <= at + Duration::minutes(CLOCK_SKEW_MINUTES) && self.is_usable(at)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Published {
+    issuer: String,
+    url: String,
 }
 
 #[derive(Debug)]
 pub(crate) struct CrlCache {
-    entries: Mutex<HashMap<String, CachedCrl>>,
+    entries: Mutex<HashMap<Published, CachedCrl>>,
     capacity: usize,
 }
 
@@ -86,18 +97,18 @@ impl CrlCache {
         }
     }
 
-    fn fresh(&self, url: &str, at: DateTime<Utc>) -> Option<SharedCrl> {
+    fn fresh(&self, published: &Published, at: DateTime<Utc>) -> Option<SharedCrl> {
         self.entries
             .lock()
             .ok()?
-            .get(url)
+            .get(published)
             .filter(|entry| entry.is_fresh(at))
             .map(|entry| Arc::clone(&entry.crl))
     }
 
     fn settle(
         &self,
-        url: &str,
+        published: Published,
         candidate: Option<CachedCrl>,
         at: DateTime<Utc>,
     ) -> Option<SharedCrl> {
@@ -105,7 +116,7 @@ impl CrlCache {
             return candidate.map(|candidate| candidate.crl);
         };
 
-        let kept = match (candidate, entries.get(url)) {
+        let kept = match (candidate, entries.get(&published)) {
             (Some(candidate), Some(live)) if candidate.published_at < live.published_at => {
                 live.clone().refreshed_no_later_than(candidate.refresh_at)
             }
@@ -117,23 +128,24 @@ impl CrlCache {
             }
         };
 
-        if !entries.contains_key(url) && entries.len() >= self.capacity {
+        if !entries.contains_key(&published) && entries.len() >= self.capacity {
             let stalest = entries
                 .iter()
                 .min_by_key(|(_, cached)| cached.refresh_at)
-                .map(|(url, _)| url.clone());
+                .map(|(published, _)| published.clone());
             if let Some(stalest) = stalest {
                 entries.remove(&stalest);
             }
         }
         let crl = kept.is_usable(at).then(|| Arc::clone(&kept.crl));
-        entries.insert(url.to_string(), kept);
+        entries.insert(published, kept);
         crl
     }
 
     pub(crate) async fn current<H, P>(
         &self,
         transport: &H,
+        issuer: &str,
         url: &str,
         at: DateTime<Utc>,
         answers: P,
@@ -142,7 +154,11 @@ impl CrlCache {
         H: RevocationTransport,
         P: Fn(&CertRevocationList<'static>) -> bool,
     {
-        if let Some(crl) = self.fresh(url, at) {
+        let published = Published {
+            issuer: issuer.to_string(),
+            url: url.to_string(),
+        };
+        if let Some(crl) = self.fresh(&published, at) {
             return Some(crl);
         }
 
@@ -151,8 +167,8 @@ impl CrlCache {
             .await
             .ok()
             .and_then(|der| CachedCrl::read(&der, at))
-            .filter(|candidate| candidate.is_usable(at) && answers(&candidate.crl));
+            .filter(|candidate| candidate.is_in_force(at) && answers(&candidate.crl));
 
-        self.settle(url, candidate, at)
+        self.settle(published, candidate, at)
     }
 }

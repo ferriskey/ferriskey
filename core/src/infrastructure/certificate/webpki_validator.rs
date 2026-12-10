@@ -66,7 +66,17 @@ impl<H: RevocationTransport> WebpkiTrustValidator<H> {
             };
         let answers = |crl: &CertRevocationList<'static>| status(crl) != RevocationStatus::Unknown;
 
-        match self.crls.current(&self.transport, url, at, answers).await {
+        match self
+            .crls
+            .current(
+                &self.transport,
+                issuer.thumbprint.as_str(),
+                url,
+                at,
+                answers,
+            )
+            .await
+        {
             Some(crl) => status(&crl),
             None => RevocationStatus::Unknown,
         }
@@ -852,27 +862,32 @@ pub(crate) mod tests {
 
         for (minutes, url) in (0..).zip(urls) {
             let at = mid_december() + Span::minutes(minutes);
-            assert!(cache.current(&sources, url, at, |_| true).await.is_some());
+            assert!(
+                cache
+                    .current(&sources, "ca", url, at, |_| true)
+                    .await
+                    .is_some()
+            );
         }
         assert_eq!(sources.gets(), 3);
 
         let later = mid_december() + Span::minutes(10);
         assert!(
             cache
-                .current(&sources, urls[1], later, |_| true)
+                .current(&sources, "ca", urls[1], later, |_| true)
                 .await
                 .is_some()
         );
         assert!(
             cache
-                .current(&sources, urls[2], later, |_| true)
+                .current(&sources, "ca", urls[2], later, |_| true)
                 .await
                 .is_some()
         );
         assert_eq!(sources.gets(), 3);
         assert!(
             cache
-                .current(&sources, urls[0], later, |_| true)
+                .current(&sources, "ca", urls[0], later, |_| true)
                 .await
                 .is_some()
         );
@@ -1115,6 +1130,104 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn two_authorities_publishing_at_one_address_each_get_their_own_list() {
+        let retiring = new_authority("Example CA").checking(Some(CRL_URL), None);
+        let replacing = new_authority("Example CA 2").checking(Some(CRL_URL), None);
+        let sources = Sources::serving_crl(retiring.crl_of_december(&[]));
+        let validator = validator(&sources);
+
+        assert_eq!(
+            validator
+                .validate(
+                    &retiring.numbered("billing", BILLING_SERIAL),
+                    std::slice::from_ref(&retiring.anchor),
+                    mid_december()
+                )
+                .await,
+            Ok(())
+        );
+        sources.publish(Some(replacing.crl_of_december(&[PAYROLL_SERIAL])));
+
+        assert_eq!(
+            validator
+                .validate(
+                    &replacing.numbered("billing", BILLING_SERIAL),
+                    std::slice::from_ref(&replacing.anchor),
+                    mid_december() + Span::minutes(1)
+                )
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            validator
+                .validate(
+                    &replacing.numbered("payroll", PAYROLL_SERIAL),
+                    std::slice::from_ref(&replacing.anchor),
+                    mid_december() + Span::minutes(2)
+                )
+                .await,
+            Err(CertificateTrustError::Revoked)
+        );
+        assert_eq!(sources.gets(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_crl_dated_in_the_future_is_not_used() {
+        let authority = new_authority("Example CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let not_yet_in_force = authority.crl_of_december_days(20, 31, &[]);
+        let anchors = [authority.anchor.clone()];
+
+        let alone = Sources::serving_crl(not_yet_in_force.clone());
+        assert_eq!(
+            validator(&alone)
+                .validate(&certificate, &anchors, mid_december())
+                .await,
+            Err(CertificateTrustError::RevocationStatusUnknown)
+        );
+
+        let sources =
+            Sources::serving_crl(authority.crl_published_on_december(5, &[BILLING_SERIAL]));
+        let validator = validator(&sources);
+        assert_eq!(
+            validator
+                .validate(&certificate, &anchors, mid_december())
+                .await,
+            Err(CertificateTrustError::Revoked)
+        );
+        sources.publish(Some(not_yet_in_force));
+
+        assert_eq!(
+            validator
+                .validate(&certificate, &anchors, mid_december() + Span::minutes(61))
+                .await,
+            Err(CertificateTrustError::Revoked)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_crl_dated_a_few_minutes_ahead_is_used() {
+        let authority = new_authority("Example CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Sources::serving_crl(authority.crl_published_on_december(5, &[]));
+        let anchors = [authority.anchor];
+        let its_this_update = published_on(2026, 12, 5);
+
+        assert_eq!(
+            validator(&sources)
+                .validate(&certificate, &anchors, its_this_update - Span::minutes(4))
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            validator(&sources)
+                .validate(&certificate, &anchors, its_this_update - Span::minutes(6))
+                .await,
+            Err(CertificateTrustError::RevocationStatusUnknown)
+        );
+    }
+
+    #[tokio::test]
     async fn spec_2130_4_a_crl_above_the_size_limit_is_not_read() {
         let authority = new_authority("Example CA").checking(Some(CRL_URL), None);
         let certificate = authority.numbered("billing", BILLING_SERIAL);
@@ -1212,6 +1325,60 @@ pub(crate) mod tests {
         assert_eq!(first, Err(CertificateTrustError::Revoked));
         assert_eq!(late, Err(CertificateTrustError::Revoked));
         assert_eq!(afterwards, Err(CertificateTrustError::Revoked));
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_already_past_its_next_update_does_not_replace_the_one_in_force() {
+        let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Overlapping::answering_in_turn(vec![
+            responder(authority.signing_key(), || Answer {
+                this_update: mid_december() - Span::minutes(10),
+                next_update: Some(mid_december() + Span::minutes(30)),
+                ..Answer::revoked()
+            }),
+            responder(authority.signing_key(), || Answer {
+                this_update: mid_december() - Span::minutes(5),
+                next_update: Some(mid_december() - Span::minutes(1)),
+                ..Answer::good()
+            }),
+        ]);
+        let validator = WebpkiTrustValidator::new(Arc::clone(&sources));
+        let anchors = [authority.anchor];
+
+        let (first, late) = tokio::join!(
+            validator.validate(&certificate, &anchors, mid_december()),
+            validator.validate(&certificate, &anchors, mid_december()),
+        );
+        let afterwards = validator
+            .validate(&certificate, &anchors, mid_december() + Span::minutes(1))
+            .await;
+
+        assert_eq!(first, Err(CertificateTrustError::Revoked));
+        assert_eq!(late, Err(CertificateTrustError::Revoked));
+        assert_eq!(afterwards, Err(CertificateTrustError::Revoked));
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_responder_fails_takes_the_answer_another_one_just_got() {
+        let authority = new_authority("Example CA")
+            .checking(None, Some(OCSP_URL))
+            .accepting_unknown_status();
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Overlapping::answering_in_turn(vec![
+            responder(authority.signing_key(), Answer::revoked),
+            Box::new(|_| Err(TransportError("unreachable"))),
+        ]);
+        let validator = WebpkiTrustValidator::new(Arc::clone(&sources));
+        let anchors = [authority.anchor];
+
+        let (first, late) = tokio::join!(
+            validator.validate(&certificate, &anchors, mid_december()),
+            validator.validate(&certificate, &anchors, mid_december()),
+        );
+
+        assert_eq!(first, Err(CertificateTrustError::Revoked));
+        assert_eq!(late, Err(CertificateTrustError::Revoked));
     }
 
     #[tokio::test]

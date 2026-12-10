@@ -16,15 +16,14 @@ use x509_ocsp::{
     Request, ResponseData, SingleResponse, TbsRequest, Version,
 };
 
-use super::RevocationStatus;
 use super::transport::RevocationTransport;
+use super::{CLOCK_SKEW_MINUTES, RevocationStatus};
 
 pub(crate) const MAX_OCSP_BYTES: usize = 64 * 1024;
 
 const SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
 const BASIC_RESPONSE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1.1");
 const EKU_OCSP_SIGNING: &[u8] = &[43, 6, 1, 5, 5, 7, 3, 9];
-const CLOCK_SKEW_MINUTES: i64 = 5;
 const CACHED_FOR_AT_MOST_MINUTES: i64 = 60;
 const CACHED_WITHOUT_NEXT_UPDATE_MINUTES: i64 = 5;
 const ACCEPTED_AGE_WITHOUT_NEXT_UPDATE_MINUTES: i64 = 60;
@@ -273,12 +272,14 @@ impl OcspCache {
             return verdict.status;
         };
 
-        let newer = verdicts
+        let outlasted = verdict.valid_until <= at;
+        let kept = verdicts
             .get(&asked)
-            .filter(|live| at < live.valid_until && verdict.this_update < live.this_update)
+            .filter(|live| at < live.valid_until)
+            .filter(|live| outlasted || verdict.this_update < live.this_update)
             .map(|live| live.status);
-        if let Some(newer) = newer {
-            return newer;
+        if let Some(kept) = kept {
+            return kept;
         }
 
         if verdicts.len() >= MAX_CACHED_VERDICTS {
@@ -315,7 +316,7 @@ impl OcspCache {
 
         match answered {
             Some(verdict) => self.settle(asked, verdict, at),
-            None => RevocationStatus::Unknown,
+            None => self.cached(&asked, at).unwrap_or(RevocationStatus::Unknown),
         }
     }
 }
