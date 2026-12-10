@@ -120,6 +120,8 @@ where
                 consent_required: true,
                 registration_source: ClientRegistrationSource::Dynamic,
                 auth: validated.auth.clone(),
+                tls_client_certificate_bound_access_tokens: validated
+                    .certificate_bound_access_tokens,
             })
             .await
             .map_err(internal)?;
@@ -153,6 +155,7 @@ where
             response_types: validated.response_types,
             scope: effective_scope(validated.scopes.as_deref().unwrap_or_default()),
             tls_client_auth: TlsClientAuthSubject::of(validated.auth.certificate_subject.as_ref()),
+            tls_client_certificate_bound_access_tokens: validated.certificate_bound_access_tokens,
             jwks: validated.auth.jwks,
             jwks_uri: validated.auth.jwks_uri,
         })
@@ -199,7 +202,7 @@ where
 
         if !certificates.admits(&request) {
             return Err(RegistrationError::InvalidClientMetadata(
-                "client certificate methods are not enabled on this server",
+                "client certificates are not enabled on this server",
             ));
         }
 

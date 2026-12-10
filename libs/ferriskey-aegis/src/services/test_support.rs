@@ -120,6 +120,7 @@ pub(crate) fn make_client(id: Uuid, realm_id: RealmId) -> Client {
         jwks: None,
         jwks_uri: None,
         certificate_subject: None,
+        tls_client_certificate_bound_access_tokens: false,
     }
 }
 

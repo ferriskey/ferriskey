@@ -1,3 +1,4 @@
+use ferriskey_domain::certificate::Confirmation;
 use std::{collections::HashMap, sync::Arc};
 
 use aws_lc_rs::{
@@ -67,6 +68,9 @@ pub struct JwtClaim {
     /// rather than as an invalid token.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sid: Option<Uuid>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnf: Option<Confirmation>,
 
     /// Dynamic claims injected by protocol mappers.
     #[serde(flatten)]
@@ -158,6 +162,7 @@ impl JwtClaim {
             scope,
             client_id: None,
             sid: None,
+            cnf: None,
             additional_claims: HashMap::new(),
         }
     }
@@ -185,6 +190,7 @@ impl JwtClaim {
             exp: Some(timestamp + lifetime_seconds),
             client_id: None,
             sid: None,
+            cnf: None,
             additional_claims: HashMap::new(),
         }
     }
@@ -204,6 +210,7 @@ impl JwtClaim {
             exp: Some(chrono::Utc::now().timestamp() + lifetime_seconds),
             client_id: claims.client_id,
             sid: claims.sid,
+            cnf: None,
             additional_claims: claims.additional_claims,
         }
     }

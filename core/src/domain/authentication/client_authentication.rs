@@ -5,6 +5,7 @@ use crate::domain::authentication::client_assertion::ports::{
 };
 use crate::domain::authentication::entities::GrantType;
 use crate::domain::authentication::services::client_secret_matches;
+use crate::domain::certificate::{ClientCertificate, Confirmation};
 use crate::domain::client::entities::Client;
 use crate::domain::client::entities::auth_method::TokenEndpointAuthMethod;
 use crate::domain::common::entities::app_errors::CoreError;
@@ -162,6 +163,35 @@ pub async fn authenticate_client<V: ClientAssertionVerifier + ClientCertificateV
     Ok(proof)
 }
 
+pub fn token_binding(
+    client: &Client,
+    certificate: Option<&ClientCertificate>,
+) -> Result<Option<Confirmation>, CoreError> {
+    if !client.tls_client_certificate_bound_access_tokens {
+        return Ok(None);
+    }
+
+    certificate
+        .map(|certificate| Some(Confirmation::of_certificate(certificate)))
+        .ok_or(CoreError::InvalidRequest)
+}
+
+pub fn ensure_refresh_binding(
+    bound: Option<&str>,
+    presented: Option<&Confirmation>,
+) -> Result<(), CoreError> {
+    let presented = presented
+        .and_then(|confirmation| confirmation.certificate_thumbprint.as_ref())
+        .map(|thumbprint| thumbprint.as_str());
+
+    match bound {
+        Some(bound) if Some(bound) != presented => Err(CoreError::InvalidGrant(
+            "This refresh token is bound to another certificate.".to_string(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn proof_fits(method: TokenEndpointAuthMethod, proof: ClientProof) -> bool {
     matches!(
         (method, proof),
@@ -191,7 +221,8 @@ pub(crate) mod tests {
 
     use super::{
         ClientAssertion, ClientCredential, ClientGrant, ClientPresentation, ClientProof,
-        authenticate_client, authorize_client, prove_secret,
+        Confirmation, authenticate_client, authorize_client, ensure_refresh_binding, prove_secret,
+        token_binding,
     };
     use crate::domain::authentication::client_assertion::ports::{
         ClientAssertionVerifier, ClientCertificateVerifier,
@@ -262,6 +293,7 @@ pub(crate) mod tests {
             jwks: None,
             jwks_uri: None,
             certificate_subject: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 
@@ -603,6 +635,60 @@ pub(crate) mod tests {
             )
             .await,
             Ok(ClientProof::Secret)
+        ));
+    }
+
+    #[test]
+    fn spec_2132_1_a_bound_token_client_binds_its_tokens_to_the_certificate_it_presents() {
+        let certificate = a_certificate();
+        let mut bound = client(false);
+        bound.tls_client_certificate_bound_access_tokens = true;
+
+        assert_eq!(
+            token_binding(&bound, Some(&certificate)).ok(),
+            Some(Some(Confirmation::of_certificate(&certificate)))
+        );
+        for public in [false, true] {
+            assert_eq!(
+                token_binding(&client(public), Some(&certificate)).ok(),
+                Some(None)
+            );
+            assert_eq!(token_binding(&client(public), None).ok(), Some(None));
+        }
+    }
+
+    #[test]
+    fn spec_2132_2_a_bound_token_client_without_a_certificate_is_refused() {
+        for public in [false, true] {
+            let mut bound = client(public);
+            bound.tls_client_certificate_bound_access_tokens = true;
+
+            assert!(matches!(
+                token_binding(&bound, None),
+                Err(CoreError::InvalidRequest)
+            ));
+        }
+    }
+
+    #[test]
+    fn spec_2132_5_a_bound_refresh_token_needs_the_certificate_it_names() {
+        let certificate = a_certificate();
+        let presented = Confirmation::of_certificate(&certificate);
+        let bound = certificate.thumbprint().as_str();
+
+        assert!(ensure_refresh_binding(Some(bound), Some(&presented)).is_ok());
+        assert!(ensure_refresh_binding(None, Some(&presented)).is_ok());
+        assert!(ensure_refresh_binding(None, None).is_ok());
+        assert!(matches!(
+            ensure_refresh_binding(Some(bound), None),
+            Err(CoreError::InvalidGrant(_))
+        ));
+        assert!(matches!(
+            ensure_refresh_binding(
+                Some("LCa0a2j_xo_5m0U8HTBBNBNCLXBkg7-g-YpeiGJm564"),
+                Some(&presented)
+            ),
+            Err(CoreError::InvalidGrant(_))
         ));
     }
 

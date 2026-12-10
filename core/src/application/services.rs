@@ -8,7 +8,7 @@ use ferriskey_migrate::{entities::MigrationReport, error::MigrationError};
 use sea_orm::DatabaseConnection;
 
 use crate::domain::authentication::client_authentication::{
-    ClientCredential, ClientGrant, ClientPresentation, authenticate_client,
+    ClientCredential, ClientGrant, ClientPresentation, authenticate_client, token_binding,
 };
 use crate::domain::authentication::entities::AuthInput;
 use crate::domain::authentication::pushed_authorization::entities::{
@@ -1086,6 +1086,8 @@ impl ApplicationService {
                 device_code,
                 client_id: client.id,
                 base_url: input.base_url,
+                confirmation: token_binding(&client, input.client_certificate.as_ref())
+                    .map_err(|_| DeviceFlowError::CertificateRequired)?,
             })
             .await
     }

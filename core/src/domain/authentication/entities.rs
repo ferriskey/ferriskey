@@ -1,3 +1,4 @@
+use crate::domain::certificate::ClientCertificate;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -186,6 +187,7 @@ pub struct AuthorizeRequestInput {
     pub token: String,
     pub realm_name: Option<String>,
     pub usage: TokenUsage,
+    pub client_certificate: Option<ClientCertificate>,
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+use crate::certificate::Confirmation;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -76,6 +77,7 @@ pub struct GrantTypeParams {
     pub scope: Option<String>,
     pub code_verifier: Option<String>,
     pub resource: Option<String>,
+    pub confirmation: Option<Confirmation>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -163,6 +165,7 @@ pub struct GenerateTokensForUserInput {
     pub base_url: String,
     pub client_id: Option<Uuid>,
     pub scope: Option<String>,
+    pub confirmation: Option<Confirmation>,
 }
 
 impl CreateAuthSessionRequest {
@@ -237,6 +240,7 @@ pub struct GenerateTokenInput {
     /// The `acr` and `amr` claims; `None` when the session recorded no factor.
     pub authentication: Option<AuthenticationContext>,
     pub resource: Option<String>,
+    pub confirmation: Option<Confirmation>,
 }
 
 /// Request received by the application layer for a client-scope evaluation. The application

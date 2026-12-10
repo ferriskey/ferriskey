@@ -452,6 +452,7 @@ where
                 registration_source:
                     crate::domain::client::entities::ClientRegistrationSource::Admin,
                 auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
+                tls_client_certificate_bound_access_tokens: false,
             })
             .await?;
 
@@ -475,6 +476,7 @@ where
                 registration_source:
                     crate::domain::client::entities::ClientRegistrationSource::Admin,
                 auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
+                tls_client_certificate_bound_access_tokens: false,
             })
             .await?;
 
@@ -507,6 +509,7 @@ where
                 registration_source:
                     crate::domain::client::entities::ClientRegistrationSource::Admin,
                 auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
+                tls_client_certificate_bound_access_tokens: false,
             })
             .await?;
 
@@ -597,6 +600,7 @@ where
                 registration_source:
                     crate::domain::client::entities::ClientRegistrationSource::Admin,
                 auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
+                tls_client_certificate_bound_access_tokens: false,
             })
             .await?;
 

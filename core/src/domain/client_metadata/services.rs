@@ -191,6 +191,7 @@ where
                 consent_required: true,
                 registration_source: ClientRegistrationSource::MetadataDocument,
                 auth,
+                tls_client_certificate_bound_access_tokens: false,
             })
             .await?;
 
@@ -360,6 +361,7 @@ fn refresh(name: String, auth: ClientAuthSettings) -> UpdateClientRequest {
         jwks: Some(auth.jwks),
         jwks_uri: Some(auth.jwks_uri),
         certificate_subject: Some(auth.certificate_subject),
+        tls_client_certificate_bound_access_tokens: None,
     }
 }
 

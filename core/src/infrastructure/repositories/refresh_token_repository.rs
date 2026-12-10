@@ -153,6 +153,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             scope: Set(scope),
             previous_jti: Set(None),
             previous_token_hash: Set(None),
+            certificate_thumbprint: Set(None),
         };
 
         let refresh_token = model
@@ -193,6 +194,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             scope: Set(scope),
             previous_jti: Set(None),
             previous_token_hash: Set(None),
+            certificate_thumbprint: Set(None),
         };
 
         let refresh_token = model
@@ -352,6 +354,46 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             let current = model.token_hash.as_deref() == Some(hash.0.as_slice());
             as_presented(model, current)
         }))
+    }
+
+    async fn bind_certificate(&self, jti: Uuid, thumbprint: &str) -> Result<(), JwtError> {
+        crate::entity::refresh_tokens::Entity::update_many()
+            .col_expr(
+                crate::entity::refresh_tokens::Column::CertificateThumbprint,
+                Expr::value(thumbprint.to_string()),
+            )
+            .filter(crate::entity::refresh_tokens::Column::Jti.eq(jti))
+            .exec(&self.db)
+            .await
+            .map(|_| ())
+            .map_err(|e| JwtError::GenerationError(e.to_string()))
+    }
+
+    async fn bound_certificate_of_row(&self, id: Uuid) -> Result<Option<String>, JwtError> {
+        crate::entity::refresh_tokens::Entity::find_by_id(id)
+            .one(&self.db)
+            .await
+            .map(|model| model.and_then(|model| model.certificate_thumbprint))
+            .map_err(|e| JwtError::GenerationError(e.to_string()))
+    }
+
+    async fn bound_certificate_of_hash(
+        &self,
+        hash: RefreshTokenHash,
+    ) -> Result<Option<String>, JwtError> {
+        crate::entity::refresh_tokens::Entity::find()
+            .filter(
+                Condition::any()
+                    .add(crate::entity::refresh_tokens::Column::TokenHash.eq(hash.0.to_vec()))
+                    .add(
+                        crate::entity::refresh_tokens::Column::PreviousTokenHash
+                            .eq(hash.0.to_vec()),
+                    ),
+            )
+            .one(&self.db)
+            .await
+            .map(|model| model.and_then(|model| model.certificate_thumbprint))
+            .map_err(|e| JwtError::GenerationError(e.to_string()))
     }
 
     async fn revoke_by_hash(
