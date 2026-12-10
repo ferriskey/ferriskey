@@ -1771,6 +1771,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spec_2132_4_a_bound_actor_token_is_exchanged_only_with_its_certificate() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid", 3600);
+        let held = certificate(FIRST_THUMBPRINT);
+        let mut actor = actor_claims(&realm, REQUESTER);
+        actor.cnf = Some(Confirmation::of_certificate(&held));
+        let delegating = || {
+            Harness::new(&realm, requester.clone(), subject.clone())
+                .with_client(client(&realm, AUDIENCE))
+                .with_policy(delegating_policy(&realm, &requester))
+                .with_actor(actor.clone())
+        };
+
+        for presented in [None, Some(certificate(SECOND_THUMBPRINT))] {
+            let harness = delegating();
+            let mut request = params(&realm, delegated(Some(AUDIENCE)));
+            request.client_certificate = presented;
+
+            let err = harness
+                .build()
+                .exchange(request)
+                .await
+                .expect_err("a bound actor token needs its certificate");
+
+            assert_eq!(err, TokenExchangeError::InvalidRequest);
+            assert!(harness.nothing_issued());
+        }
+
+        let harness = delegating();
+        let mut request = params(&realm, delegated(Some(AUDIENCE)));
+        request.client_certificate = Some(held);
+        harness
+            .build()
+            .exchange(request)
+            .await
+            .expect("the certificate of the actor token is presented");
+
+        assert_eq!(harness.issued().sub, user.id);
+    }
+
+    #[tokio::test]
     async fn delegation_needs_the_policy_to_allow_it() {
         let (realm, requester, user) = standard();
         let subject = subject_claims(&user, REQUESTER, "openid", 3600);

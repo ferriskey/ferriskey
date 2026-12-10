@@ -5,7 +5,10 @@ use common::mtls::{
     CreatedClient, TestCertificate, client_credentials, create_client, create_client_response,
     presenting, self_signed_client,
 };
-use common::{SeededUser, TRUSTED_PROXY, TestApp, app, decode_unverified, mtls_app, rt};
+use common::{
+    ADMIN_PASSWORD, ADMIN_USERNAME, SeededUser, TRUSTED_PROXY, TestApp, app, decode_unverified,
+    mtls_app, rt,
+};
 use serde_json::{Value, json};
 
 const PASSWORD: &str = "Bound-Token-Passw0rd!";
@@ -240,6 +243,49 @@ fn spec_2132_4_a_bound_token_is_refused_without_its_certificate() {
         let with_its_certificate = presenting(userinfo(), &certificate).await;
         let without = userinfo().await;
         let with_another = presenting(userinfo(), &other).await;
+
+        assert_eq!(
+            with_its_certificate.status_code(),
+            200,
+            "{}",
+            with_its_certificate.text()
+        );
+        assert_eq!(without.status_code(), 401, "{}", without.text());
+        assert_eq!(with_another.status_code(), 401, "{}", with_another.text());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_bound_tokens_test -- --ignored"]
+fn spec_2132_4_a_bound_token_is_refused_by_the_admin_api_without_its_certificate() {
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = through_the_proxy(app);
+        let client = bound_secret_client(&server, app).await;
+        let certificate = TestCertificate::self_signed();
+        let other = TestCertificate::self_signed();
+        let administrator = SeededUser {
+            id: String::new(),
+            username: ADMIN_USERNAME.to_string(),
+            password: ADMIN_PASSWORD.to_string(),
+        };
+        let issued = tokens(
+            presenting(
+                password_grant(&server, app, &client, &administrator),
+                &certificate,
+            )
+            .await,
+        );
+        let access_token = issued["access_token"].as_str().expect("token");
+        let list_clients = || {
+            server
+                .get(&app.path("/clients"))
+                .add_header("Authorization", format!("Bearer {access_token}"))
+        };
+
+        let with_its_certificate = presenting(list_clients(), &certificate).await;
+        let without = list_clients().await;
+        let with_another = presenting(list_clients(), &other).await;
 
         assert_eq!(
             with_its_certificate.status_code(),
