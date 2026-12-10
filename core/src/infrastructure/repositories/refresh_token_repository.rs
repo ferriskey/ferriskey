@@ -37,6 +37,7 @@ impl From<crate::entity::refresh_tokens::Model> for RefreshToken {
             session_id: model.session_id,
             client_id: model.client_id,
             scope: model.scope,
+            certificate_thumbprint: model.certificate_thumbprint,
         }
     }
 }
@@ -50,7 +51,7 @@ WHERE id = $1 AND jti = $2 AND status = 'active' AND user_id = $10 AND family_id
 RETURNING
         id, jti, user_id, revoked, expires_at, created_at, family_id, status, replaced_by,
         rotated_at, session_id, resource, token_hash, client_id, scope, previous_jti,
-        previous_token_hash";
+        previous_token_hash, certificate_thumbprint";
 
 const CONSUME_AND_ROTATE_SQL: &str = "\
 UPDATE refresh_tokens t
@@ -60,7 +61,7 @@ FROM (
     SELECT
             id, jti, user_id, revoked, expires_at, created_at, family_id, status, replaced_by,
             rotated_at, session_id, resource, token_hash, client_id, scope, previous_jti,
-            previous_token_hash
+            previous_token_hash, certificate_thumbprint
     FROM refresh_tokens
     WHERE token_hash = $1 AND client_id = $2 AND status = 'active'
       AND (expires_at IS NULL OR expires_at > $4)
@@ -74,12 +75,14 @@ RETURNING
     o.session_id AS c_session_id, o.resource AS c_resource, o.token_hash AS c_token_hash,
     o.client_id AS c_client_id, o.scope AS c_scope, o.previous_jti AS c_previous_jti,
     o.previous_token_hash AS c_previous_token_hash,
+    o.certificate_thumbprint AS c_certificate_thumbprint,
     t.id AS s_id, t.jti AS s_jti, t.user_id AS s_user_id, t.revoked AS s_revoked,
     t.expires_at AS s_expires_at, t.created_at AS s_created_at, t.family_id AS s_family_id,
     t.status AS s_status, t.replaced_by AS s_replaced_by, t.rotated_at AS s_rotated_at,
     t.session_id AS s_session_id, t.resource AS s_resource, t.token_hash AS s_token_hash,
     t.client_id AS s_client_id, t.scope AS s_scope, t.previous_jti AS s_previous_jti,
-    t.previous_token_hash AS s_previous_token_hash";
+    t.previous_token_hash AS s_previous_token_hash,
+    t.certificate_thumbprint AS s_certificate_thumbprint";
 
 /// A row holds its current token and the one before it. Presenting the previous one reads as the
 /// superseded token it is, whatever the row's own status says about the current one.
@@ -366,14 +369,6 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             .exec(&self.db)
             .await
             .map(|_| ())
-            .map_err(|e| JwtError::GenerationError(e.to_string()))
-    }
-
-    async fn bound_certificate_of_row(&self, id: Uuid) -> Result<Option<String>, JwtError> {
-        crate::entity::refresh_tokens::Entity::find_by_id(id)
-            .one(&self.db)
-            .await
-            .map(|model| model.and_then(|model| model.certificate_thumbprint))
             .map_err(|e| JwtError::GenerationError(e.to_string()))
     }
 

@@ -50,6 +50,7 @@ use crate::domain::authentication::mapper_engine::{
 };
 use crate::domain::authentication::scope::resolve_requested_scope;
 use crate::domain::authentication::service_account_cache::{ServiceAccount, ServiceAccountCache};
+use crate::domain::certificate::Confirmation;
 use crate::domain::maintenance::ports::{
     MaintenanceWhitelistRepository, RealmMaintenanceWhitelistRepository,
 };
@@ -3851,13 +3852,13 @@ where
         let plan = RefreshPlan::new(self.refresh_token_format, lifetimes.refresh_token)?;
         let hash = token.hash();
 
-        if client.public_client && client.tls_client_certificate_bound_access_tokens {
+        if client.public_client {
             let bound = self
                 .refresh_token_repository
                 .bound_certificate_of_hash(hash)
                 .await
                 .map_err(|_| CoreError::InternalServerError)?;
-            ensure_refresh_binding(bound.as_deref(), params.confirmation.as_ref())?;
+            ensure_refresh_binding(bound.as_deref(), params.presented_certificate.as_ref())?;
         }
 
         if params.resource.is_some()
@@ -4024,13 +4025,11 @@ where
 
         authorize_client(&client, params.client_proof, ClientGrant::RefreshToken)?;
 
-        if client.public_client && client.tls_client_certificate_bound_access_tokens {
-            let bound = self
-                .refresh_token_repository
-                .bound_certificate_of_row(stored.id)
-                .await
-                .map_err(|_| CoreError::InternalServerError)?;
-            ensure_refresh_binding(bound.as_deref(), params.confirmation.as_ref())?;
+        if client.public_client {
+            ensure_refresh_binding(
+                stored.certificate_thumbprint.as_deref(),
+                params.presented_certificate.as_ref(),
+            )?;
         }
 
         if !stored.status.is_active() {
@@ -5730,6 +5729,10 @@ where
         };
 
         let confirmation = token_binding(&client, input.client_certificate.as_ref())?;
+        let presented_certificate = input
+            .client_certificate
+            .as_ref()
+            .map(Confirmation::of_certificate);
 
         let params = GrantTypeParams {
             realm: scope,
@@ -5746,6 +5749,7 @@ where
             code_verifier: input.code_verifier,
             resource: input.resource,
             confirmation,
+            presented_certificate,
         };
 
         let result = self

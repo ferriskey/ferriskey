@@ -135,11 +135,6 @@ pub trait RefreshTokenRepository: Send + Sync {
         thumbprint: &str,
     ) -> impl Future<Output = Result<(), SecurityError>> + Send;
 
-    fn bound_certificate_of_row(
-        &self,
-        id: Uuid,
-    ) -> impl Future<Output = Result<Option<String>, SecurityError>> + Send;
-
     fn bound_certificate_of_hash(
         &self,
         hash: RefreshTokenHash,

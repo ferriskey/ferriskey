@@ -7,7 +7,7 @@ use common::mtls::{
 };
 use common::{
     ADMIN_PASSWORD, ADMIN_USERNAME, SeededUser, TRUSTED_PROXY, TestApp, app, decode_unverified,
-    mtls_app, rt,
+    mtls_app, mtls_opaque_app, rt,
 };
 use serde_json::{Value, json};
 
@@ -72,6 +72,17 @@ fn refresh_grant(
         ("client_id", client.client_id.as_str()),
         ("refresh_token", refresh_token),
     ])
+}
+
+async fn stop_binding(server: &TestServer, app: &TestApp, client: &CreatedClient) {
+    let token = app.admin_token(server).await;
+    let response = server
+        .patch(&app.path(&format!("/clients/{}", client.id)))
+        .add_header("Authorization", format!("Bearer {token}"))
+        .json(&json!({ BOUND: false }))
+        .await;
+
+    assert_eq!(response.status_code(), 200, "{}", response.text());
 }
 
 fn tokens(response: TestResponse) -> Value {
@@ -357,6 +368,49 @@ fn spec_2132_5_a_public_client_refreshes_only_with_the_certificate_of_its_refres
             again_with_another.status_code(),
             again_with_another.text()
         );
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_bound_tokens_test -- --ignored"]
+fn a_refresh_token_stays_bound_once_its_client_stops_binding_tokens() {
+    rt().block_on(async {
+        for app in [mtls_app(), mtls_opaque_app()] {
+            let server = through_the_proxy(app);
+            let user = app.user(&server, PASSWORD).await;
+            let client = bound_public_client(&server, app).await;
+            let certificate = TestCertificate::self_signed();
+            let other = TestCertificate::self_signed();
+            let issued = tokens(
+                presenting(password_grant(&server, app, &client, &user), &certificate).await,
+            );
+            let refresh_token = issued["refresh_token"].as_str().expect("refresh token");
+            stop_binding(&server, app, &client).await;
+
+            let without = refresh_grant(&server, app, &client, refresh_token).await;
+            let with_another =
+                presenting(refresh_grant(&server, app, &client, refresh_token), &other).await;
+
+            assert_eq!(error_of(&without), "invalid_grant", "{}", without.text());
+            assert_eq!(
+                error_of(&with_another),
+                "invalid_grant",
+                "{}",
+                with_another.text()
+            );
+
+            let refreshed = tokens(
+                presenting(
+                    refresh_grant(&server, app, &client, refresh_token),
+                    &certificate,
+                )
+                .await,
+            );
+            assert_eq!(
+                bound_thumbprint(refreshed["access_token"].as_str().expect("token")),
+                Value::Null
+            );
+        }
     });
 }
 

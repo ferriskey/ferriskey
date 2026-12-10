@@ -52,6 +52,7 @@ static CACHED_OPAQUE_APP: OnceLock<TestApp> = OnceLock::new();
 static ASYNC_COMMIT_OPAQUE_APP: OnceLock<TestApp> = OnceLock::new();
 
 static MTLS_APP: OnceLock<TestApp> = OnceLock::new();
+static MTLS_OPAQUE_APP: OnceLock<TestApp> = OnceLock::new();
 
 pub const PUBLIC_URL: &str = "https://auth.test";
 pub const MTLS_PUBLIC_URL: &str = "https://mtls.auth.test";
@@ -118,18 +119,26 @@ pub fn sealed_app() -> &'static TestApp {
     SEALED_APP.get_or_init(|| boot_sealed_blocking(SEALING_KEYS))
 }
 
+fn reading_client_certificates() -> ServerArgs {
+    ServerArgs {
+        public_url: Some(PUBLIC_URL.to_string()),
+        mtls_public_url: Some(MTLS_PUBLIC_URL.to_string()),
+        client_certificate: Some(ClientCertificateArgs {
+            header: CLIENT_CERT_HEADER.parse().expect("header name"),
+            trusted_proxies: vec!["10.0.0.0/8".parse().expect("trusted network")],
+        }),
+        ..ServerArgs::default()
+    }
+}
+
 pub fn mtls_app() -> &'static TestApp {
-    MTLS_APP.get_or_init(|| {
-        boot_server(ServerArgs {
-            public_url: Some(PUBLIC_URL.to_string()),
-            mtls_public_url: Some(MTLS_PUBLIC_URL.to_string()),
-            client_certificate: Some(ClientCertificateArgs {
-                header: CLIENT_CERT_HEADER.parse().expect("header name"),
-                trusted_proxies: vec!["10.0.0.0/8".parse().expect("trusted network")],
-            }),
-            ..ServerArgs::default()
-        })
-    })
+    MTLS_APP
+        .get_or_init(|| boot_server(reading_client_certificates(), RefreshTokenFormat::default()))
+}
+
+pub fn mtls_opaque_app() -> &'static TestApp {
+    MTLS_OPAQUE_APP
+        .get_or_init(|| boot_server(reading_client_certificates(), RefreshTokenFormat::Opaque))
 }
 
 fn boot_blocking(
@@ -170,13 +179,13 @@ pub async fn master_instance(secrets_encryption_keys: &str) -> TestApp {
     .await
 }
 
-fn boot_server(server: ServerArgs) -> TestApp {
+fn boot_server(server: ServerArgs, refresh_token_format: RefreshTokenFormat) -> TestApp {
     block_on_boot(TestApp::boot(
         0,
         false,
         server,
         "",
-        RefreshTokenFormat::default(),
+        refresh_token_format,
         None,
     ))
 }

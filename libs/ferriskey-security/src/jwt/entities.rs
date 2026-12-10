@@ -330,6 +330,7 @@ pub struct RefreshToken {
     pub session_id: Option<Uuid>,
     pub client_id: Option<String>,
     pub scope: Option<String>,
+    pub certificate_thumbprint: Option<String>,
 }
 
 impl RefreshToken {
@@ -361,6 +362,7 @@ impl RefreshToken {
             session_id: None,
             client_id: None,
             scope: None,
+            certificate_thumbprint: None,
         }
     }
 }
