@@ -7,6 +7,7 @@ use crate::domain::authentication::pushed_authorization::entities::{
 };
 use crate::domain::authentication::pushed_authorization::ports::PushedAuthorizationRequestRepository;
 use crate::domain::common::entities::app_errors::CoreError;
+use crate::domain::common::maintenance::MaintenanceLane;
 use crate::domain::realm::entities::RealmId;
 use crate::infrastructure::retention::{RETENTION_BATCH_SIZE, SWEEP_INTERVAL, purge_in_batches};
 
@@ -130,12 +131,14 @@ pub async fn pushed_authorization_request_retention_task<
     S: PushedAuthorizationRequestRepository,
 >(
     store: S,
+    lane: MaintenanceLane,
 ) {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         ticker.tick().await;
+        let _turn = lane.turn().await;
 
         let purged = purge_in_batches(
             "pushed_authorization_requests",

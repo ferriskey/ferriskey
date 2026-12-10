@@ -15,6 +15,7 @@ use crate::domain::authentication::device_flow::value_objects::{
 };
 use crate::domain::authentication::entities::JwtToken;
 use crate::domain::authentication::value_objects::GenerateTokensForUserInput;
+use crate::domain::common::maintenance::MaintenanceLane;
 use crate::domain::realm::entities::RealmId;
 use crate::domain::webhook::entities::webhook_payload::WebhookPayload;
 use crate::domain::webhook::entities::webhook_trigger::WebhookTrigger;
@@ -347,8 +348,11 @@ where
     }
 }
 
-pub async fn purge_expired_device_sessions_task<S>(service: S, period: std::time::Duration)
-where
+pub async fn purge_expired_device_sessions_task<S>(
+    service: S,
+    period: std::time::Duration,
+    lane: MaintenanceLane,
+) where
     S: DeviceFlowService,
 {
     let mut ticker = tokio::time::interval(period);
@@ -356,6 +360,7 @@ where
 
     loop {
         ticker.tick().await;
+        let _turn = lane.turn().await;
         match service.purge_expired_sessions().await {
             Ok(0) => {}
             Ok(removed) => {
