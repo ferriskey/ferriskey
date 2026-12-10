@@ -27,7 +27,7 @@ const EKU_OCSP_SIGNING: &[u8] = &[43, 6, 1, 5, 5, 7, 3, 9];
 const CLOCK_SKEW_MINUTES: i64 = 5;
 const CACHED_FOR_AT_MOST_MINUTES: i64 = 60;
 const CACHED_WITHOUT_NEXT_UPDATE_MINUTES: i64 = 5;
-const ACCEPTED_AGE_WITHOUT_NEXT_UPDATE_HOURS: i64 = 24;
+const ACCEPTED_AGE_WITHOUT_NEXT_UPDATE_MINUTES: i64 = 60;
 const MAX_CACHED_VERDICTS: usize = 10_000;
 
 #[derive(Sequence)]
@@ -197,7 +197,7 @@ fn verdict(answer: &SingleResponse, at: DateTime<Utc>) -> Option<Verdict> {
             next_update.min(at + Duration::minutes(CACHED_FOR_AT_MOST_MINUTES))
         }
         None => {
-            if this_update < at - Duration::hours(ACCEPTED_AGE_WITHOUT_NEXT_UPDATE_HOURS) {
+            if this_update < at - Duration::minutes(ACCEPTED_AGE_WITHOUT_NEXT_UPDATE_MINUTES) {
                 return None;
             }
             at + Duration::minutes(CACHED_WITHOUT_NEXT_UPDATE_MINUTES)
