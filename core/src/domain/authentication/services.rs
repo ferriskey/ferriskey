@@ -6,6 +6,7 @@ use std::thread;
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use ferriskey_domain::device_session::entities::SelectedAccount;
 use ferriskey_security::crypto::password_check::verify_password_credential;
 use ferriskey_security::jwt::ports::KeyStoreRepository;
@@ -5701,6 +5702,9 @@ where
             ClientGrant::for_token_grant(&grant_type)?,
         )
         .await?;
+        CertificateRules::from(&scope)
+            .check(CertificateUse::from(&client))
+            .map_err(|violation| CoreError::UnauthorizedClient(violation.to_string()))?;
 
         // The code grant continues the flow the authorize step already opened.
         // The refresh grant stays untraced for now: it fires on every token

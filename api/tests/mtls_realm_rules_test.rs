@@ -1,0 +1,399 @@
+mod common;
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use axum_test::{TestResponse, TestServer};
+use common::mtls::{
+    CreatedClient, TestCertificate, client_credentials, create_client, create_client_response,
+    presenting, self_signed_client,
+};
+use common::{TRUSTED_PROXY, TestApp, app, decode_unverified, mtls_app, rt};
+use serde_json::{Value, json};
+
+const AUTHENTICATION: &str = "require_client_certificate_authentication";
+const BOUND_TOKENS: &str = "require_certificate_bound_access_tokens";
+const BOUND: &str = "tls_client_certificate_bound_access_tokens";
+const PASSWORD: &str = "Realm-Rules-Passw0rd!";
+
+static REALM_SETTINGS: Mutex<()> = Mutex::new(());
+
+fn one_test_at_a_time() -> MutexGuard<'static, ()> {
+    REALM_SETTINGS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+const FIELDS: [&str; 2] = [AUTHENTICATION, BOUND_TOKENS];
+
+async fn update(app: &TestApp, server: &TestServer, admin: &str, body: Value) -> TestResponse {
+    server
+        .put(&app.path("/settings"))
+        .authorization_bearer(admin)
+        .json(&body)
+        .await
+}
+
+async fn read(app: &TestApp, server: &TestServer, admin: &str) -> Value {
+    let response = server.get(&app.path("")).authorization_bearer(admin).await;
+    assert_eq!(response.status_code(), 200, "{}", response.text());
+    response.json::<Value>()["settings"].clone()
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn settings_default_to_false_and_toggle_independently() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+
+        let initial = read(app, &server, &admin).await;
+        for field in FIELDS {
+            assert_eq!(initial[field], false, "{field}");
+        }
+
+        for field in FIELDS {
+            let other = FIELDS.iter().find(|name| **name != field).expect("other");
+
+            let on = update(app, &server, &admin, json!({ field: true })).await;
+            assert_eq!(on.status_code(), 200, "{}", on.text());
+            let settings = read(app, &server, &admin).await;
+            assert_eq!(settings[field], true, "{field}");
+            assert_eq!(settings[*other], false, "{other}");
+
+            let off = update(app, &server, &admin, json!({ field: false })).await;
+            assert_eq!(off.status_code(), 200, "{}", off.text());
+            let settings = read(app, &server, &admin).await;
+            assert_eq!(settings[field], false, "{field}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn settings_refuse_a_rule_while_certificate_handling_is_off() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+
+        for field in FIELDS {
+            let refused = update(app, &server, &admin, json!({ field: true })).await;
+            assert_eq!(refused.status_code(), 422, "{field}: {}", refused.text());
+            assert!(
+                refused.text().contains("client_certificates_disabled"),
+                "{field}: {}",
+                refused.text()
+            );
+
+            let accepted = update(app, &server, &admin, json!({ field: false })).await;
+            assert_eq!(accepted.status_code(), 200, "{field}: {}", accepted.text());
+        }
+
+        let settings = read(app, &server, &admin).await;
+        for field in FIELDS {
+            assert_eq!(settings[field], false, "{field}");
+        }
+    });
+}
+
+async fn with_rules(app: &TestApp, server: &TestServer, rules: Value) {
+    let admin = app.admin_token(server).await;
+    let mut body = json!({ AUTHENTICATION: false, BOUND_TOKENS: false });
+    body.as_object_mut()
+        .expect("object")
+        .extend(rules.as_object().expect("object").clone());
+
+    let response = update(app, server, &admin, body).await;
+
+    assert_eq!(response.status_code(), 200, "{}", response.text());
+}
+
+fn secret_credentials(
+    server: &TestServer,
+    app: &TestApp,
+    client: &CreatedClient,
+) -> axum_test::TestRequest {
+    server.post(&app.oidc("token")).form(&[
+        ("grant_type", "client_credentials"),
+        ("client_id", client.client_id.as_str()),
+        (
+            "client_secret",
+            client.secret.as_deref().expect("client secret"),
+        ),
+    ])
+}
+
+fn error_of(response: &TestResponse) -> Value {
+    serde_json::from_str::<Value>(&response.text())
+        .map(|body| body["error"].clone())
+        .unwrap_or(Value::Null)
+}
+
+async fn patch_client(
+    app: &TestApp,
+    server: &TestServer,
+    client: &CreatedClient,
+    body: Value,
+) -> TestResponse {
+    let admin = app.admin_token(server).await;
+    server
+        .patch(&app.path(&format!("/clients/{}", client.id)))
+        .authorization_bearer(&admin)
+        .json(&body)
+        .await
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn spec_2133_1_a_realm_can_require_certificate_authentication() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = app.server_reached_from(TRUSTED_PROXY);
+        let certificate = TestCertificate::self_signed();
+        let by_secret = create_client(&server, app, json!({})).await;
+        let by_certificate = self_signed_client(&server, app, &certificate).await;
+
+        with_rules(app, &server, json!({ AUTHENTICATION: true })).await;
+
+        let (_, created) = create_client_response(&server, app, json!({})).await;
+        let downgraded = patch_client(
+            app,
+            &server,
+            &by_certificate,
+            json!({ "token_endpoint_auth_method": "client_secret_basic" }),
+        )
+        .await;
+        let renamed = patch_client(app, &server, &by_secret, json!({ "name": "renamed" })).await;
+        let at_the_token_endpoint = secret_credentials(&server, app, &by_secret).await;
+        let with_a_certificate = presenting(
+            client_credentials(&server, app, &by_certificate.client_id),
+            &certificate,
+        )
+        .await;
+        let compliant = self_signed_client(&server, app, &TestCertificate::self_signed()).await;
+
+        with_rules(app, &server, json!({})).await;
+        let once_lifted = secret_credentials(&server, app, &by_secret).await;
+
+        assert_eq!(created.status_code(), 400, "{}", created.text());
+        assert_eq!(downgraded.status_code(), 400, "{}", downgraded.text());
+        assert_eq!(renamed.status_code(), 200, "{}", renamed.text());
+        assert_eq!(
+            at_the_token_endpoint.status_code(),
+            400,
+            "{}",
+            at_the_token_endpoint.text()
+        );
+        assert_eq!(error_of(&at_the_token_endpoint), "unauthorized_client");
+        assert_eq!(
+            with_a_certificate.status_code(),
+            200,
+            "{}",
+            with_a_certificate.text()
+        );
+        assert!(!compliant.client_id.is_empty());
+        assert_eq!(once_lifted.status_code(), 200, "{}", once_lifted.text());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn spec_2133_2_a_realm_can_require_certificate_bound_tokens() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = app.server_reached_from(TRUSTED_PROXY);
+        let certificate = TestCertificate::self_signed();
+        let unbound = create_client(&server, app, json!({})).await;
+        let bound = create_client(&server, app, json!({ BOUND: true })).await;
+
+        with_rules(app, &server, json!({ BOUND_TOKENS: true })).await;
+
+        let (_, created) = create_client_response(&server, app, json!({})).await;
+        let loosened = patch_client(app, &server, &bound, json!({ BOUND: false })).await;
+        let at_the_token_endpoint =
+            presenting(secret_credentials(&server, app, &unbound), &certificate).await;
+        let with_bound_tokens =
+            presenting(secret_credentials(&server, app, &bound), &certificate).await;
+        let compliant = create_client(&server, app, json!({ BOUND: true })).await;
+
+        with_rules(app, &server, json!({})).await;
+
+        assert_eq!(created.status_code(), 400, "{}", created.text());
+        assert_eq!(loosened.status_code(), 400, "{}", loosened.text());
+        assert_eq!(
+            at_the_token_endpoint.status_code(),
+            400,
+            "{}",
+            at_the_token_endpoint.text()
+        );
+        assert_eq!(error_of(&at_the_token_endpoint), "unauthorized_client");
+        assert_eq!(
+            with_bound_tokens.status_code(),
+            200,
+            "{}",
+            with_bound_tokens.text()
+        );
+        assert_eq!(
+            decode_unverified(
+                with_bound_tokens.json::<Value>()["access_token"]
+                    .as_str()
+                    .expect("token")
+            )["cnf"]["x5t#S256"],
+            certificate.thumbprint()
+        );
+        assert!(!compliant.client_id.is_empty());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn spec_2133_3_public_clients_are_not_affected_by_the_rules() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = app.server_reached_from(TRUSTED_PROXY);
+        let user = app.user(&server, PASSWORD).await;
+
+        with_rules(
+            app,
+            &server,
+            json!({ AUTHENTICATION: true, BOUND_TOKENS: true }),
+        )
+        .await;
+
+        let (client_id, created) = create_client_response(
+            &server,
+            app,
+            json!({
+                "public_client": true,
+                "client_type": "public",
+                "service_account_enabled": false,
+                "direct_access_grants_enabled": true,
+            }),
+        )
+        .await;
+        let signed_in = server
+            .post(&app.oidc("token"))
+            .form(&[
+                ("grant_type", "password"),
+                ("client_id", client_id.as_str()),
+                ("username", user.username.as_str()),
+                ("password", user.password.as_str()),
+                ("scope", "openid"),
+            ])
+            .await;
+
+        with_rules(app, &server, json!({})).await;
+
+        assert_eq!(created.status_code(), 201, "{}", created.text());
+        assert_eq!(signed_in.status_code(), 200, "{}", signed_in.text());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn the_rules_reach_dynamic_registration_and_every_grant() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = app.server_reached_from(TRUSTED_PROXY);
+        let admin = app.admin_token(&server).await;
+        let user = app.user(&server, PASSWORD).await;
+        let by_secret = create_client(
+            &server,
+            app,
+            json!({ "token_exchange_enabled": true, "direct_access_grants_enabled": true }),
+        )
+        .await;
+        let secret = by_secret.secret.as_deref().expect("client secret");
+        let signed_in = server
+            .post(&app.oidc("token"))
+            .form(&[
+                ("grant_type", "password"),
+                ("client_id", by_secret.client_id.as_str()),
+                ("client_secret", secret),
+                ("username", user.username.as_str()),
+                ("password", user.password.as_str()),
+                ("scope", "openid"),
+            ])
+            .await;
+        assert_eq!(signed_in.status_code(), 200, "{}", signed_in.text());
+        let subject_token = signed_in.json::<Value>()["access_token"]
+            .as_str()
+            .expect("access token")
+            .to_string();
+        let exchange = || {
+            server.post(&app.oidc("token")).form(&[
+                (
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:token-exchange",
+                ),
+                ("subject_token", subject_token.as_str()),
+                (
+                    "subject_token_type",
+                    "urn:ietf:params:oauth:token-type:access_token",
+                ),
+                ("client_id", by_secret.client_id.as_str()),
+                ("client_secret", secret),
+            ])
+        };
+        let register = |method: &'static str| {
+            server.post(&app.path("/clients/register")).json(&json!({
+                "redirect_uris": ["https://app.example/cb"],
+                "token_endpoint_auth_method": method,
+            }))
+        };
+        let opened = update(app, &server, &admin, json!({ "dcr_enabled": true })).await;
+        assert_eq!(opened.status_code(), 200, "{}", opened.text());
+        let exchanged_before = exchange().await;
+
+        with_rules(app, &server, json!({ AUTHENTICATION: true })).await;
+
+        let registered_with_a_secret = register("client_secret_basic").await;
+        let registered_public = register("none").await;
+        let device_poll = server
+            .post(&app.oidc("token"))
+            .form(&[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", "01a25da8-e700-73f1-84c0-e62abb12cf08"),
+                ("client_id", by_secret.client_id.as_str()),
+                ("client_secret", secret),
+            ])
+            .await;
+        let exchanged = exchange().await;
+
+        with_rules(app, &server, json!({})).await;
+        let closed = update(app, &server, &admin, json!({ "dcr_enabled": false })).await;
+        assert_eq!(closed.status_code(), 200, "{}", closed.text());
+
+        assert_eq!(
+            registered_with_a_secret.status_code(),
+            400,
+            "{}",
+            registered_with_a_secret.text()
+        );
+        assert_eq!(
+            error_of(&registered_with_a_secret),
+            "invalid_client_metadata"
+        );
+        assert_eq!(
+            registered_public.status_code(),
+            201,
+            "{}",
+            registered_public.text()
+        );
+        assert_eq!(error_of(&device_poll), "unauthorized_client");
+        assert_eq!(
+            exchanged_before.status_code(),
+            200,
+            "{}",
+            exchanged_before.text()
+        );
+        assert_eq!(error_of(&exchanged), "unauthorized_client");
+    });
+}

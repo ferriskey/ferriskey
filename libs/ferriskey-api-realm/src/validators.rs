@@ -108,6 +108,8 @@ pub struct UpdateRealmSettingValidator {
     pub account_chooser_show_email: Option<bool>,
     /// Refuse `/auth` requests that were not pushed first (RFC 9126 §5).
     pub require_pushed_authorization_requests: Option<bool>,
+    pub require_client_certificate_authentication: Option<bool>,
+    pub require_certificate_bound_access_tokens: Option<bool>,
     /// The realm's own `acr` values, each mapped to a level of assurance
     /// (1: one factor, 2: multi-factor). Replaces the whole map.
     #[schema(value_type = Option<std::collections::BTreeMap<String, u8>>)]
@@ -387,15 +389,21 @@ mod mcp_settings_validator_tests {
             "dcr_enabled": false,
             "allowed_resources": ["https://mcp.example.com"],
             "cimd_allowed_hosts": ["example.com"],
-            "require_pushed_authorization_requests": true
+            "require_pushed_authorization_requests": true,
+            "require_client_certificate_authentication": true,
+            "require_certificate_bound_access_tokens": false
         }))
         .expect("deserializes");
         assert!(ok.validate().is_ok());
         assert_eq!(ok.cimd_enabled, Some(true));
         assert_eq!(ok.require_pushed_authorization_requests, Some(true));
+        assert_eq!(ok.require_client_certificate_authentication, Some(true));
+        assert_eq!(ok.require_certificate_bound_access_tokens, Some(false));
 
         let empty: UpdateRealmSettingValidator =
             serde_json::from_value(json!({})).expect("deserializes");
+        assert_eq!(empty.require_client_certificate_authentication, None);
+        assert_eq!(empty.require_certificate_bound_access_tokens, None);
         assert!(empty.validate().is_ok());
         assert!(empty.allowed_resources.is_none());
     }

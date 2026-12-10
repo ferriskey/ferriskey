@@ -81,6 +81,9 @@ impl From<Model> for RealmSetting {
             account_chooser_enabled: value.account_chooser_enabled,
             account_chooser_show_email: value.account_chooser_show_email,
             require_pushed_authorization_requests: value.require_pushed_authorization_requests,
+            require_client_certificate_authentication: value
+                .require_client_certificate_authentication,
+            require_certificate_bound_access_tokens: value.require_certificate_bound_access_tokens,
             acr_loa_map: serde_json::from_value(value.acr_loa_map).unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "Ignoring an unreadable acr_loa_map");
                 AcrLoaMap::default()
@@ -138,8 +141,29 @@ mod tests {
             account_chooser_enabled: false,
             account_chooser_show_email: false,
             require_pushed_authorization_requests: false,
+            require_client_certificate_authentication: false,
+            require_certificate_bound_access_tokens: false,
             acr_loa_map: serde_json::json!({}),
         }
+    }
+
+    #[test]
+    fn maps_the_certificate_rules() {
+        let mut model = base_model();
+        model.require_client_certificate_authentication = true;
+
+        let setting = RealmSetting::from(model);
+
+        assert!(setting.require_client_certificate_authentication);
+        assert!(!setting.require_certificate_bound_access_tokens);
+
+        let mut model = base_model();
+        model.require_certificate_bound_access_tokens = true;
+
+        let setting = RealmSetting::from(model);
+
+        assert!(!setting.require_client_certificate_authentication);
+        assert!(setting.require_certificate_bound_access_tokens);
     }
 
     #[test]
