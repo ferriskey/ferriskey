@@ -126,7 +126,7 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 
 1. A client with a pattern is accepted when the pattern matches the whole DN.
 2. `CN=app` as a pattern does not accept `CN=app-2`.
-3. An invalid pattern is refused when the client is saved.
+3. An invalid pattern is refused when the client is saved. A pattern cannot be set through dynamic registration.
 
 ### #2132
 
@@ -176,8 +176,8 @@ Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. 
 | 1 | #2127 | `feat/2127-mtls-client-certificate-header` | PR #2138 |
 | 2 | #2128 | `feat/2128-mtls-self-signed-client-auth` | PR #2139 |
 | 3 | #2129 | `feat/2129-mtls-pki-client-auth` | PR #2140 |
-| 4 | #2130 | `feat/2130-mtls-revocation` | in review |
-| 5 | #2131 | `feat/2131-mtls-subject-dn-pattern` | pending |
+| 4 | #2130 | `feat/2130-mtls-revocation` | PR #2141 |
+| 5 | #2131 | `feat/2131-mtls-subject-dn-pattern` | in review |
 | 6 | #2132 | `feat/2132-mtls-certificate-bound-tokens` | pending |
 | 7 | #2133 | `feat/2133-mtls-realm-rules` | pending |
 | 8 | #2134 | `feat/2134-mtls-direct-tls` | pending |
