@@ -1,6 +1,9 @@
 use crate::domain::{
     authentication::value_objects::Identity,
-    certificate::{CreateTrustAnchorInput, TrustAnchor, TrustAnchorReference, TrustAnchorService},
+    certificate::{
+        CreateTrustAnchorInput, TrustAnchor, TrustAnchorReference, TrustAnchorService,
+        UpdateTrustAnchorInput,
+    },
     common::entities::app_errors::CoreError,
 };
 
@@ -44,6 +47,16 @@ impl TrustAnchorService for ApplicationService {
     ) -> Result<(), CoreError> {
         self.trust_anchor_service
             .delete_trust_anchor(identity, reference)
+            .await
+    }
+
+    async fn update_trust_anchor(
+        &self,
+        identity: Identity,
+        input: UpdateTrustAnchorInput,
+    ) -> Result<TrustAnchor, CoreError> {
+        self.trust_anchor_service
+            .update_trust_anchor(identity, input)
             .await
     }
 }

@@ -411,4 +411,26 @@ pub struct CreateTrustAnchorValidator {
         message = "certificate_pem must be 1 to 16384 characters"
     ))]
     pub certificate_pem: String,
+    #[validate(length(max = 2048, message = "crl_url must be at most 2048 characters"))]
+    #[serde(default)]
+    pub crl_url: Option<String>,
+    #[validate(length(max = 2048, message = "ocsp_url must be at most 2048 characters"))]
+    #[serde(default)]
+    pub ocsp_url: Option<String>,
+    #[serde(default)]
+    pub accept_unknown_revocation_status: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Validate, ToSchema)]
+pub struct UpdateTrustAnchorValidator {
+    #[validate(length(min = 1, max = 255, message = "name must be 1 to 255 characters"))]
+    pub name: String,
+    #[validate(length(max = 2048, message = "crl_url must be at most 2048 characters"))]
+    #[serde(default)]
+    pub crl_url: Option<String>,
+    #[validate(length(max = 2048, message = "ocsp_url must be at most 2048 characters"))]
+    #[serde(default)]
+    pub ocsp_url: Option<String>,
+    #[serde(default)]
+    pub accept_unknown_revocation_status: bool,
 }

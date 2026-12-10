@@ -2,10 +2,16 @@ use axum::http::HeaderValue;
 use axum_test::{TestRequest, TestResponse, TestServer};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::routing::get;
+use chrono::{Datelike, Days, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use rcgen::{
-    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+    BasicConstraints, CertificateParams, CertificateRevocationListParams, DnType,
+    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose,
+    PKCS_ECDSA_P256_SHA256, RevokedCertParams, SerialNumber,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -33,6 +39,57 @@ pub fn named(common_name: &str) -> CertificateParams {
     params
 }
 
+pub fn client_numbered(common_name: &str, serial: u64) -> CertificateParams {
+    let mut params = client_named(common_name);
+    params.serial_number = Some(SerialNumber::from(serial));
+    params
+}
+
+pub struct CrlServer {
+    pub url: String,
+    published: Arc<Mutex<Vec<u8>>>,
+}
+
+impl CrlServer {
+    pub async fn publishing(crl: Vec<u8>) -> Self {
+        let published = Arc::new(Mutex::new(crl));
+        let served = Arc::clone(&published);
+        let router = Router::new().route(
+            "/ca.crl",
+            get(move || {
+                let served = Arc::clone(&served);
+                async move { served.lock().expect("crl lock").clone() }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the crl server");
+        let url = format!(
+            "http://{}/ca.crl",
+            listener.local_addr().expect("crl server address")
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("serve crls");
+        });
+
+        Self { url, published }
+    }
+
+    pub fn publish(&self, crl: Vec<u8>) {
+        *self.published.lock().expect("crl lock") = crl;
+    }
+}
+
+pub async fn unreachable_url() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("reserve a port");
+    format!(
+        "http://{}/ca.crl",
+        listener.local_addr().expect("reserved address")
+    )
+}
+
 pub fn client_named(common_name: &str) -> CertificateParams {
     let mut params = named(common_name);
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
@@ -58,6 +115,34 @@ impl TestAuthority {
             pem: certificate.pem(),
             issuer: Issuer::new(params, key),
         }
+    }
+
+    pub fn crl(&self, revoked: &[u64]) -> Vec<u8> {
+        let day = |date: chrono::DateTime<Utc>| {
+            rcgen::date_time_ymd(date.year(), date.month() as u8, date.day() as u8)
+        };
+        let yesterday = Utc::now() - Days::new(1);
+
+        CertificateRevocationListParams {
+            this_update: day(yesterday),
+            next_update: day(yesterday + Days::new(30)),
+            crl_number: SerialNumber::from(1u64),
+            issuing_distribution_point: None,
+            revoked_certs: revoked
+                .iter()
+                .map(|serial| RevokedCertParams {
+                    serial_number: SerialNumber::from(*serial),
+                    revocation_time: day(yesterday),
+                    reason_code: None,
+                    invalidity_date: None,
+                })
+                .collect(),
+            key_identifier_method: KeyIdMethod::Sha256,
+        }
+        .signed_by(&self.issuer)
+        .expect("sign crl")
+        .der()
+        .to_vec()
     }
 
     pub fn issue(&self, params: CertificateParams) -> TestCertificate {
@@ -219,6 +304,15 @@ pub fn client_credentials(server: &TestServer, app: &TestApp, client_id: &str) -
 }
 
 pub async fn trust(server: &TestServer, app: &TestApp, authority: &TestAuthority) -> Uuid {
+    trust_checking(server, app, authority, None).await
+}
+
+pub async fn trust_checking(
+    server: &TestServer,
+    app: &TestApp,
+    authority: &TestAuthority,
+    crl_url: Option<&str>,
+) -> Uuid {
     let token = app.admin_token(server).await;
     let response = server
         .post(&app.path("/trust-anchors"))
@@ -226,6 +320,7 @@ pub async fn trust(server: &TestServer, app: &TestApp, authority: &TestAuthority
         .json(&json!({
             "name": format!("anchor-{}", Uuid::new_v4().simple()),
             "certificate_pem": authority.pem,
+            "crl_url": crl_url,
         }))
         .await;
     assert_eq!(response.status_code(), 201, "{}", response.text());

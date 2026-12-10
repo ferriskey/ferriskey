@@ -85,7 +85,8 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 5. Refresh tokens are bound for public clients only. A confidential client rotates its certificate and keeps its refresh tokens; it authenticates on every refresh.
 6. Realm rules (#2133) apply to confidential clients. A browser client cannot present a certificate, and the console is one.
 7. Certificate methods are refused at the HTTP boundary while certificate handling is off (`check_certificate_method`): whether a certificate can arrive is a property of the deployment, not of the realm. A client imported with such a method fails closed.
-8. Acceptance lines are `spec_<issue>_<n>_*` tests in `api/tests/mtls_*_test.rs`. No new cucumber binary: the CI script special-cases `harness = false` binaries by name.
+8. Revocation is set per trust anchor: `crl_url`, `ocsp_url`, and whether an unreadable status is accepted. The responder is asked first and the CRL answers when it does not. A CRL is fetched again once it is an hour old or past its `nextUpdate`; one that cannot be refreshed is used until it expires. An OCSP answer is kept until its `nextUpdate`, an hour at most. `REVOCATION_ALLOW_PRIVATE_ENDPOINTS` lets both sources live on an internal network; link-local addresses stay refused.
+9. Acceptance lines are `spec_<issue>_<n>_*` tests in `api/tests/mtls_*_test.rs`. No new cucumber binary: the CI script special-cases `harness = false` binaries by name.
 
 ## Acceptance
 
@@ -166,7 +167,7 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 
 ## Simulation
 
-Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. #2130 caches and refreshes CRLs: tests drive time through a clock passed to the cache.
+Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. #2130 caches CRLs and OCSP answers: its tests pass the instant to `validate`, so no test sleeps.
 
 ## Workstreams
 
@@ -174,8 +175,8 @@ Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. 
 |---|---|---|---|
 | 1 | #2127 | `feat/2127-mtls-client-certificate-header` | PR #2138 |
 | 2 | #2128 | `feat/2128-mtls-self-signed-client-auth` | PR #2139 |
-| 3 | #2129 | `feat/2129-mtls-pki-client-auth` | in review |
-| 4 | #2130 | `feat/2130-mtls-revocation` | pending |
+| 3 | #2129 | `feat/2129-mtls-pki-client-auth` | PR #2140 |
+| 4 | #2130 | `feat/2130-mtls-revocation` | in review |
 | 5 | #2131 | `feat/2131-mtls-subject-dn-pattern` | pending |
 | 6 | #2132 | `feat/2132-mtls-certificate-bound-tokens` | pending |
 | 7 | #2133 | `feat/2133-mtls-realm-rules` | pending |
@@ -197,3 +198,4 @@ DATABASE_NAME=<scratch> cargo test -p ferriskey-api --test <mtls suite> -- --inc
 
 Amended: 2026-12-10 acceptance #2127-2 no longer promises a fixed issuer, which depends on #2042.
 Amended: 2026-12-10 the admin API takes `certificate_subject` as a kind and a value; the RFC 8705 field names stay on dynamic registration.
+Amended: 2026-12-10 #2130 refreshes a CRL when it is read and too old, not from a background task.

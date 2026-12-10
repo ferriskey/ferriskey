@@ -6,8 +6,8 @@ use tracing::instrument;
 
 use crate::domain::authentication::value_objects::Identity;
 use crate::domain::certificate::{
-    CreateTrustAnchorInput, TrustAnchor, TrustAnchorReference, TrustAnchorRepository,
-    TrustAnchorService, parse_ca_certificate_pem,
+    CreateTrustAnchorInput, RevocationSettings, TrustAnchor, TrustAnchorReference,
+    TrustAnchorRepository, TrustAnchorService, UpdateTrustAnchorInput, parse_ca_certificate_pem,
 };
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::generate_uuid_v7;
@@ -34,6 +34,12 @@ fn validated_name(name: &str) -> Result<&str, CoreError> {
         )));
     }
     Ok(name)
+}
+
+fn validated_revocation(revocation: &RevocationSettings) -> Result<(), CoreError> {
+    revocation
+        .validate()
+        .map_err(|error| CoreError::InvalidCertificate(error.to_string()))
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +121,7 @@ where
             "insufficient permissions to manage trust anchors",
         )?;
         let name = validated_name(&input.name)?;
+        validated_revocation(&input.revocation)?;
         let certificate = parse_ca_certificate_pem(&input.certificate_pem)
             .map_err(|error| CoreError::InvalidCertificate(error.to_string()))?;
         let now = stored_now();
@@ -129,6 +136,7 @@ where
             not_after: certificate.not_after,
             created_at: now,
             updated_at: now,
+            revocation: input.revocation,
         };
         self.trust_anchor_repository.create(&anchor).await?;
         self.record(&identity, SecurityEventType::TrustAnchorCreated, &anchor)
@@ -197,11 +205,45 @@ where
         self.record(&identity, SecurityEventType::TrustAnchorDeleted, &anchor)
             .await
     }
+
+    #[instrument(
+        skip(self, identity, input),
+        fields(realm.name = %input.reference.realm_name, trust_anchor.id = %input.reference.id)
+    )]
+    async fn update_trust_anchor(
+        &self,
+        identity: Identity,
+        input: UpdateTrustAnchorInput,
+    ) -> Result<TrustAnchor, CoreError> {
+        let scope =
+            RealmScope::resolve(self.realm_repository.as_ref(), &input.reference.realm_name)
+                .await?;
+        ensure_policy(
+            self.policy.can_update_realm(&identity, scope.realm()).await,
+            "insufficient permissions to manage trust anchors",
+        )?;
+        let existing = self
+            .trust_anchor_repository
+            .get(scope.id(), input.reference.id)
+            .await?
+            .ok_or(CoreError::NotFound)?;
+        let name = validated_name(&input.name)?;
+        validated_revocation(&input.revocation)?;
+        let anchor = TrustAnchor {
+            name: name.to_string(),
+            revocation: input.revocation,
+            updated_at: stored_now(),
+            ..existing
+        };
+        self.trust_anchor_repository.update(&anchor).await?;
+        Ok(anchor)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::certificate::UnknownRevocationStatus;
     use crate::domain::certificate::trust_anchor::MockTrustAnchorRepository;
     use crate::domain::client::ports::MockClientRepository;
     use crate::domain::common::policies::FerriskeyPolicy;
@@ -331,6 +373,7 @@ mod tests {
             realm_name: "test-realm".to_string(),
             name: name.to_string(),
             certificate_pem,
+            revocation: RevocationSettings::default(),
         }
     }
 
@@ -363,6 +406,26 @@ mod tests {
             not_after: certificate.not_after,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            revocation: RevocationSettings::default(),
+        }
+    }
+
+    fn crl_only(url: &str) -> RevocationSettings {
+        RevocationSettings {
+            crl_url: Some(url.to_string()),
+            ..RevocationSettings::default()
+        }
+    }
+
+    fn update_input(
+        id: Uuid,
+        name: &str,
+        revocation: RevocationSettings,
+    ) -> UpdateTrustAnchorInput {
+        UpdateTrustAnchorInput {
+            reference: reference(id),
+            name: name.to_string(),
+            revocation,
         }
     }
 
@@ -618,5 +681,141 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(CoreError::NotFound)), "got {result:?}");
+    }
+
+    #[tokio::test]
+    async fn update_is_forbidden_without_manage_realm() {
+        let (realm, identity) = fixture();
+        let service = service(&realm, viewer(), untouched());
+
+        let result = service
+            .update_trust_anchor(
+                identity,
+                update_input(Uuid::new_v4(), "a", RevocationSettings::default()),
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_of_an_unknown_id_is_not_found_and_stores_nothing() {
+        let (realm, identity) = fixture();
+        let mut anchors = MockTrustAnchorRepository::new();
+        anchors
+            .expect_get()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        anchors.expect_update().never();
+        let service = service(&realm, manager(), anchors);
+
+        let result = service
+            .update_trust_anchor(
+                identity,
+                update_input(Uuid::new_v4(), "a", RevocationSettings::default()),
+            )
+            .await;
+
+        assert!(matches!(result, Err(CoreError::NotFound)), "got {result:?}");
+    }
+
+    #[tokio::test]
+    async fn invalid_sources_are_refused_on_create() {
+        let (realm, identity) = fixture();
+        let service = service(&realm, manager(), untouched());
+
+        let mut crl = input("a", ca_pem());
+        crl.revocation = crl_only("ftp://pki.example/ca.crl");
+        let mut ocsp = input("a", ca_pem());
+        ocsp.revocation.ocsp_url = Some("not a url".to_string());
+
+        let crl = service.create_trust_anchor(identity.clone(), crl).await;
+        let ocsp = service.create_trust_anchor(identity, ocsp).await;
+
+        assert!(
+            matches!(crl, Err(CoreError::InvalidCertificate(_))),
+            "got {crl:?}"
+        );
+        assert!(
+            matches!(ocsp, Err(CoreError::InvalidCertificate(_))),
+            "got {ocsp:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_sources_are_refused_on_update() {
+        let (realm, identity) = fixture();
+        let anchor = stored(&realm);
+        let id = anchor.id;
+        let mut anchors = MockTrustAnchorRepository::new();
+        anchors.expect_get().returning(move |_, _| {
+            let anchor = anchor.clone();
+            Box::pin(async move { Ok(Some(anchor)) })
+        });
+        anchors.expect_update().never();
+        let service = service(&realm, manager(), anchors);
+        let ocsp = RevocationSettings {
+            ocsp_url: Some("http://user:pw@ocsp.example".to_string()),
+            ..RevocationSettings::default()
+        };
+
+        let crl = service
+            .update_trust_anchor(identity.clone(), update_input(id, "a", crl_only("nope")))
+            .await;
+        let ocsp = service
+            .update_trust_anchor(identity, update_input(id, "a", ocsp))
+            .await;
+
+        assert!(
+            matches!(crl, Err(CoreError::InvalidCertificate(_))),
+            "got {crl:?}"
+        );
+        assert!(
+            matches!(ocsp, Err(CoreError::InvalidCertificate(_))),
+            "got {ocsp:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_changes_only_the_name_and_the_settings() {
+        let (realm, identity) = fixture();
+        let realm_id = realm.id;
+        let original = stored(&realm);
+        let id = original.id;
+        let found = original.clone();
+        let mut anchors = MockTrustAnchorRepository::new();
+        anchors.expect_get().returning(move |_, _| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        });
+        anchors
+            .expect_update()
+            .withf(move |anchor| anchor.realm_id == realm_id && anchor.name == "renamed")
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let service = service(&realm, manager(), anchors);
+        let revocation = RevocationSettings {
+            crl_url: Some("http://pki.example/ca.crl".to_string()),
+            ocsp_url: None,
+            unknown_status: UnknownRevocationStatus::Accept,
+        };
+
+        let updated = service
+            .update_trust_anchor(identity, update_input(id, "  renamed ", revocation.clone()))
+            .await
+            .expect("updated");
+
+        assert_eq!(updated.name, "renamed");
+        assert_eq!(updated.revocation, revocation);
+        assert!(updated.updated_at > original.updated_at);
+        assert_eq!(updated.id, original.id);
+        assert_eq!(updated.certificate_der, original.certificate_der);
+        assert_eq!(updated.thumbprint, original.thumbprint);
+        assert_eq!(updated.subject, original.subject);
+        assert_eq!(updated.not_before, original.not_before);
+        assert_eq!(updated.not_after, original.not_after);
+        assert_eq!(updated.created_at, original.created_at);
     }
 }
