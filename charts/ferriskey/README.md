@@ -104,19 +104,25 @@ api:
       host: mtls.auth.example.com
 ```
 
-`host` creates a second Ingress and a second HTTPRoute that route only the API. On that host, and only there, the proxy has to:
+`host` creates a second Ingress and a second HTTPRoute that route only the API. The proxy has to:
 
-1. ask the client for a certificate, without requiring one and without validating its chain. FerrisKey validates it against the trust anchors of the realm;
-2. overwrite `header` on every request with the certificate it received, so that a value sent by a client never reaches the API;
-3. send `publicHost` as the upstream `Host`, so that tokens issued there carry the same issuer. The HTTPRoute of the chart does this with a `URLRewrite` filter. On an Ingress it goes in `ingress.mtls.annotations`, in the syntax of your controller;
+1. ask the client for a certificate on that host only, without requiring one and without validating its chain. FerrisKey validates it against the trust anchors of the realm;
+2. overwrite `header` on that host with the certificate it received, and remove `header` on every other route that reaches the API, the public host included. A certificate is public: if a value sent by a client reaches the API through a trusted proxy, the client authenticates without holding the key;
+3. send `publicHost` as the upstream `Host` on that host, so that tokens issued there carry the same issuer. The HTTPRoute of the chart does this with a `URLRewrite` filter. On an Ingress it goes in `ingress.mtls.annotations`, in the syntax of your controller;
 4. be the only way to reach the API, from an address listed in `trustedProxies`.
 
-With plain nginx the three directives are:
+With plain nginx, the mTLS host takes three directives:
 
 ```nginx
 ssl_verify_client optional_no_ca;
 proxy_set_header Client-Cert $ssl_client_escaped_cert;
 proxy_set_header Host auth.example.com;
+```
+
+Every other host that reaches the API takes one, which removes the header:
+
+```nginx
+proxy_set_header Client-Cert "";
 ```
 
 Clients find the mTLS endpoints under `mtls_endpoint_aliases` in the discovery document.
@@ -174,8 +180,8 @@ Clients find the mTLS endpoints under `mtls_endpoint_aliases` in the discovery d
 | api.schedulerName | string | `nil` | Scheduler name for the API pods. |
 | api.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":true}` | Security context for the API container. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#securitycontext-v1-core |
 | api.server.allowedOrigins | list | `[]` | Origins always allowed to call the API from a browser, on every route. Per-client web origins only cover realm-scoped routes, so a console served from a different origin than the API must keep its origin here: /config, the health probes and the API docs carry no realm and can be allowed by nothing else. |
-| api.server.clientCertificate.header | string | `nil` | Request header in which the TLS-terminating proxy forwards the client certificate (RFC 9440 `Client-Cert`, or percent-encoded PEM). Setting it turns client certificate handling on (mutual TLS, RFC 8705). The proxy must overwrite this header on every request it forwards. |
-| api.server.clientCertificate.host | string | `nil` | Host on which clients present their certificate. It is published as `mtls_endpoint_aliases` and routed to the API by a second Ingress and HTTPRoute, so that the public host never asks a browser for a certificate. Requires `header` and `publicHost`. It sets `SERVER_PUBLIC_URL` from `publicHost`, so do not set that variable again through `api.env`. |
+| api.server.clientCertificate.header | string | `nil` | Request header in which the TLS-terminating proxy forwards the client certificate (RFC 9440 `Client-Cert`, or percent-encoded PEM). Setting it turns client certificate handling on (mutual TLS, RFC 8705). The proxy must overwrite this header on the host where clients present a certificate, and remove it on every other route to the API. |
+| api.server.clientCertificate.host | string | `nil` | Host on which clients present their certificate. It is published as `mtls_endpoint_aliases` and routed to the API by a second Ingress and HTTPRoute, so that the public host never asks a browser for a certificate. Requires `header` and `publicHost`. It is always published over `https`. It sets `SERVER_PUBLIC_URL` from `webapp.api.protocol` and `publicHost`, so do not set that variable again through `api.env`. |
 | api.server.clientCertificate.revocationAllowPrivateEndpoints | bool | `false` | Allow the CRL and OCSP sources of a trust anchor to resolve to loopback or private addresses. Turn it on when the certificate authority publishes revocation on an internal network. |
 | api.server.clientCertificate.trustedProxies | list | `[]` | Proxies allowed to set `header`, each an IP address or a CIDR network. Required with `header`. |
 | api.server.port | int | `3333` | Port for the server. |

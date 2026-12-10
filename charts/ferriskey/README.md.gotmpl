@@ -107,19 +107,25 @@ api:
       host: mtls.auth.example.com
 ```
 
-`host` creates a second Ingress and a second HTTPRoute that route only the API. On that host, and only there, the proxy has to:
+`host` creates a second Ingress and a second HTTPRoute that route only the API. The proxy has to:
 
-1. ask the client for a certificate, without requiring one and without validating its chain. FerrisKey validates it against the trust anchors of the realm;
-2. overwrite `header` on every request with the certificate it received, so that a value sent by a client never reaches the API;
-3. send `publicHost` as the upstream `Host`, so that tokens issued there carry the same issuer. The HTTPRoute of the chart does this with a `URLRewrite` filter. On an Ingress it goes in `ingress.mtls.annotations`, in the syntax of your controller;
+1. ask the client for a certificate on that host only, without requiring one and without validating its chain. FerrisKey validates it against the trust anchors of the realm;
+2. overwrite `header` on that host with the certificate it received, and remove `header` on every other route that reaches the API, the public host included. A certificate is public: if a value sent by a client reaches the API through a trusted proxy, the client authenticates without holding the key;
+3. send `publicHost` as the upstream `Host` on that host, so that tokens issued there carry the same issuer. The HTTPRoute of the chart does this with a `URLRewrite` filter. On an Ingress it goes in `ingress.mtls.annotations`, in the syntax of your controller;
 4. be the only way to reach the API, from an address listed in `trustedProxies`.
 
-With plain nginx the three directives are:
+With plain nginx, the mTLS host takes three directives:
 
 ```nginx
 ssl_verify_client optional_no_ca;
 proxy_set_header Client-Cert $ssl_client_escaped_cert;
 proxy_set_header Host auth.example.com;
+```
+
+Every other host that reaches the API takes one, which removes the header:
+
+```nginx
+proxy_set_header Client-Cert "";
 ```
 
 Clients find the mTLS endpoints under `mtls_endpoint_aliases` in the discovery document.

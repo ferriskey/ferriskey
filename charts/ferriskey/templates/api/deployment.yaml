@@ -93,9 +93,9 @@ spec:
               value: {{ .trustedProxies | join "," | quote }}
             {{- if .host }}
             - name: SERVER_PUBLIC_URL
-              value: {{ printf "%s://%s" $.Values.api.webapp.protocol $.Values.publicHost | quote }}
+              value: {{ printf "%s://%s" $.Values.webapp.api.protocol $.Values.publicHost | quote }}
             - name: SERVER_MTLS_PUBLIC_URL
-              value: {{ printf "%s://%s" $.Values.api.webapp.protocol .host | quote }}
+              value: {{ printf "https://%s" .host | quote }}
             {{- end }}
             {{- if .revocationAllowPrivateEndpoints }}
             - name: REVOCATION_ALLOW_PRIVATE_ENDPOINTS
