@@ -47,6 +47,9 @@ event:
   identity_provider_link_removed: Identity provider link removed
   identity_provider_mapper_applied: Identity provider mappers applied
   identity_provider_mapper_failed: Identity provider mapper failed
+  identity_provider_mapper_created: Identity provider mapper created
+  identity_provider_mapper_updated: Identity provider mapper updated
+  identity_provider_mapper_deleted: Identity provider mapper deleted
   token_exchanged: Token exchanged
   account_selected: Account selected
   account_selection_denied: Account selection refused

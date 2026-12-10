@@ -93,6 +93,12 @@ pub enum SecurityEventType {
     IdentityProviderMapperApplied,
     #[serde(rename = "identity_provider_mapper_failed")]
     IdentityProviderMapperFailed,
+    #[serde(rename = "identity_provider_mapper_created")]
+    IdentityProviderMapperCreated,
+    #[serde(rename = "identity_provider_mapper_updated")]
+    IdentityProviderMapperUpdated,
+    #[serde(rename = "identity_provider_mapper_deleted")]
+    IdentityProviderMapperDeleted,
     #[serde(rename = "unknown")]
     Unknown,
 }
@@ -138,6 +144,9 @@ impl std::fmt::Display for SecurityEventType {
             Self::RealmImported => write!(f, "realm_imported"),
             Self::IdentityProviderMapperApplied => write!(f, "identity_provider_mapper_applied"),
             Self::IdentityProviderMapperFailed => write!(f, "identity_provider_mapper_failed"),
+            Self::IdentityProviderMapperCreated => write!(f, "identity_provider_mapper_created"),
+            Self::IdentityProviderMapperUpdated => write!(f, "identity_provider_mapper_updated"),
+            Self::IdentityProviderMapperDeleted => write!(f, "identity_provider_mapper_deleted"),
             Self::Unknown => write!(f, "unknown"),
         }
     }

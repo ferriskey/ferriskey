@@ -395,7 +395,7 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         ],
         self_bypass: false,
         file: "core/src/domain/abyss/identity_provider_mapper_services.rs",
-        line: 256,
+        line: 298,
     },
     AuthzRow {
         service_fn: "get_mapper",
@@ -409,7 +409,7 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         ],
         self_bypass: false,
         file: "core/src/domain/abyss/identity_provider_mapper_services.rs",
-        line: 296,
+        line: 346,
     },
     AuthzRow {
         service_fn: "list_mappers",
@@ -423,7 +423,7 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         ],
         self_bypass: false,
         file: "core/src/domain/abyss/identity_provider_mapper_services.rs",
-        line: 320,
+        line: 370,
     },
     AuthzRow {
         service_fn: "update_mapper",
@@ -436,7 +436,7 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         ],
         self_bypass: false,
         file: "core/src/domain/abyss/identity_provider_mapper_services.rs",
-        line: 345,
+        line: 395,
     },
     AuthzRow {
         service_fn: "delete_mapper",
@@ -449,7 +449,7 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         ],
         self_bypass: false,
         file: "core/src/domain/abyss/identity_provider_mapper_services.rs",
-        line: 383,
+        line: 444,
     },
     AuthzRow {
         service_fn: "create_client",

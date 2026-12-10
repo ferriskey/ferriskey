@@ -134,6 +134,15 @@ pub enum SecurityEventType {
     #[serde(rename = "identity_provider_mapper_failed")]
     IdentityProviderMapperFailed,
 
+    #[serde(rename = "identity_provider_mapper_created")]
+    IdentityProviderMapperCreated,
+
+    #[serde(rename = "identity_provider_mapper_updated")]
+    IdentityProviderMapperUpdated,
+
+    #[serde(rename = "identity_provider_mapper_deleted")]
+    IdentityProviderMapperDeleted,
+
     /// A row whose persisted `event_type` does not match any known variant —
     /// a typo, a variant removed in a refactor, or a row written by a newer
     /// version. Never constructed by write-path code; the read path falls
@@ -189,6 +198,9 @@ impl SecurityEventType {
             "realm_imported" => Self::RealmImported,
             "identity_provider_mapper_applied" => Self::IdentityProviderMapperApplied,
             "identity_provider_mapper_failed" => Self::IdentityProviderMapperFailed,
+            "identity_provider_mapper_created" => Self::IdentityProviderMapperCreated,
+            "identity_provider_mapper_updated" => Self::IdentityProviderMapperUpdated,
+            "identity_provider_mapper_deleted" => Self::IdentityProviderMapperDeleted,
             _ => Self::Unknown,
         }
     }
@@ -248,6 +260,15 @@ impl Display for SecurityEventType {
             }
             SecurityEventType::IdentityProviderMapperFailed => {
                 write!(f, "identity_provider_mapper_failed")
+            }
+            SecurityEventType::IdentityProviderMapperCreated => {
+                write!(f, "identity_provider_mapper_created")
+            }
+            SecurityEventType::IdentityProviderMapperUpdated => {
+                write!(f, "identity_provider_mapper_updated")
+            }
+            SecurityEventType::IdentityProviderMapperDeleted => {
+                write!(f, "identity_provider_mapper_deleted")
             }
             SecurityEventType::Unknown => write!(f, "unknown"),
         }

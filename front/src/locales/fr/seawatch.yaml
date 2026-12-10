@@ -49,6 +49,9 @@ event:
   identity_provider_link_removed: Lien du fournisseur d'identité retiré
   identity_provider_mapper_applied: Mappers du fournisseur d'identité appliqués
   identity_provider_mapper_failed: Échec d'un mapper du fournisseur d'identité
+  identity_provider_mapper_created: Mapper du fournisseur d'identité créé
+  identity_provider_mapper_updated: Mapper du fournisseur d'identité modifié
+  identity_provider_mapper_deleted: Mapper du fournisseur d'identité supprimé
   token_exchanged: Jeton échangé
   account_selected: Compte sélectionné
   account_selection_denied: Sélection du compte refusée

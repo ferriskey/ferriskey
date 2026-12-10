@@ -39,6 +39,9 @@ export const catalogedEventTypes: Record<SecurityEventType, true> = {
   realm_imported: true,
   identity_provider_mapper_applied: true,
   identity_provider_mapper_failed: true,
+  identity_provider_mapper_created: true,
+  identity_provider_mapper_updated: true,
+  identity_provider_mapper_deleted: true,
   session_created: true,
   session_revoked: true,
   webhook_delivery_exhausted: true,
@@ -99,6 +102,9 @@ const administrationEvents: SecurityEventType[] = [
   'signing_key_revoked',
   'realm_exported',
   'realm_imported',
+  'identity_provider_mapper_created',
+  'identity_provider_mapper_updated',
+  'identity_provider_mapper_deleted',
 ]
 
 export const isAuthenticationEvent = (event: SecurityEvent) =>
