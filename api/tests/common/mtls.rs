@@ -38,6 +38,7 @@ pub struct TestCertificate {
     pub der: Vec<u8>,
     pub jwk: Value,
     signing_key: EncodingKey,
+    pub key_pem: String,
 }
 
 fn new_key() -> KeyPair {
@@ -275,13 +276,14 @@ impl TestCertificate {
             "x5c": [STANDARD.encode(&der)],
         });
 
-        let signing_key =
-            EncodingKey::from_ec_pem(key.serialize_pem().as_bytes()).expect("signing key");
+        let key_pem = key.serialize_pem();
+        let signing_key = EncodingKey::from_ec_pem(key_pem.as_bytes()).expect("signing key");
 
         Self {
             der,
             jwk,
             signing_key,
+            key_pem,
         }
     }
 
