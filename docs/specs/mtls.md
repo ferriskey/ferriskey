@@ -182,8 +182,8 @@ Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. 
 | 6 | #2132 | `feat/2132-mtls-certificate-bound-tokens` | PR #2144 |
 | 7 | #2133 | `feat/2133-mtls-realm-rules` | PR #2145 |
 | 8 | #2134 | `feat/2134-mtls-direct-tls` | PR #2146 |
-| 9 | #2135 | `feat/2135-mtls-console` | in review |
-| 10 | #2136 | `feat/2136-mtls-helm-chart` | pending |
+| 9 | #2135 | `feat/2135-mtls-console` | PR #2147 |
+| 10 | #2136 | `feat/2136-mtls-helm-chart` | in review |
 
 Convergence points, written by the integrator only: `Cargo.toml` files, `mod.rs` and `lib.rs` registrations, `core/migrations/`, `core/src/application/mod.rs`, `api/tests/common/mod.rs`, the router. Regenerated, never hand-merged: `Cargo.lock`, `core/src/entity/` (`sea-orm-cli generate entity -o src/entity --expanded-format`, from a fresh database), `front/src/api/api.client.ts`.
 

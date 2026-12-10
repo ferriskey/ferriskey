@@ -1,2 +1,3 @@
 {{- /* Validate chart values before rendering resources. */ -}}
 {{- include "ferriskey.validate.exposure" . -}}
+{{- include "ferriskey.validate.clientCertificate" . -}}

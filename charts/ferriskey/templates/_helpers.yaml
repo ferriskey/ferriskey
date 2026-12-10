@@ -171,6 +171,20 @@ default
 {{- end -}}
 {{- end -}}
 
+{{- define "ferriskey.validate.clientCertificate" -}}
+{{- with .Values.api.server.clientCertificate -}}
+{{- if and .header (eq (len .trustedProxies) 0) -}}
+{{- fail "api.server.clientCertificate.trustedProxies is required when api.server.clientCertificate.header is set" -}}
+{{- end -}}
+{{- if and (not .header) (or (gt (len .trustedProxies) 0) .host .revocationAllowPrivateEndpoints) -}}
+{{- fail "api.server.clientCertificate.header is required to use client certificates" -}}
+{{- end -}}
+{{- if and .host (not $.Values.publicHost) -}}
+{{- fail "publicHost is required when api.server.clientCertificate.host is set" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "ferriskey.validate.exposure" -}}
 {{- if and (or .Values.ingress.enabled .Values.gatewayAPI.httpRoute.enabled) (not .Values.publicHost) -}}
 {{- fail "publicHost is required when ingress.enabled or gatewayAPI.httpRoute.enabled is true" -}}

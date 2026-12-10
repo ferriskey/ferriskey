@@ -89,6 +89,38 @@ Example:
         - /data/password
 ```
 
+## Client certificates (mutual TLS)
+
+Client certificate handling is off by default. It lets OAuth clients authenticate with a certificate and receive certificate-bound access tokens (RFC 8705). TLS ends at your proxy, so the proxy forwards the certificate to the API in a header.
+
+```yaml
+publicHost: auth.example.com
+api:
+  server:
+    clientCertificate:
+      header: Client-Cert
+      trustedProxies:
+        - 10.42.0.0/16
+      host: mtls.auth.example.com
+```
+
+`host` creates a second Ingress and a second HTTPRoute that route only the API. On that host, and only there, the proxy has to:
+
+1. ask the client for a certificate, without requiring one and without validating its chain. FerrisKey validates it against the trust anchors of the realm;
+2. overwrite `header` on every request with the certificate it received, so that a value sent by a client never reaches the API;
+3. send `publicHost` as the upstream `Host`, so that tokens issued there carry the same issuer. The HTTPRoute of the chart does this with a `URLRewrite` filter. On an Ingress it goes in `ingress.mtls.annotations`, in the syntax of your controller;
+4. be the only way to reach the API, from an address listed in `trustedProxies`.
+
+With plain nginx the three directives are:
+
+```nginx
+ssl_verify_client optional_no_ca;
+proxy_set_header Client-Cert $ssl_client_escaped_cert;
+proxy_set_header Host auth.example.com;
+```
+
+Clients find the mTLS endpoints under `mtls_endpoint_aliases` in the discovery document.
+
 ## Values
 
 | Key | Type | Default | Description |
@@ -142,6 +174,10 @@ Example:
 | api.schedulerName | string | `nil` | Scheduler name for the API pods. |
 | api.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":true}` | Security context for the API container. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#securitycontext-v1-core |
 | api.server.allowedOrigins | list | `[]` | Origins always allowed to call the API from a browser, on every route. Per-client web origins only cover realm-scoped routes, so a console served from a different origin than the API must keep its origin here: /config, the health probes and the API docs carry no realm and can be allowed by nothing else. |
+| api.server.clientCertificate.header | string | `nil` | Request header in which the TLS-terminating proxy forwards the client certificate (RFC 9440 `Client-Cert`, or percent-encoded PEM). Setting it turns client certificate handling on (mutual TLS, RFC 8705). The proxy must overwrite this header on every request it forwards. |
+| api.server.clientCertificate.host | string | `nil` | Host on which clients present their certificate. It is published as `mtls_endpoint_aliases` and routed to the API by a second Ingress and HTTPRoute, so that the public host never asks a browser for a certificate. Requires `header` and `publicHost`. |
+| api.server.clientCertificate.revocationAllowPrivateEndpoints | bool | `false` | Allow the CRL and OCSP sources of a trust anchor to resolve to loopback or private addresses. Turn it on when the certificate authority publishes revocation on an internal network. |
+| api.server.clientCertificate.trustedProxies | list | `[]` | Proxies allowed to set `header`, each an IP address or a CIDR network. Required with `header`. |
 | api.server.port | int | `3333` | Port for the server. |
 | api.server.rootPath | string | `"/api"` | Root path for the server. If you edit it, you need to update the liveness and readiness probes. |
 | api.service.annotations | object | `{}` | Annotations on the service for the API pods. |
@@ -292,11 +328,15 @@ Example:
 | gatewayAPI.httpRoute.annotations | object | `{}` | Annotations on the HTTPRoute. |
 | gatewayAPI.httpRoute.enabled | bool | `false` | Enable the HTTPRoute. |
 | gatewayAPI.httpRoute.labels | object | `{}` | Labels on the HTTPRoute. |
+| gatewayAPI.httpRoute.mtls.annotations | object | `{}` | Annotations on the HTTPRoute of the mTLS host. |
+| gatewayAPI.httpRoute.mtls.parentRefs | list | `[]` | Parent references for the HTTPRoute of the mTLS host: the listener that asks clients for a certificate. Defaults to `gatewayAPI.httpRoute.parentRefs`. |
 | gatewayAPI.httpRoute.parentRefs | list | `[]` | Parent references for the HTTPRoute. Must be non-empty when gatewayAPI.httpRoute.enabled is true. |
 | ingress.annotations | object | `{}` | Annotations on the ingress. |
 | ingress.class | string | `nil` | Ingress class. |
 | ingress.enabled | bool | `false` | Enable the ingress. |
 | ingress.labels | object | `{}` | Labels on the ingress. |
+| ingress.mtls.annotations | object | `{}` | Annotations on the Ingress of the mTLS host. This is where the controller is told to ask for a client certificate without validating it, to forward it in `api.server.clientCertificate.header`, and to send `publicHost` as the upstream `Host`. |
+| ingress.mtls.tls | list | `[]` | TLS configuration for the Ingress of the mTLS host. |
 | ingress.tls | list | `[]` | TLS configuration for the ingress. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#ingresstls-v1-networking-k8s-io |
 | nameOverride | string | `nil` | Override the name of the release. |
 | opentelemetry.enabled | bool | `false` | Enable OpenTelemetry instrumentation. |

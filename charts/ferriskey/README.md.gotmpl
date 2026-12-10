@@ -92,6 +92,38 @@ Example:
         - /data/password
 ```
 
+## Client certificates (mutual TLS)
+
+Client certificate handling is off by default. It lets OAuth clients authenticate with a certificate and receive certificate-bound access tokens (RFC 8705). TLS ends at your proxy, so the proxy forwards the certificate to the API in a header.
+
+```yaml
+publicHost: auth.example.com
+api:
+  server:
+    clientCertificate:
+      header: Client-Cert
+      trustedProxies:
+        - 10.42.0.0/16
+      host: mtls.auth.example.com
+```
+
+`host` creates a second Ingress and a second HTTPRoute that route only the API. On that host, and only there, the proxy has to:
+
+1. ask the client for a certificate, without requiring one and without validating its chain. FerrisKey validates it against the trust anchors of the realm;
+2. overwrite `header` on every request with the certificate it received, so that a value sent by a client never reaches the API;
+3. send `publicHost` as the upstream `Host`, so that tokens issued there carry the same issuer. The HTTPRoute of the chart does this with a `URLRewrite` filter. On an Ingress it goes in `ingress.mtls.annotations`, in the syntax of your controller;
+4. be the only way to reach the API, from an address listed in `trustedProxies`.
+
+With plain nginx the three directives are:
+
+```nginx
+ssl_verify_client optional_no_ca;
+proxy_set_header Client-Cert $ssl_client_escaped_cert;
+proxy_set_header Host auth.example.com;
+```
+
+Clients find the mTLS endpoints under `mtls_endpoint_aliases` in the discovery document.
+
 {{ template "chart.maintainersSection" . }}
 
 {{ template "chart.sourcesSection" . }}
