@@ -711,6 +711,7 @@ pub struct ApplicationService {
         RoleRepo,
         OrganizationRepo,
         GroupRepo,
+        SecurityEventRepo,
     >,
     pub(crate) federation_service:
         crate::domain::abyss::federation::services::FederationServiceImpl<
