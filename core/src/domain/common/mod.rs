@@ -7,6 +7,7 @@ pub use ferriskey_domain::crypto::PasswordHashingCost;
 pub mod email;
 pub mod entities;
 pub mod locale;
+pub mod maintenance;
 pub mod pagination;
 pub mod policies;
 pub mod ports;

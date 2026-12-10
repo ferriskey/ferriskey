@@ -9,6 +9,7 @@ use ferriskey_compass::writer::{WriterConfig, compass_writer_task};
 use ferriskey_webhook::endpoint::PrivateEndpoints;
 
 use crate::domain::authentication::service_account_cache::ServiceAccountCache;
+use crate::domain::common::maintenance::MaintenanceLane;
 use crate::infrastructure::aegis::cache::{
     AegisConfigCache, CachedClientScopeRepository, CachedProtocolMapperRepository,
     CachedScopeMappingRepository,
@@ -558,9 +559,11 @@ pub async fn create_service_with_secrets(
         PostgresCompassFlowRepository::new(postgres.get_db()),
         WriterConfig::default(),
     ));
-    tokio::spawn(compass_retention_task(PostgresCompassFlowRepository::new(
-        postgres.get_db(),
-    )));
+    let maintenance = MaintenanceLane::new();
+    tokio::spawn(compass_retention_task(
+        PostgresCompassFlowRepository::new(postgres.get_db()),
+        maintenance.clone(),
+    ));
     tokio::spawn(webhook_delivery_worker_task(
         webhook_delivery.as_ref().clone(),
         webhook.as_ref().clone(),
@@ -569,6 +572,7 @@ pub async fn create_service_with_secrets(
     ));
     tokio::spawn(webhook_delivery_retention_task(
         webhook_delivery.as_ref().clone(),
+        maintenance.clone(),
     ));
     let flow_recorder = FlowRecorder::new(compass_tx);
 
@@ -614,6 +618,7 @@ pub async fn create_service_with_secrets(
     let client_assertion_replay_store = PostgresClientAssertionReplayStore::new(postgres.get_db());
     tokio::spawn(client_assertion_jti_retention_task(
         client_assertion_replay_store.clone(),
+        maintenance.clone(),
     ));
     let client_assertion_verifier = Arc::new(ClientAssertionVerifierImpl::new(
         Arc::new(CachedClientJwksFetcher::new(ReqwestClientJwksFetcher::new(
@@ -695,20 +700,27 @@ pub async fn create_service_with_secrets(
         PostgresPushedAuthorizationRequestRepository::new(postgres.get_db());
     tokio::spawn(pushed_authorization_request_retention_task(
         pushed_authorization_requests.clone(),
+        maintenance.clone(),
     ));
 
     tokio::spawn(purge_expired_device_sessions_task(
         device_flow_service.clone(),
         DEVICE_SESSION_PURGE_PERIOD,
+        maintenance.clone(),
     ));
-    tokio::spawn(expired_rows_retention_task(ExpiringRows {
-        access_tokens: stored_access_tokens,
-        refresh_tokens: refresh_token.as_ref().clone(),
-        user_sessions: PostgresUserSessionRepository::new(postgres.get_db()),
-        auth_sessions: PostgresAuthSessionRepository::new(postgres.get_db()),
-        email_verification_tokens: PostgresEmailVerificationTokenRepository::new(postgres.get_db()),
-        broker_auth_sessions: PostgresBrokerAuthSessionRepository::new(postgres.get_db()),
-    }));
+    tokio::spawn(expired_rows_retention_task(
+        ExpiringRows {
+            access_tokens: stored_access_tokens,
+            refresh_tokens: refresh_token.as_ref().clone(),
+            user_sessions: PostgresUserSessionRepository::new(postgres.get_db()),
+            auth_sessions: PostgresAuthSessionRepository::new(postgres.get_db()),
+            email_verification_tokens: PostgresEmailVerificationTokenRepository::new(
+                postgres.get_db(),
+            ),
+            broker_auth_sessions: PostgresBrokerAuthSessionRepository::new(postgres.get_db()),
+        },
+        maintenance,
+    ));
 
     let app = ApplicationService {
         maintenance_service: MaintenanceServiceImpl::new(

@@ -7,6 +7,7 @@ use ferriskey_security::jwt::ports::{AccessTokenRepository, RefreshTokenReposito
 
 use crate::domain::abyss::identity_provider::broker::BrokerAuthSessionRepository;
 use crate::domain::authentication::ports::AuthSessionRepository;
+use crate::domain::common::maintenance::MaintenanceLane;
 use crate::domain::session::ports::UserSessionRepository;
 
 pub const EXPIRED_ROW_RETENTION_DAYS: i64 = 7;
@@ -108,8 +109,10 @@ where
     }
 }
 
-pub async fn expired_rows_retention_task<A, R, S, L, V, B>(rows: ExpiringRows<A, R, S, L, V, B>)
-where
+pub async fn expired_rows_retention_task<A, R, S, L, V, B>(
+    rows: ExpiringRows<A, R, S, L, V, B>,
+    lane: MaintenanceLane,
+) where
     A: AccessTokenRepository,
     R: RefreshTokenRepository,
     S: UserSessionRepository,
@@ -122,6 +125,7 @@ where
 
     loop {
         ticker.tick().await;
+        let _turn = lane.turn().await;
 
         let before = Utc::now() - chrono::Duration::days(EXPIRED_ROW_RETENTION_DAYS);
         let swept = sweep_expired_rows(&rows, before, RETENTION_BATCH_SIZE).await;
