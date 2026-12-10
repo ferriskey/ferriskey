@@ -105,8 +105,8 @@ export default function TrustAnchorDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-lg'>
-        <form onSubmit={submit} noValidate>
+      <DialogContent className='max-h-[90vh] sm:max-w-lg'>
+        <form onSubmit={submit} noValidate className='flex min-h-0 flex-col'>
           <DialogHeader>
             <DialogTitle>
               {mode === 'create'
@@ -115,7 +115,7 @@ export default function TrustAnchorDialog({
             </DialogTitle>
             <DialogDescription>{t('certificates.dialog.description')}</DialogDescription>
           </DialogHeader>
-          <DialogBody className='space-y-4'>
+          <DialogBody className='scrollbar-hide space-y-4 overflow-y-auto px-1 pb-1'>
             <Field
               label={t('certificates.dialog.name.label')}
               htmlFor='trust-anchor-name'

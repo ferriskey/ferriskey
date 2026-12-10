@@ -173,7 +173,7 @@ export default function PageRealmSettings({
             <RealmTokensTab value={tokensValue} onChange={onTokensChange} />
           )}
 
-          {tab === 'certificates' && <RealmCertificatesTab {...certificates} />}
+          {tab === 'certificates' && <RealmCertificatesTab key={realm.name} {...certificates} />}
 
           {tab === 'mcp' && <RealmMcpTab value={mcp} ownerClients={mcpOwnerClients} onChange={onMcpChange} />}
 
