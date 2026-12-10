@@ -128,17 +128,16 @@ fn signed_by_the_issuer_or_its_delegate(
         return false;
     };
     let signature = signed.signature.raw_bytes();
-    let verified_by =
-        |verify: &dyn Fn(&dyn rustls_pki_types::SignatureVerificationAlgorithm) -> bool| {
-            ALL_VERIFICATION_ALGS
-                .iter()
-                .filter(|candidate| candidate.signature_alg_id().as_ref() == algorithm.value())
-                .any(|candidate| verify(*candidate))
-        };
+    let algorithms = || {
+        ALL_VERIFICATION_ALGS
+            .iter()
+            .copied()
+            .filter(|candidate| candidate.signature_alg_id().as_ref() == algorithm.value())
+    };
 
     let issuer_key = SubjectPublicKeyInfoDer::from(query.issuer_key.as_slice());
     let by_the_issuer = RawPublicKeyEntity::try_from(&issuer_key).is_ok_and(|issuer| {
-        verified_by(&|algorithm| {
+        algorithms().any(|algorithm| {
             issuer
                 .verify_signature(algorithm, message, signature)
                 .is_ok()
@@ -172,7 +171,7 @@ fn signed_by_the_issuer_or_its_delegate(
                     None,
                 )
                 .is_ok()
-                && verified_by(&|algorithm| {
+                && algorithms().any(|algorithm| {
                     delegate
                         .verify_signature(algorithm, message, signature)
                         .is_ok()
