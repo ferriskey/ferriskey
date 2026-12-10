@@ -42,7 +42,14 @@ struct SignedResponse<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Verdict {
     pub(crate) status: RevocationStatus,
+    pub(crate) this_update: DateTime<Utc>,
     pub(crate) valid_until: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Asked {
+    responder: String,
+    request: Vec<u8>,
 }
 
 pub(crate) struct OcspQuery {
@@ -211,6 +218,7 @@ fn verdict(answer: &SingleResponse, at: DateTime<Utc>) -> Option<Verdict> {
 
     Some(Verdict {
         status,
+        this_update,
         valid_until,
     })
 }
@@ -247,26 +255,37 @@ pub(crate) fn read_response(
 
 #[derive(Debug, Default)]
 pub(crate) struct OcspCache {
-    verdicts: Mutex<HashMap<Vec<u8>, Verdict>>,
+    verdicts: Mutex<HashMap<Asked, Verdict>>,
 }
 
 impl OcspCache {
-    fn cached(&self, request: &[u8], at: DateTime<Utc>) -> Option<RevocationStatus> {
+    fn cached(&self, asked: &Asked, at: DateTime<Utc>) -> Option<RevocationStatus> {
         self.verdicts
             .lock()
             .ok()?
-            .get(request)
+            .get(asked)
             .filter(|verdict| at < verdict.valid_until)
             .map(|verdict| verdict.status)
     }
 
-    fn store(&self, request: &[u8], verdict: Verdict) {
-        if let Ok(mut verdicts) = self.verdicts.lock() {
-            if verdicts.len() >= MAX_CACHED_VERDICTS {
-                verdicts.clear();
-            }
-            verdicts.insert(request.to_vec(), verdict);
+    fn settle(&self, asked: Asked, verdict: Verdict, at: DateTime<Utc>) -> RevocationStatus {
+        let Ok(mut verdicts) = self.verdicts.lock() else {
+            return verdict.status;
+        };
+
+        let newer = verdicts
+            .get(&asked)
+            .filter(|live| at < live.valid_until && verdict.this_update < live.this_update)
+            .map(|live| live.status);
+        if let Some(newer) = newer {
+            return newer;
         }
+
+        if verdicts.len() >= MAX_CACHED_VERDICTS {
+            verdicts.clear();
+        }
+        verdicts.insert(asked, verdict);
+        verdict.status
     }
 
     pub(crate) async fn status<H: RevocationTransport>(
@@ -280,7 +299,11 @@ impl OcspCache {
         let Some(query) = OcspQuery::new(issuer_der, certificate_der) else {
             return RevocationStatus::Unknown;
         };
-        if let Some(status) = self.cached(query.request(), at) {
+        let asked = Asked {
+            responder: url.to_string(),
+            request: query.request().to_vec(),
+        };
+        if let Some(status) = self.cached(&asked, at) {
             return status;
         }
 
@@ -291,10 +314,7 @@ impl OcspCache {
             .and_then(|body| read_response(&body, &query, issuer_der, at));
 
         match answered {
-            Some(verdict) => {
-                self.store(query.request(), verdict);
-                verdict.status
-            }
+            Some(verdict) => self.settle(asked, verdict, at),
             None => RevocationStatus::Unknown,
         }
     }

@@ -36,15 +36,25 @@ impl CachedCrl {
             None => None,
         };
         let crl = OwnedCertRevocationList::from_der(der).ok()?;
-        let refresh_after = at + Duration::minutes(REFRESH_AFTER_MINUTES);
 
-        Some(Self {
-            crl: Arc::new(CertRevocationList::from(crl)),
-            published_at,
-            refresh_at: expires_at
-                .map_or(refresh_after, |expires_at| expires_at.min(refresh_after)),
-            expires_at,
-        })
+        Some(
+            Self {
+                crl: Arc::new(CertRevocationList::from(crl)),
+                published_at,
+                refresh_at: at,
+                expires_at,
+            }
+            .refreshed_no_later_than(at + Duration::minutes(REFRESH_AFTER_MINUTES)),
+        )
+    }
+
+    fn refreshed_no_later_than(self, refresh_at: DateTime<Utc>) -> Self {
+        Self {
+            refresh_at: self
+                .expires_at
+                .map_or(refresh_at, |expires_at| expires_at.min(refresh_at)),
+            ..self
+        }
     }
 
     fn is_fresh(&self, at: DateTime<Utc>) -> bool {
@@ -76,13 +86,35 @@ impl CrlCache {
         }
     }
 
-    fn cached(&self, url: &str) -> Option<CachedCrl> {
-        self.entries.lock().ok()?.get(url).cloned()
+    fn fresh(&self, url: &str, at: DateTime<Utc>) -> Option<SharedCrl> {
+        self.entries
+            .lock()
+            .ok()?
+            .get(url)
+            .filter(|entry| entry.is_fresh(at))
+            .map(|entry| Arc::clone(&entry.crl))
     }
 
-    fn store(&self, url: &str, entry: CachedCrl) {
+    fn settle(
+        &self,
+        url: &str,
+        candidate: Option<CachedCrl>,
+        at: DateTime<Utc>,
+    ) -> Option<SharedCrl> {
         let Ok(mut entries) = self.entries.lock() else {
-            return;
+            return candidate.map(|candidate| candidate.crl);
+        };
+
+        let kept = match (candidate, entries.get(url)) {
+            (Some(candidate), Some(live)) if candidate.published_at < live.published_at => {
+                live.clone().refreshed_no_later_than(candidate.refresh_at)
+            }
+            (Some(candidate), _) => candidate,
+            (None, live) => {
+                return live
+                    .filter(|live| live.is_usable(at))
+                    .map(|live| Arc::clone(&live.crl));
+            }
         };
 
         if !entries.contains_key(url) && entries.len() >= self.capacity {
@@ -94,46 +126,33 @@ impl CrlCache {
                 entries.remove(&stalest);
             }
         }
-        entries.insert(url.to_string(), entry);
+        let crl = kept.is_usable(at).then(|| Arc::clone(&kept.crl));
+        entries.insert(url.to_string(), kept);
+        crl
     }
 
-    pub(crate) async fn current<H: RevocationTransport>(
+    pub(crate) async fn current<H, P>(
         &self,
         transport: &H,
         url: &str,
         at: DateTime<Utc>,
-    ) -> Option<SharedCrl> {
-        let cached = self.cached(url);
-        if let Some(entry) = cached.as_ref().filter(|entry| entry.is_fresh(at)) {
-            return Some(Arc::clone(&entry.crl));
+        answers: P,
+    ) -> Option<SharedCrl>
+    where
+        H: RevocationTransport,
+        P: Fn(&CertRevocationList<'static>) -> bool,
+    {
+        if let Some(crl) = self.fresh(url, at) {
+            return Some(crl);
         }
 
-        let fetched = transport
+        let candidate = transport
             .get(url, MAX_CRL_BYTES)
             .await
             .ok()
-            .and_then(|der| CachedCrl::read(&der, at));
+            .and_then(|der| CachedCrl::read(&der, at))
+            .filter(|candidate| candidate.is_usable(at) && answers(&candidate.crl));
 
-        let current = match (fetched, cached) {
-            (Some(fetched), Some(cached)) if fetched.published_at < cached.published_at => {
-                CachedCrl {
-                    refresh_at: fetched.refresh_at,
-                    ..cached
-                }
-            }
-            (Some(fetched), _) => fetched,
-            (None, cached) => {
-                return cached
-                    .filter(|entry| entry.is_usable(at))
-                    .map(|entry| entry.crl);
-            }
-        };
-        if !current.is_usable(at) {
-            return None;
-        }
-
-        let crl = Arc::clone(&current.crl);
-        self.store(url, current);
-        Some(crl)
+        self.settle(url, candidate, at)
     }
 }
