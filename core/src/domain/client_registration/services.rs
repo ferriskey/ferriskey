@@ -11,7 +11,7 @@ use crate::domain::client::ports::{ClientRepository, RedirectUriRepository};
 use crate::domain::client::value_objects::CreateClientRequest;
 use crate::domain::client_registration::entities::{
     CertificateHandling, ClientRegistrationRequest, ClientRegistrationResponse,
-    MAX_DYNAMIC_CLIENTS_PER_REALM, RegistrationError,
+    MAX_DYNAMIC_CLIENTS_PER_REALM, RegistrationError, TlsClientAuthSubject,
 };
 use crate::domain::client_registration::ports::ClientRegistrationService;
 use crate::domain::client_registration::provision::{assign_scopes, registrable_scopes};
@@ -152,6 +152,7 @@ where
             grant_types: validated.grant_types,
             response_types: validated.response_types,
             scope: effective_scope(validated.scopes.as_deref().unwrap_or_default()),
+            tls_client_auth: TlsClientAuthSubject::of(validated.auth.certificate_subject.as_ref()),
             jwks: validated.auth.jwks,
             jwks_uri: validated.auth.jwks_uri,
         })

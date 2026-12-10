@@ -3,7 +3,10 @@ use axum_test::{TestRequest, TestResponse, TestServer};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -16,11 +19,61 @@ pub struct TestCertificate {
     signing_key: EncodingKey,
 }
 
+fn new_key() -> KeyPair {
+    KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("generate key")
+}
+
+pub fn named(common_name: &str) -> CertificateParams {
+    let mut params = CertificateParams::new(Vec::new()).expect("certificate params");
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params.distinguished_name.push(DnType::CountryName, "FR");
+    params
+        .distinguished_name
+        .push(DnType::CommonName, common_name);
+    params
+}
+
+pub fn client_named(common_name: &str) -> CertificateParams {
+    let mut params = named(common_name);
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    params
+}
+
+pub struct TestAuthority {
+    pub der: Vec<u8>,
+    pub pem: String,
+    issuer: Issuer<'static, KeyPair>,
+}
+
+impl TestAuthority {
+    pub fn new(common_name: &str) -> Self {
+        let key = new_key();
+        let mut params = named(common_name);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let certificate = params.self_signed(&key).expect("self sign");
+
+        Self {
+            der: certificate.der().to_vec(),
+            pem: certificate.pem(),
+            issuer: Issuer::new(params, key),
+        }
+    }
+
+    pub fn issue(&self, params: CertificateParams) -> TestCertificate {
+        let key = new_key();
+        let der = params
+            .signed_by(&key, &self.issuer)
+            .expect("issue certificate")
+            .der()
+            .to_vec();
+
+        TestCertificate::of(&key, der)
+    }
+}
+
 impl TestCertificate {
-    pub fn self_signed() -> Self {
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("generate key");
-        let params = CertificateParams::new(Vec::new()).expect("certificate params");
-        let der = params.self_signed(&key).expect("self sign").der().to_vec();
+    fn of(key: &KeyPair, der: Vec<u8>) -> Self {
         let point = key.public_key_raw();
         let jwk = json!({
             "kty": "EC",
@@ -55,12 +108,31 @@ impl TestCertificate {
             .expect("sign the assertion")
     }
 
+    pub fn self_signed() -> Self {
+        let key = new_key();
+        let params = CertificateParams::new(Vec::new()).expect("certificate params");
+        let der = params.self_signed(&key).expect("self sign").der().to_vec();
+
+        Self::of(&key, der)
+    }
+
+    pub fn pem(&self) -> String {
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            STANDARD.encode(&self.der)
+        )
+    }
+
     pub fn header(&self) -> HeaderValue {
         HeaderValue::from_str(&format!(":{}:", STANDARD.encode(&self.der))).expect("header value")
     }
 
     pub fn thumbprint(&self) -> String {
-        URL_SAFE_NO_PAD.encode(Sha256::digest(&self.der))
+        Self::thumbprint_of(&self.der)
+    }
+
+    pub fn thumbprint_of(der: &[u8]) -> String {
+        URL_SAFE_NO_PAD.encode(Sha256::digest(der))
     }
 
     pub fn key_set(&self) -> Value {
@@ -144,4 +216,39 @@ pub fn client_credentials(server: &TestServer, app: &TestApp, client_id: &str) -
         ("grant_type", "client_credentials"),
         ("client_id", client_id),
     ])
+}
+
+pub async fn trust(server: &TestServer, app: &TestApp, authority: &TestAuthority) -> Uuid {
+    let token = app.admin_token(server).await;
+    let response = server
+        .post(&app.path("/trust-anchors"))
+        .add_header("Authorization", format!("Bearer {token}"))
+        .json(&json!({
+            "name": format!("anchor-{}", Uuid::new_v4().simple()),
+            "certificate_pem": authority.pem,
+        }))
+        .await;
+    assert_eq!(response.status_code(), 201, "{}", response.text());
+
+    response.json::<Value>()["id"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .expect("trust anchor id")
+}
+
+pub async fn issued_client(
+    server: &TestServer,
+    app: &TestApp,
+    kind: &str,
+    value: &str,
+) -> CreatedClient {
+    create_client(
+        server,
+        app,
+        json!({
+            "token_endpoint_auth_method": "tls_client_auth",
+            "certificate_subject": { "kind": kind, "value": value },
+        }),
+    )
+    .await
 }

@@ -72,6 +72,7 @@ use crate::{
             services::AuthServiceImpl,
             token_exchange::TokenExchangeServiceImpl,
         },
+        certificate::trust_anchor_services::TrustAnchorServiceImpl,
         client::{
             services::{ClientServiceImpl, expire_previous_client_secrets_task},
             token_exchange_policy_services::TokenExchangePolicyServiceImpl,
@@ -112,6 +113,7 @@ use crate::{
             protocol_mapper_postgres_repository::PostgresProtocolMapperRepository,
             scope_mapping_postgres_repository::PostgresScopeMappingRepository,
         },
+        certificate::{PostgresTrustAnchorRepository, webpki_validator::WebpkiTrustValidator},
         client::repositories::{
             client_postgres_repository::PostgresClientRepository,
             post_logout_redirect_uri_postgres_repository::PostgresPostLogoutRedirectUriRepository,
@@ -224,6 +226,7 @@ pub mod seawatch;
 pub mod sso_session;
 pub mod token_revocation;
 pub mod trident;
+pub mod trust_anchor;
 pub mod user;
 pub mod webhook;
 
@@ -469,6 +472,7 @@ pub async fn create_service_with_secrets(
         )),
         token_state.clone(),
     ));
+    let trust_anchor = Arc::new(PostgresTrustAnchorRepository::new(postgres.get_db()));
     let oauth_client = Arc::new(ReqwestOAuthClient::new(private_endpoints));
     let magic_link = Arc::new(PostgresMagicLinkRepository::new(postgres.get_db()));
     let aegis_cache = Arc::new(AegisConfigCache::new(config_cache_ttl));
@@ -620,6 +624,8 @@ pub async fn create_service_with_secrets(
             PrivateEndpoints::from_allowed(client_metadata_cleartext),
         ))),
         Arc::new(client_assertion_replay_store),
+        trust_anchor.clone(),
+        Arc::new(WebpkiTrustValidator),
     ));
 
     let auth_service = AuthServiceImpl::new(
@@ -952,6 +958,11 @@ pub async fn create_service_with_secrets(
             user.clone(),
             identity_provider_link.clone(),
             security_event.clone(),
+        ),
+        trust_anchor_service: TrustAnchorServiceImpl::new(
+            trust_anchor.clone(),
+            policy.clone(),
+            realm.clone(),
         ),
         identity_provider_mapper_service: IdentityProviderMapperServiceImpl::new(
             identity_provider_mapper.clone(),
@@ -1292,6 +1303,7 @@ mod tests {
                     token_endpoint_auth_method: None,
                     jwks: None,
                     jwks_uri: None,
+                    certificate_subject: None,
                 },
             )
             .await

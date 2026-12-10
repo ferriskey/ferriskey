@@ -15,43 +15,62 @@ use crate::domain::authentication::client_assertion::ports::{
     ClientJwksFetcher,
 };
 use crate::domain::authentication::client_authentication::{ClientAssertion, ClientProof};
-use crate::domain::certificate::ClientCertificate;
+use crate::domain::certificate::{
+    CertificateTrustValidator, ClientCertificate, TrustAnchorRepository,
+};
 use crate::domain::client::entities::Client;
 use crate::domain::client::entities::auth_method::{ClientKeySource, TokenEndpointAuthMethod};
 use crate::domain::common::entities::app_errors::CoreError;
 
 #[derive(Debug)]
-pub struct ClientAssertionVerifierImpl<J, S>
+pub struct ClientAssertionVerifierImpl<J, S, T, V>
 where
     J: ClientJwksFetcher,
     S: ClientAssertionReplayStore,
+    T: TrustAnchorRepository,
+    V: CertificateTrustValidator,
 {
     jwks_fetcher: Arc<J>,
     replay_store: Arc<S>,
+    trust_anchors: Arc<T>,
+    trust_validator: Arc<V>,
 }
 
-impl<J, S> Clone for ClientAssertionVerifierImpl<J, S>
+impl<J, S, T, V> Clone for ClientAssertionVerifierImpl<J, S, T, V>
 where
     J: ClientJwksFetcher,
     S: ClientAssertionReplayStore,
+    T: TrustAnchorRepository,
+    V: CertificateTrustValidator,
 {
     fn clone(&self) -> Self {
         Self {
             jwks_fetcher: Arc::clone(&self.jwks_fetcher),
             replay_store: Arc::clone(&self.replay_store),
+            trust_anchors: Arc::clone(&self.trust_anchors),
+            trust_validator: Arc::clone(&self.trust_validator),
         }
     }
 }
 
-impl<J, S> ClientAssertionVerifierImpl<J, S>
+impl<J, S, T, V> ClientAssertionVerifierImpl<J, S, T, V>
 where
     J: ClientJwksFetcher,
     S: ClientAssertionReplayStore,
+    T: TrustAnchorRepository,
+    V: CertificateTrustValidator,
 {
-    pub fn new(jwks_fetcher: Arc<J>, replay_store: Arc<S>) -> Self {
+    pub fn new(
+        jwks_fetcher: Arc<J>,
+        replay_store: Arc<S>,
+        trust_anchors: Arc<T>,
+        trust_validator: Arc<V>,
+    ) -> Self {
         Self {
             jwks_fetcher,
             replay_store,
+            trust_anchors,
+            trust_validator,
         }
     }
 
@@ -143,20 +162,32 @@ where
     }
 }
 
-impl<J, S> ClientAssertionVerifierImpl<J, S>
+impl<J, S, T, V> ClientAssertionVerifierImpl<J, S, T, V>
 where
     J: ClientJwksFetcher,
     S: ClientAssertionReplayStore,
+    T: TrustAnchorRepository,
+    V: CertificateTrustValidator,
 {
     async fn check_certificate(
         &self,
         client: &Client,
         certificate: &ClientCertificate,
     ) -> Result<ClientProof, ClientAssertionError> {
-        if client.token_endpoint_auth_method != TokenEndpointAuthMethod::SelfSignedTlsClientAuth {
-            return Err(ClientAssertionError::MethodMismatch);
+        match client.token_endpoint_auth_method {
+            TokenEndpointAuthMethod::SelfSignedTlsClientAuth => {
+                self.check_self_signed(client, certificate).await
+            }
+            TokenEndpointAuthMethod::TlsClientAuth => self.check_issued(client, certificate).await,
+            _ => Err(ClientAssertionError::MethodMismatch),
         }
+    }
 
+    async fn check_self_signed(
+        &self,
+        client: &Client,
+        certificate: &ClientCertificate,
+    ) -> Result<ClientProof, ClientAssertionError> {
         let held = match client.key_source().ok_or(ClientAssertionError::NoKeys)? {
             ClientKeySource::Inline(jwks) => {
                 let set: JwkSet = serde_json::from_value(jwks.0.clone())
@@ -175,12 +206,40 @@ where
             Err(ClientAssertionError::UnknownCertificate)
         }
     }
+
+    async fn check_issued(
+        &self,
+        client: &Client,
+        certificate: &ClientCertificate,
+    ) -> Result<ClientProof, ClientAssertionError> {
+        let subject = client
+            .certificate_subject
+            .as_ref()
+            .ok_or(ClientAssertionError::NoCertificateSubject)?;
+        if !subject.matches(certificate) {
+            return Err(ClientAssertionError::SubjectMismatch);
+        }
+
+        let anchors = self
+            .trust_anchors
+            .list(client.realm_id)
+            .await
+            .map_err(|_| ClientAssertionError::Store)?;
+        self.trust_validator
+            .validate(certificate, &anchors, Utc::now())
+            .await
+            .map_err(ClientAssertionError::Untrusted)?;
+
+        Ok(ClientProof::CaIssuedCertificate)
+    }
 }
 
-impl<J, S> ClientCertificateVerifier for ClientAssertionVerifierImpl<J, S>
+impl<J, S, T, V> ClientCertificateVerifier for ClientAssertionVerifierImpl<J, S, T, V>
 where
     J: ClientJwksFetcher,
     S: ClientAssertionReplayStore,
+    T: TrustAnchorRepository,
+    V: CertificateTrustValidator,
 {
     async fn verify_certificate(
         &self,
@@ -196,10 +255,12 @@ where
     }
 }
 
-impl<J, S> ClientAssertionVerifier for ClientAssertionVerifierImpl<J, S>
+impl<J, S, T, V> ClientAssertionVerifier for ClientAssertionVerifierImpl<J, S, T, V>
 where
     J: ClientJwksFetcher,
     S: ClientAssertionReplayStore,
+    T: TrustAnchorRepository,
+    V: CertificateTrustValidator,
 {
     async fn verify(
         &self,
@@ -302,8 +363,16 @@ mod tests {
         MockClientAssertionReplayStore, MockClientJwksFetcher,
     };
     use crate::domain::authentication::client_authentication::tests::client;
+    use crate::domain::certificate::trust_anchor::{
+        MockCertificateTrustValidator, MockTrustAnchorRepository,
+    };
+    use crate::domain::certificate::{
+        CertificateIdentity, CertificatePublicKey, CertificateSubject, CertificateThumbprint,
+        CertificateTrustError, DistinguishedName, SubjectAlternativeNames, TrustAnchor,
+    };
     use crate::domain::client::entities::PreviousClientSecret;
     use crate::domain::client::entities::auth_method::ClientJwks;
+    use crate::domain::realm::entities::RealmId;
 
     type Mutation = fn(&mut Value, i64);
 
@@ -393,18 +462,222 @@ mod tests {
         fetcher
     }
 
+    type TestVerifier = ClientAssertionVerifierImpl<
+        MockClientJwksFetcher,
+        MockClientAssertionReplayStore,
+        MockTrustAnchorRepository,
+        MockCertificateTrustValidator,
+    >;
+
     fn verifier(
         fetcher: MockClientJwksFetcher,
         store: MockClientAssertionReplayStore,
-    ) -> ClientAssertionVerifierImpl<MockClientJwksFetcher, MockClientAssertionReplayStore> {
-        ClientAssertionVerifierImpl::new(Arc::new(fetcher), Arc::new(store))
+    ) -> TestVerifier {
+        ClientAssertionVerifierImpl::new(
+            Arc::new(fetcher),
+            Arc::new(store),
+            Arc::new(MockTrustAnchorRepository::new()),
+            Arc::new(MockCertificateTrustValidator::new()),
+        )
+    }
+
+    fn trusting(
+        anchors: MockTrustAnchorRepository,
+        validator: MockCertificateTrustValidator,
+    ) -> TestVerifier {
+        ClientAssertionVerifierImpl::new(
+            Arc::new(no_fetch()),
+            Arc::new(MockClientAssertionReplayStore::new()),
+            Arc::new(anchors),
+            Arc::new(validator),
+        )
+    }
+
+    const BILLING: &str = "CN=billing,C=FR";
+
+    fn issued_client(subject: Option<&str>) -> Client {
+        let mut client = client(false);
+        client.token_endpoint_auth_method = TokenEndpointAuthMethod::TlsClientAuth;
+        client.certificate_subject = subject.and_then(|subject| {
+            CertificateSubject::from_kind_and_value("subject_dn", subject).ok()
+        });
+        client
+    }
+
+    fn certificate_of(subject: &str) -> ClientCertificate {
+        ClientCertificate::new(
+            vec![0x30],
+            CertificateThumbprint::try_from(
+                "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU".to_string(),
+            )
+            .expect("thumbprint"),
+            CertificateIdentity {
+                subject: DistinguishedName::parse_rfc4514(subject).expect("subject"),
+                alternative_names: SubjectAlternativeNames::default(),
+                public_key: CertificatePublicKey::Unsupported,
+            },
+        )
+    }
+
+    fn anchor_of(realm_id: RealmId) -> TrustAnchor {
+        let now = Utc::now();
+        TrustAnchor {
+            id: Uuid::new_v4(),
+            realm_id,
+            name: "Example CA".to_string(),
+            certificate_der: vec![0x30],
+            thumbprint: CertificateThumbprint::try_from(
+                "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU".to_string(),
+            )
+            .expect("thumbprint"),
+            subject: "CN=Example CA".to_string(),
+            not_before: now,
+            not_after: now,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn anchors_of(realm_id: RealmId) -> MockTrustAnchorRepository {
+        let mut anchors = MockTrustAnchorRepository::new();
+        anchors
+            .expect_list()
+            .withf(move |asked| *asked == realm_id)
+            .times(1)
+            .returning(move |realm_id| Box::pin(async move { Ok(vec![anchor_of(realm_id)]) }));
+        anchors
+    }
+
+    fn untouched_anchors() -> MockTrustAnchorRepository {
+        let mut anchors = MockTrustAnchorRepository::new();
+        anchors.expect_list().never();
+        anchors
+    }
+
+    fn validating(outcome: Result<(), CertificateTrustError>) -> MockCertificateTrustValidator {
+        let mut validator = MockCertificateTrustValidator::new();
+        validator
+            .expect_validate()
+            .withf(|_, anchors, _| anchors.len() == 1)
+            .times(1)
+            .returning(move |_, _, _| {
+                let outcome = outcome.clone();
+                Box::pin(async move { outcome })
+            });
+        validator
+    }
+
+    fn never_validating() -> MockCertificateTrustValidator {
+        let mut validator = MockCertificateTrustValidator::new();
+        validator.expect_validate().never();
+        validator
+    }
+
+    #[tokio::test]
+    async fn spec_2129_1_a_trusted_certificate_with_the_registered_subject_is_accepted() {
+        let client = issued_client(Some(BILLING));
+        let verifier = trusting(anchors_of(client.realm_id), validating(Ok(())));
+
+        assert_eq!(
+            verifier
+                .check_certificate(&client, &certificate_of(BILLING))
+                .await,
+            Ok(ClientProof::CaIssuedCertificate)
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_2129_2_only_the_anchors_of_the_client_realm_are_asked() {
+        let client = issued_client(Some(BILLING));
+        let mut anchors = MockTrustAnchorRepository::new();
+        let realm_id = client.realm_id;
+        anchors.expect_list().times(1).returning(move |asked| {
+            assert_eq!(asked, realm_id);
+            Box::pin(async { Ok(Vec::new()) })
+        });
+        let mut validator = MockCertificateTrustValidator::new();
+        validator
+            .expect_validate()
+            .withf(|_, anchors, _| anchors.is_empty())
+            .returning(|_, _, _| Box::pin(async { Err(CertificateTrustError::UnknownIssuer) }));
+        let verifier = trusting(anchors, validator);
+
+        assert_eq!(
+            verifier
+                .check_certificate(&client, &certificate_of(BILLING))
+                .await,
+            Err(ClientAssertionError::Untrusted(
+                CertificateTrustError::UnknownIssuer
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_2129_3_a_certificate_the_realm_does_not_trust_is_refused() {
+        for refusal in [
+            CertificateTrustError::UnknownIssuer,
+            CertificateTrustError::NotValidAtThisTime,
+            CertificateTrustError::NotForClientAuthentication,
+        ] {
+            let client = issued_client(Some(BILLING));
+            let verifier = trusting(
+                anchors_of(client.realm_id),
+                validating(Err(refusal.clone())),
+            );
+
+            assert_eq!(
+                verifier
+                    .check_certificate(&client, &certificate_of(BILLING))
+                    .await,
+                Err(ClientAssertionError::Untrusted(refusal))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_2129_3_a_trusted_certificate_with_another_subject_is_refused() {
+        let client = issued_client(Some(BILLING));
+        let verifier = trusting(untouched_anchors(), never_validating());
+
+        assert_eq!(
+            verifier
+                .check_certificate(&client, &certificate_of("CN=payroll,C=FR"))
+                .await,
+            Err(ClientAssertionError::SubjectMismatch)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_without_a_registered_subject_is_refused() {
+        let verifier = trusting(untouched_anchors(), never_validating());
+
+        assert_eq!(
+            verifier
+                .check_certificate(&issued_client(None), &certificate_of(BILLING))
+                .await,
+            Err(ClientAssertionError::NoCertificateSubject)
+        );
+    }
+
+    #[tokio::test]
+    async fn anchors_that_cannot_be_read_refuse_the_certificate() {
+        let client = issued_client(Some(BILLING));
+        let mut anchors = MockTrustAnchorRepository::new();
+        anchors
+            .expect_list()
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+        let verifier = trusting(anchors, never_validating());
+
+        assert_eq!(
+            verifier
+                .check_certificate(&client, &certificate_of(BILLING))
+                .await,
+            Err(ClientAssertionError::Store)
+        );
     }
 
     async fn check(
-        verifier: &ClientAssertionVerifierImpl<
-            MockClientJwksFetcher,
-            MockClientAssertionReplayStore,
-        >,
+        verifier: &TestVerifier,
         client: &Client,
         assertion: &ClientAssertion,
     ) -> Result<ClientProof, ClientAssertionError> {

@@ -359,6 +359,7 @@ fn refresh(name: String, auth: ClientAuthSettings) -> UpdateClientRequest {
         token_endpoint_auth_method: None,
         jwks: Some(auth.jwks),
         jwks_uri: Some(auth.jwks_uri),
+        certificate_subject: Some(auth.certificate_subject),
     }
 }
 

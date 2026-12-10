@@ -1,3 +1,4 @@
+use crate::domain::certificate::CertificateSubject;
 use std::collections::HashMap;
 
 use crate::{
@@ -274,6 +275,16 @@ impl ClientRepository for PostgresClientRepository {
             token_endpoint_auth_method: Set(data.auth.method.to_string()),
             jwks: Set(data.auth.jwks.map(|jwks| jwks.0)),
             jwks_uri: Set(data.auth.jwks_uri),
+            certificate_subject_kind: Set(data
+                .auth
+                .certificate_subject
+                .as_ref()
+                .map(|subject| subject.kind().to_string())),
+            certificate_subject_value: Set(data
+                .auth
+                .certificate_subject
+                .as_ref()
+                .map(CertificateSubject::value)),
             previous_secret: Set(None),
             previous_secret_expires_at: Set(None),
             created_at: Set(now.naive_utc()),
@@ -472,6 +483,12 @@ impl ClientRepository for PostgresClientRepository {
 
         if let Some(jwks_uri) = data.jwks_uri {
             client.jwks_uri = Set(jwks_uri);
+        }
+
+        if let Some(subject) = data.certificate_subject {
+            client.certificate_subject_kind =
+                Set(subject.as_ref().map(|subject| subject.kind().to_string()));
+            client.certificate_subject_value = Set(subject.as_ref().map(CertificateSubject::value));
         }
 
         client.access_token_lifetime_secs = Set(data.access_token_lifetime.map(|v| v as i32));
@@ -1113,6 +1130,7 @@ mod sealed_secret_tests {
                     token_endpoint_auth_method: None,
                     jwks: None,
                     jwks_uri: None,
+                    certificate_subject: None,
                 },
             )
             .await

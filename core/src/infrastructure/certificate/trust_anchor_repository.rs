@@ -1,0 +1,116 @@
+use chrono::Utc;
+use sea_orm::{
+    ActiveValue::Set, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder,
+    SqlErr,
+};
+use tracing::instrument;
+use uuid::Uuid;
+
+use crate::domain::certificate::{CertificateThumbprint, TrustAnchor, TrustAnchorRepository};
+use crate::domain::common::entities::app_errors::CoreError;
+use crate::domain::realm::entities::RealmId;
+use crate::entity::realm_trust_anchors as rows;
+
+#[derive(Debug, Clone)]
+pub struct PostgresTrustAnchorRepository {
+    db: DatabaseConnection,
+}
+
+impl PostgresTrustAnchorRepository {
+    pub fn new(db: DatabaseConnection) -> Self {
+        Self { db }
+    }
+}
+
+fn storage_error(context: &'static str) -> impl Fn(DbErr) -> CoreError {
+    move |error| {
+        tracing::error!(error = %error, "trust anchor storage failed: {context}");
+        CoreError::InternalServerError
+    }
+}
+
+fn row_to_anchor(row: rows::Model) -> Result<TrustAnchor, CoreError> {
+    let thumbprint = CertificateThumbprint::try_from(row.thumbprint).map_err(|_| {
+        tracing::error!(trust_anchor.id = %row.id, "stored trust anchor has a malformed thumbprint");
+        CoreError::InternalServerError
+    })?;
+    Ok(TrustAnchor {
+        id: row.id,
+        realm_id: RealmId::from(row.realm_id),
+        name: row.name,
+        certificate_der: row.certificate_der,
+        thumbprint,
+        subject: row.subject,
+        not_before: row.not_before.with_timezone(&Utc),
+        not_after: row.not_after.with_timezone(&Utc),
+        created_at: row.created_at.with_timezone(&Utc),
+        updated_at: row.updated_at.with_timezone(&Utc),
+    })
+}
+
+impl TrustAnchorRepository for PostgresTrustAnchorRepository {
+    #[instrument(skip(self, anchor), fields(realm.id = ?anchor.realm_id))]
+    async fn create(&self, anchor: &TrustAnchor) -> Result<(), CoreError> {
+        let model = rows::ActiveModel {
+            id: Set(anchor.id),
+            realm_id: Set(Uuid::from(anchor.realm_id)),
+            name: Set(anchor.name.clone()),
+            certificate_der: Set(anchor.certificate_der.clone()),
+            thumbprint: Set(anchor.thumbprint.as_str().to_string()),
+            subject: Set(anchor.subject.clone()),
+            not_before: Set(anchor.not_before.fixed_offset()),
+            not_after: Set(anchor.not_after.fixed_offset()),
+            created_at: Set(anchor.created_at.fixed_offset()),
+            updated_at: Set(anchor.updated_at.fixed_offset()),
+        };
+        rows::Entity::insert(model)
+            .exec_without_returning(&self.db)
+            .await
+            .map_err(|error| match error.sql_err() {
+                Some(SqlErr::UniqueConstraintViolation(_)) => CoreError::AlreadyExists,
+                Some(SqlErr::ForeignKeyConstraintViolation(_)) => CoreError::NotFound,
+                _ => storage_error("create")(error),
+            })?;
+        Ok(())
+    }
+
+    #[instrument(skip(self), fields(realm.id = ?realm_id))]
+    async fn list(&self, realm_id: RealmId) -> Result<Vec<TrustAnchor>, CoreError> {
+        rows::Entity::find()
+            .filter(rows::Column::RealmId.eq(Uuid::from(realm_id)))
+            .order_by_asc(rows::Column::CreatedAt)
+            .order_by_asc(rows::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(storage_error("list"))?
+            .into_iter()
+            .map(row_to_anchor)
+            .collect()
+    }
+
+    #[instrument(skip(self), fields(realm.id = ?realm_id))]
+    async fn get(&self, realm_id: RealmId, id: Uuid) -> Result<Option<TrustAnchor>, CoreError> {
+        rows::Entity::find()
+            .filter(rows::Column::Id.eq(id))
+            .filter(rows::Column::RealmId.eq(Uuid::from(realm_id)))
+            .one(&self.db)
+            .await
+            .map_err(storage_error("get"))?
+            .map(row_to_anchor)
+            .transpose()
+    }
+
+    #[instrument(skip(self), fields(realm.id = ?realm_id))]
+    async fn delete(&self, realm_id: RealmId, id: Uuid) -> Result<(), CoreError> {
+        let result = rows::Entity::delete_many()
+            .filter(rows::Column::Id.eq(id))
+            .filter(rows::Column::RealmId.eq(Uuid::from(realm_id)))
+            .exec(&self.db)
+            .await
+            .map_err(storage_error("delete"))?;
+        if result.rows_affected == 0 {
+            return Err(CoreError::NotFound);
+        }
+        Ok(())
+    }
+}

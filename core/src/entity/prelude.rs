@@ -50,6 +50,7 @@ pub use super::pushed_authorization_requests::Entity as PushedAuthorizationReque
 pub use super::realm_maintenance_whitelist::Entity as RealmMaintenanceWhitelist;
 pub use super::realm_resource_owners::Entity as RealmResourceOwners;
 pub use super::realm_settings::Entity as RealmSettings;
+pub use super::realm_trust_anchors::Entity as RealmTrustAnchors;
 pub use super::realms::Entity as Realms;
 pub use super::redirect_uris::Entity as RedirectUris;
 pub use super::refresh_tokens::Entity as RefreshTokens;

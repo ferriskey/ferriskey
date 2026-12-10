@@ -276,6 +276,7 @@ where
                 .unwrap_or(TokenEndpointAuthMethod::default_for(input.public_client)),
             jwks: input.jwks,
             jwks_uri: input.jwks_uri,
+            certificate_subject: input.certificate_subject,
         };
         auth.validate(input.public_client)?;
 
@@ -1423,6 +1424,7 @@ mod tests {
                 token_endpoint_auth_method: None,
                 jwks: None,
                 jwks_uri: None,
+                certificate_subject: None,
             }
         }
 
@@ -1698,6 +1700,7 @@ mod tests {
                     token_endpoint_auth_method: None,
                     jwks: None,
                     jwks_uri: None,
+                    certificate_subject: None,
                 },
             )
             .await
@@ -1759,6 +1762,7 @@ mod tests {
                         token_endpoint_auth_method: None,
                         jwks: None,
                         jwks_uri: None,
+                        certificate_subject: None,
                     },
                 },
             )
@@ -2043,6 +2047,7 @@ mod tests {
                 token_endpoint_auth_method: None,
                 jwks: None,
                 jwks_uri: None,
+                certificate_subject: None,
             }
         }
 

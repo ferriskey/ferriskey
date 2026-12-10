@@ -51,6 +51,7 @@ use crate::{
                 GenerateTokensForUserInput, Identity,
             },
         },
+        certificate::trust_anchor_services::TrustAnchorServiceImpl,
         client::{
             entities::GetClientInput,
             ports::{ClientRepository, ClientService},
@@ -111,6 +112,7 @@ use crate::{
             protocol_mapper_postgres_repository::PostgresProtocolMapperRepository,
             scope_mapping_postgres_repository::PostgresScopeMappingRepository,
         },
+        certificate::PostgresTrustAnchorRepository,
         client::repositories::{
             client_postgres_repository::PostgresClientRepository,
             post_logout_redirect_uri_postgres_repository::PostgresPostLogoutRedirectUriRepository,
@@ -295,6 +297,7 @@ type IdentityProviderMapperRepo =
     crate::infrastructure::token_state::InvalidatingIdentityProviderMapperRepository<
         PostgresIdentityProviderMapperRepository,
     >;
+type TrustAnchorRepo = PostgresTrustAnchorRepository;
 type ClientScopeRepo = CachedClientScopeRepository<PostgresClientScopeRepository>;
 type ProtocolMapperRepo = CachedProtocolMapperRepository<PostgresProtocolMapperRepository>;
 type ScopeMappingRepo = CachedScopeMappingRepository<PostgresScopeMappingRepository>;
@@ -462,6 +465,8 @@ pub(crate) type ApplicationClientAssertionVerifier =
     crate::domain::authentication::client_assertion::services::ClientAssertionVerifierImpl<
         crate::infrastructure::client_assertion::CachedClientJwksFetcher,
         crate::infrastructure::client_assertion::PostgresClientAssertionReplayStore,
+        TrustAnchorRepo,
+        crate::infrastructure::certificate::webpki_validator::WebpkiTrustValidator,
     >;
 
 type ApplicationClientMetadataFetcher =
@@ -693,6 +698,7 @@ pub struct ApplicationService {
         IdentityProviderLinkRepo,
         SecurityEventRepo,
     >,
+    pub(crate) trust_anchor_service: TrustAnchorServiceImpl<TrustAnchorRepo, PolicyImpl, RealmRepo>,
     pub(crate) identity_provider_mapper_service: IdentityProviderMapperServiceImpl<
         IdentityProviderMapperRepo,
         IdentityProviderRepo,

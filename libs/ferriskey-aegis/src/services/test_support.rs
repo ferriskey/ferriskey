@@ -119,6 +119,7 @@ pub(crate) fn make_client(id: Uuid, realm_id: RealmId) -> Client {
             ferriskey_domain::client::entities::auth_method::TokenEndpointAuthMethod::ClientSecretBasic,
         jwks: None,
         jwks_uri: None,
+        certificate_subject: None,
     }
 }
 
