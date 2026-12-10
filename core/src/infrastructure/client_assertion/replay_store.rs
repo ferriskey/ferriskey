@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::domain::authentication::client_assertion::ports::ClientAssertionReplayStore;
 use crate::domain::common::entities::app_errors::CoreError;
+use crate::domain::common::maintenance::MaintenanceLane;
 use crate::infrastructure::retention::{RETENTION_BATCH_SIZE, SWEEP_INTERVAL, purge_in_batches};
 
 /// Keeps assertion `jti`s in Postgres so every replica sees the same set.
@@ -66,12 +67,16 @@ impl ClientAssertionReplayStore for PostgresClientAssertionReplayStore {
     }
 }
 
-pub async fn client_assertion_jti_retention_task<S: ClientAssertionReplayStore>(store: S) {
+pub async fn client_assertion_jti_retention_task<S: ClientAssertionReplayStore>(
+    store: S,
+    lane: MaintenanceLane,
+) {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         ticker.tick().await;
+        let _turn = lane.turn().await;
 
         let purged = purge_in_batches("client_assertion_jtis", RETENTION_BATCH_SIZE, || {
             store.delete_expired(Utc::now(), RETENTION_BATCH_SIZE)

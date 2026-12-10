@@ -3,6 +3,8 @@ use std::time::Duration as StdDuration;
 use chrono::{Duration, Utc};
 use ferriskey_compass::ports::CompassFlowRepository;
 
+use crate::domain::common::maintenance::MaintenanceLane;
+
 /// How long a traced flow is kept before it is deleted.
 pub const FLOW_RETENTION_DAYS: i64 = 30;
 
@@ -21,7 +23,7 @@ const SWEEP_INTERVAL: StdDuration = StdDuration::from_secs(60 * 60);
 ///
 /// Failures are logged and the loop continues — a dashboard falling behind on
 /// housekeeping must not take the process down.
-pub async fn compass_retention_task<F>(flow_repo: F)
+pub async fn compass_retention_task<F>(flow_repo: F, lane: MaintenanceLane)
 where
     F: CompassFlowRepository,
 {
@@ -30,6 +32,7 @@ where
     // the sweep that clears whatever accumulated while the process was down.
     loop {
         ticker.tick().await;
+        let _turn = lane.turn().await;
 
         let now = Utc::now();
 
