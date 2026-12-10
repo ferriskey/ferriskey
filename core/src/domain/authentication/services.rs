@@ -42,7 +42,7 @@ use crate::domain::authentication::client_assertion::ports::{
 };
 use crate::domain::authentication::client_authentication::{
     ClientGrant, ClientPresentation, ClientProof, authenticate_client, authorize_client,
-    ensure_refresh_binding, token_binding,
+    ensure_refresh_binding, refresh_binding, token_binding,
 };
 use crate::domain::authentication::login_context::{LoginContext, VerifiedLogin};
 use crate::domain::authentication::mapper_engine::{
@@ -97,8 +97,8 @@ use crate::domain::{
         JwtError, OpaqueRefreshToken, PresentedRefreshToken, RefreshTokenHash,
         entities::{ClaimsTyp, IdTokenClaims, JwkKey, Jwt, JwtClaim, JwtKeyPair},
         ports::{
-            AccessTokenRepository, ConsumeOutcome, RefreshTokenRepository, RefreshTokenSuccessor,
-            RotateOutcome,
+            AccessTokenRepository, ConsumeOutcome, RefreshBinding, RefreshTokenRepository,
+            RefreshTokenSuccessor, RotateOutcome,
         },
     },
     realm::{
@@ -3817,8 +3817,17 @@ where
         }
     }
 
-    async fn refusal_for_unconsumed_refresh_token(&self, hash: RefreshTokenHash) -> CoreError {
+    async fn refusal_for_unconsumed_refresh_token(
+        &self,
+        hash: RefreshTokenHash,
+        binding: &RefreshBinding,
+    ) -> CoreError {
         match self.refresh_token_repository.get_by_hash(hash).await {
+            Ok(Some(stored)) if !binding.allows(stored.certificate_thumbprint.as_deref()) => {
+                CoreError::InvalidGrant(
+                    "This refresh token is bound to another certificate.".to_string(),
+                )
+            }
             Ok(Some(stored)) if !stored.status.is_active() => {
                 warn!(
                     family_id = %stored.family_id,
@@ -3852,14 +3861,7 @@ where
         let plan = RefreshPlan::new(self.refresh_token_format, lifetimes.refresh_token)?;
         let hash = token.hash();
 
-        if client.public_client {
-            let bound = self
-                .refresh_token_repository
-                .bound_certificate_of_hash(hash)
-                .await
-                .map_err(|_| CoreError::InternalServerError)?;
-            ensure_refresh_binding(bound.as_deref(), params.presented_certificate.as_ref())?;
-        }
+        let binding = refresh_binding(&client, params.presented_certificate.as_ref());
 
         if params.resource.is_some()
             && let Some(stored) = self
@@ -3885,6 +3887,7 @@ where
                     expires_at: Some(plan.expires_at),
                     token_hash: plan.hash(),
                 },
+                binding.clone(),
             )
             .await
             .map_err(|_| CoreError::InternalServerError)?;
@@ -3894,7 +3897,9 @@ where
             successor,
         } = outcome
         else {
-            return Err(self.refusal_for_unconsumed_refresh_token(hash).await);
+            return Err(self
+                .refusal_for_unconsumed_refresh_token(hash, &binding)
+                .await);
         };
         let family_id = consumed.family_id;
 
@@ -4025,12 +4030,10 @@ where
 
         authorize_client(&client, params.client_proof, ClientGrant::RefreshToken)?;
 
-        if client.public_client {
-            ensure_refresh_binding(
-                stored.certificate_thumbprint.as_deref(),
-                params.presented_certificate.as_ref(),
-            )?;
-        }
+        ensure_refresh_binding(
+            stored.certificate_thumbprint.as_deref(),
+            &refresh_binding(&client, params.presented_certificate.as_ref()),
+        )?;
 
         if !stored.status.is_active() {
             warn!(

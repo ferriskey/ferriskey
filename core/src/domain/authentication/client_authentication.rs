@@ -9,6 +9,7 @@ use crate::domain::certificate::{ClientCertificate, Confirmation};
 use crate::domain::client::entities::Client;
 use crate::domain::client::entities::auth_method::TokenEndpointAuthMethod;
 use crate::domain::common::entities::app_errors::CoreError;
+use crate::domain::jwt::ports::RefreshBinding;
 
 pub use ferriskey_domain::authentication::client_credential::{
     ClientAssertion, ClientCredential, ClientPresentation, ClientProof, JWT_BEARER_ASSERTION_TYPE,
@@ -176,19 +177,26 @@ pub fn token_binding(
         .ok_or(CoreError::InvalidRequest)
 }
 
+pub fn refresh_binding(client: &Client, presented: Option<&Confirmation>) -> RefreshBinding {
+    match client.public_client {
+        true => RefreshBinding::Presented(
+            presented
+                .and_then(|confirmation| confirmation.certificate_thumbprint.as_ref())
+                .map(|thumbprint| thumbprint.as_str().to_string()),
+        ),
+        false => RefreshBinding::Unchecked,
+    }
+}
+
 pub fn ensure_refresh_binding(
     bound: Option<&str>,
-    presented: Option<&Confirmation>,
+    binding: &RefreshBinding,
 ) -> Result<(), CoreError> {
-    let presented = presented
-        .and_then(|confirmation| confirmation.certificate_thumbprint.as_ref())
-        .map(|thumbprint| thumbprint.as_str());
-
-    match bound {
-        Some(bound) if Some(bound) != presented => Err(CoreError::InvalidGrant(
+    match binding.allows(bound) {
+        true => Ok(()),
+        false => Err(CoreError::InvalidGrant(
             "This refresh token is bound to another certificate.".to_string(),
         )),
-        _ => Ok(()),
     }
 }
 
@@ -222,7 +230,7 @@ pub(crate) mod tests {
     use super::{
         ClientAssertion, ClientCredential, ClientGrant, ClientPresentation, ClientProof,
         Confirmation, authenticate_client, authorize_client, ensure_refresh_binding, prove_secret,
-        token_binding,
+        refresh_binding, token_binding,
     };
     use crate::domain::authentication::client_assertion::ports::{
         ClientAssertionVerifier, ClientCertificateVerifier,
@@ -676,20 +684,27 @@ pub(crate) mod tests {
         let presented = Confirmation::of_certificate(&certificate);
         let bound = certificate.thumbprint().as_str();
 
-        assert!(ensure_refresh_binding(Some(bound), Some(&presented)).is_ok());
-        assert!(ensure_refresh_binding(None, Some(&presented)).is_ok());
-        assert!(ensure_refresh_binding(None, None).is_ok());
+        let public = client(true);
+        let with_it = refresh_binding(&public, Some(&presented));
+        let without = refresh_binding(&public, None);
+
+        assert!(ensure_refresh_binding(Some(bound), &with_it).is_ok());
+        assert!(ensure_refresh_binding(None, &with_it).is_ok());
+        assert!(ensure_refresh_binding(None, &without).is_ok());
         assert!(matches!(
-            ensure_refresh_binding(Some(bound), None),
+            ensure_refresh_binding(Some(bound), &without),
             Err(CoreError::InvalidGrant(_))
         ));
         assert!(matches!(
             ensure_refresh_binding(
                 Some("LCa0a2j_xo_5m0U8HTBBNBNCLXBkg7-g-YpeiGJm564"),
-                Some(&presented)
+                &with_it
             ),
             Err(CoreError::InvalidGrant(_))
         ));
+        assert!(
+            ensure_refresh_binding(Some(bound), &refresh_binding(&client(false), None)).is_ok()
+        );
     }
 
     #[test]

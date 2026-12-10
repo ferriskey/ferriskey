@@ -11,7 +11,10 @@ use crate::domain::{
     jwt::{
         JwtError, RefreshTokenHash,
         entities::{RefreshToken, RefreshTokenStatus},
-        ports::{ConsumeOutcome, RefreshTokenRepository, RefreshTokenSuccessor, RotateOutcome},
+        ports::{
+            ConsumeOutcome, RefreshBinding, RefreshTokenRepository, RefreshTokenSuccessor,
+            RotateOutcome,
+        },
     },
 };
 
@@ -65,6 +68,7 @@ FROM (
     FROM refresh_tokens
     WHERE token_hash = $1 AND client_id = $2 AND status = 'active'
       AND (expires_at IS NULL OR expires_at > $4)
+      AND ($8 IS NOT TRUE OR certificate_thumbprint IS NULL OR certificate_thumbprint = $9)
     FOR UPDATE
 ) o
 WHERE t.id = o.id
@@ -303,8 +307,13 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
         hash: RefreshTokenHash,
         client_id: &str,
         successor: RefreshTokenSuccessor,
+        binding: RefreshBinding,
     ) -> Result<ConsumeOutcome, JwtError> {
         let now = Utc::now();
+        let (checked, presented) = match binding {
+            RefreshBinding::Unchecked => (false, None),
+            RefreshBinding::Presented(presented) => (true, presented),
+        };
 
         let row = self
             .issued_db
@@ -319,6 +328,8 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
                     successor.jti.into(),
                     successor.expires_at.map(|dt| dt.naive_utc()).into(),
                     hash_value(successor.token_hash).into(),
+                    checked.into(),
+                    presented.into(),
                 ],
             ))
             .await
@@ -369,25 +380,6 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             .exec(&self.db)
             .await
             .map(|_| ())
-            .map_err(|e| JwtError::GenerationError(e.to_string()))
-    }
-
-    async fn bound_certificate_of_hash(
-        &self,
-        hash: RefreshTokenHash,
-    ) -> Result<Option<String>, JwtError> {
-        crate::entity::refresh_tokens::Entity::find()
-            .filter(
-                Condition::any()
-                    .add(crate::entity::refresh_tokens::Column::TokenHash.eq(hash.0.to_vec()))
-                    .add(
-                        crate::entity::refresh_tokens::Column::PreviousTokenHash
-                            .eq(hash.0.to_vec()),
-                    ),
-            )
-            .one(&self.db)
-            .await
-            .map(|model| model.and_then(|model| model.certificate_thumbprint))
             .map_err(|e| JwtError::GenerationError(e.to_string()))
     }
 
@@ -617,7 +609,12 @@ mod tests {
     ) -> ConsumeOutcome {
         seeded
             .repository
-            .consume_and_rotate(token.hash(), client_id, successor())
+            .consume_and_rotate(
+                token.hash(),
+                client_id,
+                successor(),
+                RefreshBinding::Unchecked,
+            )
             .await
             .expect("consume")
     }
@@ -834,7 +831,7 @@ mod tests {
 
         seeded
             .repository
-            .consume_and_rotate(token.hash(), "web", next)
+            .consume_and_rotate(token.hash(), "web", next, RefreshBinding::Unchecked)
             .await
             .expect("consume");
 
@@ -864,6 +861,59 @@ mod tests {
             .expect("still stored");
         assert_eq!(after.status, RefreshTokenStatus::Active);
         assert_eq!(rows_of_family(&seeded, stored.family_id).await, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_bound_token_is_consumed_only_with_its_certificate_when_the_binding_is_checked() {
+        const THUMBPRINT: &str = "LCa0a2j_xo_5m0U8HTBBNBNCLXBkg7-g-YpeiGJm564";
+        let seeded = seed().await;
+        let consume_with = |token: OpaqueRefreshToken, binding: RefreshBinding| {
+            let repository = &seeded.repository;
+            async move {
+                repository
+                    .consume_and_rotate(token.hash(), "web", successor(), binding)
+                    .await
+                    .expect("consume")
+            }
+        };
+        let presenting = |thumbprint: &str| RefreshBinding::Presented(Some(thumbprint.to_string()));
+
+        let (bound, stored) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
+        seeded
+            .repository
+            .bind_certificate(stored.jti, THUMBPRINT)
+            .await
+            .expect("bind");
+        for refused in [RefreshBinding::Presented(None), presenting("another")] {
+            assert!(matches!(
+                consume_with(bound.clone(), refused).await,
+                ConsumeOutcome::NotConsumed
+            ));
+        }
+        let ConsumeOutcome::Rotated { consumed, .. } =
+            consume_with(bound, presenting(THUMBPRINT)).await
+        else {
+            panic!("the token is consumed with its certificate");
+        };
+        assert_eq!(consumed.certificate_thumbprint.as_deref(), Some(THUMBPRINT));
+
+        let (unchecked, stored) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
+        seeded
+            .repository
+            .bind_certificate(stored.jti, THUMBPRINT)
+            .await
+            .expect("bind");
+        assert!(matches!(
+            consume_with(unchecked, RefreshBinding::Unchecked).await,
+            ConsumeOutcome::Rotated { .. }
+        ));
+
+        let (unbound, _) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
+        assert!(matches!(
+            consume_with(unbound, RefreshBinding::Presented(None)).await,
+            ConsumeOutcome::Rotated { .. }
+        ));
     }
 
     #[tokio::test]
@@ -1045,6 +1095,7 @@ mod tests {
                     expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
                     token_hash: Some(third.hash()),
                 },
+                RefreshBinding::Unchecked,
             )
             .await
             .expect("consume");

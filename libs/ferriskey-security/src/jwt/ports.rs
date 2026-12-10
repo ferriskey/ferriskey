@@ -28,6 +28,21 @@ pub struct RefreshTokenSuccessor {
     pub token_hash: Option<RefreshTokenHash>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshBinding {
+    Unchecked,
+    Presented(Option<String>),
+}
+
+impl RefreshBinding {
+    pub fn allows(&self, bound: Option<&str>) -> bool {
+        match (self, bound) {
+            (Self::Unchecked, _) | (_, None) => true,
+            (Self::Presented(presented), Some(bound)) => presented.as_deref() == Some(bound),
+        }
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 pub enum ConsumeOutcome {
     Rotated {
@@ -122,6 +137,7 @@ pub trait RefreshTokenRepository: Send + Sync {
         hash: RefreshTokenHash,
         client_id: &str,
         successor: RefreshTokenSuccessor,
+        binding: RefreshBinding,
     ) -> impl Future<Output = Result<ConsumeOutcome, SecurityError>> + Send;
 
     fn get_by_hash(
@@ -134,11 +150,6 @@ pub trait RefreshTokenRepository: Send + Sync {
         jti: Uuid,
         thumbprint: &str,
     ) -> impl Future<Output = Result<(), SecurityError>> + Send;
-
-    fn bound_certificate_of_hash(
-        &self,
-        hash: RefreshTokenHash,
-    ) -> impl Future<Output = Result<Option<String>, SecurityError>> + Send;
 
     fn revoke_by_hash(
         &self,
