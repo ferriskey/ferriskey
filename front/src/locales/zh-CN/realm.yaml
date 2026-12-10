@@ -23,6 +23,7 @@ settings:
     general: 常规
     login: 登录
     tokens: 令牌
+    certificates: 证书
     mcp: MCP
     password_policy: 密码策略
     maintenance: 维护
@@ -42,6 +43,12 @@ settings:
     key_rotate_failed: 轮换签名密钥失败
     key_revoked: 签名密钥已撤销。
     key_revoke_failed: 撤销签名密钥失败
+    anchor_created: 信任锚已添加。
+    anchor_create_failed: 添加信任锚失败
+    anchor_updated: 信任锚已更新。
+    anchor_update_failed: 更新信任锚失败
+    anchor_deleted: 信任锚已删除。
+    anchor_delete_failed: 删除信任锚失败
 
 general:
   identity:
@@ -271,6 +278,80 @@ keys:
     consequence_tokens: 此密钥签发的所有令牌将立即被拒绝。
     consequence_irreversible: 已撤销的密钥无法恢复。
     confirm_action: 撤销密钥
+
+certificates:
+  disabled:
+    title: 此服务器未启用客户端证书
+    description: 由代理转发证书时，请使用 SERVER_CLIENT_CERT_HEADER 启动服务器；由服务器自行终止 TLS 时，请使用 SERVER_TLS_CLIENT_AUTH。在此之前，此标签页中的选项保持禁用。
+  rules:
+    title: 证书规则
+    description: 适用于此领域所有机密客户端的规则。公开客户端不受影响。违反规则的客户端在保存时和令牌端点都会被拒绝。
+    require_certificate_authentication:
+      label: 要求证书认证
+      description: 此领域的每个机密客户端都必须使用客户端证书进行认证。
+    require_bound_access_tokens:
+      label: 要求证书绑定的访问令牌
+      description: 此领域的每个机密客户端都必须获得绑定到其证书的访问令牌。
+  anchors:
+    title: 信任锚
+    description: 此领域信任其签发客户端证书的证书颁发机构。
+    add: 添加信任锚
+  error:
+    title: 加载信任锚失败
+    description: 控制台无法读取此领域的信任锚。
+  empty:
+    title: 没有信任锚
+    hint: 添加证书颁发机构，以接受其签发的客户端证书。
+  table:
+    name: 名称
+    subject: 主体
+    expires: 到期时间
+    revocation: 吊销
+    actions: 操作
+    none: '-'
+  expiry:
+    expiring: 即将到期
+    expired: 已到期
+  revocation:
+    crl: CRL
+    ocsp: OCSP
+    both: CRL 和 OCSP
+    none: 无
+  edit:
+    button: 编辑
+  delete:
+    button: 删除
+    confirm_title: 删除此信任锚？
+    confirm_description: 客户端将无法再使用此信任锚签发的证书进行认证。
+    consequence_refused: 此信任锚签发的所有证书会立即被拒绝。
+    consequence_irreversible: 此操作无法撤销。
+    confirm_action: 删除信任锚
+  dialog:
+    create_title: 添加信任锚
+    edit_title: 编辑信任锚
+    description: 证书颁发机构的名称和吊销来源。
+    cancel: 取消
+    create_action: 添加
+    edit_action: 保存
+    name:
+      label: 名称
+      placeholder: 示例内部 CA
+    certificate_pem:
+      label: 证书（PEM）
+      description: 颁发机构的证书，PEM 格式。
+    crl_url:
+      label: CRL 地址
+      description: 吊销列表的 http 或 https 地址。
+    ocsp_url:
+      label: OCSP 地址
+      description: OCSP 响应服务的 http 或 https 地址。
+    accept_unknown_revocation_status:
+      label: 接受未知的吊销状态
+      description: 接受无法读取吊销状态的证书。这样不够安全：已吊销的证书可能被接受。
+    issues:
+      required: 此字段为必填项。
+      not_a_certificate: 请输入 PEM 格式的证书。
+      not_a_url: 请输入 http 或 https 地址。
 
 validation:
   cimd_host_invalid: '请输入纯主机名，不含协议和路径'

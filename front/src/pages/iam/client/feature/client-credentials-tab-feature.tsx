@@ -10,7 +10,19 @@ import {
 import type { Schemas } from '@/api/api.client'
 import { apiErrorMessage } from '@/lib/api-error'
 import ClientCredentialsTab from '../ui/client-credentials-tab'
-import type { ClientAuthenticationDraft, ConfidentialAuthMethod } from '../client-authentication'
+import { useGetAdvertisedAuthentication } from '@/api/trust-anchors.api'
+import { certificateHandling } from '@/lib/certificate-handling'
+import {
+  authenticationDirty,
+  authenticationIssue,
+  authenticationKey,
+  bindingDirty,
+  pristineDraft,
+  updateBody,
+  usesSecret,
+  type AuthenticationIssue,
+  type ClientAuthenticationDraft,
+} from '../client-authentication'
 
 type Client = Schemas.Client
 
@@ -23,40 +35,21 @@ interface Draft extends ClientAuthenticationDraft {
   key: string
 }
 
-const authenticationKey = (client: Client) =>
-  JSON.stringify([
-    client.id,
-    client.token_endpoint_auth_method,
-    client.jwks ?? null,
-    client.jwks_uri ?? null,
-  ])
-
-const pristineDraft = (client: Client): Draft => ({
+const pristineWithKey = (client: Client): Draft => ({
   key: authenticationKey(client),
-  method:
-    client.token_endpoint_auth_method === 'none'
-      ? 'client_secret_basic'
-      : (client.token_endpoint_auth_method as ConfidentialAuthMethod),
-  keySource: client.jwks ? 'jwks' : 'jwks_uri',
-  jwksUri: client.jwks_uri ?? '',
-  jwks: client.jwks ? JSON.stringify(client.jwks, null, 2) : '',
+  ...pristineDraft(client),
 })
 
-const parseKeySet = (raw: string): Schemas.ClientJwks | undefined => {
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Schemas.ClientJwks)
-      : undefined
-  } catch {
-    return undefined
-  }
+const STALE_DRAFT = ''
+
+const ISSUE_MESSAGES: Record<AuthenticationIssue, string> = {
+  keys_uri_required: 'credentials.authentication.keys.uri_required',
+  keys_invalid_json: 'credentials.authentication.keys.invalid_json',
+  subject_required: 'credentials.authentication.subject.required',
 }
 
 const sameInstant = (a: string | undefined, b: string | undefined) =>
   a !== undefined && b !== undefined && Date.parse(a) === Date.parse(b)
-
-const usesSecret = (method: Schemas.TokenEndpointAuthMethod) => method !== 'private_key_jwt'
 
 export default function ClientCredentialsTabFeature({
   client,
@@ -77,7 +70,9 @@ export default function ClientCredentialsTabFeature({
   })
   const { mutate: updateClient, isPending: saving } = useUpdateClient()
 
-  const pristine = pristineDraft(client)
+  const { data: discovery } = useGetAdvertisedAuthentication({ realm })
+  const confidential = !client.public_client
+  const pristine = pristineWithKey(client)
   const [draft, setDraft] = useState<Draft>(pristine)
   if (draft.key !== pristine.key) setDraft(pristine)
   const current = draft.key === pristine.key ? draft : pristine
@@ -99,36 +94,23 @@ export default function ClientCredentialsTabFeature({
       ? revealedPrevious.client_secret
       : null
 
-  const needsKeys = current.method === 'private_key_jwt'
-  const inlineKeys = needsKeys && current.keySource === 'jwks'
-  const parsedKeys = inlineKeys ? parseKeySet(current.jwks) : undefined
+  const issue = authenticationIssue(current, confidential)
+  const authError = issue ? t(ISSUE_MESSAGES[issue]) : undefined
 
-  let authError: string | undefined
-  if (needsKeys && !inlineKeys && current.jwksUri.trim() === '') {
-    authError = t('credentials.authentication.keys.uri_required')
-  } else if (inlineKeys && !parsedKeys) {
-    authError = t('credentials.authentication.keys.invalid_json')
-  }
-
-  const dirty =
-    current.method !== pristine.method ||
-    (needsKeys &&
-      (current.keySource !== pristine.keySource ||
-        (inlineKeys ? current.jwks !== pristine.jwks : current.jwksUri !== pristine.jwksUri)))
+  const dirty = (confidential && authenticationDirty(current, pristine)) || bindingDirty(current, pristine)
 
   const save = () => {
     if (authError) return
 
     updateClient(
       {
-        body: {
-          token_endpoint_auth_method: current.method,
-          jwks: inlineKeys ? (parsedKeys ?? null) : null,
-          jwks_uri: needsKeys && !inlineKeys ? current.jwksUri.trim() : null,
-        },
+        body: updateBody(current, pristine, confidential),
         path: { client_id: client.id, realm_name: realm },
       },
-      { onError: (updateError) => toast.error(apiErrorMessage(updateError)) }
+      {
+        onSuccess: () => setDraft((saved) => ({ ...saved, key: STALE_DRAFT })),
+        onError: (updateError) => toast.error(apiErrorMessage(updateError)),
+      }
     )
   }
 
@@ -156,12 +138,19 @@ export default function ClientCredentialsTabFeature({
         )
       }}
       onRevokePrevious={() => revokePrevious({ path })}
-      showSecret={client.public_client || usesSecret(client.token_endpoint_auth_method)}
+      showSecret={
+        Boolean(client.secret) &&
+        (client.public_client || usesSecret(client.token_endpoint_auth_method))
+      }
       authentication={
-        client.public_client || client.protocol !== 'openid-connect'
+        client.protocol !== 'openid-connect'
           ? undefined
           : {
               draft: current,
+              confidential,
+              storedMethod: pristine.method,
+              storedBoundAccessTokens: pristine.boundAccessTokens,
+              certificateHandling: certificateHandling(discovery),
               error: authError,
               dirty,
               saving,

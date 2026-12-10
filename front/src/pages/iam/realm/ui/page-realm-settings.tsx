@@ -12,6 +12,7 @@ import RealmMcpTab, { type McpDraft } from './realm-mcp-tab'
 import type { OwnerClientOption } from '../resource-owners'
 import RealmPasswordPolicyTab, { type PolicyDraft } from './realm-password-policy-tab'
 import RealmMaintenanceTab from './realm-maintenance-tab'
+import RealmCertificatesTab, { type RealmCertificatesTabProps } from './realm-certificates-tab'
 import RealmSigningKeysTab, { type RealmSigningKeysTabProps } from './realm-signing-keys-tab'
 import { REALM_NAMESPACE } from '../realm-namespace'
 
@@ -44,6 +45,7 @@ export interface PageRealmSettingsProps {
   whitelistedUserIds: string[]
   whitelistedRoleIds: string[]
   signingKeys: RealmSigningKeysTabProps
+  certificates: RealmCertificatesTabProps
   dirtyCount: number
   canSave: boolean
   onDisplayNameChange: (v: string) => void
@@ -85,6 +87,7 @@ export default function PageRealmSettings({
   whitelistedUserIds,
   whitelistedRoleIds,
   signingKeys,
+  certificates,
   dirtyCount,
   canSave,
   onDisplayNameChange,
@@ -169,6 +172,8 @@ export default function PageRealmSettings({
           {tab === 'tokens' && (
             <RealmTokensTab value={tokensValue} onChange={onTokensChange} />
           )}
+
+          {tab === 'certificates' && <RealmCertificatesTab {...certificates} />}
 
           {tab === 'mcp' && <RealmMcpTab value={mcp} ownerClients={mcpOwnerClients} onChange={onMcpChange} />}
 

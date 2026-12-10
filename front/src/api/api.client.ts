@@ -9,6 +9,11 @@ export type AccountListResponse = { client_name?: (string | null), data: Array<A
  * Incomplete schema. see https://w3c.github.io/webauthn/#dictdef-publickeycredentialcreationoptionsjson
  */
 export type AccountPublicKeyCredentialCreationOptionsJSON = Record<string, unknown>
+/**
+ * The realm's own `acr` names, each mapped to a level of assurance. The
+ * built-in values "1" and "2" always exist.
+ */
+export type AcrLoaMap = Record<string, number>
 export type AcsUrl = string
 export type ActivateThemeResponse = { message: string }
 export type ThemeShadow = ("none" | "small" | "large")
@@ -82,7 +87,7 @@ export type ThemeLinkStyle = ("normal" | "underline")
 export type ThemeFontLinkStyle = { sizePct: number, style: ThemeLinkStyle, weight: number }
 export type ThemeFonts = Partial<{ baseSize: number, body: ThemeFontStyle, buttons: ThemeFontStyle, inputLabels: ThemeFontStyle, links: ThemeFontLinkStyle, subtitle: ThemeFontStyle, title: ThemeFontStyle, url: (string | null) }>
 export type ThemeSpacing = Partial<{ fieldGap: number, sectionGap: number, widgetPadding: number }>
-export type PortalThemeConfig = Partial<{ borders: ThemeBorders, colors: ThemeColors, darkColors?: (ThemeColors | null), fonts: ThemeFonts, spacing: ThemeSpacing }>
+export type PortalThemeConfig = Partial<{ borders: ThemeBorders, colors: ThemeColors, darkColors: (ThemeColors | null), fonts: ThemeFonts, spacing: ThemeSpacing }>
 export type ActiveThemeResponse = { design_tokens: PortalThemeConfig, layout_id?: (string | null), page_tree: unknown, theme_id?: (string | null) }
 export type ActorType = ("user" | "service_account" | "admin" | "system")
 export type MaintenanceWhitelistEntry = { client_id: string, created_at: string, id: string, role_id?: (string | null), user_id?: (string | null) }
@@ -130,7 +135,35 @@ export type RequiredAction = ("configure_otp" | "verify_email" | "update_passwor
 export type AuthenticationStatus = ("Success" | "RequiresActions" | "RequiresOtpChallenge" | "Failed")
 export type AuthenticateResponse = { email?: (string | null), message?: (string | null), required_actions?: (Array<RequiredAction> | null), status: AuthenticationStatus, url?: (string | null) }
 export type AuthenticationAttemptResponse = { login_url: string }
-export type AuthorizationServerMetadata = { acr_values_supported: Array<string>, authorization_endpoint: string, authorization_response_iss_parameter_supported: boolean, client_id_metadata_document_supported?: (boolean | null), code_challenge_methods_supported: Array<string>, grant_types_supported: Array<string>, introspection_endpoint: string, issuer: string, jwks_uri: string, pushed_authorization_request_endpoint: string, registration_endpoint?: (string | null), require_pushed_authorization_requests: boolean, response_types_supported: Array<string>, revocation_endpoint: string, scopes_supported: Array<string>, token_endpoint: string, token_endpoint_auth_methods_supported: Array<string>, token_endpoint_auth_signing_alg_values_supported: Array<string> }
+export type MtlsEndpointAliases = { device_authorization_endpoint: string, introspection_endpoint: string, pushed_authorization_request_endpoint: string, revocation_endpoint: string, token_endpoint: string, userinfo_endpoint?: (string | null) }
+export type AuthorizationServerMetadata = {
+  /**
+   * RFC 9470: the `acr` values a client may request.
+   */
+  acr_values_supported: Array<string>;
+  authorization_endpoint: string;
+  authorization_response_iss_parameter_supported: boolean;
+  client_id_metadata_document_supported?: (boolean | null);
+  code_challenge_methods_supported: Array<string>;
+  grant_types_supported: Array<string>;
+  introspection_endpoint: string;
+  issuer: string;
+  jwks_uri: string;
+  mtls_endpoint_aliases?: (MtlsEndpointAliases | null);
+  /**
+   * RFC 9126 §5.
+   */
+  pushed_authorization_request_endpoint: string;
+  registration_endpoint?: (string | null);
+  require_pushed_authorization_requests: boolean;
+  response_types_supported: Array<string>;
+  revocation_endpoint: string;
+  scopes_supported: Array<string>;
+  tls_client_certificate_bound_access_tokens?: (boolean | null);
+  token_endpoint: string;
+  token_endpoint_auth_methods_supported: Array<string>;
+  token_endpoint_auth_signing_alg_values_supported: Array<string>;
+}
 export type AuthzStateBody = { enabled: boolean, version: number }
 export type AuthzenAction = { name: string, properties?: (Record<string, unknown> | null) }
 export type AuthzenConfiguration = { access_evaluation_endpoint: string, access_evaluations_endpoint: string, policy_decision_point: string }
@@ -147,17 +180,33 @@ export type BurnRecoveryCodeResponse = Partial<{ login_url: (string | null), req
 export type EntityRefBody = { id: string, type: string }
 export type PolicyBodyBody = ({ source: string, type: "static" } | { links: Record<string, EntityRefBody>, template_id: string, type: "linked" })
 export type CandidateValidator = { body: PolicyBodyBody, name: string }
+export type CertificateSubject = ({ kind: "subject_dn", value: string } | { kind: "subject_dn_pattern", value: string } | { kind: "san_dns", value: string } | { kind: "san_uri", value: string } | { kind: "san_ip", value: string } | { kind: "san_email", value: string })
 export type ChallengeOtpRequest = Partial<{ code: string }>
 export type ChallengeOtpResponse = Partial<{ required_actions: Array<RequiredAction>, url: (string | null) }>
 export type ChangeOwnPasswordResponse = { message: string }
 export type ChangeOwnPasswordValidator = { current_password?: string, elevation_id: string, new_password?: string }
 export type ClientType = ("confidential" | "public" | "system")
+/**
+ * An inline JWK set (RFC 7517 §5), kept as the client sent it.
+ */
+export type ClientJwks = Record<string, unknown>
 export type MaintenanceSessionStrategy = ("terminate" | "expire")
+export type Masked_String = string
+/**
+ * The secret a client had before its last rotation, kept alive until
+ * `expires_at` so every deployment of the client can switch over.
+ */
+export type PreviousClientSecret = { expires_at: string, secret: Masked_String }
 export type RedirectUri = { client_id: string, created_at: string, enabled: boolean, id: string, updated_at: string, value: string }
 export type ClientRegistrationSource = ("admin" | "dynamic" | "metadata_document")
-export type Masked_String = string
-export type ClientJwks = Record<string, unknown>
-export type TokenEndpointAuthMethod = ("none" | "client_secret_basic" | "client_secret_post" | "client_secret_jwt" | "private_key_jwt")
+/**
+ * How a client authenticates at the token, introspection and revocation
+ * endpoints (RFC 7591 §2, OIDC Core §9).
+ *
+ * `client_secret_basic` and `client_secret_post` differ only in where the
+ * secret travels; either transport is accepted for both.
+ */
+export type TokenEndpointAuthMethod = ("none" | "client_secret_basic" | "client_secret_post" | "client_secret_jwt" | "private_key_jwt" | "self_signed_tls_client_auth" | "tls_client_auth")
 export type Client = {
   access_token_lifetime?: (number | null);
   /**
@@ -170,6 +219,7 @@ export type Client = {
    * part in ends (OIDC Back-Channel Logout 1.0). `None` opts out.
    */
   backchannel_logout_uri?: (string | null);
+  certificate_subject?: (CertificateSubject | null);
   client_id: string;
   client_type: ClientType;
   consent_required: boolean;
@@ -179,6 +229,9 @@ export type Client = {
   id: string;
   id_token_lifetime?: (number | null);
   jwks?: (ClientJwks | null);
+  /**
+   * Where the public keys of a `private_key_jwt` client are published.
+   */
   jwks_uri?: (string | null);
   maintenance_enabled: boolean;
   maintenance_reason?: (string | null);
@@ -198,16 +251,22 @@ export type Client = {
   refresh_token_lifetime?: (number | null);
   registration_source: ClientRegistrationSource;
   require_pkce: boolean;
+  /**
+   * Whether `/auth` only accepts requests pushed first to the PAR endpoint
+   * (RFC 9126 §6).
+   */
   require_pushed_authorization_requests: boolean;
   secret?: (Masked_String | null);
   service_account_enabled: boolean;
   temporary_token_lifetime?: (number | null);
+  tls_client_certificate_bound_access_tokens: boolean;
   token_endpoint_auth_method: TokenEndpointAuthMethod;
   token_exchange_enabled: boolean;
   updated_at: string;
 }
-export type ClientRegistrationRequest = Partial<{ client_name: (string | null), grant_types: (Array<string> | null), jwks: (ClientJwks | null), jwks_uri: (string | null), redirect_uris: Array<string>, response_types: (Array<string> | null), scope: (string | null), token_endpoint_auth_method: (string | null) }>
-export type ClientRegistrationResponse = { client_id: string, client_id_issued_at: number, client_name: string, client_secret?: (string | null), client_secret_expires_at?: (number | null), grant_types: Array<string>, jwks?: (ClientJwks | null), jwks_uri?: (string | null), redirect_uris: Array<string>, response_types: Array<string>, scope: string, token_endpoint_auth_method: string }
+export type TlsClientAuthSubject = Partial<{ tls_client_auth_san_dns: (string | null), tls_client_auth_san_email: (string | null), tls_client_auth_san_ip: (string | null), tls_client_auth_san_uri: (string | null), tls_client_auth_subject_dn: (string | null) }>
+export type ClientRegistrationRequest = (TlsClientAuthSubject & Partial<{ client_name: (string | null), grant_types: (Array<string> | null), jwks: (ClientJwks | null), jwks_uri: (string | null), redirect_uris: Array<string>, response_types: (Array<string> | null), scope: (string | null), tls_client_certificate_bound_access_tokens: (boolean | null), token_endpoint_auth_method: (string | null) }>)
+export type ClientRegistrationResponse = (TlsClientAuthSubject & { client_id: string, client_id_issued_at: number, client_name: string, client_secret?: (string | null), client_secret_expires_at?: (number | null), grant_types: Array<string>, jwks?: (ClientJwks | null), jwks_uri?: (string | null), redirect_uris: Array<string>, response_types: Array<string>, scope: string, tls_client_certificate_bound_access_tokens: boolean, token_endpoint_auth_method: string })
 export type NameIdFormat = ("urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress" | "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent" | "urn:oasis:names:tc:SAML:2.0:nameid-format:transient" | "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified")
 export type SpEntityId = string
 export type ClientSamlConfig = { acs_url: AcsUrl, client_id: string, created_at: string, name_id_format: NameIdFormat, realm_id: RealmId, sign_assertions: boolean, sign_documents: boolean, sp_entity_id: SpEntityId, updated_at: string, want_authn_requests_signed: boolean }
@@ -216,12 +275,8 @@ export type ScopeType = ("NONE" | "OPTIONAL" | "DEFAULT")
 export type ProtocolMapper = { client_scope_id: string, config: unknown, created_at: string, id: string, mapper_type: string, name: string }
 export type ClientScope = { attributes?: (Array<ClientScopeAttribute> | null), created_at: string, default_scope_type: ScopeType, description?: (string | null), dynamic_registration_allowed: boolean, id: string, name: string, protocol: string, protocol_mappers?: (Array<ProtocolMapper> | null), realm_id: RealmId, updated_at: string }
 export type ClientScopeMapping = { client_id: string, default_scope_type: ScopeType, scope_id: string }
-export type PreviousClientSecret = { expires_at: string, secret: Masked_String }
 export type PreviousClientSecretResponse = { client_secret: string, expires_at: string }
 export type ClientSecretResponse = Partial<{ client_secret: (string | null), previous_secret: (PreviousClientSecretResponse | null) }>
-export type RevokePreviousClientSecretResponse = { message: string }
-export type RotateClientSecretRequest = Partial<{ grace_period_secs: (number | null) }>
-export type RotateClientSecretResponse = { client_secret: string, previous_secret_expires_at?: (string | null) }
 export type CodeChallengeMethod = ("S256" | "PLAIN")
 export type FlowId = string
 export type FlowStatus = ("pending" | "success" | "failure" | "expired")
@@ -244,8 +299,30 @@ export type ConfirmOtpEnrollmentResponse = { message: string }
 export type ConfirmOwnOtpEnrollmentValidator = { code?: string, elevation_id: string, label?: (string | null) }
 export type ConfirmOwnPasskeyRegistrationValidator = { credential: Record<string, unknown>, elevation_id: string }
 export type ConfirmPasskeyResponse = { message: string }
+export type Confirmation = Partial<{ jkt: (string | null), "x5t#S256": (string | null) }>
 export type CreateClientScopeValidator = Partial<{ description: (string | null), dynamic_registration_allowed: boolean, is_default: boolean, name: string, protocol: string }>
-export type CreateClientValidator = { client_id?: string, client_type: ClientType, consent_required?: boolean, direct_access_grants_enabled?: boolean, enabled?: boolean, jwks?: (ClientJwks | null), jwks_uri?: (string | null), name?: string, oauth_device_code_grant_enabled?: boolean, protocol?: AuthProtocol, public_client?: boolean, require_pkce?: boolean, service_account_enabled?: boolean, token_endpoint_auth_method?: (TokenEndpointAuthMethod | null), token_exchange_enabled?: boolean }
+export type CreateClientValidator = {
+  certificate_subject?: (CertificateSubject | null);
+  client_id?: string;
+  client_type: ClientType;
+  consent_required?: boolean;
+  direct_access_grants_enabled?: boolean;
+  enabled?: boolean;
+  jwks?: (ClientJwks | null);
+  /**
+   * Where a `private_key_jwt` client publishes its JWK set.
+   */
+  jwks_uri?: (string | null);
+  name?: string;
+  oauth_device_code_grant_enabled?: boolean;
+  protocol?: AuthProtocol;
+  public_client?: boolean;
+  require_pkce?: boolean;
+  service_account_enabled?: boolean;
+  tls_client_certificate_bound_access_tokens?: boolean;
+  token_endpoint_auth_method?: (TokenEndpointAuthMethod | null);
+  token_exchange_enabled?: boolean;
+}
 export type EmailType = ("reset_password" | "magic_link" | "email_verification")
 export type EmailTemplate = { created_at: string, email_type: EmailType, id: string, mjml: string, name: string, realm_id: string, structure: unknown, updated_at: string }
 export type CreateEmailTemplateResponse = { data: EmailTemplate }
@@ -276,6 +353,7 @@ export type PortalTheme = { config: PortalThemeConfig, created_at: string, id: s
 export type CreateThemeResponse = { data: PortalTheme }
 export type CreateThemeValidator = { config?: PortalThemeConfig, layout_id?: (string | null), name: string }
 export type CreateTokenExchangePolicyValidator = Partial<{ allow_delegation: boolean, allow_impersonation: boolean, allowed_scopes: (Array<string> | null), target_audience: string }>
+export type CreateTrustAnchorValidator = { accept_unknown_revocation_status?: boolean, certificate_pem: string, crl_url?: (string | null), name: string, ocsp_url?: (string | null) }
 export type LoginAlias = ("username" | "email")
 /**
  * Ordered, non-empty, duplicate-free list of login identifiers a realm accepts.
@@ -284,9 +362,9 @@ export type LoginAlias = ("username" | "email")
 export type LoginAliases = Array<LoginAlias>
 export type RealmSetting = {
   access_token_lifetime: number;
-  acr_loa_map: Record<string, number>;
   account_chooser_enabled: boolean;
   account_chooser_show_email: boolean;
+  acr_loa_map: AcrLoaMap;
   allowed_resources: Array<string>;
   cimd_allowed_hosts: Array<string>;
   cimd_enabled: boolean;
@@ -317,7 +395,13 @@ export type RealmSetting = {
   realm_id: RealmId;
   refresh_token_lifetime: number;
   remember_me_enabled: boolean;
+  require_certificate_bound_access_tokens: boolean;
+  require_client_certificate_authentication: boolean;
   require_mfa: boolean;
+  /**
+   * Whether every client of the realm must push its authorization
+   * requests (RFC 9126 §5).
+   */
   require_pushed_authorization_requests: boolean;
   reset_password_template_id?: (string | null);
   seawatch_pii_mode: string;
@@ -372,6 +456,7 @@ export type DeleteClientResponse = { message: string, realm_name: string }
 export type DeleteClientScopeResponse = { message: string }
 export type DeleteEmailTemplateResponse = { message: string }
 export type DeleteIdentityProviderLinkResponse = { count: number }
+export type DeleteIdentityProviderMapperResponse = { count: number }
 export type DeleteIdentityProviderResponse = { count: number }
 export type DeletePasskeyResponse = { message: string }
 export type DeletePortalLayoutResponse = { message: string }
@@ -380,6 +465,7 @@ export type DeleteProviderResponse = { message: string }
 export type DeleteRealmResponse = string
 export type DeleteRoleResponse = { message: string, realm_name: string, role_id: string }
 export type DeleteThemeResponse = { message: string }
+export type DeleteTrustAnchorResponse = { count: number }
 export type DeleteUserAttributeResponse = Record<string, unknown>
 export type DeleteUserCredentialResponse = { message: string, realm_name: string, user_id: string }
 export type DeleteUserResponse = { count: number }
@@ -390,6 +476,14 @@ export type DeliveryDetail = (DeliverySummary & { payload: unknown })
  * Form body for the device authorization request (RFC 8628 §3.1).
  */
 export type DeviceAuthorizationRequest = Partial<{
+  /**
+   * A signed JWT, for `client_secret_jwt` and `private_key_jwt` clients.
+   */
+  client_assertion: (string | null);
+  /**
+   * `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` with `client_assertion`.
+   */
+  client_assertion_type: (string | null);
   /**
    * OAuth 2.0 client identifier. Optional in the body when the client
    * authenticates with HTTP Basic (confidential clients).
@@ -486,6 +580,10 @@ export type GetDeliveryResponse = { data: DeliveryDetail }
 export type GetEmailTemplateResponse = { data: EmailTemplate }
 export type GetFlowResponse = { data: CompassFlow }
 export type GetOpenIdConfigurationResponse = {
+  /**
+   * The `acr` values a client may request: "1" (one factor), "2"
+   * (multi-factor), and the realm's own names for them.
+   */
   acr_values_supported: Array<string>;
   authorization_endpoint: string;
   authorization_response_iss_parameter_supported: boolean;
@@ -498,6 +596,9 @@ export type GetOpenIdConfigurationResponse = {
    * `backchannel_logout_uri` to be told when a session ends.
    */
   backchannel_logout_supported: boolean;
+  /**
+   * `claims` is read for `id_token.acr` only.
+   */
   claims_parameter_supported: boolean;
   client_id_metadata_document_supported?: (boolean | null);
   code_challenge_methods_supported: Array<string>;
@@ -508,7 +609,11 @@ export type GetOpenIdConfigurationResponse = {
   introspection_endpoint: string;
   issuer: string;
   jwks_uri: string;
+  mtls_endpoint_aliases?: (MtlsEndpointAliases | null);
   prompt_values_supported: Array<string>;
+  /**
+   * RFC 9126 §5.
+   */
   pushed_authorization_request_endpoint: string;
   registration_endpoint?: (string | null);
   require_pushed_authorization_requests: boolean;
@@ -516,6 +621,7 @@ export type GetOpenIdConfigurationResponse = {
   revocation_endpoint: string;
   scopes_supported: Array<string>;
   subject_types_supported: Array<string>;
+  tls_client_certificate_bound_access_tokens?: (boolean | null);
   token_endpoint: string;
   token_endpoint_auth_methods_supported: Array<string>;
   token_endpoint_auth_signing_alg_values_supported: Array<string>;
@@ -558,17 +664,12 @@ export type GroupAttribute = { created_at: string, group_id: GroupId, id: string
 export type GroupMember = { created_at: string, group_id: GroupId, id: string, user_id: string }
 export type IdentityProviderLinkResponse = { created_at: string, id: string, identity_provider_alias: string, identity_provider_id: string, identity_provider_user_id: string, updated_at: string }
 export type IdentityProviderLinksResponse = { data: Array<IdentityProviderLinkResponse> }
+export type MapperSyncMode = ("import" | "force")
+export type IdentityProviderMapperResponse = { config: Record<string, unknown>, created_at: string, id: string, identity_provider_id: string, name: string, sync_mode: MapperSyncMode, type: string, updated_at: string }
+export type IdentityProviderMapperValidator = { config: Record<string, unknown>, name: string, sync_mode?: (MapperSyncMode | null), type: string }
+export type IdentityProviderMappersResponse = { data: Array<IdentityProviderMapperResponse> }
 export type IdentityProviderPresentation = { display_name: string, icon: string, id: string, kind: string, login_url: string }
 export type IdentityProviderResponse = { add_read_token_role_on_create: boolean, alias: string, config: unknown, created_at: string, display_name?: (string | null), enabled: boolean, first_broker_login_flow_alias?: (string | null), internal_id: string, link_only: boolean, post_broker_login_flow_alias?: (string | null), provider_id: string, store_token: boolean, trust_email: boolean, updated_at: string }
-export type DeleteIdentityProviderMapperResponse = { count: number }
-export type MapperSyncMode = ("import" | "force")
-export type IdentityProviderMapperResponse = { config: unknown, created_at: string, id: string, identity_provider_id: string, name: string, sync_mode: MapperSyncMode, type: string, updated_at: string }
-export type IdentityProviderMapperValidator = { config: unknown, name: string, sync_mode?: (MapperSyncMode | null), type: string }
-export type IdentityProviderMappersResponse = { data: Array<IdentityProviderMapperResponse> }
-export type MapperFieldKind = ("claim_path" | "string" | "conditions" | "role_id" | "organization_id" | "group_id" | "property")
-export type MapperFieldDescriptor = { kind: MapperFieldKind, name: string, required: boolean }
-export type MapperTypeDescriptor = { display_name: string, fields: Array<MapperFieldDescriptor>, type: string }
-export type MapperTypesResponse = { match_kinds: Array<string>, properties: Array<string>, sync_modes: Array<string>, types: Array<MapperTypeDescriptor> }
 export type ImportEmailTemplateResponse = { data: EmailTemplate }
 /**
  * Import payload. Exactly one of `structure`, `tree` or `mjml` carries the
@@ -646,6 +747,8 @@ export type ImportPortalThemeValidator = {
    */
   version?: (number | null);
 }
+export type ImportReport = { created: boolean, ignored_columns: Array<string>, realm_id: string, realm_name: string, rows: Record<string, number>, unfinished_steps: Array<string> }
+export type ImportReportResponse = { data: ImportReport }
 /**
  * Output of the device authorization endpoint (RFC 8628 §3.2).
  */
@@ -663,11 +766,15 @@ export type InitiateDeviceFlowOutput = {
   verification_uri: string;
   verification_uri_complete: string;
 }
-export type IntrospectRequestValidator = Partial<{ client_id: (string | null), client_secret: (string | null), token: string, token_type_hint: (string | null) }>
+export type IntrospectRequestValidator = Partial<{ client_assertion: (string | null), client_assertion_type: (string | null), client_id: (string | null), client_secret: (string | null), token: string, token_type_hint: (string | null) }>
 export type IssueBody = { column?: (number | null), line?: (number | null), message: string, policy?: (string | null) }
 export type OrganizationAttribute = { created_at: string, id: string, key: string, organization_id: OrganizationId, value: string }
 export type ListOrganizationAttributesResponse = { data: Array<OrganizationAttribute> }
 export type LogoutRequestValidator = Partial<{ client_id: (string | null), id_token_hint: (string | null), post_logout_redirect_uri: (string | null), state: (string | null) }>
+export type MapperFieldKind = ("claim_path" | "string" | "conditions" | "role_id" | "organization_id" | "group_id" | "property")
+export type MapperFieldDescriptor = { kind: MapperFieldKind, name: string, required: boolean }
+export type MapperTypeDescriptor = { display_name: string, fields: Array<MapperFieldDescriptor>, type: string }
+export type MapperTypesResponse = { match_kinds: Array<string>, properties: Array<string>, sync_modes: Array<string>, types: Array<MapperTypeDescriptor> }
 /**
  * RFC 6749 §5.2 OAuth2 error response body
  */
@@ -695,12 +802,6 @@ export type OwnCredentialDto = { created_at: string, credential_type: string, id
 export type OwnCredentialsResponse = { data: Array<OwnCredentialDto> }
 export type OwnProfileResponse = { data: User }
 export type PageMetadata = { first_page: number, last_page: number, limit: number, next_page?: (number | null), page: number, prev_page?: (number | null), total: number, total_pages: number }
-export type SigningKeyStatus = ("active" | "passive" | "retired" | "revoked")
-export type SigningKey = { algorithm: string, created_at: string, kid: string, realm_id: string, retire_at?: (string | null), revoked_at?: (string | null), rotated_at?: (string | null), status: SigningKeyStatus }
-export type SigningKeyResponse = { data: SigningKey }
-export type SigningKeysResponse = { data: Array<SigningKey> }
-export type Paginated_OwnSessionDto = { data: Array<{ created_at: string, current: boolean, expires_at: string, id: string, ip_address?: (string | null), last_seen_at?: (string | null), persistent: boolean, user_agent?: (string | null) }>, metadata: PageMetadata }
-export type RevokeOtherSessionsResponse = { revoked: number }
 export type PortalPageType = ("login" | "register" | "totp" | "forgot_password" | "reset_password" | "magic_link_verify" | "magic_link_request" | "verify_email" | "email_verified" | "totp_setup" | "device_verify" | "device_verified" | "consent" | "account_chooser")
 export type PageRequirement = { page_type: PortalPageType, required_blocks: Array<string> }
 export type PageRequirementsResponse = { data: Array<PageRequirement> }
@@ -717,6 +818,7 @@ export type Paginated_Client = {
      * part in ends (OIDC Back-Channel Logout 1.0). `None` opts out.
      */
     backchannel_logout_uri?: (string | null);
+    certificate_subject?: (CertificateSubject | null);
     client_id: string;
     client_type: ClientType;
     consent_required: boolean;
@@ -726,6 +828,9 @@ export type Paginated_Client = {
     id: string;
     id_token_lifetime?: (number | null);
     jwks?: (ClientJwks | null);
+    /**
+     * Where the public keys of a `private_key_jwt` client are published.
+     */
     jwks_uri?: (string | null);
     maintenance_enabled: boolean;
     maintenance_reason?: (string | null);
@@ -745,10 +850,15 @@ export type Paginated_Client = {
     refresh_token_lifetime?: (number | null);
     registration_source: ClientRegistrationSource;
     require_pkce: boolean;
+    /**
+     * Whether `/auth` only accepts requests pushed first to the PAR endpoint
+     * (RFC 9126 §6).
+     */
     require_pushed_authorization_requests: boolean;
     secret?: (Masked_String | null);
     service_account_enabled: boolean;
     temporary_token_lifetime?: (number | null);
+    tls_client_certificate_bound_access_tokens: boolean;
     token_endpoint_auth_method: TokenEndpointAuthMethod;
     token_exchange_enabled: boolean;
     updated_at: string;
@@ -764,6 +874,22 @@ export type Paginated_GroupMemberDetail = { data: Array<{ created_at: string, em
 export type Paginated_IdentityProviderResponse = { data: Array<{ add_read_token_role_on_create: boolean, alias: string, config: unknown, created_at: string, display_name?: (string | null), enabled: boolean, first_broker_login_flow_alias?: (string | null), internal_id: string, link_only: boolean, post_broker_login_flow_alias?: (string | null), provider_id: string, store_token: boolean, trust_email: boolean, updated_at: string }>, metadata: PageMetadata }
 export type Paginated_Organization = { data: Array<{ alias: string, created_at: string, description?: (string | null), domain?: (string | null), enabled: boolean, id: OrganizationId, name: string, realm_id: RealmId, redirect_url?: (string | null), updated_at: string }>, metadata: PageMetadata }
 export type Paginated_OrganizationMember = { data: Array<{ created_at: string, id: string, organization_id: OrganizationId, user_id: string }>, metadata: PageMetadata }
+export type Paginated_OwnSessionDto = {
+  data: Array<{
+    created_at: string;
+    /**
+     * Whether this is the session the request was made with.
+     */
+    current: boolean;
+    expires_at: string;
+    id: string;
+    ip_address?: (string | null);
+    last_seen_at?: (string | null);
+    persistent: boolean;
+    user_agent?: (string | null);
+  }>;
+  metadata: PageMetadata;
+}
 export type Paginated_PortalLayoutListItem = { data: Array<(PortalLayout & { theme_count: number })>, metadata: PageMetadata }
 export type Paginated_PortalTheme = { data: Array<{ config: PortalThemeConfig, created_at: string, id: string, layout_id?: (string | null), name: string, pages: PortalThemePages, realm_id: RealmId, updated_at: string }>, metadata: PageMetadata }
 export type Paginated_ProviderResponse = { data: Array<{ config: unknown, created_at: string, enabled: boolean, id: string, last_sync_at?: (string | null), last_sync_status?: (string | null), name: string, priority: number, provider_type: string, realm_id: string, sync_enabled: boolean, sync_interval_minutes?: (number | null), sync_mode: string, updated_at: string }>, metadata: PageMetadata }
@@ -876,6 +1002,46 @@ export type PublicKeyCredentialRequestOptionsJSON = Record<string, unknown>
  * A trimmed, anonymous-safe view of the realm password policy.
  */
 export type PublicPasswordPolicy = { min_length: number, require_lowercase: boolean, require_number: boolean, require_special: boolean, require_uppercase: boolean }
+/**
+ * Form body of a pushed authorization request (RFC 9126 §2.1): the client
+ * authentication of the token endpoint plus the parameters of `/auth`.
+ */
+export type PushedAuthorizationRequestForm = Partial<{
+  acr_values: (string | null);
+  /**
+   * OIDC `claims`, as JSON.
+   */
+  claims: (string | null);
+  client_assertion: (string | null);
+  client_assertion_type: (string | null);
+  client_id: (string | null);
+  client_secret: (string | null);
+  code_challenge: (string | null);
+  /**
+   * `S256` or `plain`.
+   */
+  code_challenge_method: (string | null);
+  max_age: (number | null);
+  nonce: (string | null);
+  prompt: (string | null);
+  redirect_uri: (string | null);
+  /**
+   * Refused: request objects (RFC 9101) are not supported.
+   */
+  request: (string | null);
+  /**
+   * Refused: a pushed request cannot point at another one.
+   */
+  request_uri: (string | null);
+  resource: (string | null);
+  response_type: (string | null);
+  scope: (string | null);
+  state: (string | null);
+}>
+/**
+ * The PAR endpoint response (RFC 9126 §2.2).
+ */
+export type PushedAuthorizationResponse = { expires_in: number, request_uri: string }
 export type RealmLoginSetting = { account_chooser_enabled: boolean, default_locale: string, display_name?: (string | null), email_verification_enabled: boolean, forgot_password_enabled: boolean, identity_providers: Array<IdentityProviderPresentation>, login_aliases: LoginAliases, magic_link_enabled: boolean, magic_link_ttl: number, name: string, passkey_enabled: boolean, remember_me_enabled: boolean, supported_locales: Array<string>, theme: PortalThemeConfig, user_registration_enabled: boolean }
 export type RedirectRegistrationResponse = { url: string }
 export type RegistrationErrorResponse = { error: string, error_description: string }
@@ -893,7 +1059,23 @@ export type ResetPasswordResponse = { message: string, realm_name: string, user_
 export type ResetPasswordValidator = Partial<{ credential_type: string, temporary: boolean, value: string }>
 export type ResourceOwnersResponse = { data: Array<ResourceOwner> }
 export type RetryDeliveryResponse = { delivery_id: string, requeued: boolean }
-export type RevokeTokenRequestValidator = Partial<{ client_id: (string | null), client_secret: (string | null), token: string, token_type_hint: (string | null) }>
+export type RevokeOtherSessionsResponse = { revoked: number }
+export type RevokePreviousClientSecretResponse = { message: string }
+export type RevokeTokenRequestValidator = Partial<{ client_assertion: (string | null), client_assertion_type: (string | null), client_id: (string | null), client_secret: (string | null), token: string, token_type_hint: (string | null) }>
+export type RotateClientSecretRequest = Partial<{
+  /**
+   * Seconds the secret being replaced keeps working. Omitted or `0` cuts it
+   * off immediately. At most 30 days.
+   */
+  grace_period_secs: (number | null);
+}>
+export type RotateClientSecretResponse = {
+  client_secret: string;
+  /**
+   * When the replaced secret stops working. Absent when it was cut off.
+   */
+  previous_secret_expires_at?: (string | null);
+}
 export type RotateSecretResponse = { secret: string }
 export type SamlAttributeName = string
 export type SamlAttributeNameFormat = ("urn:oasis:names:tc:SAML:2.0:attrname-format:basic" | "urn:oasis:names:tc:SAML:2.0:attrname-format:uri" | "urn:oasis:names:tc:SAML:2.0:attrname-format:unspecified")
@@ -926,6 +1108,10 @@ export type SetUserAttributesValidator = {
   attributes: Record<string, string>;
 }
 export type SetupOtpResponse = { issuer: string, otpauth_url: string, secret: string }
+export type SigningKeyStatus = ("active" | "passive" | "retired" | "revoked")
+export type SigningKey = { algorithm: string, created_at: string, kid: string, realm_id: string, retire_at?: (string | null), revoked_at?: (string | null), rotated_at?: (string | null), status: SigningKeyStatus }
+export type SigningKeyResponse = { data: SigningKey }
+export type SigningKeysResponse = { data: Array<SigningKey> }
 export type SimulatedEntity = { id: string, parents?: (Array<EntityRefBody> | null), properties?: (Record<string, unknown> | null), type: string }
 export type SimulatedRequest = { action: AuthzenAction, context?: (Record<string, unknown> | null), resource: SimulatedEntity, subject: SimulatedEntity }
 export type SimulateValidator = { entities?: Array<SimulatedEntity>, policies?: (Array<CandidateValidator> | null), request: SimulatedRequest }
@@ -995,8 +1181,8 @@ export type TokenExchangeOutput = {
   token_type: string;
 }
 export type TokenExchangePolicy = { allow_delegation: boolean, allow_impersonation: boolean, allowed_scopes?: (Array<string> | null), client_id: string, created_at: string, id: string, realm_id: RealmId, target_audience: string, updated_at: string }
-export type TokenIntrospectionResponse = { active: boolean, aud?: (string | null), client_id?: (string | null), exp?: (number | null), iat?: (number | null), iss?: (string | null), jti?: (string | null), nbf?: (number | null), realm?: (string | null), scope?: (string | null), sub?: (string | null), token_type?: (string | null), username?: (string | null) }
-export type TokenRequestValidator = Partial<{ actor_token: (string | null), actor_token_type: (string | null), audience: (string | null), client_id: (string | null), client_secret: (string | null), code: (string | null), code_verifier: (string | null), device_code: (string | null), grant_type: GrantType, password: (string | null), redirect_uri: (string | null), refresh_token: (string | null), requested_token_type: (string | null), resource: (string | null), scope: (string | null), subject_token: (string | null), subject_token_type: (string | null), username: (string | null) }>
+export type TokenIntrospectionResponse = { active: boolean, aud?: (string | null), client_id?: (string | null), cnf?: (Confirmation | null), exp?: (number | null), iat?: (number | null), iss?: (string | null), jti?: (string | null), nbf?: (number | null), realm?: (string | null), scope?: (string | null), sub?: (string | null), token_type?: (string | null), username?: (string | null) }
+export type TokenRequestValidator = Partial<{ actor_token: (string | null), actor_token_type: (string | null), audience: (string | null), client_assertion: (string | null), client_assertion_type: (string | null), client_id: (string | null), client_secret: (string | null), code: (string | null), code_verifier: (string | null), device_code: (string | null), grant_type: GrantType, password: (string | null), redirect_uri: (string | null), refresh_token: (string | null), requested_token_type: (string | null), resource: (string | null), scope: (string | null), subject_token: (string | null), subject_token_type: (string | null), username: (string | null) }>
 /**
  * The two success bodies of the token endpoint, for the OpenAPI document
  * only: every grant answers with a `JwtToken`, except token exchange, which
@@ -1009,6 +1195,8 @@ export type TokenResponse = (JwtToken | TokenExchangeOutput)
  * (`invalid_client`), the other grants with the FerrisKey error body.
  */
 export type TokenUnauthorizedResponse = (ApiErrorResponse | OAuth2ErrorResponse)
+export type TrustAnchorResponse = { accept_unknown_revocation_status: boolean, certificate_pem: string, created_at: string, crl_url?: (string | null), id: string, name: string, not_after: string, not_before: string, ocsp_url?: (string | null), subject: string, thumbprint: string, updated_at: string }
+export type TrustAnchorsResponse = { data: Array<TrustAnchorResponse> }
 export type UnassignRoleResponse = { message: string, realm_name: string, user_id: string }
 export type UpdateClientResponse = { data: Client }
 export type UpdateClientScopeValidator = Partial<{ description: (string | null), dynamic_registration_allowed: (boolean | null), is_default: (boolean | null), name: (string | null), protocol: (string | null) }>
@@ -1020,19 +1208,31 @@ export type UpdateClientValidator = Partial<{
    * current value, `null` clears it.
    */
   backchannel_logout_uri: (string | null);
+  certificate_subject: (CertificateSubject | null);
   client_id: (string | null);
   consent_required: (boolean | null);
   direct_access_grants_enabled: (boolean | null);
   enabled: (boolean | null);
   id_token_lifetime: (number | null);
-  jwks: (ClientJwks | null);
+  /**
+   * Inline JWK set of a `private_key_jwt` client. Absent keeps the current
+   * value, `null` clears it.
+   */
+  jwks: (Record<string, unknown> | null);
+  /**
+   * Absent keeps the current value, `null` clears it.
+   */
   jwks_uri: (string | null);
   name: (string | null);
   oauth_device_code_grant_enabled: (boolean | null);
   refresh_token_lifetime: (number | null);
   require_pkce: (boolean | null);
+  /**
+   * Refuse `/auth` requests that were not pushed first (RFC 9126 §6).
+   */
   require_pushed_authorization_requests: (boolean | null);
   temporary_token_lifetime: (number | null);
+  tls_client_certificate_bound_access_tokens: (boolean | null);
   token_endpoint_auth_method: (TokenEndpointAuthMethod | null);
   token_exchange_enabled: (boolean | null);
 }>
@@ -1064,7 +1264,55 @@ export type UpdateProviderRequest = Partial<{ config: unknown, enabled: (boolean
 export type UpdateProviderResponse = { data: ProviderResponse }
 export type UpdateRealmResponse = { data: Realm }
 export type UpdateRealmSettingResponse = { data: Realm }
-export type UpdateRealmSettingValidator = Partial<{ access_token_lifetime: (number | null), acr_loa_map: (Record<string, number> | null), account_chooser_enabled: (boolean | null), account_chooser_show_email: (boolean | null), allowed_resources: (Array<string> | null), cimd_allowed_hosts: (Array<string> | null), cimd_enabled: (boolean | null), compass_enabled: (boolean | null), dcr_enabled: (boolean | null), default_locale: (string | null), default_signing_algorithm: (string | null), edit_username_enabled: (boolean | null), email_verification_enabled: (boolean | null), email_verification_template_id: (string | null), email_verification_ttl_hours: (number | null), forgot_password_enabled: (boolean | null), id_token_lifetime: (number | null), lockout_duration_seconds: (number | null), lockout_threshold: (number | null), login_aliases: (Array<string> | null), magic_link_enabled: (boolean | null), magic_link_template_id: (string | null), magic_link_ttl: (number | null), passkey_enabled: (boolean | null), refresh_token_lifetime: (number | null), remember_me_enabled: (boolean | null), require_mfa: (boolean | null), require_pushed_authorization_requests: (boolean | null), reset_password_template_id: (string | null), seawatch_pii_mode: (string | null), seawatch_pseudo_key: (string | null), supported_locales: (Array<string> | null), temporary_token_lifetime: (number | null), user_registration_enabled: (boolean | null), webhook_retry_base_delay_ms: (number | null), webhook_retry_max_attempts: (number | null), webhook_retry_max_delay_ms: (number | null), webhook_retry_max_total_delay_ms: (number | null) }>
+export type UpdateRealmSettingValidator = Partial<{
+  access_token_lifetime: (number | null);
+  account_chooser_enabled: (boolean | null);
+  account_chooser_show_email: (boolean | null);
+  /**
+   * The realm's own `acr` values, each mapped to a level of assurance
+   * (1: one factor, 2: multi-factor). Replaces the whole map.
+   */
+  acr_loa_map: (Record<string, number> | null);
+  allowed_resources: (Array<string> | null);
+  cimd_allowed_hosts: (Array<string> | null);
+  cimd_enabled: (boolean | null);
+  compass_enabled: (boolean | null);
+  dcr_enabled: (boolean | null);
+  default_locale: (string | null);
+  default_signing_algorithm: (string | null);
+  edit_username_enabled: (boolean | null);
+  email_verification_enabled: (boolean | null);
+  email_verification_template_id: (string | null);
+  email_verification_ttl_hours: (number | null);
+  forgot_password_enabled: (boolean | null);
+  id_token_lifetime: (number | null);
+  lockout_duration_seconds: (number | null);
+  lockout_threshold: (number | null);
+  login_aliases: (Array<string> | null);
+  magic_link_enabled: (boolean | null);
+  magic_link_template_id: (string | null);
+  magic_link_ttl: (number | null);
+  passkey_enabled: (boolean | null);
+  refresh_token_lifetime: (number | null);
+  remember_me_enabled: (boolean | null);
+  require_certificate_bound_access_tokens: (boolean | null);
+  require_client_certificate_authentication: (boolean | null);
+  require_mfa: (boolean | null);
+  /**
+   * Refuse `/auth` requests that were not pushed first (RFC 9126 §5).
+   */
+  require_pushed_authorization_requests: (boolean | null);
+  reset_password_template_id: (string | null);
+  seawatch_pii_mode: (string | null);
+  seawatch_pseudo_key: (string | null);
+  supported_locales: (Array<string> | null);
+  temporary_token_lifetime: (number | null);
+  user_registration_enabled: (boolean | null);
+  webhook_retry_base_delay_ms: (number | null);
+  webhook_retry_max_attempts: (number | null);
+  webhook_retry_max_delay_ms: (number | null);
+  webhook_retry_max_total_delay_ms: (number | null);
+}>
 export type UpdateRealmValidator = { display_name?: (string | null), name: string }
 export type UpdateRedirectUriResponse = { data: RedirectUri }
 export type UpdateRedirectUriValidator = Partial<{ enabled: boolean }>
@@ -1078,6 +1326,7 @@ export type UpdateThemePageResponse = { data: PortalTheme }
 export type UpdateThemePageValidator = { tree: unknown }
 export type UpdateThemeResponse = { data: PortalTheme }
 export type UpdateThemeValidator = { config: PortalThemeConfig }
+export type UpdateTrustAnchorValidator = { accept_unknown_revocation_status?: boolean, crl_url?: (string | null), name: string, ocsp_url?: (string | null) }
 export type UpdateUserResponse = { data: User }
 export type UpdateUserValidator = Partial<{ email: (string | null), email_verified: (boolean | null), enabled: (boolean | null), firstname: (string | null), lastname: (string | null), required_actions: (Array<string> | null) }>
 export type UpdateWebhookResponse = { data: Webhook }
@@ -1179,6 +1428,30 @@ export type post_Create_realm = {
 400: Schemas.ApiErrorResponse,
 401: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
+500: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Reads a bundle written by the export endpoint and writes the realm with every id it carries, in one transaction. Secrets are sealed with this instance's key ring. Importing the same bundle again overwrites the realm's rows with the bundle values and keeps the rows the bundle does not hold. A bundle without an active signing key, cut short, tampered with or opened with the wrong passphrase is refused and leaves nothing behind. Needs the right to create realms, and to manage the realm when it already exists.
+ */
+export type post_Import_realm = {
+      method: "POST",
+      path: "/realms/import",
+      requestFormat: "text",
+      responseFormat: "json",
+      parameters: {
+
+
+        header:  { "X-Ferriskey-Bundle-Passphrase": string },
+
+
+          }
+      responses: {200: Schemas.ImportReportResponse,
+201: Schemas.ImportReportResponse,
+400: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
@@ -1554,7 +1827,7 @@ export type put_Put_schema = {
 
     }
 /**
- * The FerrisKey namespace every realm schema is merged with: users, groups, roles, organizations, and the agent types and actions (call_tool, read_resource, get_prompt). Validate policies client-side against this plus the realm schema. Requires view_authorization.
+ * The FerrisKey namespace every realm schema is merged with: users, groups, roles, organizations, and the agent types and actions (call_tool, read_resource, get_prompt). A realm extends the agent types with the reserved common types ContextExtension, UserExtension, AgentExtension, ClientExtension, ToolExtension, ResourceExtension and PromptExtension in its own namespace; the server merges their attributes into the matching built-in types (AgentContext, User, Agent, Client, Tool, Resource, Prompt). A client that validates policies itself must apply the same merge before combining this schema with the realm schema, or validate them on the server. Requires view_authorization.
  */
 export type get_Get_builtin_schema = {
       method: "GET",
@@ -2170,7 +2443,7 @@ export type get_Get_client_client_scopes = {
 
     }
 /**
- * Returns the plaintext secret of a confidential client. Requires ManageClients (or ManageRealm) — strictly more than the ViewClients needed to read the client itself — and records a `client_secret_viewed` security event.
+ * Returns the plaintext secret of a confidential client, and the one it had before its last rotation while that one still works. Requires ManageClients (or ManageRealm) — strictly more than the ViewClients needed to read the client itself — and records a `client_secret_viewed` security event.
  */
 export type get_Get_client_secret = {
       method: "GET",
@@ -2190,34 +2463,51 @@ export type get_Get_client_secret = {
 },
 
     }
-export type post_Rotate_client_secret = {
-    method: "POST",
-    path: "/realms/{realm_name}/clients/{client_id}/client-secret/rotate",
-    requestFormat: "json",
-    parameters: {
-        path: {realm_name: string, client_id: string},
-        body: Schemas.RotateClientSecretRequest,
-    },
-    responses: {200: Schemas.RotateClientSecretResponse,
-400: Schemas.ApiErrorResponse | string,
-403: Schemas.ApiErrorResponse,
-404: Schemas.ApiErrorResponse,
-415: string,
-422: string,
-},
-}
+/**
+ * Stops the secret a client had before its last rotation from working, before its grace period ends. Requires ManageClients (or ManageRealm) and records a `client_secret_revoked` security event.
+ */
 export type delete_Revoke_previous_client_secret = {
-    method: "DELETE",
-    path: "/realms/{realm_name}/clients/{client_id}/client-secret/previous",
-    requestFormat: "json",
-    parameters: {
-        path: {realm_name: string, client_id: string},
-    },
-    responses: {200: Schemas.RevokePreviousClientSecretResponse,
+      method: "DELETE",
+      path: "/realms/{realm_name}/clients/{client_id}/client-secret/previous",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, client_id: string },
+
+
+
+          }
+      responses: {200: Schemas.RevokePreviousClientSecretResponse,
 403: Schemas.ApiErrorResponse,
 404: Schemas.ApiErrorResponse,
 },
-}
+
+    }
+/**
+ * Generates a new secret for a confidential client. The secret it had keeps working for `grace_period_secs` (none by default, 30 days at most) so every deployment can switch over, then stops. Rotating again during that window replaces the previous secret, the older one stops at once. Requires ManageClients (or ManageRealm); rotating the secret of a client whose service account holds permissions the caller lacks is refused with 403. Records a `client_secret_rotated` security event.
+ */
+export type post_Rotate_client_secret = {
+      method: "POST",
+      path: "/realms/{realm_name}/clients/{client_id}/client-secret/rotate",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, client_id: string },
+
+
+        body:  Schemas.RotateClientSecretRequest,
+          }
+      responses: {200: Schemas.RotateClientSecretResponse,
+400: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+415: unknown,
+422: unknown,
+},
+
+    }
 /**
  * Assigns a client scope as a default scope to the specified client. Default scopes are always included in tokens.
  */
@@ -3178,6 +3468,29 @@ export type get_Export_template = {
 
     }
 /**
+ * Streams every row of the realm that a move to another instance needs: users and their credentials, clients, roles, scopes, organizations, identity providers, all signing keys with their kid, sessions, refresh tokens and settings. The file is encrypted with a key derived from the passphrase; secrets are opened with this instance's key ring and only exist in clear inside the encrypted file. Stop the traffic to the realm before exporting. Needs the right to create realms and to manage this realm. The master realm cannot be exported.
+ */
+export type post_Export_realm = {
+      method: "POST",
+      path: "/realms/{realm_name}/export",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string },
+        header:  { "X-Ferriskey-Bundle-Passphrase": string },
+
+
+          }
+      responses: {200: unknown,
+400: Schemas.ApiErrorResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+500: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
  * Returns one page of the realm's user federation providers. search and the name filter match case-insensitively anywhere in the name; provider_type is an exact, case-sensitive match on the stored type (Ldap, ActiveDirectory, Kerberos), so an unknown or custom value returns an empty page; enabled and sync_enabled match exactly; provider_family=ldap keeps Ldap and ActiveDirectory providers, provider_family=kerberos keeps Kerberos providers; synced=true keeps providers that have synchronized at least once, synced=false keeps the ones that never did; sync_mode is an exact, case-sensitive match on the stored synchronization mode (Import, Force, LinkOnly), any other value is a 400; created_from (inclusive) and created_to (exclusive) bound the creation date and take RFC 3339 date-times with a time and an offset; an inverted range returns an empty page. Filters combine with AND. Sorting on last_sync_at puts never-synchronized providers last in ascending order and first in descending order. Bind credentials stay masked.
  */
 export type get_List_providers = {
@@ -3343,9 +3656,9 @@ export type get_List_identity_provider_mapper_types = {
 
           }
       responses: {200: Schemas.MapperTypesResponse,
-401: unknown,
-403: unknown,
-404: unknown,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
 },
 
     }
@@ -3397,28 +3710,6 @@ export type post_Create_identity_provider = {
 
     }
 /**
- * Creates a mapper on an identity provider. The config shape depends on the type; GET /identity-provider-mapper-types describes it. Targets (roles, organizations, groups) must belong to the realm. The mapper name is unique per provider.
- */
-export type post_Create_identity_provider_mapper = {
-      method: "POST",
-      path: "/realms/{realm_name}/identity-providers/{alias}/mappers",
-      requestFormat: "json",
-      responseFormat: "json",
-      parameters: {
-
-        path:  { realm_name: string, alias: string },
-        body:  Schemas.IdentityProviderMapperValidator,
-
-          }
-      responses: {201: Schemas.IdentityProviderMapperResponse,
-400: unknown,
-401: unknown,
-403: unknown,
-404: unknown,
-},
-
-    }
-/**
  * Retrieves the details of a specific identity provider by its alias. Sensitive configuration values (like client secrets) are redacted in the response.
  */
 export type get_Get_identity_provider = {
@@ -3434,50 +3725,6 @@ export type get_Get_identity_provider = {
 
           }
       responses: {200: Schemas.IdentityProviderResponse,
-401: unknown,
-403: unknown,
-404: unknown,
-},
-
-    }
-/**
- * Returns the mappers of an identity provider.
- */
-export type get_List_identity_provider_mappers = {
-      method: "GET",
-      path: "/realms/{realm_name}/identity-providers/{alias}/mappers",
-      requestFormat: "json",
-      responseFormat: "json",
-      parameters: {
-
-        path:  { realm_name: string, alias: string },
-
-
-
-          }
-      responses: {200: Schemas.IdentityProviderMappersResponse,
-401: unknown,
-403: unknown,
-404: unknown,
-},
-
-    }
-/**
- * Returns one mapper of an identity provider.
- */
-export type get_Get_identity_provider_mapper = {
-      method: "GET",
-      path: "/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}",
-      requestFormat: "json",
-      responseFormat: "json",
-      parameters: {
-
-        path:  { realm_name: string, alias: string, mapper_id: string },
-
-
-
-          }
-      responses: {200: Schemas.IdentityProviderMapperResponse,
 401: unknown,
 403: unknown,
 404: unknown,
@@ -3508,28 +3755,6 @@ export type put_Update_identity_provider = {
 
     }
 /**
- * Replaces the name, sync mode and config of a mapper. The type may change. Grants the mapper already made are kept.
- */
-export type put_Update_identity_provider_mapper = {
-      method: "PUT",
-      path: "/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}",
-      requestFormat: "json",
-      responseFormat: "json",
-      parameters: {
-
-        path:  { realm_name: string, alias: string, mapper_id: string },
-        body:  Schemas.IdentityProviderMapperValidator,
-
-          }
-      responses: {200: Schemas.IdentityProviderMapperResponse,
-400: unknown,
-401: unknown,
-403: unknown,
-404: unknown,
-},
-
-    }
-/**
  * Deletes an identity provider from the realm. This action is irreversible. Users who have linked accounts with this identity provider will no longer be able to use it for authentication.
  */
 export type delete_Delete_identity_provider = {
@@ -3552,6 +3777,90 @@ export type delete_Delete_identity_provider = {
 },
 
     }
+export type get_List_identity_provider_mappers = {
+      method: "GET",
+      path: "/realms/{realm_name}/identity-providers/{alias}/mappers",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, alias: string },
+
+
+
+          }
+      responses: {200: Schemas.IdentityProviderMappersResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Creates a mapper on an identity provider. The config shape depends on the type; GET /identity-provider-mapper-types describes it. Targets (roles, organizations, groups) must belong to the realm. The mapper name is unique per provider.
+ */
+export type post_Create_identity_provider_mapper = {
+      method: "POST",
+      path: "/realms/{realm_name}/identity-providers/{alias}/mappers",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, alias: string },
+
+
+        body:  Schemas.IdentityProviderMapperValidator,
+          }
+      responses: {201: Schemas.IdentityProviderMapperResponse,
+400: Schemas.ApiErrorResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+},
+
+    }
+export type get_Get_identity_provider_mapper = {
+      method: "GET",
+      path: "/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, alias: string, mapper_id: string },
+
+
+
+          }
+      responses: {200: Schemas.IdentityProviderMapperResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Replaces the name, sync mode and config of a mapper. The type may change. Grants the mapper already made are kept.
+ */
+export type put_Update_identity_provider_mapper = {
+      method: "PUT",
+      path: "/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, alias: string, mapper_id: string },
+
+
+        body:  Schemas.IdentityProviderMapperValidator,
+          }
+      responses: {200: Schemas.IdentityProviderMapperResponse,
+400: Schemas.ApiErrorResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+},
+
+    }
 /**
  * Deletes a mapper. Roles, groups and attributes it already granted stay on the users.
  */
@@ -3568,9 +3877,76 @@ export type delete_Delete_identity_provider_mapper = {
 
           }
       responses: {200: Schemas.DeleteIdentityProviderMapperResponse,
-401: unknown,
-403: unknown,
-404: unknown,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Lists every key the realm has signed with, newest first. The active key signs; passive keys are still published for verification until `retire_at`; retired and revoked keys are kept for audit and never published. No private material is returned.
+ */
+export type get_List_signing_keys = {
+      method: "GET",
+      path: "/realms/{realm_name}/keys",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string },
+
+
+
+          }
+      responses: {200: Schemas.SigningKeysResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+500: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Generates a new active key that signs from now on. The previous active key becomes passive: it stays in the JWKS and the SAML descriptor until the longest token lifetime of the realm, client overrides included, has passed, then retires.
+ */
+export type post_Rotate_signing_key = {
+      method: "POST",
+      path: "/realms/{realm_name}/keys/rotate",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string },
+
+
+
+          }
+      responses: {201: Schemas.SigningKeyResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+500: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Withdraws the key from the JWKS and the SAML descriptor at once: every token it signed stops verifying. Revoking the active key installs a new active key first. Revoking a key twice changes nothing.
+ */
+export type post_Revoke_signing_key = {
+      method: "POST",
+      path: "/realms/{realm_name}/keys/{kid}/revoke",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, kid: string },
+
+
+
+          }
+      responses: {200: Schemas.SigningKeyResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+500: Schemas.ApiErrorResponse,
 },
 
     }
@@ -4952,7 +5328,7 @@ export type get_Get_active_theme = {
 
     }
 /**
- * Returns the list of block types that must appear in each page's component tree to pass validation.
+ * Public endpoint used by the portal renderer. Returns the list of block types that must appear in each page's component tree to pass validation. The list is the same for every realm and holds no realm data.
  */
 export type get_Get_page_requirements = {
       method: "GET",
@@ -5229,7 +5605,7 @@ export type put_Update_theme_page = {
 
     }
 /**
- * Initiates the authentication process for a user in a specific realm.
+ * Initiates the authentication process for a user in a specific realm. With `request_uri`, the parameters come from a request pushed to the PAR endpoint and the other query parameters but `client_id` are ignored.
  */
 export type get_Auth_handler = {
       method: "GET",
@@ -5237,7 +5613,7 @@ export type get_Auth_handler = {
       requestFormat: "json",
       responseFormat: "json",
       parameters: {
-            query?:  Partial<{ response_type: string, client_id: string, redirect_uri: string, scope: string, state: string, nonce: string, code_challenge: string, code_challenge_method: Schemas.CodeChallengeMethod, prompt: string, max_age: number, resource: string, login_hint: string }>,
+            query?:  Partial<{ response_type: string, client_id: string, redirect_uri: string, scope: string, state: string, nonce: string, code_challenge: string, code_challenge_method: Schemas.CodeChallengeMethod, prompt: string, max_age: number, resource: string, login_hint: string, request_uri: string, acr_values: string, claims: string }>,
         path:  { realm_name: string },
 
 
@@ -5289,6 +5665,28 @@ export type get_Get_certs = {
 
           }
       responses: {200: Schemas.GetCertsResponse,
+400: Schemas.ApiErrorResponse,
+401: Schemas.ApiErrorResponse,
+500: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Takes the parameters of an authorization request in the body, authenticates the client like the token endpoint, checks the request like the authorization endpoint and returns a single-use `request_uri` to send to `/protocol/openid-connect/auth` (RFC 9126).
+ */
+export type post_Push_authorization_request = {
+      method: "POST",
+      path: "/realms/{realm_name}/protocol/openid-connect/ext/par/request",
+      requestFormat: "form-url",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string },
+
+
+        body:  Schemas.PushedAuthorizationRequestForm,
+          }
+      responses: {201: Schemas.PushedAuthorizationResponse,
 400: Schemas.ApiErrorResponse,
 401: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
@@ -5424,7 +5822,7 @@ export type post_Exchange_token = {
 
     }
 /**
- * OAuth2/OIDC Token Introspection (RFC 7662). Only confidential clients may call this endpoint using client_secret_basic or client_secret_post. Authorization requires the caller's service account to have the role `introspect` (treated as the `introspect` scope).
+ * OAuth2/OIDC Token Introspection (RFC 7662). Only confidential clients may call this endpoint, authenticated with their registered method: client_secret_basic, client_secret_post, client_secret_jwt or private_key_jwt. Authorization requires the caller's service account to have the role `introspect` (treated as the `introspect` scope).
  */
 export type post_Introspect_token = {
       method: "POST",
@@ -5530,7 +5928,7 @@ export type get_Saml_continue = {
 
     }
 /**
- * Returns the IdP entity descriptor a service provider needs to trust this realm: its entity id, its single sign-on endpoints and the certificate that signs assertions.
+ * Returns the IdP entity descriptor a service provider needs to trust this realm: its entity id, its single sign-on endpoints, the certificate that signs assertions and the rotated ones that still verify.
  */
 export type get_Saml_descriptor = {
       method: "GET",
@@ -5872,6 +6270,117 @@ export type delete_Delete_smtp_config = {
 
     }
 /**
+ * Lists the CA certificates the realm trusts to issue client certificates, oldest first.
+ */
+export type get_List_trust_anchors = {
+      method: "GET",
+      path: "/realms/{realm_name}/trust-anchors",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string },
+
+
+
+          }
+      responses: {200: Schemas.TrustAnchorsResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Registers a CA certificate (PEM) the realm trusts to issue client certificates. Only a certificate authority is accepted. The name and the certificate are unique per realm.
+ */
+export type post_Create_trust_anchor = {
+      method: "POST",
+      path: "/realms/{realm_name}/trust-anchors",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string },
+
+
+        body:  Schemas.CreateTrustAnchorValidator,
+          }
+      responses: {201: Schemas.TrustAnchorResponse,
+400: Schemas.ApiErrorResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
+},
+
+    }
+export type get_Get_trust_anchor = {
+      method: "GET",
+      path: "/realms/{realm_name}/trust-anchors/{id}",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, id: string },
+
+
+
+          }
+      responses: {200: Schemas.TrustAnchorResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Renames a trust anchor and replaces its revocation settings. The certificate cannot be changed. A missing crl_url or ocsp_url removes that source; without any source revocation is not checked. When the status cannot be read the certificate is refused unless accept_unknown_revocation_status is true.
+ */
+export type put_Update_trust_anchor = {
+      method: "PUT",
+      path: "/realms/{realm_name}/trust-anchors/{id}",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, id: string },
+
+
+        body:  Schemas.UpdateTrustAnchorValidator,
+          }
+      responses: {200: Schemas.TrustAnchorResponse,
+400: Schemas.ApiErrorResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Removes a CA certificate from the realm. Client certificates it issued stop being accepted.
+ */
+export type delete_Delete_trust_anchor = {
+      method: "DELETE",
+      path: "/realms/{realm_name}/trust-anchors/{id}",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, id: string },
+
+
+
+          }
+      responses: {200: Schemas.DeleteTrustAnchorResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
  * Returns one page of the realm's users. search matches case-insensitively anywhere in the username, email, firstname or lastname. created_from (inclusive) and created_to (exclusive) bound the creation date and take RFC 3339 date-times with a time and an offset; an inverted range returns an empty page. Text filters (username, email, firstname, lastname) match case-insensitively anywhere in the value; enabled, email_verified, service_account and role_id match exactly; ids takes a comma-separated list of at most 100 user ids; not_in_group takes an organization group id and keeps the users that are not members of that group; not_in_organization takes an organization id and keeps the users that are not members of that organization. Filters combine with AND.
  */
 export type get_Get_users = {
@@ -6029,95 +6538,6 @@ export type put_Update_own_profile = {
 500: Schemas.ApiErrorResponse,
 },
 
-    }
-export type get_List_own_sessions = {
-      method: "GET",
-      path: "/realms/{realm_name}/users/me/sessions",
-      requestFormat: "json",
-      responseFormat: "json",
-      parameters: {
-          query?: Partial<{page: number, limit: number, order: "asc" | "desc", order_by: "last_seen_at" | "expires_at" | "created_at"}>,
-          path: {realm_name: string},
-      },
-      responses: {200: Schemas.Paginated_OwnSessionDto,
-400: Schemas.ApiErrorResponse,
-401: Schemas.ApiErrorResponse,
-403: Schemas.ApiErrorResponse,
-404: Schemas.ApiErrorResponse,
-500: Schemas.ApiErrorResponse,
-},
-    }
-export type post_Revoke_other_own_sessions = {
-      method: "POST",
-      path: "/realms/{realm_name}/users/me/sessions/revoke-others",
-      requestFormat: "json",
-      responseFormat: "json",
-      parameters: {
-          path: {realm_name: string},
-      },
-      responses: {200: Schemas.RevokeOtherSessionsResponse,
-401: Schemas.ApiErrorResponse,
-403: Schemas.ApiErrorResponse,
-404: Schemas.ApiErrorResponse,
-500: Schemas.ApiErrorResponse,
-},
-    }
-export type delete_Revoke_own_session = {
-      method: "DELETE",
-      path: "/realms/{realm_name}/users/me/sessions/{session_id}",
-      requestFormat: "json",
-      parameters: {
-          path: {realm_name: string, session_id: string},
-      },
-      responses: {204: unknown,
-401: Schemas.ApiErrorResponse,
-403: Schemas.ApiErrorResponse,
-404: Schemas.ApiErrorResponse,
-500: Schemas.ApiErrorResponse,
-},
-    }
-export type get_List_signing_keys = {
-      method: "GET",
-      path: "/realms/{realm_name}/keys",
-      requestFormat: "json",
-      responseFormat: "json",
-      parameters: {
-          path: {realm_name: string},
-      },
-      responses: {200: Schemas.SigningKeysResponse,
-401: Schemas.ApiErrorResponse,
-403: Schemas.ApiErrorResponse,
-500: Schemas.ApiErrorResponse,
-},
-    }
-export type post_Rotate_signing_key = {
-      method: "POST",
-      path: "/realms/{realm_name}/keys/rotate",
-      requestFormat: "json",
-      responseFormat: "json",
-      parameters: {
-          path: {realm_name: string},
-      },
-      responses: {201: Schemas.SigningKeyResponse,
-401: Schemas.ApiErrorResponse,
-403: Schemas.ApiErrorResponse,
-500: Schemas.ApiErrorResponse,
-},
-    }
-export type post_Revoke_signing_key = {
-      method: "POST",
-      path: "/realms/{realm_name}/keys/{kid}/revoke",
-      requestFormat: "json",
-      responseFormat: "json",
-      parameters: {
-          path: {realm_name: string, kid: string},
-      },
-      responses: {200: Schemas.SigningKeyResponse,
-401: Schemas.ApiErrorResponse,
-403: Schemas.ApiErrorResponse,
-404: Schemas.ApiErrorResponse,
-500: Schemas.ApiErrorResponse,
-},
     }
 /**
  * Returns what the caller can sign in with: their password, their authenticator, and each of their passkeys. Never returns secret material. The user id is taken from the access token, never from the URL.
@@ -6335,6 +6755,76 @@ export type post_Request_elevation = {
 403: Schemas.ApiErrorResponse,
 404: Schemas.ApiErrorResponse,
 409: Schemas.ApiErrorResponse,
+500: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Returns one page of the caller's live sessions in the realm, with the device (user agent), IP address, creation date and last use of each, and which one is the session the request was made with. Expired sessions are left out. Sorting on last_seen_at puts never-seen sessions last in ascending order and first in descending order. The user id is taken from the access token, never from the URL, and the token must be bound to a session.
+ */
+export type get_List_own_sessions = {
+      method: "GET",
+      path: "/realms/{realm_name}/users/me/sessions",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+            query?:  Partial<{ page: number, limit: number, order: ("asc" | "desc"), order_by: ("last_seen_at" | "expires_at" | "created_at") }>,
+        path:  { realm_name: string },
+
+
+
+          }
+      responses: {200: Schemas.Paginated_OwnSessionDto,
+400: Schemas.ApiErrorResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+500: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Revokes every live session of the caller other than the one the request was made with, each through the same path as an administrator revoking it: tokens stop working and the clients that took part get a back-channel logout. The current session is kept. The user id is taken from the access token, never from the URL, and the token must be bound to a session.
+ */
+export type post_Revoke_other_own_sessions = {
+      method: "POST",
+      path: "/realms/{realm_name}/users/me/sessions/revoke-others",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string },
+
+
+
+          }
+      responses: {200: Schemas.RevokeOtherSessionsResponse,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
+500: Schemas.ApiErrorResponse,
+},
+
+    }
+/**
+ * Revokes a single session of the caller, through the same path as an administrator revoking it: its refresh and access tokens stop working and the clients that took part in it get a back-channel logout. Revoking the session the request was made with signs the caller out. A session that does not exist or belongs to someone else is a 404. The user id is taken from the access token, never from the URL.
+ */
+export type delete_Revoke_own_session = {
+      method: "DELETE",
+      path: "/realms/{realm_name}/users/me/sessions/{session_id}",
+      requestFormat: "json",
+      responseFormat: "json",
+      parameters: {
+
+        path:  { realm_name: string, session_id: string },
+
+
+
+          }
+      responses: {204: unknown,
+401: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
@@ -7056,6 +7546,7 @@ export type post_Rotate_secret = {
 "/realms/{realm_name}/identity-providers/{alias}": Endpoints.get_Get_identity_provider,
 "/realms/{realm_name}/identity-providers/{alias}/mappers": Endpoints.get_List_identity_provider_mappers,
 "/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}": Endpoints.get_Get_identity_provider_mapper,
+"/realms/{realm_name}/keys": Endpoints.get_List_signing_keys,
 "/realms/{realm_name}/login-actions/accounts": Endpoints.get_List_accounts,
 "/realms/{realm_name}/login-actions/setup-otp": Endpoints.get_Setup_otp,
 "/realms/{realm_name}/login-actions/verify-magic-link": Endpoints.get_Verify_magic_link,
@@ -7096,11 +7587,12 @@ export type post_Rotate_secret = {
 "/realms/{realm_name}/seawatch/v1/security-events": Endpoints.get_Get_security_events,
 "/realms/{realm_name}/settings/maintenance/whitelist": Endpoints.get_Get_realm_whitelist,
 "/realms/{realm_name}/smtp-config": Endpoints.get_Get_smtp_config,
+"/realms/{realm_name}/trust-anchors": Endpoints.get_List_trust_anchors,
+"/realms/{realm_name}/trust-anchors/{id}": Endpoints.get_Get_trust_anchor,
 "/realms/{realm_name}/users": Endpoints.get_Get_users,
 "/realms/{realm_name}/users/@me/realms": Endpoints.get_Get_user_realms,
 "/realms/{realm_name}/users/me": Endpoints.get_Get_own_profile,
-"/realms/{realm_name}/users/me/credentials": Endpoints.get_List_own_credentials,"/realms/{realm_name}/keys": Endpoints.get_List_signing_keys,
-
+"/realms/{realm_name}/users/me/credentials": Endpoints.get_List_own_credentials,
 "/realms/{realm_name}/users/me/sessions": Endpoints.get_List_own_sessions,
 "/realms/{realm_name}/users/{user_id}": Endpoints.get_Get_user,
 "/realms/{realm_name}/users/{user_id}/attributes": Endpoints.get_Get_user_attributes,
@@ -7117,6 +7609,7 @@ export type post_Rotate_secret = {
          },
 post: {
            "/realms": Endpoints.post_Create_realm,
+"/realms/import": Endpoints.post_Import_realm,
 "/realms/{realm_name}/auth/consent": Endpoints.post_Post_consent,
 "/realms/{realm_name}/authz/policies": Endpoints.post_Create_policy,
 "/realms/{realm_name}/authz/policies/validate": Endpoints.post_Validate_policies,
@@ -7141,11 +7634,14 @@ post: {
 "/realms/{realm_name}/device/verify": Endpoints.post_Device_verify,
 "/realms/{realm_name}/email-templates": Endpoints.post_Create_template,
 "/realms/{realm_name}/email-templates/import": Endpoints.post_Import_template,
+"/realms/{realm_name}/export": Endpoints.post_Export_realm,
 "/realms/{realm_name}/federation/providers": Endpoints.post_Create_provider,
 "/realms/{realm_name}/federation/providers/{id}/sync-users": Endpoints.post_Sync_users,
 "/realms/{realm_name}/federation/providers/{id}/test-connection": Endpoints.post_Test_connection,
 "/realms/{realm_name}/identity-providers": Endpoints.post_Create_identity_provider,
 "/realms/{realm_name}/identity-providers/{alias}/mappers": Endpoints.post_Create_identity_provider_mapper,
+"/realms/{realm_name}/keys/rotate": Endpoints.post_Rotate_signing_key,
+"/realms/{realm_name}/keys/{kid}/revoke": Endpoints.post_Revoke_signing_key,
 "/realms/{realm_name}/login-actions/accounts/select": Endpoints.post_Select_account,
 "/realms/{realm_name}/login-actions/authenticate": Endpoints.post_Authenticate,
 "/realms/{realm_name}/login-actions/burn-recovery-code": Endpoints.post_Burn_recovery_code,
@@ -7177,6 +7673,7 @@ post: {
 "/realms/{realm_name}/portal/themes/import": Endpoints.post_Import_theme,
 "/realms/{realm_name}/portal/themes/{theme_id}/activate": Endpoints.post_Activate_theme,
 "/realms/{realm_name}/protocol/openid-connect/auth/device": Endpoints.post_Device_authorization,
+"/realms/{realm_name}/protocol/openid-connect/ext/par/request": Endpoints.post_Push_authorization_request,
 "/realms/{realm_name}/protocol/openid-connect/logout": Endpoints.post_Logout_post,
 "/realms/{realm_name}/protocol/openid-connect/registrations": Endpoints.post_Registration_handler,
 "/realms/{realm_name}/protocol/openid-connect/revoke": Endpoints.post_Revoke_token,
@@ -7185,14 +7682,13 @@ post: {
 "/realms/{realm_name}/protocol/saml": Endpoints.post_Saml_sso_post,
 "/realms/{realm_name}/roles": Endpoints.post_Create_realm_role,
 "/realms/{realm_name}/settings/maintenance/whitelist": Endpoints.post_Add_realm_whitelist_entry,
+"/realms/{realm_name}/trust-anchors": Endpoints.post_Create_trust_anchor,
 "/realms/{realm_name}/users": Endpoints.post_Create_user,
-"/realms/{realm_name}/users/me/mfa/otp": Endpoints.post_Start_own_otp_enrollment,"/realms/{realm_name}/keys/rotate": Endpoints.post_Rotate_signing_key,
-"/realms/{realm_name}/keys/{kid}/revoke": Endpoints.post_Revoke_signing_key,
-
-"/realms/{realm_name}/users/me/sessions/revoke-others": Endpoints.post_Revoke_other_own_sessions,
+"/realms/{realm_name}/users/me/mfa/otp": Endpoints.post_Start_own_otp_enrollment,
 "/realms/{realm_name}/users/me/passkeys": Endpoints.post_Confirm_own_passkey_registration,
 "/realms/{realm_name}/users/me/passkeys/options": Endpoints.post_Start_own_passkey_registration,
 "/realms/{realm_name}/users/me/reauthenticate": Endpoints.post_Request_elevation,
+"/realms/{realm_name}/users/me/sessions/revoke-others": Endpoints.post_Revoke_other_own_sessions,
 "/realms/{realm_name}/users/{user_id}/credentials/import": Endpoints.post_Import_password_credential,
 "/realms/{realm_name}/users/{user_id}/roles/{role_id}": Endpoints.post_Assign_role,
 "/realms/{realm_name}/users/{user_id}/unlock": Endpoints.post_Unlock_user,
@@ -7230,6 +7726,7 @@ put: {
 "/realms/{realm_name}/resource-owners": Endpoints.put_Replace_resource_owners,
 "/realms/{realm_name}/roles/{role_id}": Endpoints.put_Update_role,
 "/realms/{realm_name}/smtp-config": Endpoints.put_Upsert_smtp_config,
+"/realms/{realm_name}/trust-anchors/{id}": Endpoints.put_Update_trust_anchor,
 "/realms/{realm_name}/users/@me/locale": Endpoints.put_Update_me_locale,
 "/realms/{realm_name}/users/me": Endpoints.put_Update_own_profile,
 "/realms/{realm_name}/users/me/mfa/otp": Endpoints.put_Confirm_own_otp_enrollment,
@@ -7273,6 +7770,7 @@ delete: {
 "/realms/{realm_name}/roles/{role_id}": Endpoints.delete_Delete_role,
 "/realms/{realm_name}/settings/maintenance/whitelist/{entry_id}": Endpoints.delete_Remove_realm_whitelist_entry,
 "/realms/{realm_name}/smtp-config": Endpoints.delete_Delete_smtp_config,
+"/realms/{realm_name}/trust-anchors/{id}": Endpoints.delete_Delete_trust_anchor,
 "/realms/{realm_name}/users/bulk": Endpoints.delete_Bulk_delete_user,
 "/realms/{realm_name}/users/me/mfa/otp": Endpoints.delete_Disable_own_otp,
 "/realms/{realm_name}/users/me/passkeys/{credential_id}": Endpoints.delete_Delete_own_passkey,
@@ -7326,7 +7824,9 @@ export type SecurityRequirements = readonly (readonly string[])[];
     /** Non-json request body encodings; missing entries default to `"json"`. */
     export const endpointRequestFormats = {
     post: {
-          "/realms/{realm_name}/protocol/openid-connect/auth/device": "form-url",
+          "/realms/import": "text",
+"/realms/{realm_name}/protocol/openid-connect/auth/device": "form-url",
+"/realms/{realm_name}/protocol/openid-connect/ext/par/request": "form-url",
 "/realms/{realm_name}/protocol/saml": "form-url"
         }
     } as Partial<{ [M in keyof EndpointByMethod]: Partial<{ [P in keyof EndpointByMethod[M]]: RequestFormat }> }>;
@@ -7337,7 +7837,7 @@ export type SecurityRequirements = readonly (readonly string[])[];
     export type ParameterSerialization = { style: string; explode: boolean; allowReserved: boolean };
     export type EndpointParameterStyles = Partial<Record<"query" | "path" | "header" | "cookie", Record<string, ParameterSerialization>>>;
     /** OpenAPI parameter styles used by the built-in encoders. */
-    export const endpointParameterStyles = {"get":{"/.well-known/authzen-configuration/realms/{realm_name}/authzen":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/email-templates/variables/{email_type}":{"path":{"email_type":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{name}":{"path":{"name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{name}/login-settings":{"path":{"name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/.well-known/oauth-authorization-server/realms/{realm_name}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/.well-known/openid-configuration":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/auth/consent":{"query":{"consent_token":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies":{"query":{"managed_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies/{policy_id}":{"query":{"managed_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"policy_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/schema":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/schema/builtin":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/state":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/templates":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/broker/{alias}/login":{"query":{"client_id":{"style":"form","explode":true,"allowReserved":false},"redirect_uri":{"style":"form","explode":true,"allowReserved":false},"response_type":{"style":"form","explode":true,"allowReserved":false},"scope":{"style":"form","explode":true,"allowReserved":false},"state":{"style":"form","explode":true,"allowReserved":false},"nonce":{"style":"form","explode":true,"allowReserved":false},"code_challenge":{"style":"form","explode":true,"allowReserved":false},"code_challenge_method":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"description":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"protocol":{"style":"form","explode":true,"allowReserved":false},"default_scope_type":{"style":"form","explode":true,"allowReserved":false},"has_protocol_mappers":{"style":"form","explode":true,"allowReserved":false},"not_assigned_to_client":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"client_id_exact":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"public_client":{"style":"form","explode":true,"allowReserved":false},"service_account_enabled":{"style":"form","explode":true,"allowReserved":false},"oauth_device_code_grant_enabled":{"style":"form","explode":true,"allowReserved":false},"protocol":{"style":"form","explode":true,"allowReserved":false},"client_type":{"style":"form","explode":true,"allowReserved":false},"application_type":{"style":"form","explode":true,"allowReserved":false},"has_redirect_uris":{"style":"form","explode":true,"allowReserved":false},"maintenance_enabled":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/client-scopes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/client-secret":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/maintenance/whitelist":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/post-logout-redirects":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/redirects":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/saml-attribute-mappers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/saml-config":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/token-exchange-policies":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/web-origins":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/compass/v1/activity/daily":{"query":{"from":{"style":"form","explode":true,"allowReserved":false},"to":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"user_id":{"style":"form","explode":true,"allowReserved":false},"grant_type":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/compass/v1/flows":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"user_id":{"style":"form","explode":true,"allowReserved":false},"grant_type":{"style":"form","explode":true,"allowReserved":false},"status":{"style":"form","explode":true,"allowReserved":false},"ip_address":{"style":"form","explode":true,"allowReserved":false},"identified":{"style":"form","explode":true,"allowReserved":false},"completed":{"style":"form","explode":true,"allowReserved":false},"from":{"style":"form","explode":true,"allowReserved":false},"to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/compass/v1/flows/{flow_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"flow_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/compass/v1/stats":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/device":{"query":{"user_code":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/device/preview":{"query":{"user_code":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"email_type":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates/{template_id}/export":{"query":{"format":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"provider_type":{"style":"form","explode":true,"allowReserved":false},"provider_family":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"sync_enabled":{"style":"form","explode":true,"allowReserved":false},"synced":{"style":"form","explode":true,"allowReserved":false},"sync_mode":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers/{id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"alias":{"style":"form","explode":true,"allowReserved":false},"display_name":{"style":"form","explode":true,"allowReserved":false},"provider_id":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"health":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/accounts":{"query":{"client_id":{"style":"form","explode":true,"allowReserved":false},"max_age":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/setup-otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/verify-magic-link":{"query":{"token_id":{"style":"form","explode":true,"allowReserved":false},"magic_token":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"alias":{"style":"form","explode":true,"allowReserved":false},"domain":{"style":"form","explode":true,"allowReserved":false},"description":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"has_domain":{"style":"form","explode":true,"allowReserved":false},"without_member":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/attributes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"description":{"style":"form","explode":true,"allowReserved":false},"parent_group_id":{"style":"form","explode":true,"allowReserved":false},"is_root":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/attributes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/members":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"username":{"style":"form","explode":true,"allowReserved":false},"email":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"username":{"style":"form","explode":true,"allowReserved":false},"email":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members/{user_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/password-policy":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/password-policy/public":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"is_default":{"style":"form","explode":true,"allowReserved":false},"in_use":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/public/default":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/public/{layout_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/{layout_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/{layout_id}/export":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/active":{"query":{"page_type":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/page-requirements":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/theme":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"layout_id":{"style":"form","explode":true,"allowReserved":false},"activatable":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}/export":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/auth":{"query":{"response_type":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"redirect_uri":{"style":"form","explode":true,"allowReserved":false},"scope":{"style":"form","explode":true,"allowReserved":false},"state":{"style":"form","explode":true,"allowReserved":false},"nonce":{"style":"form","explode":true,"allowReserved":false},"code_challenge":{"style":"form","explode":true,"allowReserved":false},"code_challenge_method":{"style":"form","explode":true,"allowReserved":false},"prompt":{"style":"form","explode":true,"allowReserved":false},"max_age":{"style":"form","explode":true,"allowReserved":false},"resource":{"style":"form","explode":true,"allowReserved":false},"login_hint":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/certs":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/jwks.json":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/logout":{"query":{"id_token_hint":{"style":"form","explode":true,"allowReserved":false},"post_logout_redirect_uri":{"style":"form","explode":true,"allowReserved":false},"state":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/userinfo":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/saml":{"query":{"SAMLRequest":{"style":"form","explode":true,"allowReserved":false},"RelayState":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/saml/continue":{"query":{"code":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/saml/descriptor":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/resource-owners":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"qualified_name":{"style":"form","explode":true,"allowReserved":false},"description":{"style":"form","explode":true,"allowReserved":false},"require_mfa":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"scope":{"style":"form","explode":true,"allowReserved":false},"has_permissions":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/seawatch/v1/security-events":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"actor_id":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"event_types":{"style":"form","explode":true,"allowReserved":false},"status":{"style":"form","explode":true,"allowReserved":false},"target_type":{"style":"form","explode":true,"allowReserved":false},"from_timestamp":{"style":"form","explode":true,"allowReserved":false},"to_timestamp":{"style":"form","explode":true,"allowReserved":false},"ip_address":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/settings/maintenance/whitelist":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/smtp-config":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"username":{"style":"form","explode":true,"allowReserved":false},"email":{"style":"form","explode":true,"allowReserved":false},"firstname":{"style":"form","explode":true,"allowReserved":false},"lastname":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"email_verified":{"style":"form","explode":true,"allowReserved":false},"service_account":{"style":"form","explode":true,"allowReserved":false},"role_id":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"not_in_group":{"style":"form","explode":true,"allowReserved":false},"not_in_organization":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/@me/realms":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"display_name":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/credentials":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/keys":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/sessions":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/attributes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/credentials":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/identity-provider-links":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/organizations":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/permissions":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/sessions":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"ip_address":{"style":"form","explode":true,"allowReserved":false},"user_agent":{"style":"form","explode":true,"allowReserved":false},"persistent":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"endpoint":{"style":"form","explode":true,"allowReserved":false},"triggered":{"style":"form","explode":true,"allowReserved":false},"has_subscribers":{"style":"form","explode":true,"allowReserved":false},"secure_endpoint":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}/deliveries":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"event":{"style":"form","explode":true,"allowReserved":false},"status":{"style":"form","explode":true,"allowReserved":false},"resource_id":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}/deliveries/{delivery_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false},"delivery_id":{"style":"simple","explode":false,"allowReserved":false}}}},"put":{"/realms/{name}":{"path":{"name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{name}/settings":{"path":{"name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies/{policy_id}":{"query":{"managed_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"policy_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/schema":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/state":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/default-client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/maintenance":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/optional-client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/post-logout-redirects/{uri_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"uri_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/redirects/{uri_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"uri_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/saml-config":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers/{id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/attributes/{key}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"key":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/attributes/{key}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false},"key":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/password-policy":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/{layout_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/{layout_id}/default":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/theme":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}/pages/{page_type}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false},"page_type":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/resource-owners":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/smtp-config":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/@me/locale":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/mfa/otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/password":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/attributes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/reset-password":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false}}}},"delete":{"/realms/{name}":{"path":{"name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies/{policy_id}":{"query":{"managed_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"policy_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes/{scope_id}/protocol-mappers/{mapper_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false},"mapper_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/default-client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/maintenance/whitelist/{entry_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"entry_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/optional-client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/post-logout-redirects/{uri_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"uri_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/redirects/{uri_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"uri_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/saml-attribute-mappers/{mapper_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"mapper_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/token-exchange-policies/{policy_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"policy_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/web-origins/{web_origin_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"web_origin_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers/{id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/accounts/{session_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"session_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/attributes/{key}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"key":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/attributes/{key}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false},"key":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/members/{user_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members/{user_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members/{user_id}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/{layout_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/settings/maintenance/whitelist/{entry_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"entry_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/smtp-config":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/bulk":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/mfa/otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/sessions/{session_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"session_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/passkeys/{credential_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"credential_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/attributes/{key}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"key":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/credentials/{credential_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"credential_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/identity-provider-links/{link_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"link_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/sessions/{session_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"session_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false}}}},"post":{"/realms/{realm_name}/auth/consent":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies":{"query":{"managed_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies/validate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/simulate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/templates":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authzen/access/v1/evaluation":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authzen/access/v1/evaluations":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/broker/{alias}/endpoint":{"query":{"code":{"style":"form","explode":true,"allowReserved":false},"state":{"style":"form","explode":true,"allowReserved":false},"error":{"style":"form","explode":true,"allowReserved":false},"error_description":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes/{scope_id}/protocol-mappers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/register":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/evaluate-scopes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/maintenance/whitelist":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/post-logout-redirects":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/redirects":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/saml-attribute-mappers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/token-exchange-policies":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/web-origins":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/device/verify":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates/import":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers/{id}/sync-users":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers/{id}/test-connection":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/accounts/select":{"query":{"max_age":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/authenticate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/burn-recovery-code":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/challenge-otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/forgot-password":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/generate-recovery-codes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/passkey-authenticate":{"query":{"remember_me":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/passkey-request-options":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/resend-verification-email":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/reset-password":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/send-magic-link":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/update-password":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/verify-email":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/verify-otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/verify-reset-token":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/webauthn-public-key-authenticate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/webauthn-public-key-create":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/webauthn-public-key-create-options":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/webauthn-public-key-request-options":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/members":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members/{user_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/import":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/import":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}/activate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/auth/device":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/logout":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/registrations":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/revoke":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/token":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/token/introspect":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/saml":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/settings/maintenance/whitelist":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/mfa/otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/keys/rotate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/keys/{kid}/revoke":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"kid":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/sessions/revoke-others":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/passkeys":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/passkeys/options":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/reauthenticate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/credentials/import":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/unlock":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}/deliveries/{delivery_id}/retry":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false},"delivery_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}/secret/rotate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false}}}},"patch":{"/realms/{realm_name}/client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes/{scope_id}/protocol-mappers/{mapper_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false},"mapper_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles/{role_id}/permissions":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}}}} as Partial<Record<string, Partial<Record<string, EndpointParameterStyles>>>>;
+    export const endpointParameterStyles = {"get":{"/.well-known/authzen-configuration/realms/{realm_name}/authzen":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/email-templates/variables/{email_type}":{"path":{"email_type":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{name}":{"path":{"name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{name}/login-settings":{"path":{"name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/.well-known/oauth-authorization-server/realms/{realm_name}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/.well-known/openid-configuration":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/auth/consent":{"query":{"consent_token":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies":{"query":{"managed_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies/{policy_id}":{"query":{"managed_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"policy_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/schema":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/schema/builtin":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/state":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/templates":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/broker/{alias}/login":{"query":{"client_id":{"style":"form","explode":true,"allowReserved":false},"redirect_uri":{"style":"form","explode":true,"allowReserved":false},"response_type":{"style":"form","explode":true,"allowReserved":false},"scope":{"style":"form","explode":true,"allowReserved":false},"state":{"style":"form","explode":true,"allowReserved":false},"nonce":{"style":"form","explode":true,"allowReserved":false},"code_challenge":{"style":"form","explode":true,"allowReserved":false},"code_challenge_method":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"description":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"protocol":{"style":"form","explode":true,"allowReserved":false},"default_scope_type":{"style":"form","explode":true,"allowReserved":false},"has_protocol_mappers":{"style":"form","explode":true,"allowReserved":false},"not_assigned_to_client":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"client_id_exact":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"public_client":{"style":"form","explode":true,"allowReserved":false},"service_account_enabled":{"style":"form","explode":true,"allowReserved":false},"oauth_device_code_grant_enabled":{"style":"form","explode":true,"allowReserved":false},"protocol":{"style":"form","explode":true,"allowReserved":false},"client_type":{"style":"form","explode":true,"allowReserved":false},"application_type":{"style":"form","explode":true,"allowReserved":false},"has_redirect_uris":{"style":"form","explode":true,"allowReserved":false},"maintenance_enabled":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/client-scopes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/client-secret":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/maintenance/whitelist":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/post-logout-redirects":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/redirects":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/saml-attribute-mappers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/saml-config":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/token-exchange-policies":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/web-origins":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/compass/v1/activity/daily":{"query":{"from":{"style":"form","explode":true,"allowReserved":false},"to":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"user_id":{"style":"form","explode":true,"allowReserved":false},"grant_type":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/compass/v1/flows":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"user_id":{"style":"form","explode":true,"allowReserved":false},"grant_type":{"style":"form","explode":true,"allowReserved":false},"status":{"style":"form","explode":true,"allowReserved":false},"ip_address":{"style":"form","explode":true,"allowReserved":false},"identified":{"style":"form","explode":true,"allowReserved":false},"completed":{"style":"form","explode":true,"allowReserved":false},"from":{"style":"form","explode":true,"allowReserved":false},"to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/compass/v1/flows/{flow_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"flow_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/compass/v1/stats":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/device":{"query":{"user_code":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/device/preview":{"query":{"user_code":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"email_type":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates/{template_id}/export":{"query":{"format":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"provider_type":{"style":"form","explode":true,"allowReserved":false},"provider_family":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"sync_enabled":{"style":"form","explode":true,"allowReserved":false},"synced":{"style":"form","explode":true,"allowReserved":false},"sync_mode":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers/{id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-provider-mapper-types":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"alias":{"style":"form","explode":true,"allowReserved":false},"display_name":{"style":"form","explode":true,"allowReserved":false},"provider_id":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"health":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}/mappers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false},"mapper_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/keys":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/accounts":{"query":{"client_id":{"style":"form","explode":true,"allowReserved":false},"max_age":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/setup-otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/verify-magic-link":{"query":{"token_id":{"style":"form","explode":true,"allowReserved":false},"magic_token":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"alias":{"style":"form","explode":true,"allowReserved":false},"domain":{"style":"form","explode":true,"allowReserved":false},"description":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"has_domain":{"style":"form","explode":true,"allowReserved":false},"without_member":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/attributes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"description":{"style":"form","explode":true,"allowReserved":false},"parent_group_id":{"style":"form","explode":true,"allowReserved":false},"is_root":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/attributes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/members":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"username":{"style":"form","explode":true,"allowReserved":false},"email":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"username":{"style":"form","explode":true,"allowReserved":false},"email":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members/{user_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/password-policy":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/password-policy/public":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"is_default":{"style":"form","explode":true,"allowReserved":false},"in_use":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/public/default":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/public/{layout_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/{layout_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/{layout_id}/export":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/active":{"query":{"page_type":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/page-requirements":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/theme":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"layout_id":{"style":"form","explode":true,"allowReserved":false},"activatable":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}/export":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/auth":{"query":{"response_type":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"redirect_uri":{"style":"form","explode":true,"allowReserved":false},"scope":{"style":"form","explode":true,"allowReserved":false},"state":{"style":"form","explode":true,"allowReserved":false},"nonce":{"style":"form","explode":true,"allowReserved":false},"code_challenge":{"style":"form","explode":true,"allowReserved":false},"code_challenge_method":{"style":"form","explode":true,"allowReserved":false},"prompt":{"style":"form","explode":true,"allowReserved":false},"max_age":{"style":"form","explode":true,"allowReserved":false},"resource":{"style":"form","explode":true,"allowReserved":false},"login_hint":{"style":"form","explode":true,"allowReserved":false},"request_uri":{"style":"form","explode":true,"allowReserved":false},"acr_values":{"style":"form","explode":true,"allowReserved":false},"claims":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/certs":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/jwks.json":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/logout":{"query":{"id_token_hint":{"style":"form","explode":true,"allowReserved":false},"post_logout_redirect_uri":{"style":"form","explode":true,"allowReserved":false},"state":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/userinfo":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/saml":{"query":{"SAMLRequest":{"style":"form","explode":true,"allowReserved":false},"RelayState":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/saml/continue":{"query":{"code":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/saml/descriptor":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/resource-owners":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"qualified_name":{"style":"form","explode":true,"allowReserved":false},"description":{"style":"form","explode":true,"allowReserved":false},"require_mfa":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"scope":{"style":"form","explode":true,"allowReserved":false},"has_permissions":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/seawatch/v1/security-events":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"actor_id":{"style":"form","explode":true,"allowReserved":false},"client_id":{"style":"form","explode":true,"allowReserved":false},"event_types":{"style":"form","explode":true,"allowReserved":false},"status":{"style":"form","explode":true,"allowReserved":false},"target_type":{"style":"form","explode":true,"allowReserved":false},"from_timestamp":{"style":"form","explode":true,"allowReserved":false},"to_timestamp":{"style":"form","explode":true,"allowReserved":false},"ip_address":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/settings/maintenance/whitelist":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/smtp-config":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/trust-anchors":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/trust-anchors/{id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"username":{"style":"form","explode":true,"allowReserved":false},"email":{"style":"form","explode":true,"allowReserved":false},"firstname":{"style":"form","explode":true,"allowReserved":false},"lastname":{"style":"form","explode":true,"allowReserved":false},"enabled":{"style":"form","explode":true,"allowReserved":false},"email_verified":{"style":"form","explode":true,"allowReserved":false},"service_account":{"style":"form","explode":true,"allowReserved":false},"role_id":{"style":"form","explode":true,"allowReserved":false},"ids":{"style":"form","explode":true,"allowReserved":false},"not_in_group":{"style":"form","explode":true,"allowReserved":false},"not_in_organization":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/@me/realms":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"display_name":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/credentials":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/sessions":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/attributes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/credentials":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/identity-provider-links":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/organizations":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/permissions":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/sessions":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"ip_address":{"style":"form","explode":true,"allowReserved":false},"user_agent":{"style":"form","explode":true,"allowReserved":false},"persistent":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"name":{"style":"form","explode":true,"allowReserved":false},"endpoint":{"style":"form","explode":true,"allowReserved":false},"triggered":{"style":"form","explode":true,"allowReserved":false},"has_subscribers":{"style":"form","explode":true,"allowReserved":false},"secure_endpoint":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}/deliveries":{"query":{"page":{"style":"form","explode":true,"allowReserved":false},"limit":{"style":"form","explode":true,"allowReserved":false},"order":{"style":"form","explode":true,"allowReserved":false},"search":{"style":"form","explode":true,"allowReserved":false},"event":{"style":"form","explode":true,"allowReserved":false},"status":{"style":"form","explode":true,"allowReserved":false},"resource_id":{"style":"form","explode":true,"allowReserved":false},"created_from":{"style":"form","explode":true,"allowReserved":false},"created_to":{"style":"form","explode":true,"allowReserved":false},"order_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}/deliveries/{delivery_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false},"delivery_id":{"style":"simple","explode":false,"allowReserved":false}}}},"post":{"/realms/import":{"header":{"X-Ferriskey-Bundle-Passphrase":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/auth/consent":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies":{"query":{"managed_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies/validate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/simulate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/templates":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authzen/access/v1/evaluation":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authzen/access/v1/evaluations":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/broker/{alias}/endpoint":{"query":{"code":{"style":"form","explode":true,"allowReserved":false},"state":{"style":"form","explode":true,"allowReserved":false},"error":{"style":"form","explode":true,"allowReserved":false},"error_description":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes/{scope_id}/protocol-mappers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/register":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/client-secret/rotate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/evaluate-scopes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/maintenance/whitelist":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/post-logout-redirects":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/redirects":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/saml-attribute-mappers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/token-exchange-policies":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/web-origins":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/device/verify":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates/import":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/export":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}},"header":{"X-Ferriskey-Bundle-Passphrase":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers/{id}/sync-users":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers/{id}/test-connection":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}/mappers":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/keys/rotate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/keys/{kid}/revoke":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"kid":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/accounts/select":{"query":{"max_age":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/authenticate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/burn-recovery-code":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/challenge-otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/forgot-password":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/generate-recovery-codes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/passkey-authenticate":{"query":{"remember_me":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/passkey-request-options":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/resend-verification-email":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/reset-password":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/send-magic-link":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/update-password":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/verify-email":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/verify-otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/verify-reset-token":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/webauthn-public-key-authenticate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/webauthn-public-key-create":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/webauthn-public-key-create-options":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/webauthn-public-key-request-options":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/members":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members/{user_id}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/import":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/import":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}/activate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/auth/device":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/ext/par/request":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/logout":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/registrations":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/revoke":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/token":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/openid-connect/token/introspect":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/protocol/saml":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/settings/maintenance/whitelist":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/trust-anchors":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/mfa/otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/passkeys":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/passkeys/options":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/reauthenticate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/sessions/revoke-others":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/credentials/import":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/unlock":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}/deliveries/{delivery_id}/retry":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false},"delivery_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}/secret/rotate":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false}}}},"put":{"/realms/{name}":{"path":{"name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{name}/settings":{"path":{"name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies/{policy_id}":{"query":{"managed_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"policy_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/schema":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/state":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/default-client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/maintenance":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/optional-client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/post-logout-redirects/{uri_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"uri_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/redirects/{uri_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"uri_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/saml-config":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers/{id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false},"mapper_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/attributes/{key}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"key":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/attributes/{key}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false},"key":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/password-policy":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/{layout_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/{layout_id}/default":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/theme":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}/pages/{page_type}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false},"page_type":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/resource-owners":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/smtp-config":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/trust-anchors/{id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/@me/locale":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/mfa/otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/password":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/attributes":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/reset-password":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false}}}},"delete":{"/realms/{name}":{"path":{"name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/policies/{policy_id}":{"query":{"managed_by":{"style":"form","explode":true,"allowReserved":false}},"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"policy_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/authz/templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes/{scope_id}/protocol-mappers/{mapper_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false},"mapper_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/client-secret/previous":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/default-client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/maintenance/whitelist/{entry_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"entry_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/optional-client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/post-logout-redirects/{uri_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"uri_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/redirects/{uri_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"uri_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/saml-attribute-mappers/{mapper_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"mapper_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/token-exchange-policies/{policy_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"policy_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}/web-origins/{web_origin_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false},"web_origin_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/email-templates/{template_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"template_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/federation/providers/{id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/identity-providers/{alias}/mappers/{mapper_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"alias":{"style":"simple","explode":false,"allowReserved":false},"mapper_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/login-actions/accounts/{session_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"session_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/attributes/{key}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"key":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/attributes/{key}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false},"key":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/members/{user_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/groups/{group_id}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"group_id":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members/{user_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/organizations/{organization_id}/members/{user_id}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"organization_id":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal-layouts/{layout_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"layout_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/portal/themes/{theme_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"theme_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/settings/maintenance/whitelist/{entry_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"entry_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/smtp-config":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/trust-anchors/{id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/bulk":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/mfa/otp":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/passkeys/{credential_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"credential_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/me/sessions/{session_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"session_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/attributes/{key}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"key":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/credentials/{credential_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"credential_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/identity-provider-links/{link_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"link_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/roles/{role_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/users/{user_id}/sessions/{session_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"user_id":{"style":"simple","explode":false,"allowReserved":false},"session_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/webhooks/{webhook_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"webhook_id":{"style":"simple","explode":false,"allowReserved":false}}}},"patch":{"/realms/{realm_name}/client-scopes/{scope_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/client-scopes/{scope_id}/protocol-mappers/{mapper_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"scope_id":{"style":"simple","explode":false,"allowReserved":false},"mapper_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/clients/{client_id}":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"client_id":{"style":"simple","explode":false,"allowReserved":false}}},"/realms/{realm_name}/roles/{role_id}/permissions":{"path":{"realm_name":{"style":"simple","explode":false,"allowReserved":false},"role_id":{"style":"simple","explode":false,"allowReserved":false}}}}} as Partial<Record<string, Partial<Record<string, EndpointParameterStyles>>>>;
     // </EndpointParameterStyles>
 
 

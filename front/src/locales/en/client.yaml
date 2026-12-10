@@ -330,11 +330,15 @@ credentials:
         client_secret_post: Client secret (form body)
         client_secret_jwt: JWT signed with the client secret
         private_key_jwt: JWT signed with a private key
+        tls_client_auth: Client certificate (CA-issued)
+        self_signed_tls_client_auth: Client certificate (self-signed)
       hint:
         client_secret_basic: The client sends its secret. HTTP Basic and the form body are both accepted.
         client_secret_post: The client sends its secret. HTTP Basic and the form body are both accepted.
         client_secret_jwt: The client signs a short-lived JWT with its secret (HS256, HS384 or HS512). The secret never travels.
         private_key_jwt: The client signs a short-lived JWT with its private key. FerrisKey only stores the public keys.
+        tls_client_auth: The client presents a certificate issued by a trust anchor of the realm. Its subject must match the one below.
+        self_signed_tls_client_auth: 'The client presents a self-signed certificate. Its key must be one of the client''s registered keys.'
     keys:
       label: Public keys
       description: A JWKS URL is fetched and cached, and fetched again when an assertion names an unknown key. An inline key set must only hold public keys.
@@ -342,6 +346,25 @@ credentials:
       inline: Inline JWKS
       uri_required: Enter the URL where the client publishes its keys.
       invalid_json: 'The key set must be a JSON object such as { "keys": [ … ] }.'
+    certificates_disabled: Client certificates are not enabled on this server, so these options cannot be selected.
+    subject:
+      label: Certificate subject
+      description: The identity the client certificate must carry.
+      kind_label: Subject type
+      value_label: Subject value
+      required: Enter the subject the certificate must carry.
+      kinds:
+        subject_dn: Subject DN
+        subject_dn_pattern: Subject DN pattern
+        san_dns: DNS name (SAN)
+        san_uri: URI (SAN)
+        san_ip: IP address (SAN)
+        san_email: Email (SAN)
+    bound_tokens:
+      title: Certificate-bound tokens
+      section_description: A public client has no secret to present. Its tokens can still be bound to the certificate it connects with.
+      label: Certificate-bound access tokens
+      description: Bind the access tokens of this client to its certificate, so they are refused without it.
   rotate:
     action: Rotate secret
     title: Rotate the client secret?

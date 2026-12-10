@@ -344,11 +344,15 @@ credentials:
         client_secret_post: 客户端密钥（表单正文）
         client_secret_jwt: 使用客户端密钥签名的 JWT
         private_key_jwt: 使用私钥签名的 JWT
+        tls_client_auth: 客户端证书（由信任锚签发）
+        self_signed_tls_client_auth: 客户端证书（自签名）
       hint:
         client_secret_basic: 客户端发送其密钥。HTTP Basic 与表单正文均被接受。
         client_secret_post: 客户端发送其密钥。HTTP Basic 与表单正文均被接受。
         client_secret_jwt: 客户端使用其密钥对短期 JWT 签名（HS256、HS384 或 HS512），密钥本身不会被传输。
         private_key_jwt: 客户端使用其私钥对短期 JWT 签名。FerrisKey 只保存公钥。
+        tls_client_auth: 客户端出示由领域信任锚签发的证书，其主体必须与下方设置一致。
+        self_signed_tls_client_auth: 客户端出示自签名证书，其密钥必须是该客户端已登记的密钥之一。
     keys:
       label: 公钥
       description: JWKS URL 会被获取并缓存，当断言引用未知密钥时会重新获取。内联密钥集只能包含公钥。
@@ -356,6 +360,25 @@ credentials:
       inline: 内联 JWKS
       uri_required: 请输入客户端发布其密钥的 URL。
       invalid_json: '密钥集必须是 JSON 对象，例如 { "keys": [ … ] }。'
+    certificates_disabled: 此服务器未启用客户端证书，因此无法选择这些选项。
+    subject:
+      label: 证书主体
+      description: 客户端证书必须携带的身份。
+      kind_label: 主体类型
+      value_label: 主体值
+      required: 请输入证书必须携带的主体。
+      kinds:
+        subject_dn: 主体 DN
+        subject_dn_pattern: 主体 DN 模式
+        san_dns: DNS 名称（SAN）
+        san_uri: URI（SAN）
+        san_ip: IP 地址（SAN）
+        san_email: 电子邮件（SAN）
+    bound_tokens:
+      title: 证书绑定的令牌
+      section_description: 公开客户端没有可出示的密钥。其令牌仍可绑定到它连接时使用的证书。
+      label: 证书绑定的访问令牌
+      description: 将此客户端的访问令牌绑定到其证书，没有证书时令牌会被拒绝。
   rotate:
     action: 轮换密钥
     title: 轮换客户端密钥？
