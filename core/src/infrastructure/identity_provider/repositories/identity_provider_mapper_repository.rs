@@ -337,10 +337,12 @@ async fn set_property(
     }
     let sql = match property {
         UserProperty::FirstName => {
-            "UPDATE users SET firstname = $1, updated_at = NOW() WHERE id = $2 AND realm_id = $3"
+            "UPDATE users SET firstname = $1, updated_at = NOW() \
+             WHERE id = $2 AND realm_id = $3 AND firstname IS DISTINCT FROM $1"
         }
         UserProperty::LastName => {
-            "UPDATE users SET lastname = $1, updated_at = NOW() WHERE id = $2 AND realm_id = $3"
+            "UPDATE users SET lastname = $1, updated_at = NOW() \
+             WHERE id = $2 AND realm_id = $3 AND lastname IS DISTINCT FROM $1"
         }
     };
     let updated = affected(
@@ -350,7 +352,7 @@ async fn set_property(
     )
     .await?;
     if updated == 0 {
-        return Err(CoreError::NotFound);
+        return Ok(EffectOutcome::AlreadyPresent);
     }
     Ok(EffectOutcome::Applied)
 }
@@ -1992,6 +1994,42 @@ mod tests {
             .expect("firstname");
         assert_eq!(firstname, "Grace");
         assert_eq!(grants_of(&world).await, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_property_effect_with_the_stored_value_writes_nothing() {
+        let world = world().await;
+        let on_name = stored_mapper(
+            &world,
+            "first-name",
+            IdpMapperConfig::from_wire(
+                "claim-to-property",
+                &json!({"claim": "given_name", "property": "firstname"}),
+            )
+            .expect("property mapper"),
+        )
+        .await;
+
+        let applied = apply(
+            &world,
+            vec![MappingEffect::Set {
+                mapper_id: on_name.id,
+                target: MapperTarget::Property(UserProperty::FirstName),
+                value: "Ada".to_string(),
+            }],
+        )
+        .await
+        .expect("set");
+
+        assert_eq!(outcomes(&applied), vec![EffectOutcome::AlreadyPresent]);
+        let untouched = count(
+            &world.schema.pool,
+            "SELECT COUNT(*) FROM users WHERE id = $1 AND updated_at = created_at",
+            &[world.user_id],
+        )
+        .await;
+        assert_eq!(untouched, 1);
     }
 
     #[tokio::test]
