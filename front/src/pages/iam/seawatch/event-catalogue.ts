@@ -35,6 +35,8 @@ export const catalogedEventTypes: Record<SecurityEventType, true> = {
   client_maintenance_disabled: true,
   signing_key_rotated: true,
   signing_key_revoked: true,
+  trust_anchor_created: true,
+  trust_anchor_deleted: true,
   realm_exported: true,
   realm_imported: true,
   identity_provider_mapper_applied: true,
@@ -97,6 +99,8 @@ const administrationEvents: SecurityEventType[] = [
   'client_maintenance_disabled',
   'signing_key_rotated',
   'signing_key_revoked',
+  'trust_anchor_created',
+  'trust_anchor_deleted',
   'realm_exported',
   'realm_imported',
 ]

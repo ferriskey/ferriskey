@@ -698,7 +698,8 @@ pub struct ApplicationService {
         IdentityProviderLinkRepo,
         SecurityEventRepo,
     >,
-    pub(crate) trust_anchor_service: TrustAnchorServiceImpl<TrustAnchorRepo, PolicyImpl, RealmRepo>,
+    pub(crate) trust_anchor_service:
+        TrustAnchorServiceImpl<TrustAnchorRepo, PolicyImpl, RealmRepo, SecurityEventRepo>,
     pub(crate) identity_provider_mapper_service: IdentityProviderMapperServiceImpl<
         IdentityProviderMapperRepo,
         IdentityProviderRepo,

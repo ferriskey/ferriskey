@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, SubsecRound, Utc};
+use serde_json::json;
 use tracing::instrument;
 
 use crate::domain::authentication::value_objects::Identity;
@@ -13,8 +14,12 @@ use crate::domain::common::generate_uuid_v7;
 use crate::domain::common::policies::ensure_policy;
 use crate::domain::realm::entities::RealmScope;
 use crate::domain::realm::ports::{RealmPolicy, RealmRepository};
+use crate::domain::seawatch::{
+    EventStatus, SecurityEvent, SecurityEventRepository, SecurityEventType,
+};
 
 const MAX_NAME_LEN: usize = 255;
+const TRUST_ANCHOR_TARGET: &str = "trust_anchor";
 
 fn stored_now() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(6)
@@ -32,37 +37,71 @@ fn validated_name(name: &str) -> Result<&str, CoreError> {
 }
 
 #[derive(Clone, Debug)]
-pub struct TrustAnchorServiceImpl<T, P, RR>
+pub struct TrustAnchorServiceImpl<T, P, RR, SE>
 where
     T: TrustAnchorRepository,
     P: RealmPolicy,
     RR: RealmRepository,
+    SE: SecurityEventRepository,
 {
     trust_anchor_repository: Arc<T>,
     policy: Arc<P>,
     realm_repository: Arc<RR>,
+    security_event_repository: Arc<SE>,
 }
 
-impl<T, P, RR> TrustAnchorServiceImpl<T, P, RR>
+impl<T, P, RR, SE> TrustAnchorServiceImpl<T, P, RR, SE>
 where
     T: TrustAnchorRepository,
     P: RealmPolicy,
     RR: RealmRepository,
+    SE: SecurityEventRepository,
 {
-    pub fn new(trust_anchor_repository: Arc<T>, policy: Arc<P>, realm_repository: Arc<RR>) -> Self {
+    pub fn new(
+        trust_anchor_repository: Arc<T>,
+        policy: Arc<P>,
+        realm_repository: Arc<RR>,
+        security_event_repository: Arc<SE>,
+    ) -> Self {
         Self {
             trust_anchor_repository,
             policy,
             realm_repository,
+            security_event_repository,
         }
+    }
+
+    async fn record(
+        &self,
+        identity: &Identity,
+        event_type: SecurityEventType,
+        anchor: &TrustAnchor,
+    ) -> Result<(), CoreError> {
+        self.security_event_repository
+            .store_event(
+                SecurityEvent::new(
+                    anchor.realm_id,
+                    event_type,
+                    EventStatus::Success,
+                    identity.id(),
+                )
+                .with_target(TRUST_ANCHOR_TARGET.to_string(), anchor.id, None)
+                .with_details(json!({
+                    "name": anchor.name,
+                    "subject": anchor.subject,
+                    "thumbprint": anchor.thumbprint,
+                })),
+            )
+            .await
     }
 }
 
-impl<T, P, RR> TrustAnchorService for TrustAnchorServiceImpl<T, P, RR>
+impl<T, P, RR, SE> TrustAnchorService for TrustAnchorServiceImpl<T, P, RR, SE>
 where
     T: TrustAnchorRepository,
     P: RealmPolicy,
     RR: RealmRepository,
+    SE: SecurityEventRepository,
 {
     #[instrument(skip(self, identity, input), fields(realm.name = %input.realm_name))]
     async fn create_trust_anchor(
@@ -92,6 +131,8 @@ where
             updated_at: now,
         };
         self.trust_anchor_repository.create(&anchor).await?;
+        self.record(&identity, SecurityEventType::TrustAnchorCreated, &anchor)
+            .await?;
         Ok(anchor)
     }
 
@@ -145,8 +186,15 @@ where
             self.policy.can_update_realm(&identity, scope.realm()).await,
             "insufficient permissions to manage trust anchors",
         )?;
+        let anchor = self
+            .trust_anchor_repository
+            .get(scope.id(), reference.id)
+            .await?
+            .ok_or(CoreError::NotFound)?;
         self.trust_anchor_repository
-            .delete(scope.id(), reference.id)
+            .delete(scope.id(), anchor.id)
+            .await?;
+        self.record(&identity, SecurityEventType::TrustAnchorDeleted, &anchor)
             .await
     }
 }
@@ -164,6 +212,7 @@ mod tests {
     use crate::domain::realm::ports::MockRealmRepository;
     use crate::domain::role::entities::Role;
     use crate::domain::role::entities::permission::Permissions;
+    use crate::domain::seawatch::ports::MockSecurityEventRepository;
     use crate::domain::user::ports::{MockUserRepository, MockUserRoleRepository};
     use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
     use uuid::Uuid;
@@ -172,6 +221,7 @@ mod tests {
         MockTrustAnchorRepository,
         FerriskeyPolicy<MockUserRepository, MockClientRepository, MockUserRoleRepository>,
         MockRealmRepository,
+        MockSecurityEventRepository,
     >;
 
     fn pem_of(is_ca: IsCa) -> String {
@@ -200,6 +250,33 @@ mod tests {
         realm: &Realm,
         caller: Vec<String>,
         anchors: MockTrustAnchorRepository,
+    ) -> TestService {
+        service_recording(realm, caller, anchors, MockSecurityEventRepository::new())
+    }
+
+    fn recording(
+        event_type: SecurityEventType,
+        anchor_id: Option<Uuid>,
+    ) -> MockSecurityEventRepository {
+        let mut events = MockSecurityEventRepository::new();
+        events
+            .expect_store_event()
+            .withf(move |event| {
+                event.event_type == event_type
+                    && event.target_type.as_deref() == Some(TRUST_ANCHOR_TARGET)
+                    && event.target_id.is_some()
+                    && anchor_id.is_none_or(|id| event.target_id == Some(id))
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        events
+    }
+
+    fn service_recording(
+        realm: &Realm,
+        caller: Vec<String>,
+        anchors: MockTrustAnchorRepository,
+        events: MockSecurityEventRepository,
     ) -> TestService {
         let mut realm_repository = MockRealmRepository::new();
         let found = realm.clone();
@@ -233,6 +310,7 @@ mod tests {
             Arc::new(anchors),
             Arc::new(policy),
             Arc::new(realm_repository),
+            Arc::new(events),
         )
     }
 
@@ -416,7 +494,12 @@ mod tests {
             .withf(move |anchor| anchor.realm_id == realm_id && anchor.name == "my ca")
             .times(1)
             .returning(|_| Box::pin(async { Ok(()) }));
-        let service = service(&realm, manager(), anchors);
+        let service = service_recording(
+            &realm,
+            manager(),
+            anchors,
+            recording(SecurityEventType::TrustAnchorCreated, None),
+        );
 
         let created = service
             .create_trust_anchor(identity, input("  my ca  ", ca_pem()))
@@ -492,17 +575,48 @@ mod tests {
     async fn delete_asks_for_the_realm_of_the_request() {
         let (realm, identity) = fixture();
         let realm_id = realm.id;
-        let id = Uuid::new_v4();
+        let anchor = stored(&realm);
+        let id = anchor.id;
         let mut anchors = MockTrustAnchorRepository::new();
+        anchors
+            .expect_get()
+            .withf(move |realm, wanted| *realm == realm_id && *wanted == id)
+            .times(1)
+            .returning(move |_, _| {
+                let anchor = anchor.clone();
+                Box::pin(async move { Ok(Some(anchor)) })
+            });
         anchors
             .expect_delete()
             .withf(move |realm, wanted| *realm == realm_id && *wanted == id)
             .times(1)
             .returning(|_, _| Box::pin(async { Ok(()) }));
-        let service = service(&realm, manager(), anchors);
+        let service = service_recording(
+            &realm,
+            manager(),
+            anchors,
+            recording(SecurityEventType::TrustAnchorDeleted, Some(id)),
+        );
 
         let result = service.delete_trust_anchor(identity, reference(id)).await;
 
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn delete_of_an_unknown_id_is_not_found_and_leaves_no_event() {
+        let (realm, identity) = fixture();
+        let mut anchors = MockTrustAnchorRepository::new();
+        anchors
+            .expect_get()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        anchors.expect_delete().never();
+        let service = service(&realm, manager(), anchors);
+
+        let result = service
+            .delete_trust_anchor(identity, reference(Uuid::new_v4()))
+            .await;
+
+        assert!(matches!(result, Err(CoreError::NotFound)), "got {result:?}");
     }
 }

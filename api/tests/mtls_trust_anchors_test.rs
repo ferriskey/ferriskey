@@ -57,6 +57,17 @@ async fn other_realm(app: &TestApp, server: &TestServer, token: &str) -> TestApp
     app.realm_view(&name, Uuid::parse_str(&id).expect("realm uuid"))
 }
 
+async fn events_about(app: &TestApp, anchor_id: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT event_type FROM security_events WHERE realm_id = $1 AND target_id = $2 ORDER BY event_type",
+    )
+    .bind(app.realm_id)
+    .bind(Uuid::parse_str(anchor_id).expect("anchor id"))
+    .fetch_all(&app.pool)
+    .await
+    .expect("security events of the anchor")
+}
+
 fn der_of(pem: &str) -> Vec<u8> {
     let body: String = pem
         .lines()
@@ -106,6 +117,7 @@ fn spec_2129_5_create_list_get_delete_round_trip() {
         for field in ["not_before", "not_after", "created_at", "updated_at"] {
             assert!(body[field].is_string(), "{field} missing in {body}");
         }
+        assert_eq!(events_about(app, &id).await, ["trust_anchor_created"]);
 
         let listed = server.get(&anchors(app)).authorization_bearer(&admin).await;
         assert_eq!(listed.status_code(), 200, "list: {}", listed.text());
@@ -125,6 +137,10 @@ fn spec_2129_5_create_list_get_delete_round_trip() {
             .authorization_bearer(&admin)
             .await;
         assert_eq!(deleted.status_code(), 200, "delete: {}", deleted.text());
+        assert_eq!(
+            events_about(app, &id).await,
+            ["trust_anchor_created", "trust_anchor_deleted"]
+        );
 
         let gone = server
             .get(&anchor(app, &id))
@@ -148,6 +164,7 @@ fn spec_2129_5_create_list_get_delete_round_trip() {
             .authorization_bearer(&admin)
             .await;
         assert_eq!(again.status_code(), 404);
+        assert_eq!(events_about(app, &id).await.len(), 2);
     });
 }
 

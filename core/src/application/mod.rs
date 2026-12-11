@@ -963,6 +963,7 @@ pub async fn create_service_with_secrets(
             trust_anchor.clone(),
             policy.clone(),
             realm.clone(),
+            security_event.clone(),
         ),
         identity_provider_mapper_service: IdentityProviderMapperServiceImpl::new(
             identity_provider_mapper.clone(),
