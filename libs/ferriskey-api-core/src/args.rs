@@ -141,6 +141,13 @@ pub struct Args {
     )]
     pub client_metadata_allow_private_endpoints: bool,
     #[arg(
+        long,
+        env = "REVOCATION_ALLOW_PRIVATE_ENDPOINTS",
+        default_value_t = false,
+        long_help = "Allow the CRL and OCSP sources of a trust anchor to resolve to loopback or private addresses. Turn it on when the certificate authority publishes revocation on an internal network. Leave it off when realm administrators are not trusted with the network FerrisKey runs in: they choose these addresses. Link-local addresses stay refused regardless."
+    )]
+    pub revocation_allow_private_endpoints: bool,
+    #[arg(
         long = "config-cache-ttl-seconds",
         env = "CONFIG_CACHE_TTL_SECONDS",
         default_value_t = 5,
@@ -222,6 +229,7 @@ impl Default for Args {
             server: ServerArgs::default(),
             webhook_allow_private_endpoints: false,
             client_metadata_allow_private_endpoints: false,
+            revocation_allow_private_endpoints: false,
             config_cache_ttl_seconds: 5,
             refresh_token_format: RefreshTokenFormatArg::Jwt,
             refresh_token_commit: RefreshTokenCommitArg::Durable,
@@ -674,6 +682,7 @@ impl From<Args> for FerriskeyConfig {
             webapp_url: value.webapp_url,
             webhook_allow_private_endpoints: value.webhook_allow_private_endpoints,
             client_metadata_allow_private_endpoints: value.client_metadata_allow_private_endpoints,
+            revocation_allow_private_endpoints: value.revocation_allow_private_endpoints,
             config_cache_ttl_seconds: value.config_cache_ttl_seconds,
             refresh_token_format: value.refresh_token_format.into(),
             refresh_token_commit: value.refresh_token_commit.into(),

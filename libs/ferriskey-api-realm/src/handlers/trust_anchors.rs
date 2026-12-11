@@ -9,14 +9,15 @@ use ferriskey_api_core::api_entities::{
 use ferriskey_api_core::app_state::AppState;
 use ferriskey_core::domain::authentication::value_objects::Identity;
 use ferriskey_core::domain::certificate::{
-    CreateTrustAnchorInput, TrustAnchor, TrustAnchorReference, TrustAnchorService, certificate_pem,
+    CreateTrustAnchorInput, RevocationSettings, TrustAnchor, TrustAnchorReference,
+    TrustAnchorService, UnknownRevocationStatus, UpdateTrustAnchorInput, certificate_pem,
 };
 use ferriskey_core::domain::common::entities::app_errors::CoreError;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::validators::CreateTrustAnchorValidator;
+use crate::validators::{CreateTrustAnchorValidator, UpdateTrustAnchorValidator};
 
 #[derive(Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct TrustAnchorResponse {
@@ -33,6 +34,35 @@ pub struct TrustAnchorResponse {
     pub created_at: String,
     #[schema(format = DateTime)]
     pub updated_at: String,
+    pub crl_url: Option<String>,
+    pub ocsp_url: Option<String>,
+    pub accept_unknown_revocation_status: bool,
+}
+
+fn revocation_of(
+    crl_url: Option<String>,
+    ocsp_url: Option<String>,
+    accept_unknown: bool,
+) -> RevocationSettings {
+    RevocationSettings {
+        crl_url,
+        ocsp_url,
+        unknown_status: if accept_unknown {
+            UnknownRevocationStatus::Accept
+        } else {
+            UnknownRevocationStatus::Refuse
+        },
+    }
+}
+
+fn conflict_on_duplicate(error: CoreError) -> ApiError {
+    match error {
+        CoreError::AlreadyExists => ApiError::Conflict(ApiErrorBody::new(
+            "A trust anchor with this name or certificate already exists in the realm",
+            "already_exists",
+        )),
+        other => ApiError::from(other),
+    }
 }
 
 impl From<TrustAnchor> for TrustAnchorResponse {
@@ -47,6 +77,10 @@ impl From<TrustAnchor> for TrustAnchorResponse {
             not_after: anchor.not_after.to_rfc3339(),
             created_at: anchor.created_at.to_rfc3339(),
             updated_at: anchor.updated_at.to_rfc3339(),
+            crl_url: anchor.revocation.crl_url,
+            ocsp_url: anchor.revocation.ocsp_url,
+            accept_unknown_revocation_status: anchor.revocation.unknown_status
+                == UnknownRevocationStatus::Accept,
         }
     }
 }
@@ -126,16 +160,15 @@ pub async fn create_trust_anchor(
                 realm_name,
                 name: payload.name,
                 certificate_pem: payload.certificate_pem,
+                revocation: revocation_of(
+                    payload.crl_url,
+                    payload.ocsp_url,
+                    payload.accept_unknown_revocation_status,
+                ),
             },
         )
         .await
-        .map_err(|error| match error {
-            CoreError::AlreadyExists => ApiError::Conflict(ApiErrorBody::new(
-                "A trust anchor with this name or certificate already exists in the realm",
-                "already_exists",
-            )),
-            other => ApiError::from(other),
-        })?;
+        .map_err(conflict_on_duplicate)?;
 
     Ok(Response::Created(anchor.into()))
 }
@@ -197,4 +230,51 @@ pub async fn delete_trust_anchor(
         .await?;
 
     Ok(Response::OK(DeleteTrustAnchorResponse { count: 1 }))
+}
+
+#[utoipa::path(
+    put,
+    path = "/{realm_name}/trust-anchors/{id}",
+    tag = "realm",
+    summary = "Update a trust anchor",
+    description = "Renames a trust anchor and replaces its revocation settings. The certificate cannot be changed. A missing crl_url or ocsp_url removes that source; without any source revocation is not checked. When the status cannot be read the certificate is refused unless accept_unknown_revocation_status is true.",
+    params(
+        ("realm_name" = String, Path, description = "Realm name"),
+        ("id" = Uuid, Path, description = "Trust anchor id"),
+    ),
+    request_body = UpdateTrustAnchorValidator,
+    responses(
+        (status = 200, description = "Trust anchor updated", body = TrustAnchorResponse),
+        (status = 400, description = "Invalid name or revocation source", body = ApiErrorResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorResponse),
+        (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
+        (status = 404, description = "Trust anchor or realm not found", body = ApiErrorResponse),
+        (status = 409, description = "Name already used by another trust anchor of the realm", body = ApiErrorResponse),
+        (status = 422, description = "The name or a revocation address is empty or too long", body = ValidationErrorResponse),
+    ),
+)]
+pub async fn update_trust_anchor(
+    Path((realm_name, id)): Path<(String, Uuid)>,
+    State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
+    ValidateJson(payload): ValidateJson<UpdateTrustAnchorValidator>,
+) -> Result<Response<TrustAnchorResponse>, ApiError> {
+    let anchor = state
+        .service
+        .update_trust_anchor(
+            identity,
+            UpdateTrustAnchorInput {
+                reference: TrustAnchorReference { realm_name, id },
+                name: payload.name,
+                revocation: revocation_of(
+                    payload.crl_url,
+                    payload.ocsp_url,
+                    payload.accept_unknown_revocation_status,
+                ),
+            },
+        )
+        .await
+        .map_err(conflict_on_duplicate)?;
+
+    Ok(Response::OK(anchor.into()))
 }

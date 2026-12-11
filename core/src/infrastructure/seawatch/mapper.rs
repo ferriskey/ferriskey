@@ -126,6 +126,7 @@ mod tests {
         SecurityEventType::SigningKeyRotated,
         SecurityEventType::SigningKeyRevoked,
         SecurityEventType::TrustAnchorCreated,
+        SecurityEventType::TrustAnchorUpdated,
         SecurityEventType::TrustAnchorDeleted,
         SecurityEventType::RealmExported,
         SecurityEventType::RealmImported,
@@ -201,6 +202,7 @@ mod tests {
                 | SecurityEventType::SigningKeyRotated
                 | SecurityEventType::SigningKeyRevoked
                 | SecurityEventType::TrustAnchorCreated
+                | SecurityEventType::TrustAnchorUpdated
                 | SecurityEventType::TrustAnchorDeleted
                 | SecurityEventType::RealmExported
                 | SecurityEventType::RealmImported

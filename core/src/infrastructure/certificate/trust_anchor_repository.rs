@@ -1,12 +1,15 @@
 use chrono::Utc;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder,
-    SqlErr,
+    SqlErr, sea_query::Expr,
 };
 use tracing::instrument;
 use uuid::Uuid;
 
-use crate::domain::certificate::{CertificateThumbprint, TrustAnchor, TrustAnchorRepository};
+use crate::domain::certificate::{
+    CertificateThumbprint, RevocationSettings, TrustAnchor, TrustAnchorRepository,
+    UnknownRevocationStatus,
+};
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::realm::entities::RealmId;
 use crate::entity::realm_trust_anchors as rows;
@@ -45,7 +48,20 @@ fn row_to_anchor(row: rows::Model) -> Result<TrustAnchor, CoreError> {
         not_after: row.not_after.with_timezone(&Utc),
         created_at: row.created_at.with_timezone(&Utc),
         updated_at: row.updated_at.with_timezone(&Utc),
+        revocation: RevocationSettings {
+            crl_url: row.crl_url,
+            ocsp_url: row.ocsp_url,
+            unknown_status: if row.accept_unknown_revocation_status {
+                UnknownRevocationStatus::Accept
+            } else {
+                UnknownRevocationStatus::Refuse
+            },
+        },
     })
+}
+
+fn accepts_unknown(anchor: &TrustAnchor) -> bool {
+    anchor.revocation.unknown_status == UnknownRevocationStatus::Accept
 }
 
 impl TrustAnchorRepository for PostgresTrustAnchorRepository {
@@ -62,6 +78,9 @@ impl TrustAnchorRepository for PostgresTrustAnchorRepository {
             not_after: Set(anchor.not_after.fixed_offset()),
             created_at: Set(anchor.created_at.fixed_offset()),
             updated_at: Set(anchor.updated_at.fixed_offset()),
+            crl_url: Set(anchor.revocation.crl_url.clone()),
+            ocsp_url: Set(anchor.revocation.ocsp_url.clone()),
+            accept_unknown_revocation_status: Set(accepts_unknown(anchor)),
         };
         rows::Entity::insert(model)
             .exec_without_returning(&self.db)
@@ -108,6 +127,40 @@ impl TrustAnchorRepository for PostgresTrustAnchorRepository {
             .exec(&self.db)
             .await
             .map_err(storage_error("delete"))?;
+        if result.rows_affected == 0 {
+            return Err(CoreError::NotFound);
+        }
+        Ok(())
+    }
+
+    #[instrument(skip(self, anchor), fields(realm.id = ?anchor.realm_id))]
+    async fn update(&self, anchor: &TrustAnchor) -> Result<(), CoreError> {
+        let result = rows::Entity::update_many()
+            .col_expr(rows::Column::Name, Expr::value(anchor.name.clone()))
+            .col_expr(
+                rows::Column::CrlUrl,
+                Expr::value(anchor.revocation.crl_url.clone()),
+            )
+            .col_expr(
+                rows::Column::OcspUrl,
+                Expr::value(anchor.revocation.ocsp_url.clone()),
+            )
+            .col_expr(
+                rows::Column::AcceptUnknownRevocationStatus,
+                Expr::value(accepts_unknown(anchor)),
+            )
+            .col_expr(
+                rows::Column::UpdatedAt,
+                Expr::value(anchor.updated_at.fixed_offset()),
+            )
+            .filter(rows::Column::Id.eq(anchor.id))
+            .filter(rows::Column::RealmId.eq(Uuid::from(anchor.realm_id)))
+            .exec(&self.db)
+            .await
+            .map_err(|error| match error.sql_err() {
+                Some(SqlErr::UniqueConstraintViolation(_)) => CoreError::AlreadyExists,
+                _ => storage_error("update")(error),
+            })?;
         if result.rows_affected == 0 {
             return Err(CoreError::NotFound);
         }

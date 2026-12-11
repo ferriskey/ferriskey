@@ -23,6 +23,9 @@ pub struct Model {
     pub not_after: DateTimeWithTimeZone,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
+    pub crl_url: Option<String>,
+    pub ocsp_url: Option<String>,
+    pub accept_unknown_revocation_status: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -37,6 +40,9 @@ pub enum Column {
     NotAfter,
     CreatedAt,
     UpdatedAt,
+    CrlUrl,
+    OcspUrl,
+    AcceptUnknownRevocationStatus,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -70,6 +76,9 @@ impl ColumnTrait for Column {
             Self::NotAfter => ColumnType::TimestampWithTimeZone.def(),
             Self::CreatedAt => ColumnType::TimestampWithTimeZone.def(),
             Self::UpdatedAt => ColumnType::TimestampWithTimeZone.def(),
+            Self::CrlUrl => ColumnType::Text.def().null(),
+            Self::OcspUrl => ColumnType::Text.def().null(),
+            Self::AcceptUnknownRevocationStatus => ColumnType::Boolean.def(),
         }
     }
 }

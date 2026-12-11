@@ -47,6 +47,7 @@ event:
   signing_key_rotated: 签名密钥已轮换
   signing_key_revoked: 签名密钥已撤销
   trust_anchor_created: 信任锚已添加
+  trust_anchor_updated: 信任锚已修改
   trust_anchor_deleted: 信任锚已删除
   realm_exported: 域已导出
   realm_imported: 域已导入

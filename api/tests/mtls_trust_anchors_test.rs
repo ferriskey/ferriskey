@@ -322,3 +322,324 @@ fn spec_2129_5_a_caller_without_realm_rights_is_forbidden() {
         assert_eq!(still_there.status_code(), 200);
     });
 }
+
+async fn register_with(
+    app: &TestApp,
+    server: &TestServer,
+    token: &str,
+    body: Value,
+) -> TestResponse {
+    server
+        .post(&anchors(app))
+        .authorization_bearer(token)
+        .json(&body)
+        .await
+}
+
+async fn amend(
+    app: &TestApp,
+    server: &TestServer,
+    token: &str,
+    id: &str,
+    body: Value,
+) -> TestResponse {
+    server
+        .put(&anchor(app, id))
+        .authorization_bearer(token)
+        .json(&body)
+        .await
+}
+
+async fn created_id(
+    app: &TestApp,
+    server: &TestServer,
+    token: &str,
+    name: &str,
+    authority: &TestAuthority,
+) -> String {
+    let created = register(app, server, token, name, &authority.pem).await;
+    assert_eq!(created.status_code(), 201, "{}", created.text());
+    created.json::<Value>()["id"]
+        .as_str()
+        .expect("id")
+        .to_string()
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2130_create_stores_the_revocation_settings() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+
+        let created = register_with(
+            app,
+            &server,
+            &admin,
+            json!({
+                "name": unique("revocation"),
+                "certificate_pem": TestAuthority::new("Revocation CA").pem,
+                "crl_url": "http://pki.example/ca.crl",
+                "ocsp_url": "http://ocsp.example",
+                "accept_unknown_revocation_status": true,
+            }),
+        )
+        .await;
+        assert_eq!(created.status_code(), 201, "{}", created.text());
+        let body = created.json::<Value>();
+        assert_eq!(body["crl_url"], "http://pki.example/ca.crl");
+        assert_eq!(body["ocsp_url"], "http://ocsp.example");
+        assert_eq!(body["accept_unknown_revocation_status"], true);
+
+        let id = body["id"].as_str().expect("id");
+        let fetched = server
+            .get(&anchor(app, id))
+            .authorization_bearer(&admin)
+            .await
+            .json::<Value>();
+        assert_eq!(fetched, body);
+
+        let plain = created_id(
+            app,
+            &server,
+            &admin,
+            &unique("plain"),
+            &TestAuthority::new("Plain CA"),
+        )
+        .await;
+        let plain = server
+            .get(&anchor(app, &plain))
+            .authorization_bearer(&admin)
+            .await
+            .json::<Value>();
+        assert!(plain["crl_url"].is_null());
+        assert!(plain["ocsp_url"].is_null());
+        assert_eq!(plain["accept_unknown_revocation_status"], false);
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2130_update_sets_changes_and_clears_the_settings() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let authority = TestAuthority::new("Update CA");
+        let id = created_id(app, &server, &admin, &unique("update"), &authority).await;
+        let before = server
+            .get(&anchor(app, &id))
+            .authorization_bearer(&admin)
+            .await
+            .json::<Value>();
+
+        let renamed = unique("renamed");
+        let set = amend(
+            app,
+            &server,
+            &admin,
+            &id,
+            json!({
+                "name": renamed,
+                "crl_url": "https://pki.example/ca.crl",
+                "ocsp_url": "https://ocsp.example/",
+                "accept_unknown_revocation_status": true,
+            }),
+        )
+        .await;
+        assert_eq!(set.status_code(), 200, "{}", set.text());
+        let set = set.json::<Value>();
+        assert_eq!(set["name"], renamed);
+        assert_eq!(set["crl_url"], "https://pki.example/ca.crl");
+        assert_eq!(set["ocsp_url"], "https://ocsp.example/");
+        assert_eq!(set["accept_unknown_revocation_status"], true);
+        for field in [
+            "id",
+            "certificate_pem",
+            "thumbprint",
+            "subject",
+            "created_at",
+        ] {
+            assert_eq!(set[field], before[field], "{field} changed");
+        }
+
+        let changed = amend(
+            app,
+            &server,
+            &admin,
+            &id,
+            json!({"name": renamed, "crl_url": "http://other.example/ca.crl"}),
+        )
+        .await;
+        assert_eq!(changed.status_code(), 200, "{}", changed.text());
+        let changed = changed.json::<Value>();
+        assert_eq!(changed["crl_url"], "http://other.example/ca.crl");
+        assert!(changed["ocsp_url"].is_null());
+        assert_eq!(changed["accept_unknown_revocation_status"], false);
+
+        let cleared = amend(app, &server, &admin, &id, json!({"name": renamed})).await;
+        assert_eq!(cleared.status_code(), 200, "{}", cleared.text());
+        let cleared = cleared.json::<Value>();
+        assert!(cleared["crl_url"].is_null());
+        assert!(cleared["ocsp_url"].is_null());
+
+        let fetched = server
+            .get(&anchor(app, &id))
+            .authorization_bearer(&admin)
+            .await
+            .json::<Value>();
+        assert_eq!(fetched, cleared);
+        assert_eq!(
+            events_about(app, &id).await,
+            [
+                "trust_anchor_created",
+                "trust_anchor_updated",
+                "trust_anchor_updated",
+                "trust_anchor_updated",
+            ]
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2130_an_invalid_source_is_refused() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let id = created_id(
+            app,
+            &server,
+            &admin,
+            &unique("invalid"),
+            &TestAuthority::new("Invalid CA"),
+        )
+        .await;
+
+        for (field, value) in [
+            ("crl_url", "ftp://pki.example/ca.crl"),
+            ("crl_url", "not a url"),
+            ("ocsp_url", "http://user:secret@ocsp.example"),
+        ] {
+            let created = register_with(
+                app,
+                &server,
+                &admin,
+                json!({
+                    "name": unique("bad"),
+                    "certificate_pem": TestAuthority::new("Bad CA").pem,
+                    field: value,
+                }),
+            )
+            .await;
+            assert_eq!(
+                created.status_code(),
+                400,
+                "{field}={value}: {}",
+                created.text()
+            );
+
+            let updated = amend(
+                app,
+                &server,
+                &admin,
+                &id,
+                json!({"name": "kept", field: value}),
+            )
+            .await;
+            assert_eq!(
+                updated.status_code(),
+                400,
+                "{field}={value}: {}",
+                updated.text()
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2130_an_anchor_cannot_be_updated_through_another_realm() {
+    rt().block_on(async {
+        let instance = master_instance("").await;
+        let app = &instance;
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let id = created_id(
+            app,
+            &server,
+            &admin,
+            &unique("scoped"),
+            &TestAuthority::new("Scoped Update CA"),
+        )
+        .await;
+        let other = other_realm(app, &server, &admin).await;
+
+        let response = amend(&other, &server, &admin, &id, json!({"name": "hijacked"})).await;
+        assert_eq!(response.status_code(), 404, "{}", response.text());
+
+        let untouched = server
+            .get(&anchor(app, &id))
+            .authorization_bearer(&admin)
+            .await
+            .json::<Value>();
+        assert_ne!(untouched["name"], "hijacked");
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2130_a_caller_without_realm_rights_cannot_update() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let id = created_id(
+            app,
+            &server,
+            &admin,
+            &unique("guarded"),
+            &TestAuthority::new("Guarded Update CA"),
+        )
+        .await;
+        let user = app.user(&server, PASSWORD).await;
+        let token = token_for(app, &server, &user.username).await;
+
+        let response = amend(app, &server, &token, &id, json!({"name": "denied"})).await;
+
+        assert_eq!(response.status_code(), 403, "{}", response.text());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2130_renaming_to_the_name_of_another_anchor_is_a_conflict() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let taken = unique("taken");
+        created_id(
+            app,
+            &server,
+            &admin,
+            &taken,
+            &TestAuthority::new("Taken CA"),
+        )
+        .await;
+        let id = created_id(
+            app,
+            &server,
+            &admin,
+            &unique("mine"),
+            &TestAuthority::new("Mine CA"),
+        )
+        .await;
+
+        let response = amend(app, &server, &admin, &id, json!({"name": taken})).await;
+
+        assert_eq!(response.status_code(), 409, "{}", response.text());
+    });
+}

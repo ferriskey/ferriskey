@@ -113,7 +113,10 @@ use crate::{
             protocol_mapper_postgres_repository::PostgresProtocolMapperRepository,
             scope_mapping_postgres_repository::PostgresScopeMappingRepository,
         },
-        certificate::{PostgresTrustAnchorRepository, webpki_validator::WebpkiTrustValidator},
+        certificate::{
+            PostgresTrustAnchorRepository, revocation::transport::ReqwestRevocationTransport,
+            webpki_validator::WebpkiTrustValidator,
+        },
         client::repositories::{
             client_postgres_repository::PostgresClientRepository,
             post_logout_redirect_uri_postgres_repository::PostgresPostLogoutRedirectUriRepository,
@@ -625,7 +628,9 @@ pub async fn create_service_with_secrets(
         ))),
         Arc::new(client_assertion_replay_store),
         trust_anchor.clone(),
-        Arc::new(WebpkiTrustValidator),
+        Arc::new(WebpkiTrustValidator::new(ReqwestRevocationTransport::new(
+            PrivateEndpoints::from_allowed(config.revocation_allow_private_endpoints),
+        ))),
     ));
 
     let auth_service = AuthServiceImpl::new(
@@ -1176,6 +1181,7 @@ mod tests {
         let app = create_service(FerriskeyConfig {
             webhook_allow_private_endpoints: false,
             client_metadata_allow_private_endpoints: false,
+            revocation_allow_private_endpoints: false,
             config_cache_ttl_seconds: 0,
             password_hashing: PasswordHashingCost::default(),
             refresh_token_format: Default::default(),
@@ -1393,6 +1399,7 @@ mod tests {
         let app = create_service(FerriskeyConfig {
             webhook_allow_private_endpoints: false,
             client_metadata_allow_private_endpoints: false,
+            revocation_allow_private_endpoints: false,
             config_cache_ttl_seconds: 0,
             password_hashing: PasswordHashingCost::default(),
             refresh_token_format: Default::default(),
