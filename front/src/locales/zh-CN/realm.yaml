@@ -283,9 +283,15 @@ certificates:
   disabled:
     title: 此服务器未启用客户端证书
     description: 由代理转发证书时，请使用 SERVER_CLIENT_CERT_HEADER 启动服务器；由服务器自行终止 TLS 时，请使用 SERVER_TLS_CLIENT_AUTH。在此之前，此标签页中的选项保持禁用。
+  checking:
+    title: 正在检查此服务器是否读取客户端证书…
+  unavailable:
+    title: 无法检查此服务器是否读取客户端证书
+    description: 读取服务器元数据的请求失败。在请求成功之前，此标签页中的选项保持禁用。
+    retry: 重新检查
   rules:
     title: 证书规则
-    description: 适用于此领域所有机密客户端的规则。公开客户端不受影响。违反规则的客户端在保存时和令牌端点都会被拒绝。
+    description: 适用于此领域所有机密客户端的规则。公开客户端不受影响。违反规则的客户端无法获得令牌。创建客户端时，以及更新涉及规则所针对的设置时，也会被拒绝。其他更新（例如修改名称）仍会保存。
     require_certificate_authentication:
       label: 要求证书认证
       description: 此领域的每个机密客户端都必须使用客户端证书进行认证。

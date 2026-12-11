@@ -361,6 +361,9 @@ credentials:
       uri_required: 请输入客户端发布其密钥的 URL。
       invalid_json: '密钥集必须是 JSON 对象，例如 { "keys": [ … ] }。'
     certificates_disabled: 此服务器未启用客户端证书，因此无法选择这些选项。
+    certificates_checking: 正在检查此服务器是否读取客户端证书…
+    certificates_unavailable: 无法检查此服务器是否读取客户端证书。证书选项保持禁用。
+    certificates_retry: 重新检查
     subject:
       label: 证书主体
       description: 客户端证书必须携带的身份。

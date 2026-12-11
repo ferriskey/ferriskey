@@ -32,6 +32,21 @@ export const NO_CERTIFICATE_RULES: CertificateRulesDraft = {
   requireBoundAccessTokens: false,
 }
 
+export const certificateRulesBody = (
+  draft: CertificateRulesDraft,
+  pristine: CertificateRulesDraft
+): Pick<
+  Schemas.UpdateRealmSettingValidator,
+  'require_client_certificate_authentication' | 'require_certificate_bound_access_tokens'
+> => ({
+  ...(draft.requireCertificateAuthentication !== pristine.requireCertificateAuthentication
+    ? { require_client_certificate_authentication: draft.requireCertificateAuthentication }
+    : {}),
+  ...(draft.requireBoundAccessTokens !== pristine.requireBoundAccessTokens
+    ? { require_certificate_bound_access_tokens: draft.requireBoundAccessTokens }
+    : {}),
+})
+
 const PEM_BLOCK = /^-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----$/
 const EXPIRY_WARNING_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000

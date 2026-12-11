@@ -49,6 +49,7 @@ import type { McpDraft } from '../ui/realm-mcp-tab'
 import type { PolicyDraft } from '../ui/realm-password-policy-tab'
 import {
   NO_CERTIFICATE_RULES,
+  certificateRulesBody,
   createTrustAnchorBody,
   updateTrustAnchorBody,
   type CertificateRulesDraft,
@@ -169,7 +170,11 @@ export default function PageRealmSettingsFeature() {
     isLoading: trustAnchorsLoading,
     isError: trustAnchorsError,
   } = useGetTrustAnchors({ realm })
-  const { data: discovery } = useGetAdvertisedAuthentication({ realm })
+  const {
+    data: discovery,
+    isError: discoveryFailed,
+    refetch: askDiscoveryAgain,
+  } = useGetAdvertisedAuthentication({ realm })
   const { mutate: createTrustAnchor, isPending: creatingTrustAnchor } = useCreateTrustAnchor()
   const { mutate: updateTrustAnchor, isPending: updatingTrustAnchor } = useUpdateTrustAnchor()
   const { mutate: deleteTrustAnchor, isPending: deletingTrustAnchor } = useDeleteTrustAnchor()
@@ -420,13 +425,7 @@ export default function PageRealmSettingsFeature() {
                 temporary_token_lifetime: tokensDraft.value.temporaryTokenLifetime,
               }
             : {}),
-          ...(rulesDirty
-            ? {
-                require_client_certificate_authentication:
-                  rules.value.requireCertificateAuthentication,
-                require_certificate_bound_access_tokens: rules.value.requireBoundAccessTokens,
-              }
-            : {}),
+          ...certificateRulesBody(rules.value, pristineRules),
           ...(mcpSettingsDirty
             ? {
                 cimd_enabled: mcp.value.cimdEnabled,
@@ -585,7 +584,8 @@ export default function PageRealmSettingsFeature() {
         onRevoke: handleRevokeKey,
       }}
       certificates={{
-        certificateHandling: certificateHandling(discovery),
+        certificateHandling: certificateHandling(discovery, discoveryFailed),
+        onRetryCertificateHandling: () => void askDiscoveryAgain(),
         rules: rules.value,
         anchors: {
           items: trustAnchorsData?.data ?? [],

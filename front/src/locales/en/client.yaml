@@ -347,6 +347,9 @@ credentials:
       uri_required: Enter the URL where the client publishes its keys.
       invalid_json: 'The key set must be a JSON object such as { "keys": [ … ] }.'
     certificates_disabled: Client certificates are not enabled on this server, so these options cannot be selected.
+    certificates_checking: Checking whether this server reads client certificates…
+    certificates_unavailable: Could not check whether this server reads client certificates. The certificate options stay disabled.
+    certificates_retry: Check again
     subject:
       label: Certificate subject
       description: The identity the client certificate must carry.

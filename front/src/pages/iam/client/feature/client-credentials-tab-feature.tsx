@@ -70,7 +70,11 @@ export default function ClientCredentialsTabFeature({
   })
   const { mutate: updateClient, isPending: saving } = useUpdateClient()
 
-  const { data: discovery } = useGetAdvertisedAuthentication({ realm })
+  const {
+    data: discovery,
+    isError: discoveryFailed,
+    refetch: askDiscoveryAgain,
+  } = useGetAdvertisedAuthentication({ realm })
   const confidential = !client.public_client
   const pristine = pristineWithKey(client)
   const [draft, setDraft] = useState<Draft>(pristine)
@@ -150,7 +154,8 @@ export default function ClientCredentialsTabFeature({
               confidential,
               storedMethod: pristine.method,
               storedBoundAccessTokens: pristine.boundAccessTokens,
-              certificateHandling: certificateHandling(discovery),
+              certificateHandling: certificateHandling(discovery, discoveryFailed),
+              onRetryCertificateHandling: () => void askDiscoveryAgain(),
               error: authError,
               dirty,
               saving,

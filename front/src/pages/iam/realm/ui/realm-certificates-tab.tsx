@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, ShieldAlert, ShieldCheck } from 'lucide-react'
 import {
@@ -38,12 +38,17 @@ export interface RealmTrustAnchorsProps {
 
 export interface RealmCertificatesTabProps {
   certificateHandling: CertificateHandling
+  onRetryCertificateHandling: () => void
   rules: CertificateRulesDraft
   anchors: RealmTrustAnchorsProps
   onRulesChange: (patch: Partial<CertificateRulesDraft>) => void
 }
 
 type DialogTarget = { mode: 'create' } | { mode: 'edit'; anchor: TrustAnchor }
+
+const CLOCK_REFRESH_MS = 60_000
+const REQUIRE_CERTIFICATE_AUTHENTICATION_ID = 'realm-require-certificate-authentication'
+const REQUIRE_BOUND_ACCESS_TOKENS_ID = 'realm-require-bound-access-tokens'
 
 const revocationKey = (anchor: TrustAnchor) => {
   if (anchor.crl_url && anchor.ocsp_url) return 'both'
@@ -54,30 +59,45 @@ const revocationKey = (anchor: TrustAnchor) => {
 
 export default function RealmCertificatesTab({
   certificateHandling,
+  onRetryCertificateHandling,
   rules,
   anchors,
   onRulesChange,
 }: RealmCertificatesTabProps) {
   const { t } = useTranslation(REALM_NAMESPACE)
-  const [now] = useState(() => new Date())
+  const [now, setNow] = useState(() => new Date())
+  const dialogSession = useRef(0)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [dialogTarget, setDialogTarget] = useState<DialogTarget>({ mode: 'create' })
   const [deleteTarget, setDeleteTarget] = useState<TrustAnchor | null>(null)
 
+  useEffect(() => {
+    const refresh = window.setInterval(() => setNow(new Date()), CLOCK_REFRESH_MS)
+    return () => window.clearInterval(refresh)
+  }, [])
+
   const handlingOn = certificateHandling === 'on'
 
-  const openCreate = () => {
-    setDialogTarget({ mode: 'create' })
+  const open = (target: DialogTarget) => {
+    dialogSession.current += 1
+    setDialogTarget(target)
     setDialogOpen(true)
   }
 
-  const openEdit = (anchor: TrustAnchor) => {
-    setDialogTarget({ mode: 'edit', anchor })
-    setDialogOpen(true)
+  const openCreate = () => open({ mode: 'create' })
+
+  const openEdit = (anchor: TrustAnchor) => open({ mode: 'edit', anchor })
+
+  const changeDialogOpen = (next: boolean) => {
+    if (!next) dialogSession.current += 1
+    setDialogOpen(next)
   }
 
   const submit = (draft: TrustAnchorDraft) => {
-    const close = () => setDialogOpen(false)
+    const submitted = dialogSession.current
+    const close = () => {
+      if (dialogSession.current === submitted) setDialogOpen(false)
+    }
     if (dialogTarget.mode === 'create') anchors.onCreate(draft, close)
     else anchors.onUpdate(dialogTarget.anchor.id, draft, close)
   }
@@ -224,12 +244,40 @@ export default function RealmCertificatesTab({
         </div>
       )}
 
+      {certificateHandling === 'unknown' && (
+        <p role='status' className='text-xs text-neutral-500 dark:text-neutral-400'>
+          {t('certificates.checking.title')}
+        </p>
+      )}
+
+      {certificateHandling === 'unavailable' && (
+        <div
+          className={cn(tokens.surface.panel, 'flex items-start gap-3 px-4 py-3')}
+          role='alert'
+        >
+          <ShieldAlert className='mt-0.5 size-4 shrink-0 text-fk-danger' />
+          <div className='min-w-0 flex-1'>
+            <p className='text-sm font-medium text-neutral-900 dark:text-neutral-100'>
+              {t('certificates.unavailable.title')}
+            </p>
+            <p className='mt-0.5 text-xs text-neutral-500 dark:text-neutral-400'>
+              {t('certificates.unavailable.description')}
+            </p>
+          </div>
+          <Button type='button' variant='outline' size='xs' onClick={onRetryCertificateHandling}>
+            {t('certificates.unavailable.retry')}
+          </Button>
+        </div>
+      )}
+
       <Section title={t('certificates.rules.title')} description={t('certificates.rules.description')}>
         <FieldRow
           label={t('certificates.rules.require_certificate_authentication.label')}
           description={t('certificates.rules.require_certificate_authentication.description')}
+          htmlFor={REQUIRE_CERTIFICATE_AUTHENTICATION_ID}
         >
           <SwitchField
+            id={REQUIRE_CERTIFICATE_AUTHENTICATION_ID}
             checked={rules.requireCertificateAuthentication}
             disabled={!handlingOn && !rules.requireCertificateAuthentication}
             onCheckedChange={(value) => onRulesChange({ requireCertificateAuthentication: value })}
@@ -238,8 +286,10 @@ export default function RealmCertificatesTab({
         <FieldRow
           label={t('certificates.rules.require_bound_access_tokens.label')}
           description={t('certificates.rules.require_bound_access_tokens.description')}
+          htmlFor={REQUIRE_BOUND_ACCESS_TOKENS_ID}
         >
           <SwitchField
+            id={REQUIRE_BOUND_ACCESS_TOKENS_ID}
             checked={rules.requireBoundAccessTokens}
             disabled={!handlingOn && !rules.requireBoundAccessTokens}
             onCheckedChange={(value) => onRulesChange({ requireBoundAccessTokens: value })}
@@ -269,7 +319,7 @@ export default function RealmCertificatesTab({
         }
         pending={anchors.isSaving}
         onSubmit={submit}
-        onOpenChange={setDialogOpen}
+        onOpenChange={changeDialogOpen}
       />
 
       <ConfirmDestructiveDialog

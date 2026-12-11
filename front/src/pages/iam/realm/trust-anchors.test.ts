@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   EMPTY_TRUST_ANCHOR,
+  certificateRulesBody,
   createTrustAnchorBody,
   expiryOf,
   trustAnchorDraft,
@@ -100,4 +101,27 @@ test('a certificate is valid, about to expire, or expired', () => {
   assert.equal(expiryOf('2028-01-01T00:00:00Z', now), 'valid')
   assert.equal(expiryOf('2026-12-31T00:00:00Z', now), 'expiring')
   assert.equal(expiryOf('2026-12-09T23:59:59Z', now), 'expired')
+})
+
+test('only the certificate rules that changed are sent', () => {
+  const stored = { requireCertificateAuthentication: true, requireBoundAccessTokens: true }
+
+  assert.deepEqual(certificateRulesBody(stored, stored), {})
+  assert.deepEqual(
+    certificateRulesBody({ ...stored, requireCertificateAuthentication: false }, stored),
+    { require_client_certificate_authentication: false }
+  )
+  assert.deepEqual(certificateRulesBody({ ...stored, requireBoundAccessTokens: false }, stored), {
+    require_certificate_bound_access_tokens: false,
+  })
+  assert.deepEqual(
+    certificateRulesBody(
+      { requireCertificateAuthentication: false, requireBoundAccessTokens: false },
+      stored
+    ),
+    {
+      require_client_certificate_authentication: false,
+      require_certificate_bound_access_tokens: false,
+    }
+  )
 })

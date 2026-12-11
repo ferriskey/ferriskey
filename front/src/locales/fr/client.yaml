@@ -353,6 +353,9 @@ credentials:
       uri_required: Saisissez l'URL où le client publie ses clés.
       invalid_json: 'Le jeu de clés doit être un objet JSON tel que { "keys" : [ … ] }.'
     certificates_disabled: Les certificats clients ne sont pas activés sur ce serveur, ces options ne peuvent donc pas être sélectionnées.
+    certificates_checking: Vérification de la lecture des certificats clients par ce serveur…
+    certificates_unavailable: Impossible de vérifier si ce serveur lit les certificats clients. Les options de certificat restent désactivées.
+    certificates_retry: Vérifier à nouveau
     subject:
       label: Sujet du certificat
       description: 'L''identité que le certificat du client doit porter.'

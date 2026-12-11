@@ -41,6 +41,7 @@ export interface ClientAuthenticationSectionProps {
   storedMethod: ConfidentialAuthMethod
   storedBoundAccessTokens: boolean
   certificateHandling: CertificateHandling
+  onRetryCertificateHandling: () => void
   error?: string
   dirty: boolean
   saving: boolean
@@ -55,6 +56,7 @@ export default function ClientAuthenticationSection({
   storedMethod,
   storedBoundAccessTokens,
   certificateHandling,
+  onRetryCertificateHandling,
   error,
   dirty,
   saving,
@@ -79,6 +81,22 @@ export default function ClientAuthenticationSection({
           : 'credentials.authentication.bound_tokens.section_description'
       )}
     >
+      {certificateHandling === 'unknown' && (
+        <p role='status' className='pt-3 text-xs text-neutral-500 dark:text-neutral-400'>
+          {t('credentials.authentication.certificates_checking')}
+        </p>
+      )}
+      {certificateHandling === 'unavailable' && (
+        <div role='alert' className='flex flex-wrap items-center gap-3 pt-3'>
+          <p className='text-xs text-fk-danger'>
+            {t('credentials.authentication.certificates_unavailable')}
+          </p>
+          <Button type='button' variant='outline' size='xs' onClick={onRetryCertificateHandling}>
+            {t('credentials.authentication.certificates_retry')}
+          </Button>
+        </div>
+      )}
+
       {confidential && (
         <>
           <FieldRow
@@ -197,8 +215,10 @@ export default function ClientAuthenticationSection({
             ? t('credentials.authentication.certificates_disabled')
             : t('credentials.authentication.bound_tokens.description')
         }
+        htmlFor='client-bound-access-tokens'
       >
         <SwitchField
+          id='client-bound-access-tokens'
           checked={draft.boundAccessTokens}
           disabled={!certificatesOn && !storedBoundAccessTokens}
           onCheckedChange={(value) => onChange({ boundAccessTokens: value })}

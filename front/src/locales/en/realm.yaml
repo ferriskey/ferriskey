@@ -271,9 +271,15 @@ certificates:
   disabled:
     title: Client certificates are not enabled on this server
     description: Start the server with SERVER_CLIENT_CERT_HEADER when a proxy forwards the certificate, or with SERVER_TLS_CLIENT_AUTH when the server terminates TLS itself. The options on this tab stay disabled until then.
+  checking:
+    title: Checking whether this server reads client certificates…
+  unavailable:
+    title: Could not check whether this server reads client certificates
+    description: The request for the server metadata failed. The options on this tab stay disabled until it succeeds.
+    retry: Check again
   rules:
     title: Certificate rules
-    description: Rules that apply to every confidential client of this realm. Public clients are not affected. A client that breaks a rule is refused when it is saved and at the token endpoint.
+    description: Rules that apply to every confidential client of this realm. Public clients are not affected. A client that breaks a rule gets no token. It is also refused when it is created, and when an update changes the setting the rule is about. Other updates, such as a new name, are still saved.
     require_certificate_authentication:
       label: Require certificate authentication
       description: Every confidential client of this realm must authenticate with a client certificate.

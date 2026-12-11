@@ -280,9 +280,15 @@ certificates:
   disabled:
     title: Les certificats clients ne sont pas activés sur ce serveur
     description: 'Démarrez le serveur avec SERVER_CLIENT_CERT_HEADER quand un proxy transmet le certificat, ou avec SERVER_TLS_CLIENT_AUTH quand le serveur termine lui-même le TLS. Les options de cet onglet restent désactivées d''ici là.'
+  checking:
+    title: Vérification de la lecture des certificats clients par ce serveur…
+  unavailable:
+    title: Impossible de vérifier si ce serveur lit les certificats clients
+    description: 'La lecture des métadonnées du serveur a échoué. Les options de cet onglet restent désactivées tant qu''elle n''a pas réussi.'
+    retry: Vérifier à nouveau
   rules:
     title: Règles de certificat
-    description: 'Règles qui s''appliquent à tous les clients confidentiels de ce realm. Les clients publics ne sont pas concernés. Un client qui enfreint une règle est refusé à l''enregistrement et au point de terminaison de jeton.'
+    description: 'Règles qui s''appliquent à tous les clients confidentiels de ce realm. Les clients publics ne sont pas concernés. Un client qui enfreint une règle n''obtient plus de jeton. Il est aussi refusé à sa création, et quand une modification touche le réglage visé par la règle. Les autres modifications, comme un nouveau nom, restent enregistrées.'
     require_certificate_authentication:
       label: 'Exiger l''authentification par certificat'
       description: 'Chaque client confidentiel de ce realm doit s''authentifier avec un certificat client.'
