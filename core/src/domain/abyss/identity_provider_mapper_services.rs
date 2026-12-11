@@ -8,7 +8,8 @@ use crate::domain::abyss::identity_provider::mapper::{
     CreateIdentityProviderMapperInput, DeleteIdentityProviderMapperInput,
     GetIdentityProviderMapperInput, IdentityProviderMapper, IdentityProviderMapperRepository,
     IdentityProviderMapperService, IdpMapperConfig, IdpMapperError,
-    ListIdentityProviderMappersInput, UpdateIdentityProviderMapperInput, targets_kept_on_update,
+    ListIdentityProviderMappersInput, MapperSnapshot, UpdateIdentityProviderMapperInput,
+    targets_kept_on_update,
 };
 use crate::domain::abyss::identity_provider::{
     IdentityProvider, IdentityProviderPolicy, IdentityProviderRepository,
@@ -33,9 +34,8 @@ const MAPPER_TARGET: &str = "identity_provider_mapper";
 fn mapper_event(
     identity: &Identity,
     event_type: SecurityEventType,
-    mapper: &IdentityProviderMapper,
+    mapper: MapperSnapshot,
 ) -> SecurityEvent {
-    let (mapper_type, config) = mapper.config.to_wire();
     SecurityEvent::new(
         mapper.realm_id,
         event_type,
@@ -46,9 +46,9 @@ fn mapper_event(
     .with_details(serde_json::json!({
         "identity_provider_id": Uuid::from(mapper.identity_provider_id),
         "name": mapper.name,
-        "type": mapper_type,
-        "sync_mode": mapper.sync_mode.as_str(),
-        "config": config,
+        "type": mapper.mapper_type,
+        "sync_mode": mapper.sync_mode,
+        "config": mapper.config,
     }))
 }
 
@@ -130,7 +130,7 @@ where
         &self,
         identity: &Identity,
         event_type: SecurityEventType,
-        mapper: &IdentityProviderMapper,
+        mapper: MapperSnapshot,
     ) -> Result<(), CoreError> {
         self.security_event_repository
             .store_event(mapper_event(identity, event_type, mapper))
@@ -320,7 +320,7 @@ where
         self.record(
             &identity,
             SecurityEventType::IdentityProviderMapperCreated,
-            &created,
+            MapperSnapshot::from(&created),
         )
         .await?;
         Ok(created)
@@ -418,7 +418,7 @@ where
         self.record(
             &identity,
             SecurityEventType::IdentityProviderMapperUpdated,
-            &updated,
+            MapperSnapshot::from(&updated),
         )
         .await?;
         Ok(updated)
@@ -453,7 +453,7 @@ where
         self.record(
             &identity,
             SecurityEventType::IdentityProviderMapperDeleted,
-            &removed,
+            removed,
         )
         .await
     }
@@ -1446,7 +1446,7 @@ mod tests {
     #[tokio::test]
     async fn delete_records_the_removed_mapper() {
         let (realm, identity) = fixture();
-        let existing = stored(&realm, "m");
+        let existing = MapperSnapshot::from(&stored(&realm, "m"));
         let existing_id = existing.id;
         let (events, stored_events) = capturing();
         let mut mocks = Mocks {

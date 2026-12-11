@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ferriskey_abyss::identity_provider::IdentityProviderId;
 use ferriskey_abyss::identity_provider::mapper::{
     AppliedPlan, EffectOutcome, IdentityProviderMapper, IdentityProviderMapperRepository,
-    MapperGrant, MapperTarget, MappingPlan,
+    MapperGrant, MapperSnapshot, MapperTarget, MappingPlan,
 };
 use ferriskey_domain::common::app_errors::CoreError;
 use ferriskey_domain::realm::RealmId;
@@ -59,7 +59,7 @@ impl<R: IdentityProviderMapperRepository> IdentityProviderMapperRepository
         &self,
         provider_id: IdentityProviderId,
         mapper_id: Uuid,
-    ) -> Result<IdentityProviderMapper, CoreError> {
+    ) -> Result<MapperSnapshot, CoreError> {
         self.inner.delete(provider_id, mapper_id).await
     }
 
