@@ -37,6 +37,8 @@ pub struct Model {
     /// The token this row held before its last in-place rotation.
     pub previous_jti: Option<Uuid>,
     pub previous_token_hash: Option<Vec<u8>>,
+    pub certificate_thumbprint: Option<String>,
+    pub previous_certificate_thumbprint: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -58,6 +60,8 @@ pub enum Column {
     Scope,
     PreviousJti,
     PreviousTokenHash,
+    CertificateThumbprint,
+    PreviousCertificateThumbprint,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -98,6 +102,10 @@ impl ColumnTrait for Column {
             Self::Scope => ColumnType::Text.def().null(),
             Self::PreviousJti => ColumnType::Uuid.def().null(),
             Self::PreviousTokenHash => ColumnType::VarBinary(StringLen::None).def().null(),
+            Self::CertificateThumbprint => ColumnType::String(StringLen::N(43u32)).def().null(),
+            Self::PreviousCertificateThumbprint => {
+                ColumnType::String(StringLen::N(43u32)).def().null()
+            }
         }
     }
 }

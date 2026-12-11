@@ -56,6 +56,8 @@ pub struct CreateClientValidator {
     pub jwks_uri: Option<String>,
     #[serde(default)]
     pub certificate_subject: Option<CertificateSubject>,
+    #[serde(default)]
+    pub tls_client_certificate_bound_access_tokens: bool,
 }
 
 fn require_pkce_by_default() -> bool {
@@ -130,6 +132,9 @@ pub struct UpdateClientValidator {
     #[serde(default, deserialize_with = "deserialize_optional_field")]
     #[schema(value_type = Option<CertificateSubject>)]
     pub certificate_subject: Option<Option<CertificateSubject>>,
+
+    #[serde(default)]
+    pub tls_client_certificate_bound_access_tokens: Option<bool>,
 }
 
 fn deserialize_optional_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>

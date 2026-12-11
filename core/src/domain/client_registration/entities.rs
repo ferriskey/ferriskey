@@ -36,6 +36,8 @@ pub struct ClientRegistrationRequest {
     pub jwks_uri: Option<String>,
     #[serde(flatten)]
     pub tls_client_auth: TlsClientAuthSubject,
+    #[serde(default)]
+    pub tls_client_certificate_bound_access_tokens: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -104,10 +106,13 @@ impl TlsClientAuthSubject {
 
 impl ClientRegistrationRequest {
     pub fn asks_for_a_certificate(&self) -> bool {
-        self.token_endpoint_auth_method
+        let names_a_certificate_method = self
+            .token_endpoint_auth_method
             .as_deref()
             .and_then(|method| method.parse::<TokenEndpointAuthMethod>().ok())
-            .is_some_and(TokenEndpointAuthMethod::requires_certificate)
+            .is_some_and(TokenEndpointAuthMethod::requires_certificate);
+
+        names_a_certificate_method || self.tls_client_certificate_bound_access_tokens == Some(true)
     }
 }
 
@@ -143,6 +148,7 @@ pub struct ClientRegistrationResponse {
     pub jwks_uri: Option<String>,
     #[serde(flatten)]
     pub tls_client_auth: TlsClientAuthSubject,
+    pub tls_client_certificate_bound_access_tokens: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +160,7 @@ pub struct ValidatedRegistration {
     pub grant_types: Vec<String>,
     pub response_types: Vec<String>,
     pub scopes: Option<Vec<String>>,
+    pub certificate_bound_access_tokens: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

@@ -1,3 +1,4 @@
+use crate::client_certificate::{peer_address, presented_certificate};
 use axum::{
     RequestPartsExt,
     extract::{FromRef, FromRequestParts, Request, State},
@@ -158,6 +159,11 @@ async fn authorize(
     usage: TokenUsage,
 ) -> Result<Response, StatusCode> {
     let claims = jwt.claims;
+    let client_certificate = presented_certificate(
+        req.headers(),
+        peer_address(req.extensions()),
+        state.args.server.client_certificate.as_ref(),
+    );
 
     let output = state
         .service
@@ -166,6 +172,7 @@ async fn authorize(
             token: jwt.token,
             realm_name: None,
             usage,
+            client_certificate,
         })
         .await
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
@@ -257,6 +264,7 @@ pub async fn auth_login_actions(
             token: jwt.token,
             realm_name: Some(realm_name.clone()),
             usage: TokenUsage::AnyClient,
+            client_certificate: None,
         })
         .await
         .map_err(|error| {

@@ -1,8 +1,9 @@
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
+use axum::extract::connect_info::MockConnectInfo;
 use axum::extract::{ConnectInfo, FromRequestParts};
-use axum::http::HeaderMap;
+use axum::http::{Extensions, HeaderMap};
 use base64::alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
 use base64::engine::{DecodePaddingMode, Engine};
@@ -124,6 +125,17 @@ fn certificate_bytes(value: &str) -> Option<Vec<u8>> {
     STANDARD.decode(pem_body(&text)?).ok()
 }
 
+pub fn peer_address(extensions: &Extensions) -> Option<SocketAddr> {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| *address)
+        .or_else(|| {
+            extensions
+                .get::<MockConnectInfo<SocketAddr>>()
+                .map(|MockConnectInfo(address)| *address)
+        })
+}
+
 pub fn presented_certificate(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
@@ -220,6 +232,21 @@ pub fn check_certificate_method(
     }
 }
 
+pub fn check_certificate_bound_tokens(
+    server: &ServerArgs,
+    bound: Option<bool>,
+) -> Result<(), ApiError> {
+    if bound == Some(true) && !server.client_certificates_enabled() {
+        Err(ApiError::validation_error(
+            "tls_client_certificate_bound_access_tokens",
+            "client_certificates_disabled",
+            "Client certificate handling is not enabled on this server.",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 pub struct PresentedCertificate(pub Option<ClientCertificate>);
 
 impl FromRequestParts<AppState> for PresentedCertificate {
@@ -229,14 +256,9 @@ impl FromRequestParts<AppState> for PresentedCertificate {
         parts: &mut axum::http::request::Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let peer = ConnectInfo::<SocketAddr>::from_request_parts(parts, state)
-            .await
-            .ok()
-            .map(|ConnectInfo(address)| address);
-
         Ok(Self(presented_certificate(
             &parts.headers,
-            peer,
+            peer_address(&parts.extensions),
             state.args.server.client_certificate.as_ref(),
         )))
     }
@@ -503,6 +525,19 @@ AEXbKGdk6NaU/6gUaA==
                 check_certificate_method(server, Some(TokenEndpointAuthMethod::PrivateKeyJwt))
                     .is_ok()
             );
+        }
+    }
+
+    #[test]
+    fn bound_tokens_cannot_be_asked_for_while_certificates_are_off() {
+        let off = Args::default().server;
+        let on = args(None, None, true).server;
+
+        assert!(check_certificate_bound_tokens(&off, Some(true)).is_err());
+        assert!(check_certificate_bound_tokens(&on, Some(true)).is_ok());
+        for server in [&off, &on] {
+            assert!(check_certificate_bound_tokens(server, Some(false)).is_ok());
+            assert!(check_certificate_bound_tokens(server, None).is_ok());
         }
     }
 

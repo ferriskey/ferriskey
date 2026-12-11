@@ -3,10 +3,12 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod confirmation;
 pub mod distinguished_name;
 pub mod subject;
 pub mod trust_anchor;
 
+pub use confirmation::Confirmation;
 pub use distinguished_name::{AttributeTypeAndValue, DistinguishedName, InvalidDistinguishedName};
 pub use subject::{CertificateSubject, InvalidCertificateSubject};
 pub use trust_anchor::{

@@ -199,6 +199,7 @@ pub struct Client {
     /// Where the public keys of a `private_key_jwt` client are published.
     pub jwks_uri: Option<String>,
     pub certificate_subject: Option<CertificateSubject>,
+    pub tls_client_certificate_bound_access_tokens: bool,
 }
 
 pub struct ClientConfig {
@@ -283,6 +284,7 @@ impl Client {
             jwks: None,
             jwks_uri: None,
             certificate_subject: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 
@@ -324,6 +326,7 @@ impl Client {
             jwks: None,
             jwks_uri: None,
             certificate_subject: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 }

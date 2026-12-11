@@ -64,6 +64,9 @@ pub enum DeviceFlowError {
     #[error("token issuance failed: {0}")]
     TokenIssuance(String),
 
+    #[error("a client certificate is required")]
+    CertificateRequired,
+
     /// An underlying repository error.
     #[error(transparent)]
     Repository(#[from] AuthenticationError),
@@ -88,6 +91,7 @@ impl From<DeviceFlowError> for CoreError {
             }
             DeviceFlowError::UserCodeGenerationExhausted => CoreError::InternalServerError,
             DeviceFlowError::TokenIssuance(msg) => CoreError::TokenGenerationError(msg),
+            DeviceFlowError::CertificateRequired => CoreError::InvalidRequest,
             DeviceFlowError::Repository(err) => err.into(),
         }
     }

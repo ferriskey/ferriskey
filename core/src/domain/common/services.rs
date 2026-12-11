@@ -235,6 +235,7 @@ where
                         registration_source:
                             crate::domain::client::entities::ClientRegistrationSource::Admin,
                         auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
+                        tls_client_certificate_bound_access_tokens: false,
                     })
                     .await
                     .map_err(|_| CoreError::CreateClientError)?;
@@ -281,6 +282,7 @@ where
                         registration_source:
                             crate::domain::client::entities::ClientRegistrationSource::Admin,
                         auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(false),
+                        tls_client_certificate_bound_access_tokens: false,
                     })
                     .await
                     .map_err(|_| CoreError::CreateClientError)?;
@@ -320,6 +322,7 @@ where
                         registration_source:
                             crate::domain::client::entities::ClientRegistrationSource::Admin,
                         auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
+                        tls_client_certificate_bound_access_tokens: false,
                     })
                     .await
                     .map_err(|_| CoreError::CreateClientError)?;
@@ -506,6 +509,7 @@ where
                             registration_source:
                                 crate::domain::client::entities::ClientRegistrationSource::Admin,
                             auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
+                            tls_client_certificate_bound_access_tokens: false,
                         })
                         .await
                     {
@@ -783,6 +787,7 @@ pub mod tests {
             jwks: None,
             jwks_uri: None,
             certificate_subject: None,
+            tls_client_certificate_bound_access_tokens: false,
         };
 
         Identity::Client(client)

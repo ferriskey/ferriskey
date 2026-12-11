@@ -1,3 +1,4 @@
+use crate::certificate::Confirmation;
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -96,6 +97,9 @@ pub struct TokenIntrospectionResponse {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_type: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnf: Option<Confirmation>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exp: Option<i64>,
