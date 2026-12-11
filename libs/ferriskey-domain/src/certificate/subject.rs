@@ -103,15 +103,65 @@ impl CertificateSubject {
             Self::SanEmail(expected) => names
                 .email
                 .iter()
-                .any(|email| email.eq_ignore_ascii_case(expected)),
+                .any(|email| same_mailbox(email, expected)),
         }
     }
 }
 
+const MAILBOX_SEPARATOR: char = '@';
+const QUOTE: char = '"';
+const QUOTED_PAIR: char = '\\';
+
+fn same_mailbox(presented: &str, expected: &str) -> bool {
+    presented
+        .rsplit_once(MAILBOX_SEPARATOR)
+        .zip(expected.rsplit_once(MAILBOX_SEPARATOR))
+        .is_some_and(|((local, domain), (expected_local, expected_domain))| {
+            local == expected_local && domain.eq_ignore_ascii_case(expected_domain)
+        })
+}
+
+fn is_printable(character: char) -> bool {
+    character == ' ' || character.is_ascii_graphic()
+}
+
+fn is_quoted_local_part(local: &str) -> bool {
+    let Some(content) = local
+        .strip_prefix(QUOTE)
+        .and_then(|rest| rest.strip_suffix(QUOTE))
+    else {
+        return false;
+    };
+    let mut characters = content.chars();
+
+    while let Some(character) = characters.next() {
+        let allowed = match character {
+            QUOTED_PAIR => characters.next().is_some_and(is_printable),
+            QUOTE => false,
+            other => is_printable(other),
+        };
+        if !allowed {
+            return false;
+        }
+    }
+
+    true
+}
+
+fn is_plain_local_part(local: &str) -> bool {
+    !local.is_empty()
+        && !local.contains(char::is_whitespace)
+        && !local.contains([MAILBOX_SEPARATOR, QUOTE])
+}
+
 fn is_email(value: &str) -> bool {
-    value.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && !domain.is_empty() && !value.contains(char::is_whitespace)
-    })
+    value
+        .rsplit_once(MAILBOX_SEPARATOR)
+        .is_some_and(|(local, domain)| {
+            !domain.is_empty()
+                && !domain.contains(char::is_whitespace)
+                && (is_plain_local_part(local) || is_quoted_local_part(local))
+        })
 }
 
 impl TryFrom<UncheckedCertificateSubject> for CertificateSubject {
@@ -187,11 +237,69 @@ mod tests {
                         "10.1.2.3".parse().expect("ip"),
                         "fd00::7".parse().expect("ip"),
                     ],
-                    email: vec!["Billing@Example.com".to_string()],
+                    email: vec!["billing@Example.com".to_string()],
                 },
                 public_key: CertificatePublicKey::Unsupported,
             },
         )
+    }
+
+    fn certificate_for(email: &str) -> ClientCertificate {
+        ClientCertificate::new(
+            vec![0x30],
+            CertificateThumbprint::try_from(
+                "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU".to_string(),
+            )
+            .expect("thumbprint"),
+            CertificateIdentity {
+                subject: DistinguishedName::default(),
+                alternative_names: SubjectAlternativeNames {
+                    email: vec![email.to_string()],
+                    ..SubjectAlternativeNames::default()
+                },
+                public_key: CertificatePublicKey::Unsupported,
+            },
+        )
+    }
+
+    #[test]
+    fn an_email_matches_its_mailbox_exactly_and_its_domain_in_any_case() {
+        let registered = subject("san_email", "billing@example.com");
+
+        assert!(registered.matches(&certificate_for("billing@example.com")));
+        assert!(registered.matches(&certificate_for("billing@EXAMPLE.com")));
+        assert!(!registered.matches(&certificate_for("Billing@example.com")));
+        assert!(!registered.matches(&certificate_for("billing@example.org")));
+    }
+
+    #[test]
+    fn a_quoted_mailbox_may_hold_spaces_and_an_at_sign() {
+        for email in [
+            "\"billing team\"@example.com",
+            "\"billing@team\"@example.com",
+            "\"billing \\\" team\"@example.com",
+            "billing@[192.0.2.7]",
+        ] {
+            assert!(
+                subject("san_email", email).matches(&certificate_for(email)),
+                "{email}"
+            );
+        }
+
+        for email in [
+            "billing team@example.com",
+            "\"billing team@example.com",
+            "\"billing \" team\"@example.com",
+            "\"billing\nteam\"@example.com",
+            "billing@team@example.com",
+            "\"\"@",
+        ] {
+            assert_eq!(
+                CertificateSubject::from_kind_and_value("san_email", email),
+                Err(InvalidCertificateSubject::Email),
+                "{email:?}"
+            );
+        }
     }
 
     #[test]
