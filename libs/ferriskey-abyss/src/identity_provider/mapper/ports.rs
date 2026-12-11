@@ -7,7 +7,7 @@ use ferriskey_domain::common::app_errors::CoreError;
 use ferriskey_domain::realm::RealmId;
 
 use super::entities::{
-    AppliedPlan, IdentityProviderMapper, MapperGrant, MapperTarget, MappingPlan,
+    AppliedPlan, IdentityProviderMapper, MapperGrant, MapperSnapshot, MapperTarget, MappingPlan,
 };
 use super::value_objects::{
     CreateIdentityProviderMapperInput, DeleteIdentityProviderMapperInput,
@@ -39,7 +39,7 @@ pub trait IdentityProviderMapperRepository: Send + Sync {
         &self,
         provider_id: IdentityProviderId,
         mapper_id: Uuid,
-    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+    ) -> impl Future<Output = Result<MapperSnapshot, CoreError>> + Send;
 
     fn list_by_provider(
         &self,

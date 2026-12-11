@@ -11,7 +11,7 @@ use crate::domain::abyss::identity_provider::IdentityProviderId;
 use crate::domain::abyss::identity_provider::mapper::{
     AppliedEffect, AppliedPlan, EffectOutcome, IdentityProviderMapper,
     IdentityProviderMapperRepository, IdpMapperConfig, IdpMapperSyncMode, MapperGrant, MapperSkip,
-    MapperTarget, MappingEffect, MappingPlan, UserProperty,
+    MapperSnapshot, MapperTarget, MappingEffect, MappingPlan, UserProperty,
 };
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::generate_uuid_v7;
@@ -337,10 +337,12 @@ async fn set_property(
     }
     let sql = match property {
         UserProperty::FirstName => {
-            "UPDATE users SET firstname = $1, updated_at = NOW() WHERE id = $2 AND realm_id = $3"
+            "UPDATE users SET firstname = $1, updated_at = NOW() \
+             WHERE id = $2 AND realm_id = $3 AND firstname IS DISTINCT FROM $1"
         }
         UserProperty::LastName => {
-            "UPDATE users SET lastname = $1, updated_at = NOW() WHERE id = $2 AND realm_id = $3"
+            "UPDATE users SET lastname = $1, updated_at = NOW() \
+             WHERE id = $2 AND realm_id = $3 AND lastname IS DISTINCT FROM $1"
         }
     };
     let updated = affected(
@@ -349,10 +351,19 @@ async fn set_property(
         vec![value.into(), user_id.into(), realm_id.into()],
     )
     .await?;
-    if updated == 0 {
+    if updated > 0 {
+        return Ok(EffectOutcome::Applied);
+    }
+    let user_in_realm = exists(
+        txn,
+        "SELECT 1 FROM users WHERE id = $1 AND realm_id = $2",
+        vec![user_id.into(), realm_id.into()],
+    )
+    .await?;
+    if !user_in_realm {
         return Err(CoreError::NotFound);
     }
-    Ok(EffectOutcome::Applied)
+    Ok(EffectOutcome::AlreadyPresent)
 }
 
 async fn revoke(
@@ -598,17 +609,25 @@ impl IdentityProviderMapperRepository for PostgresIdentityProviderMapperReposito
         &self,
         provider_id: IdentityProviderId,
         mapper_id: Uuid,
-    ) -> Result<(), CoreError> {
-        let result = rows::Entity::delete_many()
+    ) -> Result<MapperSnapshot, CoreError> {
+        let removed = rows::Entity::delete_many()
             .filter(rows::Column::Id.eq(mapper_id))
             .filter(rows::Column::IdentityProviderId.eq(Uuid::from(provider_id)))
-            .exec(&self.db)
+            .exec_with_returning(&self.db)
             .await
-            .map_err(storage_error("delete"))?;
-        if result.rows_affected == 0 {
-            return Err(CoreError::NotFound);
-        }
-        Ok(())
+            .map_err(storage_error("delete"))?
+            .into_iter()
+            .next()
+            .ok_or(CoreError::NotFound)?;
+        Ok(MapperSnapshot {
+            id: removed.id,
+            identity_provider_id: IdentityProviderId::from(removed.identity_provider_id),
+            realm_id: RealmId::from(removed.realm_id),
+            name: removed.name,
+            mapper_type: removed.mapper_type,
+            sync_mode: removed.sync_mode,
+            config: removed.config,
+        })
     }
 
     #[instrument(skip(self), fields(idp_id = %provider_id))]
@@ -1005,11 +1024,17 @@ mod tests {
             .expect("list");
         assert_eq!(listed.len(), 1);
 
-        world
+        let removed = world
             .repository
             .delete(provider, created.id)
             .await
             .expect("delete");
+        let (stored_type, stored_config) = attribute_config("department").to_wire();
+        assert_eq!(removed.id, created.id);
+        assert_eq!(removed.name, "renamed");
+        assert_eq!(removed.mapper_type, stored_type);
+        assert_eq!(removed.sync_mode, "import");
+        assert_eq!(removed.config, stored_config);
         assert!(
             world
                 .repository
@@ -1022,6 +1047,40 @@ mod tests {
             world.repository.delete(provider, created.id).await,
             Err(CoreError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_mapper_with_an_unreadable_configuration_is_still_deleted() {
+        let world = world().await;
+        let provider = IdentityProviderId::from(world.provider_id);
+        let mapper_id = Uuid::now_v7();
+        run(
+            &world.schema.pool,
+            "INSERT INTO identity_provider_mappers \
+             (id, identity_provider_id, realm_id, name, mapper_type, sync_mode, config) \
+             VALUES ($1, $2, $3, 'from-a-newer-version', 'future-type', 'force', '{}'::jsonb)",
+            &[mapper_id, world.provider_id, world.realm_id],
+        )
+        .await;
+        assert!(world.repository.get(provider, mapper_id).await.is_err());
+
+        let removed = world
+            .repository
+            .delete(provider, mapper_id)
+            .await
+            .expect("delete");
+
+        assert_eq!(removed.id, mapper_id);
+        assert_eq!(removed.mapper_type, "future-type");
+        assert_eq!(removed.config, json!({}));
+        let left = count(
+            &world.schema.pool,
+            "SELECT COUNT(*) FROM identity_provider_mappers WHERE id = $1",
+            &[mapper_id],
+        )
+        .await;
+        assert_eq!(left, 0);
     }
 
     #[tokio::test]
@@ -1992,6 +2051,60 @@ mod tests {
             .expect("firstname");
         assert_eq!(firstname, "Grace");
         assert_eq!(grants_of(&world).await, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_property_effect_with_the_stored_value_writes_nothing() {
+        let world = world().await;
+        let on_name = stored_mapper(
+            &world,
+            "first-name",
+            IdpMapperConfig::from_wire(
+                "claim-to-property",
+                &json!({"claim": "given_name", "property": "firstname"}),
+            )
+            .expect("property mapper"),
+        )
+        .await;
+
+        let applied = apply(
+            &world,
+            vec![MappingEffect::Set {
+                mapper_id: on_name.id,
+                target: MapperTarget::Property(UserProperty::FirstName),
+                value: "Ada".to_string(),
+            }],
+        )
+        .await
+        .expect("set");
+
+        assert_eq!(outcomes(&applied), vec![EffectOutcome::AlreadyPresent]);
+        let untouched = count(
+            &world.schema.pool,
+            "SELECT COUNT(*) FROM users WHERE id = $1 AND updated_at = created_at",
+            &[world.user_id],
+        )
+        .await;
+        assert_eq!(untouched, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_property_effect_on_a_user_deleted_meanwhile_is_not_found() {
+        let world = world().await;
+        let txn = world.schema.db.begin().await.expect("begin");
+
+        let outcome = set_property(
+            &txn,
+            Uuid::new_v4(),
+            world.realm_id,
+            UserProperty::FirstName,
+            "Ada",
+        )
+        .await;
+
+        assert!(matches!(outcome, Err(CoreError::NotFound)), "{outcome:?}");
     }
 
     #[tokio::test]

@@ -265,6 +265,27 @@ fn crud_round_trip_for_every_type() {
                 .authorization_bearer(&admin)
                 .await;
             assert_eq!(gone.status_code(), 404);
+
+            let recorded: Vec<String> = sqlx::query_scalar(
+                "SELECT event_type FROM security_events \
+                 WHERE target_type = 'identity_provider_mapper' AND target_id = $1 \
+                   AND actor_id IS NOT NULL AND details->>'type' = $2 \
+                 ORDER BY event_type",
+            )
+            .bind(Uuid::parse_str(&id).expect("mapper id"))
+            .bind(mapper_type)
+            .fetch_all(&app.pool)
+            .await
+            .expect("mapper events");
+            assert_eq!(
+                recorded,
+                [
+                    "identity_provider_mapper_created",
+                    "identity_provider_mapper_deleted",
+                    "identity_provider_mapper_updated",
+                ],
+                "{mapper_type} audit trail"
+            );
         }
 
         let listed: Value = server
