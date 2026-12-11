@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use utoipa::ToSchema;
 
+use crate::certificate::CertificateSubject;
+
 /// How a client authenticates at the token, introspection and revocation
 /// endpoints (RFC 7591 §2, OIDC Core §9).
 ///
@@ -33,16 +35,18 @@ pub enum TokenEndpointAuthMethod {
     ClientSecretJwt,
     PrivateKeyJwt,
     SelfSignedTlsClientAuth,
+    TlsClientAuth,
 }
 
 impl TokenEndpointAuthMethod {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::None,
         Self::ClientSecretBasic,
         Self::ClientSecretPost,
         Self::ClientSecretJwt,
         Self::PrivateKeyJwt,
         Self::SelfSignedTlsClientAuth,
+        Self::TlsClientAuth,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -53,11 +57,12 @@ impl TokenEndpointAuthMethod {
             Self::ClientSecretJwt => "client_secret_jwt",
             Self::PrivateKeyJwt => "private_key_jwt",
             Self::SelfSignedTlsClientAuth => "self_signed_tls_client_auth",
+            Self::TlsClientAuth => "tls_client_auth",
         }
     }
 
     pub fn requires_certificate(self) -> bool {
-        self == Self::SelfSignedTlsClientAuth
+        matches!(self, Self::SelfSignedTlsClientAuth | Self::TlsClientAuth)
     }
 
     pub fn is_public(self) -> bool {
@@ -144,6 +149,10 @@ pub enum InvalidClientAuth {
     SecretKeyMaterial,
     #[error("jwks_uri must be an http(s) url without credentials")]
     InvalidJwksUri,
+    #[error("tls_client_auth needs the subject its certificate must carry")]
+    MissingCertificateSubject,
+    #[error("only tls_client_auth takes a certificate subject")]
+    UnexpectedCertificateSubject,
 }
 
 impl From<InvalidClientAuth> for crate::common::app_errors::CoreError {
@@ -161,6 +170,7 @@ pub struct ClientAuthSettings {
     pub method: TokenEndpointAuthMethod,
     pub jwks: Option<ClientJwks>,
     pub jwks_uri: Option<String>,
+    pub certificate_subject: Option<CertificateSubject>,
 }
 
 impl ClientAuthSettings {
@@ -169,6 +179,7 @@ impl ClientAuthSettings {
             method: TokenEndpointAuthMethod::default_for(public_client),
             jwks: None,
             jwks_uri: None,
+            certificate_subject: None,
         }
     }
 
@@ -189,6 +200,14 @@ impl ClientAuthSettings {
 
         if self.method.uses_client_keys() && self.jwks.is_none() && self.jwks_uri.is_none() {
             return Err(InvalidClientAuth::MissingKeys);
+        }
+
+        match (self.method, &self.certificate_subject) {
+            (TokenEndpointAuthMethod::TlsClientAuth, None) => {
+                return Err(InvalidClientAuth::MissingCertificateSubject);
+            }
+            (TokenEndpointAuthMethod::TlsClientAuth, Some(_)) | (_, None) => {}
+            (_, Some(_)) => return Err(InvalidClientAuth::UnexpectedCertificateSubject),
         }
 
         if let Some(uri) = &self.jwks_uri {
@@ -278,7 +297,7 @@ mod tests {
     #[test]
     fn an_unknown_name_is_refused() {
         assert!(
-            "tls_client_auth"
+            "client_secret_none"
                 .parse::<TokenEndpointAuthMethod>()
                 .is_err()
         );
@@ -293,6 +312,49 @@ mod tests {
             method,
             jwks: jwks.map(ClientJwks),
             jwks_uri: jwks_uri.map(str::to_string),
+            certificate_subject: None,
+        }
+    }
+
+    fn billing() -> Option<CertificateSubject> {
+        CertificateSubject::from_kind_and_value("subject_dn", "CN=billing,C=FR").ok()
+    }
+
+    #[test]
+    fn spec_2129_4_tls_client_auth_needs_exactly_its_subject() {
+        use TokenEndpointAuthMethod::TlsClientAuth;
+        let with_subject = ClientAuthSettings {
+            certificate_subject: billing(),
+            ..settings(TlsClientAuth, None, None)
+        };
+
+        assert!(with_subject.validate(false).is_ok());
+        assert_eq!(
+            settings(TlsClientAuth, None, None).validate(false),
+            Err(InvalidClientAuth::MissingCertificateSubject)
+        );
+        assert_eq!(
+            with_subject.validate(true),
+            Err(InvalidClientAuth::MethodMismatch)
+        );
+    }
+
+    #[test]
+    fn spec_2129_4_no_other_method_takes_a_subject() {
+        for method in TokenEndpointAuthMethod::ALL {
+            if method == TokenEndpointAuthMethod::TlsClientAuth {
+                continue;
+            }
+            let with_subject = ClientAuthSettings {
+                certificate_subject: billing(),
+                ..settings(method, Some(rsa_public()), None)
+            };
+
+            assert_eq!(
+                with_subject.validate(method.is_public()),
+                Err(InvalidClientAuth::UnexpectedCertificateSubject),
+                "{method}"
+            );
         }
     }
 
@@ -376,7 +438,11 @@ mod tests {
         for method in TokenEndpointAuthMethod::ALL {
             assert_eq!(
                 method.requires_certificate(),
-                method == TokenEndpointAuthMethod::SelfSignedTlsClientAuth,
+                matches!(
+                    method,
+                    TokenEndpointAuthMethod::SelfSignedTlsClientAuth
+                        | TokenEndpointAuthMethod::TlsClientAuth
+                ),
                 "{method}"
             );
             assert!(!(method.requires_certificate() && method.needs_secret()));

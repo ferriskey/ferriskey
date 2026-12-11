@@ -125,6 +125,8 @@ mod tests {
         SecurityEventType::DeviceSessionCreated,
         SecurityEventType::SigningKeyRotated,
         SecurityEventType::SigningKeyRevoked,
+        SecurityEventType::TrustAnchorCreated,
+        SecurityEventType::TrustAnchorDeleted,
         SecurityEventType::RealmExported,
         SecurityEventType::RealmImported,
         SecurityEventType::IdentityProviderMapperApplied,
@@ -198,6 +200,8 @@ mod tests {
                 | SecurityEventType::DeviceSessionCreated
                 | SecurityEventType::SigningKeyRotated
                 | SecurityEventType::SigningKeyRevoked
+                | SecurityEventType::TrustAnchorCreated
+                | SecurityEventType::TrustAnchorDeleted
                 | SecurityEventType::RealmExported
                 | SecurityEventType::RealmImported
                 | SecurityEventType::IdentityProviderMapperApplied

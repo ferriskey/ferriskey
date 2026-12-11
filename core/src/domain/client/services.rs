@@ -276,6 +276,7 @@ where
                 .unwrap_or(TokenEndpointAuthMethod::default_for(input.public_client)),
             jwks: input.jwks,
             jwks_uri: input.jwks_uri,
+            certificate_subject: input.certificate_subject,
         };
         auth.validate(input.public_client)?;
 
@@ -1250,7 +1251,10 @@ where
             .client_repository
             .update_client(&target, input.payload)
             .await
-            .map_err(|_| CoreError::NotFound)?;
+            .map_err(|refused| match refused {
+                CoreError::InvalidClientAuthentication(_) => refused,
+                _ => CoreError::NotFound,
+            })?;
 
         self.webhook_repository
             .notify(
@@ -1423,6 +1427,7 @@ mod tests {
                 token_endpoint_auth_method: None,
                 jwks: None,
                 jwks_uri: None,
+                certificate_subject: None,
             }
         }
 
@@ -1698,6 +1703,7 @@ mod tests {
                     token_endpoint_auth_method: None,
                     jwks: None,
                     jwks_uri: None,
+                    certificate_subject: None,
                 },
             )
             .await
@@ -1759,6 +1765,7 @@ mod tests {
                         token_endpoint_auth_method: None,
                         jwks: None,
                         jwks_uri: None,
+                        certificate_subject: None,
                     },
                 },
             )
@@ -2043,6 +2050,7 @@ mod tests {
                 token_endpoint_auth_method: None,
                 jwks: None,
                 jwks_uri: None,
+                certificate_subject: None,
             }
         }
 

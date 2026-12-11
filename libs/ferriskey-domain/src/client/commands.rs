@@ -1,3 +1,4 @@
+use crate::certificate::CertificateSubject;
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
@@ -29,6 +30,7 @@ pub struct CreateClientInput {
     pub token_endpoint_auth_method: Option<TokenEndpointAuthMethod>,
     pub jwks: Option<ClientJwks>,
     pub jwks_uri: Option<String>,
+    pub certificate_subject: Option<CertificateSubject>,
 }
 
 pub struct CreateRedirectUriInput {

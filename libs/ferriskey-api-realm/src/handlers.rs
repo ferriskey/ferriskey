@@ -11,6 +11,7 @@ pub mod get_user_realms;
 pub mod realm_transfer;
 pub mod resource_owners;
 pub mod signing_keys;
+pub mod trust_anchors;
 pub mod update_password_policy;
 pub mod update_realm;
 pub mod update_realm_setting;

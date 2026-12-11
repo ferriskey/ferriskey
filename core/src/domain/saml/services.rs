@@ -713,6 +713,7 @@ pub(crate) mod tests {
                 crate::domain::client::entities::auth_method::TokenEndpointAuthMethod::None,
             jwks: None,
             jwks_uri: None,
+            certificate_subject: None,
         }
     }
 

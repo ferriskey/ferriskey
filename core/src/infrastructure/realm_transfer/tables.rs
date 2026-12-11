@@ -97,6 +97,7 @@ pub(super) const TABLES: &[TableSpec] = &[
     ),
     TableSpec::new("password_policy", IN_REALM),
     TableSpec::new("smtp_configs", IN_REALM),
+    TableSpec::new("realm_trust_anchors", IN_REALM),
     TableSpec::new("user_federation_providers", IN_REALM),
     TableSpec::new("identity_providers", IN_REALM),
     TableSpec::new(
