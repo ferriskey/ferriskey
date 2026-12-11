@@ -58,11 +58,8 @@ impl FromStr for TrustedNetwork {
             None => (value, None),
         };
 
-        let network = address
-            .parse::<IpAddr>()
-            .map_err(|_| invalid())?
-            .to_canonical();
-        let (bits, width) = address_bits(network);
+        let written = address.parse::<IpAddr>().map_err(|_| invalid())?;
+        let (bits, width) = address_bits(written);
         let prefix_length = match prefix_length {
             Some(prefix_length) => prefix_length.parse::<u8>().map_err(|_| invalid())?,
             None => width,
@@ -80,6 +77,12 @@ impl FromStr for TrustedNetwork {
         if !aligned {
             return Err(invalid());
         }
+
+        let network = written.to_canonical();
+        let (_, canonical_width) = address_bits(network);
+        let prefix_length = prefix_length
+            .checked_sub(width - canonical_width)
+            .ok_or_else(invalid)?;
 
         Ok(Self {
             network,
@@ -294,6 +297,9 @@ AEXbKGdk6NaU/6gUaA==
             "fd00::/129",
             "10.1.2.3/8",
             "fd00::1/8",
+            "::ffff:10.0.0.7/129",
+            "::ffff:10.1.2.3/104",
+            "::ffff:10.0.0.0/8",
         ] {
             assert_eq!(
                 value.parse::<TrustedNetwork>(),
@@ -315,6 +321,13 @@ AEXbKGdk6NaU/6gUaA==
             ("0.0.0.0/0", "203.0.113.9", true),
             ("0.0.0.0/0", "2001:db8::1", false),
             ("10.0.0.0/8", "::ffff:10.1.2.3", true),
+            ("::ffff:10.0.0.7", "10.0.0.7", true),
+            ("::ffff:10.0.0.7/128", "10.0.0.7", true),
+            ("::ffff:10.0.0.7/128", "10.0.0.8", false),
+            ("::ffff:10.0.0.0/104", "10.200.3.4", true),
+            ("::ffff:10.0.0.0/104", "11.0.0.1", false),
+            ("::ffff:0.0.0.0/96", "203.0.113.9", true),
+            ("::ffff:0.0.0.0/96", "2001:db8::1", false),
         ];
 
         for (trusted, address, expected) in cases {
