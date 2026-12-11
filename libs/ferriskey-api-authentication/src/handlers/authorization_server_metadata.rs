@@ -72,7 +72,11 @@ pub fn mtls_issuer(server: &ServerArgs, realm_name: &str) -> Option<String> {
         return None;
     }
 
-    let mtls_public_url = server.mtls_public_url.as_deref()?.trim_end_matches('/');
+    let mtls_public_url = server
+        .mtls_public_url
+        .as_deref()?
+        .trim()
+        .trim_end_matches('/');
 
     Some(realm_issuer(mtls_public_url, &server.root_path, realm_name))
 }
@@ -157,4 +161,36 @@ pub async fn get_authorization_server_metadata(
             .map(|mtls_issuer| MtlsEndpointAliases::under(&mtls_issuer)),
         issuer,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderName;
+    use ferriskey_api_core::args::ClientCertificateArgs;
+
+    fn server_publishing(mtls_public_url: &str) -> ServerArgs {
+        ServerArgs {
+            mtls_public_url: Some(mtls_public_url.to_string()),
+            client_certificate: Some(ClientCertificateArgs {
+                header: HeaderName::from_static("client-cert"),
+                trusted_proxies: Vec::new(),
+            }),
+            ..ServerArgs::default()
+        }
+    }
+
+    #[test]
+    fn spaces_around_the_mtls_host_are_not_published() {
+        let server = server_publishing(" https://mtls.auth.example/ ");
+
+        assert_eq!(
+            mtls_issuer(&server, "acme"),
+            Some(realm_issuer(
+                "https://mtls.auth.example",
+                &server.root_path,
+                "acme"
+            ))
+        );
+    }
 }

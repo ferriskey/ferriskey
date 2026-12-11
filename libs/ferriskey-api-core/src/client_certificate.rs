@@ -160,7 +160,7 @@ fn is_origin(value: &str) -> bool {
 }
 
 pub fn check_client_certificate_settings(args: &Args) -> Result<(), String> {
-    let Some(mtls_public_url) = args.server.mtls_public_url.as_deref() else {
+    let Some(mtls_public_url) = args.server.mtls_public_url.as_deref().map(str::trim) else {
         return Ok(());
     };
 
@@ -420,6 +420,7 @@ AEXbKGdk6NaU/6gUaA==
         for accepted in [
             "https://mtls.auth.example",
             "https://mtls.auth.example:8443/",
+            " https://mtls.auth.example/ ",
         ] {
             assert!(
                 check_client_certificate_settings(&args(Some(accepted), public, true)).is_ok(),
@@ -432,6 +433,8 @@ AEXbKGdk6NaU/6gUaA==
             "https://mtls.auth.example/realms",
             "https://mtls.auth.example?x=1",
             "https://user@mtls.auth.example",
+            "https://mtls.auth.example/ /",
+            " ",
         ] {
             assert!(
                 check_client_certificate_settings(&args(Some(refused), public, true)).is_err(),
