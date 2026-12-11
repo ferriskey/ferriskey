@@ -22,18 +22,55 @@ const OID_PREFIX: &str = "OID.";
 const ESCAPED_ANYWHERE: [char; 8] = [',', '+', '"', '\\', '<', '>', ';', '='];
 const ESCAPE: char = '\\';
 const QUOTE: char = '"';
+const HEXADECIMAL_VALUE: char = '#';
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AttributeValue {
+    Text(String),
+    Encoded(Vec<u8>),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttributeTypeAndValue {
     oid: String,
-    value: String,
+    value: AttributeValue,
 }
 
 impl AttributeTypeAndValue {
     pub fn new(oid: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
             oid: oid.into(),
-            value: value.into(),
+            value: AttributeValue::Text(value.into()),
+        }
+    }
+
+    pub fn encoded(oid: impl Into<String>, der: impl Into<Vec<u8>>) -> Self {
+        Self {
+            oid: oid.into(),
+            value: AttributeValue::Encoded(der.into()),
+        }
+    }
+
+    fn written(&self) -> String {
+        match &self.value {
+            AttributeValue::Text(text) => escaped(text),
+            AttributeValue::Encoded(der) => {
+                der.iter()
+                    .fold(String::from(HEXADECIMAL_VALUE), |mut written, byte| {
+                        written.push_str(&format!("{byte:02X}"));
+                        written
+                    })
+            }
+        }
+    }
+
+    fn compared(&self) -> Option<(&str, String)> {
+        match &self.value {
+            AttributeValue::Text(text) => {
+                let words: Vec<&str> = text.split_whitespace().collect();
+                Some((self.oid.as_str(), words.join(" ").to_lowercase()))
+            }
+            AttributeValue::Encoded(_) => None,
         }
     }
 }
@@ -89,11 +126,7 @@ impl DistinguishedName {
                 relative_name
                     .iter()
                     .map(|attribute| {
-                        format!(
-                            "{}={}",
-                            type_name(&attribute.oid),
-                            escaped(&attribute.value)
-                        )
+                        format!("{}={}", type_name(&attribute.oid), attribute.written())
                     })
                     .collect::<Vec<_>>()
                     .join("+")
@@ -108,20 +141,21 @@ impl DistinguishedName {
                 .relative_names
                 .iter()
                 .zip(&other.relative_names)
-                .all(|(ours, theirs)| comparable(ours) == comparable(theirs))
+                .all(|(ours, theirs)| {
+                    comparable(ours)
+                        .zip(comparable(theirs))
+                        .is_some_and(|(ours, theirs)| ours == theirs)
+                })
     }
 }
 
-fn comparable(relative_name: &[AttributeTypeAndValue]) -> Vec<(&str, String)> {
-    let mut attributes: Vec<(&str, String)> = relative_name
+fn comparable(relative_name: &[AttributeTypeAndValue]) -> Option<Vec<(&str, String)>> {
+    let mut attributes = relative_name
         .iter()
-        .map(|attribute| {
-            let words: Vec<&str> = attribute.value.split_whitespace().collect();
-            (attribute.oid.as_str(), words.join(" ").to_lowercase())
-        })
-        .collect();
+        .map(AttributeTypeAndValue::compared)
+        .collect::<Option<Vec<_>>>()?;
     attributes.sort();
-    attributes
+    Some(attributes)
 }
 
 fn split_unescaped<'a>(text: &'a str, separators: &[char]) -> Vec<&'a str> {
@@ -151,10 +185,10 @@ fn parse_attribute(text: &str) -> Result<AttributeTypeAndValue, InvalidDistingui
         .split_once('=')
         .ok_or(InvalidDistinguishedName::MissingValue)?;
 
-    Ok(AttributeTypeAndValue {
-        oid: object_identifier(attribute_type.trim())?,
-        value: unescaped(value)?,
-    })
+    Ok(AttributeTypeAndValue::new(
+        object_identifier(attribute_type.trim())?,
+        unescaped(value)?,
+    ))
 }
 
 fn object_identifier(attribute_type: &str) -> Result<String, InvalidDistinguishedName> {
@@ -205,7 +239,7 @@ fn without_outer_spaces(value: &str) -> &str {
 fn unescaped(value: &str) -> Result<String, InvalidDistinguishedName> {
     let value = without_outer_spaces(value);
 
-    if value.starts_with('#') {
+    if value.starts_with(HEXADECIMAL_VALUE) {
         return Err(InvalidDistinguishedName::HexadecimalValue);
     }
 
@@ -368,6 +402,29 @@ mod tests {
 
         assert_eq!(certified.to_rfc4514(), "1.3.6.1.4.1.99999.1=x");
         assert!(name("1.3.6.1.4.1.99999.1=x").matches(&certified));
+    }
+
+    #[test]
+    fn a_value_that_could_not_be_read_matches_no_name() {
+        let encoded =
+            DistinguishedName::from_encoding_order(vec![vec![AttributeTypeAndValue::encoded(
+                "2.5.4.3",
+                [0x03, 0x02, 0x00, 0x23],
+            )]]);
+        let literal_hash = DistinguishedName::parse_rfc4514("CN=\\#").expect("name");
+        let same_text =
+            DistinguishedName::from_encoding_order(vec![vec![AttributeTypeAndValue::new(
+                "2.5.4.3",
+                "#03020023",
+            )]]);
+
+        assert_eq!(encoded.to_rfc4514(), "CN=#03020023");
+        assert_eq!(same_text.to_rfc4514(), "CN=\\#03020023");
+        assert!(!literal_hash.matches(&encoded));
+        assert!(!encoded.matches(&literal_hash));
+        assert!(!same_text.matches(&encoded));
+        assert!(!encoded.matches(&encoded.clone()));
+        assert!(DistinguishedName::parse_rfc4514(&encoded.to_rfc4514()).is_err());
     }
 
     #[test]

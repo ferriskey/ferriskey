@@ -8,6 +8,7 @@ use ferriskey_domain::certificate::{
     ClientCertificate, DistinguishedName, NamedCurve, SubjectAlternativeNames,
 };
 use thiserror::Error;
+use x509_parser::asn1_rs::{Any, Tag, ToDer};
 use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::{FromDer, X509Certificate};
 use x509_parser::public_key::PublicKey;
@@ -19,7 +20,6 @@ const P384_OID: &str = "1.3.132.0.34";
 const P521_OID: &str = "1.3.132.0.35";
 const UNCOMPRESSED_POINT: u8 = 0x04;
 const PEM_TAG: &str = "CERTIFICATE";
-const UNREADABLE_VALUE: &str = "#";
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CertificateError {
@@ -82,21 +82,62 @@ fn thumbprint(der: &[u8]) -> Result<CertificateThumbprint, CertificateError> {
         .map_err(|_| CertificateError::Malformed)
 }
 
+fn utf16(bytes: &[u8]) -> Option<String> {
+    let (units, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let units: Vec<u16> = units.iter().copied().map(u16::from_be_bytes).collect();
+
+    String::from_utf16(&units).ok()
+}
+
+fn utf32(bytes: &[u8]) -> Option<String> {
+    let (points, rest) = bytes.as_chunks::<4>();
+    if !rest.is_empty() {
+        return None;
+    }
+
+    points
+        .iter()
+        .copied()
+        .map(|point| char::from_u32(u32::from_be_bytes(point)))
+        .collect()
+}
+
+fn latin1(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
+
+fn text(value: &Any<'_>) -> Option<String> {
+    let bytes = value.as_bytes();
+
+    match value.tag() {
+        Tag::Utf8String | Tag::PrintableString | Tag::Ia5String | Tag::NumericString => {
+            std::str::from_utf8(bytes).ok().map(str::to_string)
+        }
+        Tag::BmpString => utf16(bytes),
+        Tag::UniversalString => utf32(bytes),
+        Tag::TeletexString => Some(latin1(bytes)),
+        _ => None,
+    }
+}
+
+fn attribute(attribute: &x509_parser::x509::AttributeTypeAndValue<'_>) -> AttributeTypeAndValue {
+    let oid = attribute.attr_type().to_id_string();
+    let value = attribute.attr_value();
+
+    match text(value) {
+        Some(text) => AttributeTypeAndValue::new(oid, text),
+        None => AttributeTypeAndValue::encoded(oid, value.to_der_vec().unwrap_or_default()),
+    }
+}
+
 fn subject(certificate: &X509Certificate<'_>) -> DistinguishedName {
     let relative_names = certificate
         .subject()
         .iter()
-        .map(|relative_name| {
-            relative_name
-                .iter()
-                .map(|attribute| {
-                    AttributeTypeAndValue::new(
-                        attribute.attr_type().to_id_string(),
-                        attribute.as_str().unwrap_or(UNREADABLE_VALUE),
-                    )
-                })
-                .collect()
-        })
+        .map(|relative_name| relative_name.iter().map(attribute).collect())
         .collect();
 
     DistinguishedName::from_encoding_order(relative_names)
@@ -335,6 +376,57 @@ mod tests {
                 "fd00::7".parse::<std::net::IpAddr>().expect("ip")
             ]
         );
+    }
+
+    fn subject_named(common_name: rcgen::DnValue) -> DistinguishedName {
+        let key = KeyPair::generate().expect("generate key");
+        let mut params = CertificateParams::new(Vec::new()).expect("certificate params");
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, common_name);
+        let der = params.self_signed(&key).expect("self sign").der().to_vec();
+
+        parse_client_certificate(&der)
+            .expect("parse")
+            .subject()
+            .clone()
+    }
+
+    #[test]
+    fn a_name_is_read_whatever_string_type_encodes_it() {
+        let registered = DistinguishedName::parse_rfc4514("CN=billing").expect("name");
+        let literal_hash = DistinguishedName::parse_rfc4514("CN=\\#").expect("name");
+
+        for common_name in [
+            rcgen::DnValue::Utf8String("billing".to_string()),
+            rcgen::DnValue::PrintableString("billing".try_into().expect("printable")),
+            rcgen::DnValue::Ia5String("billing".try_into().expect("ia5")),
+            rcgen::DnValue::BmpString("billing".try_into().expect("bmp")),
+            rcgen::DnValue::UniversalString("billing".try_into().expect("universal")),
+            rcgen::DnValue::TeletexString("billing".try_into().expect("teletex")),
+        ] {
+            let subject = subject_named(common_name.clone());
+
+            assert_eq!(subject.to_rfc4514(), "CN=billing", "{common_name:?}");
+            assert!(registered.matches(&subject), "{common_name:?}");
+            assert!(!literal_hash.matches(&subject), "{common_name:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_keeps_the_characters_outside_ascii() {
+        for common_name in [
+            rcgen::DnValue::Utf8String("facturation été".to_string()),
+            rcgen::DnValue::BmpString("facturation été".try_into().expect("bmp")),
+            rcgen::DnValue::UniversalString("facturation été".try_into().expect("universal")),
+        ] {
+            assert_eq!(
+                subject_named(common_name.clone()).to_rfc4514(),
+                "CN=facturation été",
+                "{common_name:?}"
+            );
+        }
     }
 
     fn authority_pem(is_ca: rcgen::IsCa) -> String {
