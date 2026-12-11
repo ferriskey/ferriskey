@@ -351,10 +351,19 @@ async fn set_property(
         vec![value.into(), user_id.into(), realm_id.into()],
     )
     .await?;
-    if updated == 0 {
-        return Ok(EffectOutcome::AlreadyPresent);
+    if updated > 0 {
+        return Ok(EffectOutcome::Applied);
     }
-    Ok(EffectOutcome::Applied)
+    let user_in_realm = exists(
+        txn,
+        "SELECT 1 FROM users WHERE id = $1 AND realm_id = $2",
+        vec![user_id.into(), realm_id.into()],
+    )
+    .await?;
+    if !user_in_realm {
+        return Err(CoreError::NotFound);
+    }
+    Ok(EffectOutcome::AlreadyPresent)
 }
 
 async fn revoke(
@@ -2030,6 +2039,24 @@ mod tests {
         )
         .await;
         assert_eq!(untouched, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_property_effect_on_a_user_deleted_meanwhile_is_not_found() {
+        let world = world().await;
+        let txn = world.schema.db.begin().await.expect("begin");
+
+        let outcome = set_property(
+            &txn,
+            Uuid::new_v4(),
+            world.realm_id,
+            UserProperty::FirstName,
+            "Ada",
+        )
+        .await;
+
+        assert!(matches!(outcome, Err(CoreError::NotFound)), "{outcome:?}");
     }
 
     #[tokio::test]
