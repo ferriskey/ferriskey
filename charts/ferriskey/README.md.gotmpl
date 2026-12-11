@@ -92,6 +92,53 @@ Example:
         - /data/password
 ```
 
+## Client certificates (mutual TLS)
+
+Client certificate handling is off by default. It lets OAuth clients authenticate with a certificate and receive certificate-bound access tokens (RFC 8705). TLS ends at your proxy, so the proxy forwards the certificate to the API in a header.
+
+```yaml
+publicHost: auth.example.com
+ingress:
+  enabled: true
+  mtls:
+    tls:
+      - hosts:
+          - mtls.auth.example.com
+        secretName: mtls-auth-example-com-tls
+api:
+  server:
+    clientCertificate:
+      header: Client-Cert
+      trustedProxies:
+        - 10.0.12.4
+      host: mtls.auth.example.com
+```
+
+`trustedProxies` is compared with the address the API sees. Every address in it can authenticate as any certificate client by sending `header`, so list the proxy alone. A pod network such as `10.42.0.0/16`, the default of k3s, makes every pod of the cluster a trusted proxy. When the proxy has no stable address, list the smallest network that holds it and restrict the API to the pods of the proxy with a NetworkPolicy. The chart ships none.
+
+`host` adds a route that reaches only the API: a second Ingress when `ingress.enabled` is true, a second HTTPRoute when `gatewayAPI.httpRoute.enabled` is true. The second Ingress needs `ingress.mtls.tls`, since clients present their certificate in the TLS handshake of that host; the chart refuses to render without it. Both are off by default, and the chart then creates no route: route `host` to the API yourself. The proxy has to:
+
+1. ask the client for a certificate on that host only, without requiring one and without validating its chain. FerrisKey validates it against the trust anchors of the realm;
+2. overwrite `header` on that host with the certificate it received, and remove `header` on every other route that reaches the API, the public host included. A certificate is public: if a value sent by a client reaches the API through a trusted proxy, the client authenticates without holding the key. With `host` set, the HTTPRoute of the public host removes `header` with a `RequestHeaderModifier` filter. The Ingress of the public host does not: remove it through `ingress.annotations`, in the syntax of your controller. Without `host`, clients present their certificate on the public host, and the proxy overwrites `header` there;
+3. send `publicHost` as the upstream `Host` on that host, so that tokens issued there carry the same issuer. The HTTPRoute of the chart does this with a `URLRewrite` filter. On an Ingress it goes in `ingress.mtls.annotations`, in the syntax of your controller;
+4. be the only way to reach the API, from an address listed in `trustedProxies`.
+
+With plain nginx, the mTLS host takes three directives:
+
+```nginx
+ssl_verify_client optional_no_ca;
+proxy_set_header Client-Cert $ssl_client_escaped_cert;
+proxy_set_header Host auth.example.com;
+```
+
+Every other host that reaches the API takes one, which removes the header:
+
+```nginx
+proxy_set_header Client-Cert "";
+```
+
+Clients find the mTLS endpoints under `mtls_endpoint_aliases` in the discovery document.
+
 {{ template "chart.maintainersSection" . }}
 
 {{ template "chart.sourcesSection" . }}

@@ -167,6 +167,16 @@ api:
     # -- Root path for the server. If you edit it, you need to update the liveness and readiness probes.
     rootPath: /api
 
+    clientCertificate:
+      # -- Request header in which the TLS-terminating proxy forwards the client certificate (RFC 9440 `Client-Cert`, or percent-encoded PEM). Setting it turns client certificate handling on (mutual TLS, RFC 8705). The proxy must overwrite this header on the host where clients present a certificate, and remove it on every other route to the API. With `host` set, the HTTPRoute of the public host removes it; an Ingress does not, so remove it there through `ingress.annotations`.
+      header: ~
+      # -- Proxies allowed to set `header`, each an IP address or a CIDR network. Required with `header`. Every address listed can authenticate as any certificate client by sending the header: list the proxy alone, not the pod network of the cluster, or restrict the API to the pods of the proxy with a NetworkPolicy.
+      trustedProxies: []
+      # -- Host on which clients present their certificate. It is published as `mtls_endpoint_aliases`, so that the public host never asks a browser for a certificate. It is routed to the API by a second Ingress when `ingress.enabled` is true and by a second HTTPRoute when `gatewayAPI.httpRoute.enabled` is true; with both off, route it yourself. Requires `header` and `publicHost`. It is always published over `https`. It sets `SERVER_PUBLIC_URL` to the origin of `webapp.api.url` when that is set, otherwise to `webapp.api.protocol` and `publicHost`, so do not set that variable again through `api.env`.
+      host: ~
+      # -- Allow the CRL and OCSP sources of a trust anchor to resolve to loopback or private addresses. Turn it on when the certificate authority publishes revocation on an internal network.
+      revocationAllowPrivateEndpoints: false
+
   admin:
     # -- Email for the admin user.
     email: admin@cluster.local
@@ -881,6 +891,12 @@ gatewayAPI:
     # Must be non-empty when gatewayAPI.httpRoute.enabled is true.
     parentRefs: []
 
+    mtls:
+      # -- Annotations on the HTTPRoute of the mTLS host.
+      annotations: {}
+      # -- Parent references for the HTTPRoute of the mTLS host: the listener that asks clients for a certificate. Defaults to `gatewayAPI.httpRoute.parentRefs`.
+      parentRefs: []
+
 ingress:
   # -- Enable the ingress.
   enabled: false
@@ -896,6 +912,12 @@ ingress:
   # -- TLS configuration for the ingress.
   # https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#ingresstls-v1-networking-k8s-io
   tls: []
+
+  mtls:
+    # -- Annotations on the Ingress of the mTLS host. This is where the controller is told to ask for a client certificate without validating it, to forward it in `api.server.clientCertificate.header`, and to send `publicHost` as the upstream `Host`.
+    annotations: {}
+    # -- TLS configuration for the Ingress of the mTLS host. Required when `ingress.enabled` is true and `api.server.clientCertificate.host` is set.
+    tls: []
 
 postgresql:
   # -- Enable the PostgreSQL. Not recommended to use in production.

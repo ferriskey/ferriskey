@@ -27,7 +27,7 @@ FerrisKey reads no client certificate today. `TokenEndpointAuthMethod` has five 
 - A header that appears twice is ignored. [test]
 - The TLS certificate of a trusted proxy is never taken for the certificate of a client. [test]
 - A client registered with a certificate method never authenticates with a secret or an assertion, and the reverse. [test]
-- A trust anchor of one realm never validates a certificate for another realm. [type: `RealmScope` on every repository call, and test]
+- A trust anchor of one realm never validates a certificate for another realm. [authentication lists the anchors by the `RealmId` of the client's realm; `get` and `delete` take the realm with the id; `create` and `update` take an anchor that carries its realm; and test]
 - Certificate methods cannot be saved on a client while certificate handling is off. [test]
 - A bound token is refused where FerrisKey consumes it unless the request carries the certificate of its thumbprint. [test]
 - A subject pattern matches the whole distinguished name. [type: anchored at construction]
@@ -46,7 +46,7 @@ FerrisKey reads no client certificate today. `TokenEndpointAuthMethod` has five 
 
 `ServerArgs` gains `client_certificate: Option<ClientCertificateArgs>` (`SERVER_CLIENT_CERT_HEADER`, `SERVER_CLIENT_CERT_TRUSTED_PROXIES`) and `mtls_public_url: Option<String>` (`SERVER_MTLS_PUBLIC_URL`). #2134 adds `SERVER_TLS_CLIENT_AUTH` and `SERVER_MTLS_PORT`.
 
-Certificate handling is on when the header is named, or when the listener itself requests certificates (#2134). `Args::client_certificates_enabled()` is the single answer.
+Certificate handling is on when the header is named, or when the listener itself requests certificates (#2134). `ServerArgs::client_certificates_enabled()` is the single answer.
 
 The extractor `PresentedCertificate(Option<ClientCertificate>)` lives in `ferriskey-api-core`. Peer is a trusted proxy: the header, read once, in the RFC 9440 form (`:base64:`) or as percent-encoded PEM. Peer is anything else: the TLS peer certificate when the listener requested one (#2134). An unreadable value is no certificate.
 
@@ -54,14 +54,14 @@ The extractor `PresentedCertificate(Option<ClientCertificate>)` lives in `ferris
 
 ### Types
 
-- `ferriskey-domain::certificate`: `ClientCertificate`, `CertificateThumbprint`, later `DistinguishedName`, `SubjectAlternativeNames`, `CertificatePublicKey`. Plain data, no parser.
+- `ferriskey-domain::certificate`: `ClientCertificate`, `CertificateThumbprint`, later `DistinguishedName`, `SubjectAlternativeNames`, `CertificatePublicKey`. No I/O and no X.509 parser: the domain only reads a distinguished name written as text (RFC 4514) and matches a subject pattern.
 - `ferriskey-security::certificate`: `parse_client_certificate(der) -> Result<ClientCertificate, CertificateError>` on `x509-parser`, thumbprint on `aws-lc-rs`.
 - `ClientCredential` is unchanged. The certificate travels beside it in `ClientPresentation`, because a secret or assertion client can still ask for bound tokens.
 
 ### Ports
 
 - `ClientCertificateVerifier` (core, `client_assertion::ports`), implemented by the type that already implements `ClientAssertionVerifier`, so services keep one generic parameter: `fn verify_certificate(&self, client: &Client, certificate: &ClientCertificate) -> impl Future<Output = Result<ClientProof, CoreError>> + Send`.
-- `TrustAnchorRepository` (#2129): list, get, create, delete, each for one `RealmId`. Trust anchors travel with a realm export.
+- `TrustAnchorRepository` (#2129): list, get, create, update (#2130, the name and the revocation sources) and delete, each for one `RealmId`. Trust anchors travel with a realm export.
 - `CertificateTrustValidator` (#2129): `fn validate(&self, certificate: &ClientCertificate, anchors: &[TrustAnchor], at: DateTime<Utc>) -> impl Future<Output = Result<(), CertificateTrustError>> + Send`. Adapter on `rustls-webpki`, client-auth key usage required only when the certificate lists key usages. #2130 adds CRL and OCSP inside the adapter; the port does not change.
 
 All ports are generic parameters. No `dyn`, no `async-trait`.
@@ -84,7 +84,7 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 4. Introspection returns `cnf` and stays `active`. The caller is the resource server with its own certificate (RFC 8705 §3.2). This departs from the acceptance line first written in #2132.
 5. The thumbprint is recorded on every refresh token of a bound-token client, and enforced for public clients only. A refresh token that carries one stays bound after its client stops binding tokens. A protocol mapper cannot write `cnf`, and a client metadata document that asks for bound tokens is refused. A confidential client rotates its certificate and keeps its refresh tokens; it authenticates on every refresh. An exchanged token takes the binding of the client that asked for it, never the one of the subject token. A refresh token row keeps the binding of the token it held before its last rotation: replaying that token is judged against its own binding, so one issued before binding was turned on still revokes its family.
 6. Realm rules (#2133) apply to confidential OpenID Connect clients. A browser client cannot present a certificate, and the console is one; a SAML client never reaches the token endpoint. A rule is checked when a client is registered, on every grant of the token endpoint, when a client is created for the method the request names, and on an update only for the setting the update changes, compared with the stored value: an administrator can still create a client and configure it afterwards, rename or disable a client that breaks a rule, replace its keys, and bring it into line one setting at a time. A client created without a method gets no token until it is in line. Turning a rule on refuses nothing by itself: the clients that break it stop getting tokens. The token endpoint reads the rules with the realm, which each instance keeps for `CONFIG_CACHE_TTL_SECONDS` (5 seconds by default): a change applies at once on the instance that saved it and after that delay on the others, like every realm setting read there. Set it to `0` when a rule has to apply everywhere at once.
-7. Certificate methods are refused at the HTTP boundary while certificate handling is off (`check_certificate_method`): whether a certificate can arrive is a property of the deployment, not of the realm. A client imported with such a method fails closed.
+7. Certificate methods are refused at the HTTP boundary while certificate handling is off (`check_certificate_method`): whether a certificate can arrive is a property of the deployment, not of the realm. Dynamic registration is told by the handler whether certificates are handled and refuses such metadata itself, after the rate limits and the check that the realm registers clients, so a closed registration still answers 404. A client imported with such a method fails closed.
 8. Revocation is set per trust anchor: `crl_url`, `ocsp_url`, and whether an unreadable status is accepted. The responder is asked first and the CRL answers when it does not. A CRL is fetched again once it is an hour old or past its `nextUpdate`; one that cannot be refreshed is used until it expires. A CRL is kept per issuer and address, and is not used more than five minutes before its `thisUpdate`. A fetched CRL takes the place of the one in use only when it answers for the certificate and is not older; an older one counts as a failed refresh. An OCSP answer is kept until its `nextUpdate`, an hour at most, per responder, and is not asked for again while it is in force. An answer without `nextUpdate` is accepted while its `thisUpdate` is at most an hour old; it is kept five minutes, and never past that hour. A fetch is given up after 10 seconds, name resolution and body included, and what a source returned is judged at the time it arrived. A source that fails is left alone for 30 seconds from the failure: a CRL address for its issuer, a responder that does not answer for every certificate, an answer that cannot be used or that reports an unknown status for its certificate. Requests that need the same CRL or the same answer share one fetch, and a CRL still in force is used while another request refreshes it. An unreadable status that a trust anchor accepts is logged with the anchor and its sources; a logged address carries no query string. When several trust anchors in force issued the certificate, each one that checks revocation has to accept it, and up to four are checked at the same time. Both sources may be plain `http`, as certificate authorities usually publish them: a CRL and an OCSP answer are signed, and the signature is checked against the anchor. `REVOCATION_ALLOW_PRIVATE_ENDPOINTS` lets both sources live on an internal network; link-local addresses stay refused.
 9. Acceptance lines are `spec_<issue>_<n>_*` tests: in `api/tests/mtls_*_test.rs` when the line is observed over HTTP, beside the code they cover otherwise (`git grep 'fn spec_21'` lists them). No new cucumber binary: the CI script special-cases `harness = false` binaries by name.
 10. When FerrisKey terminates TLS itself (#2134), the handshake accepts any certificate whose key the client proves it holds, as a proxy that forwards without validating would: trust is still decided per realm. The certificate of the handshake is read only when the peer is not a trusted proxy. A trusted proxy is read through its header and never through its own handshake, whose certificate is the proxy's. `SERVER_MTLS_PORT` opens a second listener that asks for the certificate; `SERVER_PORT` then never does. `SERVER_CLIENT_CERT_HEADER` turns certificate handling on, and so does `SERVER_TLS_CLIENT_AUTH` set to `request` or `required`; its default, `none`, does not.
@@ -95,7 +95,7 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 
 1. With no setting, both metadata documents have no `mtls_endpoint_aliases`.
 2. With the header, the proxies, `SERVER_PUBLIC_URL` and `SERVER_MTLS_PUBLIC_URL` set, both documents list the token, revocation, introspection, device authorization and pushed authorization endpoints under the mTLS host, the OpenID document also `userinfo_endpoint`, and the other endpoints do not move.
-3. `SERVER_CLIENT_CERT_HEADER` without `SERVER_CLIENT_CERT_TRUSTED_PROXIES` is refused at startup. So is `SERVER_MTLS_PUBLIC_URL` without the header or without `SERVER_PUBLIC_URL`. So is a `SERVER_MTLS_PUBLIC_URL` that is not an `https` origin.
+3. `SERVER_CLIENT_CERT_HEADER` without `SERVER_CLIENT_CERT_TRUSTED_PROXIES` is refused at startup. So is `SERVER_MTLS_PUBLIC_URL` without `SERVER_PUBLIC_URL`, or while certificate handling is off (neither the header nor, since #2134, `SERVER_TLS_CLIENT_AUTH`). So is a `SERVER_MTLS_PUBLIC_URL` that is not an `https` origin.
 4. A certificate in the header is read when the peer is in a trusted network, in both encodings. An RFC 9440 byte sequence is read with or without its `=` padding.
 5. The same header from another peer, a repeated header, an empty value and an unparsable value give no certificate.
 
@@ -160,7 +160,8 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 ### #2136
 
 1. Default values render the same manifests as before.
-2. With the values set, the Deployment carries the three variables and the Ingress and HTTPRoute carry the second host.
+2. With the values set, the Deployment carries `SERVER_CLIENT_CERT_HEADER` and `SERVER_CLIENT_CERT_TRUSTED_PROXIES`, plus `SERVER_PUBLIC_URL` and `SERVER_MTLS_PUBLIC_URL` once the mTLS host is named, and the Ingress and HTTPRoute carry the second host.
+3. With the mTLS host named, the HTTPRoute of the public host removes the certificate header, and the chart refuses to render the Ingress of the mTLS host without `ingress.mtls.tls`.
 
 ## Risks
 
@@ -182,8 +183,8 @@ Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. 
 | 6 | #2132 | `feat/2132-mtls-certificate-bound-tokens` | PR #2144 |
 | 7 | #2133 | `feat/2133-mtls-realm-rules` | PR #2145 |
 | 8 | #2134 | `feat/2134-mtls-direct-tls` | PR #2146 |
-| 9 | #2135 | `feat/2135-mtls-console` | in review |
-| 10 | #2136 | `feat/2136-mtls-helm-chart` | pending |
+| 9 | #2135 | `feat/2135-mtls-console` | PR #2147 |
+| 10 | #2136 | `feat/2136-mtls-helm-chart` | PR #2148 |
 
 Convergence points, written by the integrator only: `Cargo.toml` files, `mod.rs` and `lib.rs` registrations, `core/migrations/`, `core/src/application/mod.rs`, `api/tests/common/mod.rs`, the router. Regenerated, never hand-merged: `Cargo.lock`, `core/src/entity/` (`sea-orm-cli generate entity -o src/entity --expanded-format`, from a fresh database), `front/src/api/api.client.ts`.
 
@@ -200,3 +201,8 @@ DATABASE_NAME=<scratch> cargo test -p ferriskey-api --test <mtls suite> -- --inc
 Amended: 2026-12-10 acceptance #2127-2 no longer promises a fixed issuer, which depends on #2042.
 Amended: 2026-12-10 the admin API takes `certificate_subject` as a kind and a value; the RFC 8705 field names stay on dynamic registration.
 Amended: 2026-12-10 #2130 refreshes a CRL when it is read and too old, not from a background task.
+Amended: 2026-12-10 after review: a trust anchor outside its own validity period issues nothing; a fetched CRL older than the one in use never replaces it and at most 256 CRLs are kept; an OCSP answer without `nextUpdate` is accepted for an hour after its `thisUpdate`.
+Amended: 2026-12-10 realm rules are checked on an update only for the setting the update changes (decision 6).
+Amended: 2026-12-11 after review: revocation evidence is judged when it arrives and a fetch has 10 seconds in all (decision 8); a refresh token is bound in the statement that stores or rotates it; a realm rule reaches the other instances after `CONFIG_CACHE_TTL_SECONDS` (decision 6).
+Amended: 2026-12-11 after the second review: the subject is compared once the chain is trusted (decision 2); the validity period of a self-signed certificate is not read and a certificate client keeps its secret (decision 3); a realm rule is checked at creation for the method the request names, on an update against the stored value, and never for a SAML client (decision 6); adding, changing or removing a trust anchor records a security event; the HTTPRoute of the public host removes the certificate header and the Ingress of the mTLS host needs its TLS section (#2136-3).
+Amended: 2026-12-11 after the third reading of CodeRabbit: a refresh token row keeps the binding of the token it held before its last rotation (decision 5); the mTLS host is an `https` origin and an RFC 9440 byte sequence is read without its padding (#2127-3, #2127-4); a stored subject pattern is compiled when its client is read and again to match (decision 2). Dynamic registration answers a closed realm and its rate limits before it judges certificate metadata (decision 7).
