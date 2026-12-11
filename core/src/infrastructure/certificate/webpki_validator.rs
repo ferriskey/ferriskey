@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rustls_pki_types::{CertificateDer, UnixTime};
+use tracing::warn;
 use webpki::{
     ALL_VERIFICATION_ALGS, CertRevocationList, EndEntityCert, Error, ExpirationPolicy, KeyUsage,
     RevocationCheckDepth, RevocationOptionsBuilder, UnknownStatusPolicy, anchor_from_trusted_cert,
@@ -91,8 +92,17 @@ impl<H: RevocationTransport> WebpkiTrustValidator<H> {
         let status = self.revocation_status(certificate, issuer, at).await;
 
         match (status, issuer.revocation.unknown_status) {
-            (RevocationStatus::Good, _)
-            | (RevocationStatus::Unknown, UnknownRevocationStatus::Accept) => Ok(()),
+            (RevocationStatus::Good, _) => Ok(()),
+            (RevocationStatus::Unknown, UnknownRevocationStatus::Accept) => {
+                warn!(
+                    trust_anchor.id = %issuer.id,
+                    trust_anchor.name = %issuer.name,
+                    ocsp.url = issuer.revocation.ocsp_url.as_deref(),
+                    crl.url = issuer.revocation.crl_url.as_deref(),
+                    "accepted a certificate whose revocation status could not be read"
+                );
+                Ok(())
+            }
             (RevocationStatus::Revoked, _) => Err(CertificateTrustError::Revoked),
             (RevocationStatus::Unknown, UnknownRevocationStatus::Refuse) => {
                 Err(CertificateTrustError::RevocationStatusUnknown)
@@ -203,7 +213,7 @@ impl<H: RevocationTransport> CertificateTrustValidator for WebpkiTrustValidator<
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::VecDeque;
+    use std::pin::pin;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -211,12 +221,13 @@ pub(crate) mod tests {
     use chrono::{Duration as Span, TimeZone};
     use der::asn1::{BitString, GeneralizedTime, Null, ObjectIdentifier, OctetString};
     use der::{Decode, Encode};
+    use futures::{FutureExt, poll};
     use rcgen::{
         BasicConstraints, CertificateParams, CertificateRevocationListParams, DnType,
         ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose,
         RevokedCertParams, SerialNumber, SigningKey,
     };
-    use tokio::sync::Barrier;
+    use tokio::sync::Semaphore;
     use uuid::Uuid;
     use x509_cert::Certificate;
     use x509_cert::spki::AlgorithmIdentifierOwned;
@@ -239,6 +250,9 @@ pub(crate) mod tests {
     const BASIC_RESPONSE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1.1");
     const BILLING_SERIAL: u64 = 0x1001;
     const PAYROLL_SERIAL: u64 = 0x1002;
+    const FIRST_OTHER_SERIAL: u64 = 0x4000_0000_0000_0000;
+    const CRL_ENTRY_BYTES: usize = 27;
+    const FIVE_MEBIBYTES: usize = 5 * 1024 * 1024;
 
     type Responder = Box<dyn Fn(&[u8]) -> Result<Vec<u8>, TransportError> + Send + Sync>;
 
@@ -305,59 +319,49 @@ pub(crate) mod tests {
         }
     }
 
-    const YIELDS_PER_EARLIER_ARRIVAL: usize = 8;
+    const EVERY_FETCH: usize = 16;
 
-    struct Overlapping {
-        together: Barrier,
-        awaited: usize,
-        arrivals: AtomicUsize,
-        answers: Mutex<VecDeque<Responder>>,
+    struct Held {
+        sources: Arc<Sources>,
+        let_through: Semaphore,
     }
 
-    impl Overlapping {
-        fn answering_in_turn(answers: Vec<Responder>) -> Arc<Self> {
+    impl Held {
+        fn holding(sources: &Arc<Sources>) -> Arc<Self> {
             Arc::new(Self {
-                together: Barrier::new(answers.len()),
-                awaited: answers.len(),
-                arrivals: AtomicUsize::new(0),
-                answers: Mutex::new(answers.into()),
+                sources: Arc::clone(sources),
+                let_through: Semaphore::new(0),
             })
         }
 
-        async fn answer(&self, body: &[u8]) -> Result<Vec<u8>, TransportError> {
-            let arrival = self.arrivals.fetch_add(1, Ordering::SeqCst);
-            let answer = self.answers.lock().expect("lock").pop_front();
-            if arrival < self.awaited {
-                self.together.wait().await;
-            }
-            for _ in 0..arrival * YIELDS_PER_EARLIER_ARRIVAL {
-                tokio::task::yield_now().await;
-            }
+        fn let_through(&self, fetches: usize) {
+            self.let_through.add_permits(fetches);
+        }
 
-            match answer {
-                Some(answer) => answer(body),
-                None => Err(TransportError("unreachable")),
-            }
+        async fn its_turn(&self) {
+            self.let_through
+                .acquire()
+                .await
+                .expect("open semaphore")
+                .forget();
         }
     }
 
-    impl RevocationTransport for Arc<Overlapping> {
-        async fn get(&self, _url: &str, _limit: usize) -> Result<Vec<u8>, TransportError> {
-            self.answer(&[]).await
+    impl RevocationTransport for Arc<Held> {
+        async fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, TransportError> {
+            self.its_turn().await;
+            self.sources.get(url, limit).await
         }
 
         async fn post(
             &self,
-            _url: &str,
+            url: &str,
             body: Vec<u8>,
-            _limit: usize,
+            limit: usize,
         ) -> Result<Vec<u8>, TransportError> {
-            self.answer(&body).await
+            self.its_turn().await;
+            self.sources.post(url, body, limit).await
         }
-    }
-
-    fn serving(body: Vec<u8>) -> Responder {
-        Box::new(move |_| Ok(body.clone()))
     }
 
     pub(crate) struct Authority {
@@ -475,6 +479,11 @@ pub(crate) mod tests {
             .expect("sign crl")
             .der()
             .to_vec()
+        }
+
+        fn crl_revoking_others(&self, others: usize) -> Vec<u8> {
+            let others: Vec<u64> = (FIRST_OTHER_SERIAL..).take(others).collect();
+            self.crl_of_december(&others)
         }
 
         fn signing_key(&self) -> KeyPair {
@@ -970,27 +979,132 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_late_older_crl_does_not_replace_the_newer_one() {
+    async fn a_crl_that_cannot_be_fetched_is_asked_for_again_only_after_half_a_minute() {
         let authority = new_authority("Example CA").checking(Some(CRL_URL), None);
         let certificate = authority.numbered("billing", BILLING_SERIAL);
-        let sources = Overlapping::answering_in_turn(vec![
-            serving(authority.crl_published_on_december(5, &[BILLING_SERIAL])),
-            serving(authority.crl_published_on_december(3, &[])),
-        ]);
-        let validator = WebpkiTrustValidator::new(Arc::clone(&sources));
+        let published = authority.crl_of_december(&[]);
         let anchors = [authority.anchor];
 
-        let (first, late) = tokio::join!(
-            validator.validate(&certificate, &anchors, mid_december()),
-            validator.validate(&certificate, &anchors, mid_december()),
-        );
-        let afterwards = validator
-            .validate(&certificate, &anchors, mid_december() + Span::minutes(1))
-            .await;
+        for unusable in [None, Some(b"not a crl".to_vec())] {
+            let sources = Arc::new(Sources::default());
+            sources.publish(unusable);
+            let validator = validator(&sources);
 
-        assert_eq!(first, Err(CertificateTrustError::Revoked));
-        assert_eq!(late, Err(CertificateTrustError::Revoked));
-        assert_eq!(afterwards, Err(CertificateTrustError::Revoked));
+            for seconds in [0, 10, 29] {
+                assert_eq!(
+                    validator
+                        .validate(
+                            &certificate,
+                            &anchors,
+                            mid_december() + Span::seconds(seconds)
+                        )
+                        .await,
+                    Err(CertificateTrustError::RevocationStatusUnknown)
+                );
+            }
+            assert_eq!(sources.gets(), 1);
+            sources.publish(Some(published.clone()));
+
+            assert_eq!(
+                validator
+                    .validate(&certificate, &anchors, mid_december() + Span::seconds(31))
+                    .await,
+                Ok(())
+            );
+            assert_eq!(sources.gets(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_fails_is_tried_again_only_after_half_a_minute() {
+        let authority = new_authority("Example CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Sources::serving_crl(authority.crl_of_december(&[]));
+        let validator = validator(&sources);
+        let anchors = [authority.anchor];
+        let an_hour_later = mid_december() + Span::minutes(61);
+
+        assert_eq!(
+            validator
+                .validate(&certificate, &anchors, mid_december())
+                .await,
+            Ok(())
+        );
+        sources.publish(None);
+
+        for seconds in [0, 10, 29] {
+            assert_eq!(
+                validator
+                    .validate(
+                        &certificate,
+                        &anchors,
+                        an_hour_later + Span::seconds(seconds)
+                    )
+                    .await,
+                Ok(())
+            );
+        }
+        assert_eq!(sources.gets(), 2);
+
+        assert_eq!(
+            validator
+                .validate(&certificate, &anchors, an_hour_later + Span::seconds(31))
+                .await,
+            Ok(())
+        );
+        assert_eq!(sources.gets(), 3);
+    }
+
+    #[tokio::test]
+    async fn requests_arriving_together_share_one_crl_fetch() {
+        let authority = new_authority("Example CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Sources::serving_crl(authority.crl_of_december(&[]));
+        let held = Held::holding(&sources);
+        let validator = WebpkiTrustValidator::new(Arc::clone(&held));
+        let anchors = [authority.anchor];
+
+        let mut first = pin!(validator.validate(&certificate, &anchors, mid_december()));
+        let mut second = pin!(validator.validate(&certificate, &anchors, mid_december()));
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
+        held.let_through(EVERY_FETCH);
+
+        assert_eq!(first.await, Ok(()));
+        assert_eq!(second.await, Ok(()));
+        assert_eq!(sources.gets(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_request_arriving_during_a_refresh_uses_the_crl_still_in_force() {
+        let authority = new_authority("Example CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Sources::serving_crl(authority.crl_of_december(&[]));
+        let held = Held::holding(&sources);
+        let validator = WebpkiTrustValidator::new(Arc::clone(&held));
+        let anchors = [authority.anchor];
+        let an_hour_later = mid_december() + Span::minutes(61);
+
+        held.let_through(1);
+        assert_eq!(
+            validator
+                .validate(&certificate, &anchors, mid_december())
+                .await,
+            Ok(())
+        );
+
+        let mut refreshing = pin!(validator.validate(&certificate, &anchors, an_hour_later));
+        assert!(poll!(refreshing.as_mut()).is_pending());
+        assert_eq!(
+            validator
+                .validate(&certificate, &anchors, an_hour_later)
+                .now_or_never(),
+            Some(Ok(()))
+        );
+        held.let_through(EVERY_FETCH);
+
+        assert_eq!(refreshing.await, Ok(()));
+        assert_eq!(sources.gets(), 2);
     }
 
     #[tokio::test]
@@ -1231,15 +1345,26 @@ pub(crate) mod tests {
     async fn spec_2130_4_a_crl_above_the_size_limit_is_not_read() {
         let authority = new_authority("Example CA").checking(Some(CRL_URL), None);
         let certificate = authority.numbered("billing", BILLING_SERIAL);
-        let oversized =
-            vec![0x30; crate::infrastructure::certificate::revocation::crl::MAX_CRL_BYTES + 1];
-        let sources = Sources::serving_crl(oversized);
+        let oversized = authority.crl_revoking_others(FIVE_MEBIBYTES / CRL_ENTRY_BYTES + 1);
+        let within_the_limit = authority.crl_revoking_others(FIVE_MEBIBYTES / CRL_ENTRY_BYTES / 2);
+        let anchors = [authority.anchor];
+        assert!(
+            (FIVE_MEBIBYTES + 1..FIVE_MEBIBYTES + 1024).contains(&oversized.len()),
+            "{}",
+            oversized.len()
+        );
 
         assert_eq!(
-            validator(&sources)
-                .validate(&certificate, &[authority.anchor], mid_december())
+            validator(&Sources::serving_crl(oversized))
+                .validate(&certificate, &anchors, mid_december())
                 .await,
             Err(CertificateTrustError::RevocationStatusUnknown)
+        );
+        assert_eq!(
+            validator(&Sources::serving_crl(within_the_limit))
+                .validate(&certificate, &anchors, mid_december())
+                .await,
+            Ok(())
         );
     }
 
@@ -1298,87 +1423,118 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_late_older_answer_does_not_replace_the_newer_one() {
+    async fn a_responder_that_does_not_answer_is_asked_again_only_after_half_a_minute() {
         let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
-        let certificate = authority.numbered("billing", BILLING_SERIAL);
-        let sources = Overlapping::answering_in_turn(vec![
-            responder(authority.signing_key(), || Answer {
-                this_update: mid_december() - Span::minutes(30),
-                ..Answer::revoked()
-            }),
-            responder(authority.signing_key(), || Answer {
-                this_update: mid_december() - Span::minutes(60),
-                ..Answer::good()
-            }),
-        ]);
-        let validator = WebpkiTrustValidator::new(Arc::clone(&sources));
-        let anchors = [authority.anchor];
+        let billing = authority.numbered("billing", BILLING_SERIAL);
+        let payroll = authority.numbered("payroll", PAYROLL_SERIAL);
+        let sources = Arc::new(Sources::default());
+        let validator = validator(&sources);
+        let anchors = [authority.anchor.clone()];
 
-        let (first, late) = tokio::join!(
-            validator.validate(&certificate, &anchors, mid_december()),
-            validator.validate(&certificate, &anchors, mid_december()),
+        for (certificate, seconds) in [(&billing, 0), (&billing, 10), (&payroll, 29)] {
+            assert_eq!(
+                validator
+                    .validate(
+                        certificate,
+                        &anchors,
+                        mid_december() + Span::seconds(seconds)
+                    )
+                    .await,
+                Err(CertificateTrustError::RevocationStatusUnknown)
+            );
+        }
+        assert_eq!(sources.posts(), 1);
+        sources.answer_with(responder(authority.signing_key(), Answer::good));
+
+        assert_eq!(
+            validator
+                .validate(&payroll, &anchors, mid_december() + Span::seconds(31))
+                .await,
+            Ok(())
         );
-        let afterwards = validator
-            .validate(&certificate, &anchors, mid_december() + Span::minutes(1))
-            .await;
-
-        assert_eq!(first, Err(CertificateTrustError::Revoked));
-        assert_eq!(late, Err(CertificateTrustError::Revoked));
-        assert_eq!(afterwards, Err(CertificateTrustError::Revoked));
+        assert_eq!(sources.posts(), 2);
     }
 
     #[tokio::test]
-    async fn a_late_answer_already_past_its_next_update_does_not_replace_the_one_in_force() {
+    async fn an_answer_that_proves_nothing_is_asked_for_again_only_after_half_a_minute() {
         let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
-        let certificate = authority.numbered("billing", BILLING_SERIAL);
-        let sources = Overlapping::answering_in_turn(vec![
-            responder(authority.signing_key(), || Answer {
-                this_update: mid_december() - Span::minutes(10),
-                next_update: Some(mid_december() + Span::minutes(30)),
-                ..Answer::revoked()
-            }),
-            responder(authority.signing_key(), || Answer {
-                this_update: mid_december() - Span::minutes(5),
-                next_update: Some(mid_december() - Span::minutes(1)),
-                ..Answer::good()
-            }),
-        ]);
-        let validator = WebpkiTrustValidator::new(Arc::clone(&sources));
+        let billing = authority.numbered("billing", BILLING_SERIAL);
+        let payroll = authority.numbered("payroll", PAYROLL_SERIAL);
+        let sources = Sources::answering(responder(authority.signing_key(), || Answer {
+            response_status: OcspResponseStatus::TryLater,
+            ..Answer::good()
+        }));
+        let validator = validator(&sources);
         let anchors = [authority.anchor];
 
-        let (first, late) = tokio::join!(
-            validator.validate(&certificate, &anchors, mid_december()),
-            validator.validate(&certificate, &anchors, mid_december()),
-        );
-        let afterwards = validator
-            .validate(&certificate, &anchors, mid_december() + Span::minutes(1))
-            .await;
-
-        assert_eq!(first, Err(CertificateTrustError::Revoked));
-        assert_eq!(late, Err(CertificateTrustError::Revoked));
-        assert_eq!(afterwards, Err(CertificateTrustError::Revoked));
+        for (certificate, seconds, asked) in [
+            (&billing, 0, 1),
+            (&billing, 10, 1),
+            (&payroll, 10, 2),
+            (&billing, 31, 3),
+        ] {
+            assert_eq!(
+                validator
+                    .validate(
+                        certificate,
+                        &anchors,
+                        mid_december() + Span::seconds(seconds)
+                    )
+                    .await,
+                Err(CertificateTrustError::RevocationStatusUnknown)
+            );
+            assert_eq!(sources.posts(), asked, "after {seconds} seconds");
+        }
     }
 
     #[tokio::test]
-    async fn a_request_whose_responder_fails_takes_the_answer_another_one_just_got() {
-        let authority = new_authority("Example CA")
-            .checking(None, Some(OCSP_URL))
-            .accepting_unknown_status();
-        let certificate = authority.numbered("billing", BILLING_SERIAL);
-        let sources = Overlapping::answering_in_turn(vec![
-            responder(authority.signing_key(), Answer::revoked),
-            Box::new(|_| Err(TransportError("unreachable"))),
-        ]);
-        let validator = WebpkiTrustValidator::new(Arc::clone(&sources));
+    async fn a_responder_that_stopped_answering_does_not_hide_an_answer_still_in_force() {
+        let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
+        let billing = authority.numbered("billing", BILLING_SERIAL);
+        let payroll = authority.numbered("payroll", PAYROLL_SERIAL);
+        let sources = Sources::answering(responder(authority.signing_key(), Answer::good));
+        let validator = validator(&sources);
         let anchors = [authority.anchor];
 
-        let (first, late) = tokio::join!(
-            validator.validate(&certificate, &anchors, mid_december()),
-            validator.validate(&certificate, &anchors, mid_december()),
+        assert_eq!(
+            validator.validate(&billing, &anchors, mid_december()).await,
+            Ok(())
         );
+        sources.answer_with(Box::new(|_| Err(TransportError("unreachable"))));
 
-        assert_eq!(first, Err(CertificateTrustError::Revoked));
-        assert_eq!(late, Err(CertificateTrustError::Revoked));
+        assert_eq!(
+            validator
+                .validate(&payroll, &anchors, mid_december() + Span::seconds(1))
+                .await,
+            Err(CertificateTrustError::RevocationStatusUnknown)
+        );
+        assert_eq!(
+            validator
+                .validate(&billing, &anchors, mid_december() + Span::seconds(2))
+                .await,
+            Ok(())
+        );
+        assert_eq!(sources.posts(), 2);
+    }
+
+    #[tokio::test]
+    async fn requests_for_one_certificate_arriving_together_ask_the_responder_once() {
+        let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Sources::answering(responder(authority.signing_key(), Answer::revoked));
+        let held = Held::holding(&sources);
+        let validator = WebpkiTrustValidator::new(Arc::clone(&held));
+        let anchors = [authority.anchor];
+
+        let mut first = pin!(validator.validate(&certificate, &anchors, mid_december()));
+        let mut second = pin!(validator.validate(&certificate, &anchors, mid_december()));
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
+        held.let_through(EVERY_FETCH);
+
+        assert_eq!(first.await, Err(CertificateTrustError::Revoked));
+        assert_eq!(second.await, Err(CertificateTrustError::Revoked));
+        assert_eq!(sources.posts(), 1);
     }
 
     #[tokio::test]

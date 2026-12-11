@@ -1,3 +1,4 @@
+pub(crate) mod attempts;
 pub mod crl;
 pub mod ocsp;
 pub mod transport;

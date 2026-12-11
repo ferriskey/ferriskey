@@ -6,6 +6,7 @@ use der::asn1::{Any, AnyRef, BitStringRef, ObjectIdentifier, OctetString};
 use der::{Decode, Encode, Sequence, Tag};
 use rustls_pki_types::{CertificateDer, SubjectPublicKeyInfoDer, UnixTime};
 use sha1::{Digest, Sha1};
+use tracing::warn;
 use webpki::{
     ALL_VERIFICATION_ALGS, EndEntityCert, KeyUsage, RawPublicKeyEntity, anchor_from_trusted_cert,
 };
@@ -16,6 +17,7 @@ use x509_ocsp::{
     Request, ResponseData, SingleResponse, TbsRequest, Version,
 };
 
+use super::attempts::{Failures, Turns};
 use super::transport::RevocationTransport;
 use super::{CLOCK_SKEW_MINUTES, RevocationStatus};
 
@@ -41,7 +43,6 @@ struct SignedResponse<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Verdict {
     pub(crate) status: RevocationStatus,
-    pub(crate) this_update: DateTime<Utc>,
     pub(crate) valid_until: DateTime<Utc>,
 }
 
@@ -217,7 +218,6 @@ fn verdict(answer: &SingleResponse, at: DateTime<Utc>) -> Option<Verdict> {
 
     Some(Verdict {
         status,
-        this_update,
         valid_until,
     })
 }
@@ -255,6 +255,9 @@ pub(crate) fn read_response(
 #[derive(Debug, Default)]
 pub(crate) struct OcspCache {
     verdicts: Mutex<HashMap<Asked, Verdict>>,
+    silent: Failures<String>,
+    unanswered: Failures<Asked>,
+    asking: Turns<Asked>,
 }
 
 impl OcspCache {
@@ -267,25 +270,22 @@ impl OcspCache {
             .map(|verdict| verdict.status)
     }
 
-    fn settle(&self, asked: Asked, verdict: Verdict, at: DateTime<Utc>) -> RevocationStatus {
-        let Ok(mut verdicts) = self.verdicts.lock() else {
-            return verdict.status;
-        };
+    fn known(&self, asked: &Asked, at: DateTime<Utc>) -> Option<RevocationStatus> {
+        self.cached(asked, at).or_else(|| {
+            let left_alone =
+                self.silent.holds(&asked.responder, at) || self.unanswered.holds(asked, at);
+            left_alone.then_some(RevocationStatus::Unknown)
+        })
+    }
 
-        let outlasted = verdict.valid_until <= at;
-        let kept = verdicts
-            .get(&asked)
-            .filter(|live| at < live.valid_until)
-            .filter(|live| outlasted || verdict.this_update < live.this_update)
-            .map(|live| live.status);
-        if let Some(kept) = kept {
-            return kept;
+    fn keep(&self, asked: Asked, verdict: Verdict) -> RevocationStatus {
+        if let Ok(mut verdicts) = self.verdicts.lock() {
+            if verdicts.len() >= MAX_CACHED_VERDICTS {
+                verdicts.clear();
+            }
+            verdicts.insert(asked, verdict);
         }
 
-        if verdicts.len() >= MAX_CACHED_VERDICTS {
-            verdicts.clear();
-        }
-        verdicts.insert(asked, verdict);
         verdict.status
     }
 
@@ -304,19 +304,35 @@ impl OcspCache {
             responder: url.to_string(),
             request: query.request().to_vec(),
         };
-        if let Some(status) = self.cached(&asked, at) {
+        if let Some(status) = self.known(&asked, at) {
             return status;
         }
 
-        let answered = transport
+        let turn = self.asking.of(&asked);
+        let _alone = turn.lock().await;
+        if let Some(status) = self.known(&asked, at) {
+            return status;
+        }
+
+        let body = match transport
             .post(url, query.request().to_vec(), MAX_OCSP_BYTES)
             .await
-            .ok()
-            .and_then(|body| read_response(&body, &query, issuer_der, at));
+        {
+            Ok(body) => body,
+            Err(error) => {
+                warn!(ocsp.url = url, %error, "the ocsp responder did not answer");
+                self.silent.remember(asked.responder, at);
+                return RevocationStatus::Unknown;
+            }
+        };
 
-        match answered {
-            Some(verdict) => self.settle(asked, verdict, at),
-            None => self.cached(&asked, at).unwrap_or(RevocationStatus::Unknown),
+        match read_response(&body, &query, issuer_der, at) {
+            Some(verdict) => self.keep(asked, verdict),
+            None => {
+                warn!(ocsp.url = url, "the ocsp answer could not be used");
+                self.unanswered.remember(asked, at);
+                RevocationStatus::Unknown
+            }
         }
     }
 }

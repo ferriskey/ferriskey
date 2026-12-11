@@ -3,10 +3,12 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use der::Decode;
+use tracing::warn;
 use webpki::{CertRevocationList, OwnedCertRevocationList};
 use x509_cert::crl::CertificateList;
 
 use super::CLOCK_SKEW_MINUTES;
+use super::attempts::{Failures, Turns};
 use super::transport::RevocationTransport;
 
 pub(crate) const MAX_CRL_BYTES: usize = 5 * 1024 * 1024;
@@ -81,6 +83,8 @@ struct Published {
 pub(crate) struct CrlCache {
     entries: Mutex<HashMap<Published, CachedCrl>>,
     capacity: usize,
+    failures: Failures<Published>,
+    fetches: Turns<Published>,
 }
 
 impl Default for CrlCache {
@@ -94,16 +98,28 @@ impl CrlCache {
         Self {
             entries: Mutex::new(HashMap::new()),
             capacity,
+            failures: Failures::default(),
+            fetches: Turns::default(),
         }
     }
 
-    fn fresh(&self, published: &Published, at: DateTime<Utc>) -> Option<SharedCrl> {
+    fn usable(&self, published: &Published, at: DateTime<Utc>) -> Option<SharedCrl> {
         self.entries
             .lock()
             .ok()?
             .get(published)
-            .filter(|entry| entry.is_fresh(at))
+            .filter(|entry| entry.is_usable(at))
             .map(|entry| Arc::clone(&entry.crl))
+    }
+
+    fn is_due(&self, published: &Published, at: DateTime<Utc>) -> bool {
+        let fresh = self.entries.lock().is_ok_and(|entries| {
+            entries
+                .get(published)
+                .is_some_and(|entry| entry.is_fresh(at))
+        });
+
+        !fresh && !self.failures.holds(published, at)
     }
 
     fn settle(
@@ -158,16 +174,37 @@ impl CrlCache {
             issuer: issuer.to_string(),
             url: url.to_string(),
         };
-        if let Some(crl) = self.fresh(&published, at) {
-            return Some(crl);
+        if !self.is_due(&published, at) {
+            return self.usable(&published, at);
         }
 
-        let candidate = transport
-            .get(url, MAX_CRL_BYTES)
-            .await
-            .ok()
-            .and_then(|der| CachedCrl::read(&der, at))
-            .filter(|candidate| candidate.is_in_force(at) && answers(&candidate.crl));
+        let turn = self.fetches.of(&published);
+        let _alone = match turn.try_lock() {
+            Ok(alone) => alone,
+            Err(_) => match self.usable(&published, at) {
+                Some(crl) => return Some(crl),
+                None => turn.lock().await,
+            },
+        };
+        if !self.is_due(&published, at) {
+            return self.usable(&published, at);
+        }
+
+        let candidate = match transport.get(url, MAX_CRL_BYTES).await {
+            Ok(der) => CachedCrl::read(&der, at)
+                .filter(|candidate| candidate.is_in_force(at) && answers(&candidate.crl))
+                .or_else(|| {
+                    warn!(crl.url = url, "the fetched crl could not be used");
+                    None
+                }),
+            Err(error) => {
+                warn!(crl.url = url, %error, "the crl could not be fetched");
+                None
+            }
+        };
+        if candidate.is_none() {
+            self.failures.remember(published.clone(), at);
+        }
 
         self.settle(published, candidate, at)
     }
