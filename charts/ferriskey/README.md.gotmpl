@@ -98,6 +98,8 @@ Client certificate handling is off by default. It lets OAuth clients authenticat
 
 ```yaml
 publicHost: auth.example.com
+ingress:
+  enabled: true
 api:
   server:
     clientCertificate:
@@ -107,7 +109,7 @@ api:
       host: mtls.auth.example.com
 ```
 
-`host` creates a second Ingress and a second HTTPRoute that route only the API. The proxy has to:
+`host` adds a route that reaches only the API: a second Ingress when `ingress.enabled` is true, a second HTTPRoute when `gatewayAPI.httpRoute.enabled` is true. Both are off by default, and the chart then creates no route: route `host` to the API yourself. The proxy has to:
 
 1. ask the client for a certificate on that host only, without requiring one and without validating its chain. FerrisKey validates it against the trust anchors of the realm;
 2. overwrite `header` on that host with the certificate it received, and remove `header` on every other route that reaches the API, the public host included. A certificate is public: if a value sent by a client reaches the API through a trusted proxy, the client authenticates without holding the key;

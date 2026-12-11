@@ -172,7 +172,7 @@ api:
       header: ~
       # -- Proxies allowed to set `header`, each an IP address or a CIDR network. Required with `header`.
       trustedProxies: []
-      # -- Host on which clients present their certificate. It is published as `mtls_endpoint_aliases` and routed to the API by a second Ingress and HTTPRoute, so that the public host never asks a browser for a certificate. Requires `header` and `publicHost`. It is always published over `https`. It sets `SERVER_PUBLIC_URL` from `webapp.api.protocol` and `publicHost`, so do not set that variable again through `api.env`.
+      # -- Host on which clients present their certificate. It is published as `mtls_endpoint_aliases`, so that the public host never asks a browser for a certificate. It is routed to the API by a second Ingress when `ingress.enabled` is true and by a second HTTPRoute when `gatewayAPI.httpRoute.enabled` is true; with both off, route it yourself. Requires `header` and `publicHost`. It is always published over `https`. It sets `SERVER_PUBLIC_URL` to the origin of `webapp.api.url` when that is set, otherwise to `webapp.api.protocol` and `publicHost`, so do not set that variable again through `api.env`.
       host: ~
       # -- Allow the CRL and OCSP sources of a trust anchor to resolve to loopback or private addresses. Turn it on when the certificate authority publishes revocation on an internal network.
       revocationAllowPrivateEndpoints: false
