@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use uuid::Uuid;
 
 use ferriskey_domain::realm::RealmId;
@@ -16,6 +17,32 @@ pub struct IdentityProviderMapper {
     pub config: IdpMapperConfig,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapperSnapshot {
+    pub id: Uuid,
+    pub identity_provider_id: IdentityProviderId,
+    pub realm_id: RealmId,
+    pub name: String,
+    pub mapper_type: String,
+    pub sync_mode: String,
+    pub config: Value,
+}
+
+impl From<&IdentityProviderMapper> for MapperSnapshot {
+    fn from(mapper: &IdentityProviderMapper) -> Self {
+        let (mapper_type, config) = mapper.config.to_wire();
+        Self {
+            id: mapper.id,
+            identity_provider_id: mapper.identity_provider_id,
+            realm_id: mapper.realm_id,
+            name: mapper.name.clone(),
+            mapper_type: mapper_type.to_string(),
+            sync_mode: mapper.sync_mode.as_str().to_string(),
+            config,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

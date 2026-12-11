@@ -10,7 +10,7 @@ pub use claims::{BoundedRegex, ClaimCondition, ClaimMatch, ClaimPath, Conditions
 pub use config::{IdpMapperConfig, IdpMapperSyncMode, MAPPER_TYPES, UserProperty};
 pub use entities::{
     AppliedEffect, AppliedPlan, EffectOutcome, FirstContact, IdentityProviderMapper, MapperGrant,
-    MapperTarget, MappingEffect, MappingPlan,
+    MapperSnapshot, MapperTarget, MappingEffect, MappingPlan,
 };
 pub use error::{IdpMapperError, MapperSkip};
 pub use plan::{plan_mappers, targets_kept_on_update};
