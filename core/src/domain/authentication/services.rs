@@ -5722,36 +5722,39 @@ where
             )
         };
 
-        let confirmation = token_binding(&client, input.client_certificate.as_ref())?;
         let presented_certificate = input
             .client_certificate
             .as_ref()
             .map(Confirmation::of_certificate);
 
-        let params = GrantTypeParams {
-            realm: scope,
-            client,
-            base_url: input.base_url,
-            client_id: input.client_id,
-            client_proof,
-            code: input.code,
-            username: input.username,
-            password: input.password,
-            refresh_token: input.refresh_token,
-            redirect_uri: input.redirect_uri,
-            scope: input.scope,
-            code_verifier: input.code_verifier,
-            resource: input.resource,
-            confirmation,
-            presented_certificate,
-        };
+        let result = match token_binding(&client, input.client_certificate.as_ref()) {
+            Ok(confirmation) => {
+                let params = GrantTypeParams {
+                    realm: scope,
+                    client,
+                    base_url: input.base_url,
+                    client_id: input.client_id,
+                    client_proof,
+                    code: input.code,
+                    username: input.username,
+                    password: input.password,
+                    refresh_token: input.refresh_token,
+                    redirect_uri: input.redirect_uri,
+                    scope: input.scope,
+                    code_verifier: input.code_verifier,
+                    resource: input.resource,
+                    confirmation,
+                    presented_certificate,
+                };
 
-        let result = self
-            .authenticate_with_grant_type(grant_type, params)
-            .instrument(info_span!(
-                "auth.exchange_token.authenticate_with_grant_type"
-            ))
-            .await;
+                self.authenticate_with_grant_type(grant_type, params)
+                    .instrument(info_span!(
+                        "auth.exchange_token.authenticate_with_grant_type"
+                    ))
+                    .await
+            }
+            Err(refused) => Err(refused),
+        };
 
         let duration = (Utc::now() - exchange_start).num_milliseconds();
         match &result {
