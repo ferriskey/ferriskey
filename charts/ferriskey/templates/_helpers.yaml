@@ -182,6 +182,9 @@ default
 {{- if and .host (not $.Values.publicHost) -}}
 {{- fail "publicHost is required when api.server.clientCertificate.host is set" -}}
 {{- end -}}
+{{- if and .host $.Values.ingress.enabled (eq (len $.Values.ingress.mtls.tls) 0) -}}
+{{- fail "ingress.mtls.tls is required when ingress.enabled is true and api.server.clientCertificate.host is set: clients present their certificate in the TLS handshake of that host" -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 

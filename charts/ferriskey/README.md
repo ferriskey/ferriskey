@@ -97,19 +97,26 @@ Client certificate handling is off by default. It lets OAuth clients authenticat
 publicHost: auth.example.com
 ingress:
   enabled: true
+  mtls:
+    tls:
+      - hosts:
+          - mtls.auth.example.com
+        secretName: mtls-auth-example-com-tls
 api:
   server:
     clientCertificate:
       header: Client-Cert
       trustedProxies:
-        - 10.42.0.0/16
+        - 10.0.12.4
       host: mtls.auth.example.com
 ```
 
-`host` adds a route that reaches only the API: a second Ingress when `ingress.enabled` is true, a second HTTPRoute when `gatewayAPI.httpRoute.enabled` is true. Both are off by default, and the chart then creates no route: route `host` to the API yourself. The proxy has to:
+`trustedProxies` is compared with the address the API sees. Every address in it can authenticate as any certificate client by sending `header`, so list the proxy alone. A pod network such as `10.42.0.0/16`, the default of k3s, makes every pod of the cluster a trusted proxy. When the proxy has no stable address, list the smallest network that holds it and restrict the API to the pods of the proxy with a NetworkPolicy. The chart ships none.
+
+`host` adds a route that reaches only the API: a second Ingress when `ingress.enabled` is true, a second HTTPRoute when `gatewayAPI.httpRoute.enabled` is true. The second Ingress needs `ingress.mtls.tls`, since clients present their certificate in the TLS handshake of that host; the chart refuses to render without it. Both are off by default, and the chart then creates no route: route `host` to the API yourself. The proxy has to:
 
 1. ask the client for a certificate on that host only, without requiring one and without validating its chain. FerrisKey validates it against the trust anchors of the realm;
-2. overwrite `header` on that host with the certificate it received, and remove `header` on every other route that reaches the API, the public host included. A certificate is public: if a value sent by a client reaches the API through a trusted proxy, the client authenticates without holding the key;
+2. overwrite `header` on that host with the certificate it received, and remove `header` on every other route that reaches the API, the public host included. A certificate is public: if a value sent by a client reaches the API through a trusted proxy, the client authenticates without holding the key. With `host` set, the HTTPRoute of the public host removes `header` with a `RequestHeaderModifier` filter. The Ingress of the public host does not: remove it through `ingress.annotations`, in the syntax of your controller. Without `host`, clients present their certificate on the public host, and the proxy overwrites `header` there;
 3. send `publicHost` as the upstream `Host` on that host, so that tokens issued there carry the same issuer. The HTTPRoute of the chart does this with a `URLRewrite` filter. On an Ingress it goes in `ingress.mtls.annotations`, in the syntax of your controller;
 4. be the only way to reach the API, from an address listed in `trustedProxies`.
 
@@ -182,10 +189,10 @@ Clients find the mTLS endpoints under `mtls_endpoint_aliases` in the discovery d
 | api.schedulerName | string | `nil` | Scheduler name for the API pods. |
 | api.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":true}` | Security context for the API container. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#securitycontext-v1-core |
 | api.server.allowedOrigins | list | `[]` | Origins always allowed to call the API from a browser, on every route. Per-client web origins only cover realm-scoped routes, so a console served from a different origin than the API must keep its origin here: /config, the health probes and the API docs carry no realm and can be allowed by nothing else. |
-| api.server.clientCertificate.header | string | `nil` | Request header in which the TLS-terminating proxy forwards the client certificate (RFC 9440 `Client-Cert`, or percent-encoded PEM). Setting it turns client certificate handling on (mutual TLS, RFC 8705). The proxy must overwrite this header on the host where clients present a certificate, and remove it on every other route to the API. |
+| api.server.clientCertificate.header | string | `nil` | Request header in which the TLS-terminating proxy forwards the client certificate (RFC 9440 `Client-Cert`, or percent-encoded PEM). Setting it turns client certificate handling on (mutual TLS, RFC 8705). The proxy must overwrite this header on the host where clients present a certificate, and remove it on every other route to the API. With `host` set, the HTTPRoute of the public host removes it; an Ingress does not, so remove it there through `ingress.annotations`. |
 | api.server.clientCertificate.host | string | `nil` | Host on which clients present their certificate. It is published as `mtls_endpoint_aliases`, so that the public host never asks a browser for a certificate. It is routed to the API by a second Ingress when `ingress.enabled` is true and by a second HTTPRoute when `gatewayAPI.httpRoute.enabled` is true; with both off, route it yourself. Requires `header` and `publicHost`. It is always published over `https`. It sets `SERVER_PUBLIC_URL` to the origin of `webapp.api.url` when that is set, otherwise to `webapp.api.protocol` and `publicHost`, so do not set that variable again through `api.env`. |
 | api.server.clientCertificate.revocationAllowPrivateEndpoints | bool | `false` | Allow the CRL and OCSP sources of a trust anchor to resolve to loopback or private addresses. Turn it on when the certificate authority publishes revocation on an internal network. |
-| api.server.clientCertificate.trustedProxies | list | `[]` | Proxies allowed to set `header`, each an IP address or a CIDR network. Required with `header`. |
+| api.server.clientCertificate.trustedProxies | list | `[]` | Proxies allowed to set `header`, each an IP address or a CIDR network. Required with `header`. Every address listed can authenticate as any certificate client by sending the header: list the proxy alone, not the pod network of the cluster, or restrict the API to the pods of the proxy with a NetworkPolicy. |
 | api.server.port | int | `3333` | Port for the server. |
 | api.server.rootPath | string | `"/api"` | Root path for the server. If you edit it, you need to update the liveness and readiness probes. |
 | api.service.annotations | object | `{}` | Annotations on the service for the API pods. |
@@ -344,7 +351,7 @@ Clients find the mTLS endpoints under `mtls_endpoint_aliases` in the discovery d
 | ingress.enabled | bool | `false` | Enable the ingress. |
 | ingress.labels | object | `{}` | Labels on the ingress. |
 | ingress.mtls.annotations | object | `{}` | Annotations on the Ingress of the mTLS host. This is where the controller is told to ask for a client certificate without validating it, to forward it in `api.server.clientCertificate.header`, and to send `publicHost` as the upstream `Host`. |
-| ingress.mtls.tls | list | `[]` | TLS configuration for the Ingress of the mTLS host. |
+| ingress.mtls.tls | list | `[]` | TLS configuration for the Ingress of the mTLS host. Required when `ingress.enabled` is true and `api.server.clientCertificate.host` is set. |
 | ingress.tls | list | `[]` | TLS configuration for the ingress. https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#ingresstls-v1-networking-k8s-io |
 | nameOverride | string | `nil` | Override the name of the release. |
 | opentelemetry.enabled | bool | `false` | Enable OpenTelemetry instrumentation. |

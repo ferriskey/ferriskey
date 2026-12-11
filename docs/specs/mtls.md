@@ -161,6 +161,7 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 
 1. Default values render the same manifests as before.
 2. With the values set, the Deployment carries `SERVER_CLIENT_CERT_HEADER` and `SERVER_CLIENT_CERT_TRUSTED_PROXIES`, plus `SERVER_PUBLIC_URL` and `SERVER_MTLS_PUBLIC_URL` once the mTLS host is named, and the Ingress and HTTPRoute carry the second host.
+3. With the mTLS host named, the HTTPRoute of the public host removes the certificate header, and the chart refuses to render the Ingress of the mTLS host without `ingress.mtls.tls`.
 
 ## Risks
 
@@ -203,3 +204,4 @@ Amended: 2026-12-10 #2130 refreshes a CRL when it is read and too old, not from 
 Amended: 2026-12-10 after review: a trust anchor outside its own validity period issues nothing; a fetched CRL older than the one in use never replaces it and at most 256 CRLs are kept; an OCSP answer without `nextUpdate` is accepted for an hour after its `thisUpdate`.
 Amended: 2026-12-10 realm rules are checked on an update only for the setting the update changes (decision 6).
 Amended: 2026-12-11 after review: revocation evidence is judged when it arrives and a fetch has 10 seconds in all (decision 8); a refresh token is bound in the statement that stores or rotates it; a realm rule reaches the other instances after `CONFIG_CACHE_TTL_SECONDS` (decision 6).
+Amended: 2026-12-11 after the second review: the subject is compared once the chain is trusted (decision 2); the validity period of a self-signed certificate is not read and a certificate client keeps its secret (decision 3); a realm rule is checked at creation for the method the request names, on an update against the stored value, and never for a SAML client (decision 6); adding, changing or removing a trust anchor records a security event; the HTTPRoute of the public host removes the certificate header and the Ingress of the mTLS host needs its TLS section (#2136-3).
