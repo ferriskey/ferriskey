@@ -2585,6 +2585,7 @@ dependencies = [
  "mockall",
  "rand 0.10.3",
  "regex",
+ "regex-syntax",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

@@ -1,11 +1,17 @@
 use std::net::IpAddr;
 
+use regex::{Regex, RegexBuilder};
+use regex_syntax::ast::parse::Parser;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 use utoipa::ToSchema;
 
 use super::{ClientCertificate, DistinguishedName};
+
+const MAX_PATTERN_CHARS: usize = 512;
+const COMPILED_PATTERN_BYTES: usize = 1 << 20;
+const NAME_SEPARATORS: [&str; 2] = [",", ", "];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(
@@ -16,6 +22,7 @@ use super::{ClientCertificate, DistinguishedName};
 )]
 pub enum CertificateSubject {
     SubjectDn(String),
+    SubjectDnPattern(String),
     SanDns(String),
     SanUri(String),
     SanIp(String),
@@ -26,6 +33,7 @@ pub enum CertificateSubject {
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum UncheckedCertificateSubject {
     SubjectDn(String),
+    SubjectDnPattern(String),
     SanDns(String),
     SanUri(String),
     SanIp(String),
@@ -44,17 +52,26 @@ pub enum InvalidCertificateSubject {
     IpAddress,
     #[error("the email address is not written local@domain")]
     Email,
+    #[error("the pattern is not a regular expression of at most 512 characters")]
+    Pattern,
     #[error("`{0}` is not a kind of certificate subject")]
     UnknownKind(String),
 }
 
 impl CertificateSubject {
-    pub const KINDS: [&'static str; 5] =
-        ["subject_dn", "san_dns", "san_uri", "san_ip", "san_email"];
+    pub const KINDS: [&'static str; 6] = [
+        "subject_dn",
+        "subject_dn_pattern",
+        "san_dns",
+        "san_uri",
+        "san_ip",
+        "san_email",
+    ];
 
     pub fn kind(&self) -> &'static str {
         match self {
             Self::SubjectDn(_) => "subject_dn",
+            Self::SubjectDnPattern(_) => "subject_dn_pattern",
             Self::SanDns(_) => "san_dns",
             Self::SanUri(_) => "san_uri",
             Self::SanIp(_) => "san_ip",
@@ -65,6 +82,7 @@ impl CertificateSubject {
     pub fn value(&self) -> String {
         match self {
             Self::SubjectDn(value)
+            | Self::SubjectDnPattern(value)
             | Self::SanDns(value)
             | Self::SanUri(value)
             | Self::SanIp(value)
@@ -76,6 +94,7 @@ impl CertificateSubject {
         let value = value.to_string();
         let unchecked = match kind {
             "subject_dn" => UncheckedCertificateSubject::SubjectDn(value),
+            "subject_dn_pattern" => UncheckedCertificateSubject::SubjectDnPattern(value),
             "san_dns" => UncheckedCertificateSubject::SanDns(value),
             "san_uri" => UncheckedCertificateSubject::SanUri(value),
             "san_ip" => UncheckedCertificateSubject::SanIp(value),
@@ -92,6 +111,11 @@ impl CertificateSubject {
         match self {
             Self::SubjectDn(expected) => DistinguishedName::parse_rfc4514(expected)
                 .is_ok_and(|expected| expected.matches(certificate.subject())),
+            Self::SubjectDnPattern(pattern) => whole_name_pattern(pattern).is_some_and(|pattern| {
+                NAME_SEPARATORS.iter().any(|separator| {
+                    pattern.is_match(&certificate.subject().written_with(separator))
+                })
+            }),
             Self::SanDns(expected) => names
                 .dns
                 .iter()
@@ -106,6 +130,27 @@ impl CertificateSubject {
                 .any(|email| same_mailbox(email, expected)),
         }
     }
+}
+
+fn whole_name_pattern(pattern: &str) -> Option<Regex> {
+    let usable = !pattern.trim().is_empty() && pattern.chars().count() <= MAX_PATTERN_CHARS;
+    if !usable {
+        return None;
+    }
+    let written = Parser::new().parse_with_comments(pattern).ok()?;
+    let ends_in_a_comment = written
+        .comments
+        .iter()
+        .any(|comment| comment.span.end.offset == pattern.len());
+    let closing = match ends_in_a_comment {
+        true => "\n)$",
+        false => ")$",
+    };
+
+    RegexBuilder::new(&format!("^(?:{pattern}{closing}"))
+        .size_limit(COMPILED_PATTERN_BYTES)
+        .build()
+        .ok()
 }
 
 const MAILBOX_SEPARATOR: char = '@';
@@ -176,6 +221,9 @@ impl TryFrom<UncheckedCertificateSubject> for CertificateSubject {
                         InvalidCertificateSubject::DistinguishedName(error.to_string())
                     })
             }
+            UncheckedCertificateSubject::SubjectDnPattern(pattern) => whole_name_pattern(&pattern)
+                .map(|_| Self::SubjectDnPattern(pattern))
+                .ok_or(InvalidCertificateSubject::Pattern),
             UncheckedCertificateSubject::SanDns(value) => {
                 let name = value.trim().to_ascii_lowercase();
                 let usable = !name.is_empty()
@@ -341,6 +389,98 @@ mod tests {
                     .is_ok_and(|subject| !subject.matches(&certificate))
                     || CertificateSubject::from_kind_and_value(kind, value).is_err(),
                 "{kind} {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_2131_1_a_pattern_is_accepted_when_it_matches_the_whole_name() {
+        let certificate = billing_certificate();
+
+        for pattern in [
+            "CN=billing,C=FR",
+            "CN=billing, C=FR",
+            "CN=bill.*,C=FR",
+            "CN=[a-z]+, C=(FR|DE)",
+            ".*",
+        ] {
+            assert!(
+                subject("subject_dn_pattern", pattern).matches(&certificate),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_2131_2_a_pattern_that_covers_only_part_of_the_name_is_refused() {
+        let certificate = billing_certificate();
+
+        for pattern in [
+            "CN=bill",
+            "CN=billing",
+            "C=FR",
+            "billing",
+            "CN=billing,C=F",
+            "CN=billing-2,C=FR",
+        ] {
+            assert!(
+                !subject("subject_dn_pattern", pattern).matches(&certificate),
+                "{pattern}"
+            );
+        }
+
+        let other = subject("subject_dn_pattern", "CN=app");
+        assert!(!other.matches(&billing_certificate()));
+    }
+
+    #[test]
+    fn an_alternation_cannot_escape_the_whole_name_rule() {
+        let certificate = billing_certificate();
+
+        assert!(!subject("subject_dn_pattern", "CN=bill|X").matches(&certificate));
+        assert!(!subject("subject_dn_pattern", "X|C=FR").matches(&certificate));
+        assert!(subject("subject_dn_pattern", "X|CN=billing,C=FR").matches(&certificate));
+    }
+
+    #[test]
+    fn a_pattern_that_ends_in_a_comment_still_covers_the_whole_name() {
+        let certificate = billing_certificate();
+
+        for pattern in [
+            "(?x)CN=billing,C=FR # the billing service",
+            "(?x) CN=billing , C=FR # the billing service\n",
+            "(?x)CN=bill.* # every billing service",
+        ] {
+            assert!(
+                subject("subject_dn_pattern", pattern).matches(&certificate),
+                "{pattern}"
+            );
+        }
+        for pattern in ["(?x)CN=billing # no country", "(?x)C=FR # no name"] {
+            assert!(
+                !subject("subject_dn_pattern", pattern).matches(&certificate),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_2131_3_an_invalid_pattern_is_refused() {
+        let too_long = "a".repeat(513);
+
+        for pattern in [
+            "",
+            "   ",
+            "CN=(billing",
+            "CN=[a-",
+            "(?<n>",
+            "CN=bill)|(X",
+            too_long.as_str(),
+        ] {
+            assert_eq!(
+                CertificateSubject::from_kind_and_value("subject_dn_pattern", pattern),
+                Err(InvalidCertificateSubject::Pattern),
+                "{pattern:?}"
             );
         }
     }

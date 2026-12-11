@@ -1,0 +1,1 @@
+ALTER TABLE clients VALIDATE CONSTRAINT ck_clients_certificate_subject;
