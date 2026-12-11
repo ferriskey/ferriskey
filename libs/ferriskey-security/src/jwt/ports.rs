@@ -26,6 +26,7 @@ pub struct RefreshTokenSuccessor {
     pub jti: Uuid,
     pub expires_at: Option<DateTime<Utc>>,
     pub token_hash: Option<RefreshTokenHash>,
+    pub certificate_thumbprint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +89,7 @@ pub trait RefreshTokenRepository: Send + Sync {
         token_hash: Option<RefreshTokenHash>,
         client_id: Option<String>,
         scope: Option<String>,
+        certificate_thumbprint: Option<String>,
     ) -> impl Future<Output = Result<RefreshToken, SecurityError>> + Send;
 
     /// Create a new refresh token that belongs to an existing token family.
@@ -130,6 +132,7 @@ pub trait RefreshTokenRepository: Send + Sync {
         token_hash: Option<RefreshTokenHash>,
         client_id: Option<String>,
         scope: Option<String>,
+        certificate_thumbprint: Option<String>,
     ) -> impl Future<Output = Result<RotateOutcome, SecurityError>> + Send;
 
     fn consume_and_rotate(
@@ -144,12 +147,6 @@ pub trait RefreshTokenRepository: Send + Sync {
         &self,
         hash: RefreshTokenHash,
     ) -> impl Future<Output = Result<Option<RefreshToken>, SecurityError>> + Send;
-
-    fn bind_certificate(
-        &self,
-        jti: Uuid,
-        thumbprint: &str,
-    ) -> impl Future<Output = Result<(), SecurityError>> + Send;
 
     fn revoke_by_hash(
         &self,

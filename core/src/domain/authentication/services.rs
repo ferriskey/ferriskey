@@ -42,7 +42,7 @@ use crate::domain::authentication::client_assertion::ports::{
 };
 use crate::domain::authentication::client_authentication::{
     ClientGrant, ClientPresentation, ClientProof, authenticate_client, authorize_client,
-    ensure_refresh_binding, refresh_binding, token_binding,
+    bound_thumbprint, ensure_refresh_binding, refresh_binding, token_binding,
 };
 use crate::domain::authentication::login_context::{LoginContext, VerifiedLogin};
 use crate::domain::authentication::mapper_engine::{
@@ -2557,7 +2557,6 @@ where
         plan: RefreshPlan,
         refresh_row: RefreshRow,
     ) -> Result<(Jwt, Jwt, Option<Jwt>), CoreError> {
-        let refresh_jti = plan.jti;
         let signed = self
             .sign_access_token(
                 client_scopes,
@@ -2597,6 +2596,7 @@ where
                             plan.hash(),
                             Some(input.client_id.clone()),
                             signed.claims.scope.clone(),
+                            bound_thumbprint(input.confirmation.as_ref()),
                         )
                         .await
                         .map_err(|_| CoreError::InternalServerError)
@@ -2605,17 +2605,6 @@ where
                     .instrument(info_span!("auth.create_jwt.persist"))
                     .await?;
             }
-        }
-
-        if let Some(thumbprint) = input
-            .confirmation
-            .as_ref()
-            .and_then(|confirmation| confirmation.certificate_thumbprint.as_ref())
-        {
-            self.refresh_token_repository
-                .bind_certificate(refresh_jti, thumbprint.as_str())
-                .await
-                .map_err(|_| CoreError::InternalServerError)?;
         }
 
         Ok((signed.jwt, refresh_token, signed.id_token))
@@ -3886,6 +3875,7 @@ where
                     jti: plan.jti,
                     expires_at: Some(plan.expires_at),
                     token_hash: plan.hash(),
+                    certificate_thumbprint: bound_thumbprint(params.confirmation.as_ref()),
                 },
                 binding.clone(),
             )
@@ -4097,6 +4087,7 @@ where
                 plan.hash(),
                 Some(params.client_id.clone()),
                 claims.scope.clone(),
+                bound_thumbprint(params.confirmation.as_ref()),
             )
             .await
             .map_err(|_| CoreError::InternalServerError)?;
@@ -6964,6 +6955,7 @@ where
                     plan.hash(),
                     Some(String::new()),
                     claims.scope.clone(),
+                    None,
                 )
                 .await
                 .map_err(|_| CoreError::InternalServerError)

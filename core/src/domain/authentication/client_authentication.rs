@@ -177,13 +177,15 @@ pub fn token_binding(
         .ok_or(CoreError::InvalidRequest)
 }
 
+pub fn bound_thumbprint(confirmation: Option<&Confirmation>) -> Option<String> {
+    confirmation
+        .and_then(|confirmation| confirmation.certificate_thumbprint.as_ref())
+        .map(|thumbprint| thumbprint.as_str().to_string())
+}
+
 pub fn refresh_binding(client: &Client, presented: Option<&Confirmation>) -> RefreshBinding {
     match client.public_client {
-        true => RefreshBinding::Presented(
-            presented
-                .and_then(|confirmation| confirmation.certificate_thumbprint.as_ref())
-                .map(|thumbprint| thumbprint.as_str().to_string()),
-        ),
+        true => RefreshBinding::Presented(bound_thumbprint(presented)),
         false => RefreshBinding::Unchecked,
     }
 }

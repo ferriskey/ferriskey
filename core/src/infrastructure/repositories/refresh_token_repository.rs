@@ -49,7 +49,8 @@ const ROTATE_SQL: &str = "\
 UPDATE refresh_tokens
 SET previous_jti = jti, previous_token_hash = token_hash, jti = $3, token_hash = $4,
     expires_at = $5, created_at = $6, rotated_at = $7, replaced_by = NULL,
-    client_id = $8, scope = $9
+    client_id = $8, scope = $9,
+    certificate_thumbprint = COALESCE($12, certificate_thumbprint)
 WHERE id = $1 AND jti = $2 AND status = 'active' AND user_id = $10 AND family_id = $11
 RETURNING
         id, jti, user_id, revoked, expires_at, created_at, family_id, status, replaced_by,
@@ -59,7 +60,8 @@ RETURNING
 const CONSUME_AND_ROTATE_SQL: &str = "\
 UPDATE refresh_tokens t
 SET previous_jti = o.jti, previous_token_hash = o.token_hash, jti = $5, token_hash = $7,
-    expires_at = $6, created_at = $4, rotated_at = $3, replaced_by = NULL
+    expires_at = $6, created_at = $4, rotated_at = $3, replaced_by = NULL,
+    certificate_thumbprint = COALESCE($10, t.certificate_thumbprint)
 FROM (
     SELECT
             id, jti, user_id, revoked, expires_at, created_at, family_id, status, replaced_by,
@@ -140,6 +142,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
         token_hash: Option<RefreshTokenHash>,
         client_id: Option<String>,
         scope: Option<String>,
+        certificate_thumbprint: Option<String>,
     ) -> Result<RefreshToken, JwtError> {
         let family_id = Uuid::new_v4();
         let model = crate::entity::refresh_tokens::ActiveModel {
@@ -160,7 +163,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             scope: Set(scope),
             previous_jti: Set(None),
             previous_token_hash: Set(None),
-            certificate_thumbprint: Set(None),
+            certificate_thumbprint: Set(certificate_thumbprint),
         };
 
         let refresh_token = model
@@ -267,6 +270,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
         token_hash: Option<RefreshTokenHash>,
         client_id: Option<String>,
         scope: Option<String>,
+        certificate_thumbprint: Option<String>,
     ) -> Result<RotateOutcome, JwtError> {
         let now = Utc::now();
 
@@ -287,6 +291,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
                     scope.into(),
                     user_id.into(),
                     family_id.into(),
+                    certificate_thumbprint.into(),
                 ],
             ))
             .await
@@ -330,6 +335,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
                     hash_value(successor.token_hash).into(),
                     checked.into(),
                     presented.into(),
+                    successor.certificate_thumbprint.into(),
                 ],
             ))
             .await
@@ -368,19 +374,6 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             let current = model.token_hash.as_deref() == Some(hash.0.as_slice());
             as_presented(model, current)
         }))
-    }
-
-    async fn bind_certificate(&self, jti: Uuid, thumbprint: &str) -> Result<(), JwtError> {
-        crate::entity::refresh_tokens::Entity::update_many()
-            .col_expr(
-                crate::entity::refresh_tokens::Column::CertificateThumbprint,
-                Expr::value(thumbprint.to_string()),
-            )
-            .filter(crate::entity::refresh_tokens::Column::Jti.eq(jti))
-            .exec(&self.db)
-            .await
-            .map(|_| ())
-            .map_err(|e| JwtError::GenerationError(e.to_string()))
     }
 
     async fn revoke_by_hash(
@@ -494,6 +487,8 @@ mod tests {
 
     use super::*;
 
+    const THUMBPRINT: &str = "LCa0a2j_xo_5m0U8HTBBNBNCLXBkg7-g-YpeiGJm564";
+
     struct Seeded {
         repository: PostgresRefreshTokenRepository,
         pool: sqlx::PgPool,
@@ -566,6 +561,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await
             .expect("issue a refresh token")
@@ -575,6 +571,15 @@ mod tests {
         seeded: &Seeded,
         client_id: &str,
         lifetime: chrono::Duration,
+    ) -> (OpaqueRefreshToken, RefreshToken) {
+        issue_opaque_bound_to(seeded, client_id, lifetime, None).await
+    }
+
+    async fn issue_opaque_bound_to(
+        seeded: &Seeded,
+        client_id: &str,
+        lifetime: chrono::Duration,
+        certificate_thumbprint: Option<&str>,
     ) -> (OpaqueRefreshToken, RefreshToken) {
         let token = OpaqueRefreshToken::generate();
         let stored = seeded
@@ -588,6 +593,7 @@ mod tests {
                 Some(token.hash()),
                 Some(client_id.to_string()),
                 Some("openid profile".to_string()),
+                certificate_thumbprint.map(str::to_string),
             )
             .await
             .expect("issue an opaque refresh token");
@@ -595,10 +601,15 @@ mod tests {
     }
 
     fn successor() -> RefreshTokenSuccessor {
+        successor_bound_to(None)
+    }
+
+    fn successor_bound_to(certificate_thumbprint: Option<&str>) -> RefreshTokenSuccessor {
         RefreshTokenSuccessor {
             jti: Uuid::new_v4(),
             expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
             token_hash: Some(OpaqueRefreshToken::generate().hash()),
+            certificate_thumbprint: certificate_thumbprint.map(str::to_string),
         }
     }
 
@@ -620,6 +631,14 @@ mod tests {
     }
 
     async fn rotate(seeded: &Seeded, old: &RefreshToken) -> RotateOutcome {
+        rotate_bound_to(seeded, old, None).await
+    }
+
+    async fn rotate_bound_to(
+        seeded: &Seeded,
+        old: &RefreshToken,
+        certificate_thumbprint: Option<&str>,
+    ) -> RotateOutcome {
         seeded
             .repository
             .rotate(
@@ -632,6 +651,7 @@ mod tests {
                 None,
                 None,
                 None,
+                certificate_thumbprint.map(str::to_string),
             )
             .await
             .expect("rotate")
@@ -866,7 +886,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
     async fn a_bound_token_is_consumed_only_with_its_certificate_when_the_binding_is_checked() {
-        const THUMBPRINT: &str = "LCa0a2j_xo_5m0U8HTBBNBNCLXBkg7-g-YpeiGJm564";
         let seeded = seed().await;
         let consume_with = |token: OpaqueRefreshToken, binding: RefreshBinding| {
             let repository = &seeded.repository;
@@ -879,12 +898,9 @@ mod tests {
         };
         let presenting = |thumbprint: &str| RefreshBinding::Presented(Some(thumbprint.to_string()));
 
-        let (bound, stored) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
-        seeded
-            .repository
-            .bind_certificate(stored.jti, THUMBPRINT)
-            .await
-            .expect("bind");
+        let (bound, _) =
+            issue_opaque_bound_to(&seeded, "web", chrono::Duration::hours(1), Some(THUMBPRINT))
+                .await;
         for refused in [RefreshBinding::Presented(None), presenting("another")] {
             assert!(matches!(
                 consume_with(bound.clone(), refused).await,
@@ -898,12 +914,9 @@ mod tests {
         };
         assert_eq!(consumed.certificate_thumbprint.as_deref(), Some(THUMBPRINT));
 
-        let (unchecked, stored) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
-        seeded
-            .repository
-            .bind_certificate(stored.jti, THUMBPRINT)
-            .await
-            .expect("bind");
+        let (unchecked, _) =
+            issue_opaque_bound_to(&seeded, "web", chrono::Duration::hours(1), Some(THUMBPRINT))
+                .await;
         assert!(matches!(
             consume_with(unchecked, RefreshBinding::Unchecked).await,
             ConsumeOutcome::Rotated { .. }
@@ -914,6 +927,73 @@ mod tests {
             consume_with(unbound, RefreshBinding::Presented(None)).await,
             ConsumeOutcome::Rotated { .. }
         ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_token_issued_for_a_certificate_is_stored_bound_to_it() {
+        let seeded = seed().await;
+
+        let (_, bound) =
+            issue_opaque_bound_to(&seeded, "web", chrono::Duration::hours(1), Some(THUMBPRINT))
+                .await;
+        let (_, unbound) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
+
+        assert_eq!(bound.certificate_thumbprint.as_deref(), Some(THUMBPRINT));
+        assert_eq!(unbound.certificate_thumbprint, None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn consuming_a_token_binds_its_successor_in_the_same_statement() {
+        let seeded = seed().await;
+        let consume_into = |token: OpaqueRefreshToken, successor: RefreshTokenSuccessor| {
+            let repository = &seeded.repository;
+            async move {
+                let outcome = repository
+                    .consume_and_rotate(token.hash(), "web", successor, RefreshBinding::Unchecked)
+                    .await
+                    .expect("consume");
+                match outcome {
+                    ConsumeOutcome::Rotated { successor, .. } => successor.certificate_thumbprint,
+                    ConsumeOutcome::NotConsumed => panic!("the token is consumed"),
+                }
+            }
+        };
+
+        let (unbound, _) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
+        assert_eq!(
+            consume_into(unbound, successor_bound_to(Some(THUMBPRINT))).await,
+            Some(THUMBPRINT.to_string())
+        );
+
+        let (bound, _) =
+            issue_opaque_bound_to(&seeded, "web", chrono::Duration::hours(1), Some(THUMBPRINT))
+                .await;
+        assert_eq!(
+            consume_into(bound, successor()).await,
+            Some(THUMBPRINT.to_string())
+        );
+
+        let (never_bound, _) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
+        assert_eq!(consume_into(never_bound, successor()).await, None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_legacy_rotation_binds_its_successor_in_the_same_statement() {
+        let seeded = seed().await;
+        let successor_of = |outcome: RotateOutcome| match outcome {
+            RotateOutcome::Rotated(successor) => successor,
+            RotateOutcome::Conflict => panic!("the token rotates"),
+        };
+
+        let first = issue(&seeded, None, None).await;
+        let second = successor_of(rotate_bound_to(&seeded, &first, Some(THUMBPRINT)).await);
+        assert_eq!(second.certificate_thumbprint.as_deref(), Some(THUMBPRINT));
+
+        let third = successor_of(rotate(&seeded, &second).await);
+        assert_eq!(third.certificate_thumbprint.as_deref(), Some(THUMBPRINT));
     }
 
     #[tokio::test]
@@ -1039,6 +1119,7 @@ mod tests {
                 Some(next.hash()),
                 Some("web".to_string()),
                 Some("openid".to_string()),
+                None,
             )
             .await
             .expect("rotate");
@@ -1094,6 +1175,7 @@ mod tests {
                     jti: Uuid::new_v4(),
                     expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
                     token_hash: Some(third.hash()),
+                    certificate_thumbprint: None,
                 },
                 RefreshBinding::Unchecked,
             )
