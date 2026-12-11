@@ -3,7 +3,9 @@ use std::str::FromStr;
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::HeaderMap;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::alphabet;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
+use base64::engine::{DecodePaddingMode, Engine};
 use ferriskey_core::domain::certificate::{ClientCertificate, parse_client_certificate};
 use thiserror::Error;
 use url::Url;
@@ -101,6 +103,11 @@ fn pem_body(text: &str) -> Option<String> {
     })
 }
 
+const BYTE_SEQUENCE: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
 fn certificate_bytes(value: &str) -> Option<Vec<u8>> {
     let value = value.trim();
 
@@ -108,7 +115,7 @@ fn certificate_bytes(value: &str) -> Option<Vec<u8>> {
         .strip_prefix(':')
         .and_then(|rest| rest.strip_suffix(':'))
     {
-        return STANDARD.decode(encoded).ok();
+        return BYTE_SEQUENCE.decode(encoded).ok();
     }
 
     let text = urlencoding::decode(value).ok()?;
@@ -149,7 +156,7 @@ pub fn presented_certificate(
 
 fn is_origin(value: &str) -> bool {
     Url::parse(value).is_ok_and(|url| {
-        matches!(url.scheme(), "https" | "http")
+        url.scheme() == "https"
             && url.host().is_some()
             && url.username().is_empty()
             && url.password().is_none()
@@ -166,7 +173,7 @@ pub fn check_client_certificate_settings(args: &Args) -> Result<(), String> {
 
     if !is_origin(mtls_public_url) {
         return Err(format!(
-            "SERVER_MTLS_PUBLIC_URL: `{mtls_public_url}` is not an origin (scheme://host[:port])"
+            "SERVER_MTLS_PUBLIC_URL: `{mtls_public_url}` is not an https origin (https://host[:port])"
         ));
     }
 
@@ -357,6 +364,24 @@ AEXbKGdk6NaU/6gUaA==
     }
 
     #[test]
+    fn a_byte_sequence_without_its_padding_is_read() {
+        let padded = leaf_base64();
+        let unpadded = padded.trim_end_matches('=');
+        assert_ne!(padded, unpadded);
+        let value = format!(":{unpadded}:");
+
+        let certificate =
+            presented_certificate(&headers(&[&value]), peer(PROXY), Some(&settings()));
+
+        assert_eq!(
+            certificate
+                .as_ref()
+                .map(|certificate| certificate.thumbprint().as_str()),
+            Some(LEAF_THUMBPRINT)
+        );
+    }
+
+    #[test]
     fn spec_2127_5_a_header_from_another_peer_is_ignored() {
         let headers = headers(&[&rfc9440()]);
 
@@ -433,6 +458,7 @@ AEXbKGdk6NaU/6gUaA==
             "https://mtls.auth.example/realms",
             "https://mtls.auth.example?x=1",
             "https://user@mtls.auth.example",
+            "http://mtls.auth.example",
             "https://mtls.auth.example/ /",
             " ",
         ] {

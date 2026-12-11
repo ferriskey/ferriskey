@@ -92,8 +92,8 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 
 1. With no setting, both metadata documents have no `mtls_endpoint_aliases`.
 2. With the header, the proxies, `SERVER_PUBLIC_URL` and `SERVER_MTLS_PUBLIC_URL` set, both documents list the token, revocation, introspection, device authorization and pushed authorization endpoints under the mTLS host, the OpenID document also `userinfo_endpoint`, and the other endpoints do not move.
-3. `SERVER_CLIENT_CERT_HEADER` without `SERVER_CLIENT_CERT_TRUSTED_PROXIES` is refused at startup. So is `SERVER_MTLS_PUBLIC_URL` without the header or without `SERVER_PUBLIC_URL`.
-4. A certificate in the header is read when the peer is in a trusted network, in both encodings.
+3. `SERVER_CLIENT_CERT_HEADER` without `SERVER_CLIENT_CERT_TRUSTED_PROXIES` is refused at startup. So is `SERVER_MTLS_PUBLIC_URL` without the header or without `SERVER_PUBLIC_URL`. So is a `SERVER_MTLS_PUBLIC_URL` that is not an `https` origin.
+4. A certificate in the header is read when the peer is in a trusted network, in both encodings. An RFC 9440 byte sequence is read with or without its `=` padding.
 5. The same header from another peer, a repeated header, an empty value and an unparsable value give no certificate.
 
 ### #2128

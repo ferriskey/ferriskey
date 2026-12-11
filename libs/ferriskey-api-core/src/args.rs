@@ -519,7 +519,7 @@ pub struct ServerArgs {
         long = "server-mtls-public-url",
         env = "SERVER_MTLS_PUBLIC_URL",
         name = "SERVER_MTLS_PUBLIC_URL",
-        long_help = "The origin clients reach to present a certificate, as scheme://host[:port]. It is published as mtls_endpoint_aliases (RFC 8705), so that only this host asks for a certificate and browsers on the public host are never prompted. Requires SERVER_PUBLIC_URL and SERVER_CLIENT_CERT_HEADER."
+        long_help = "The origin clients reach to present a certificate, as https://host[:port]: a certificate is only presented over TLS. It is published as mtls_endpoint_aliases (RFC 8705), so that only this host asks for a certificate and browsers on the public host are never prompted. Requires SERVER_PUBLIC_URL and SERVER_CLIENT_CERT_HEADER."
     )]
     pub mtls_public_url: Option<String>,
 }
