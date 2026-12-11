@@ -363,6 +363,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bound_tokens_are_refused_while_certificate_handling_is_off() {
+        let service = service(
+            MockClientRepository::new(),
+            MockRedirectUriRepository::new(),
+            IpRateLimiter::per_minute(10),
+            RealmBudget::per_hour(10),
+        );
+        let asking_for_bound_tokens = ClientRegistrationRequest {
+            tls_client_certificate_bound_access_tokens: Some(true),
+            ..request("none")
+        };
+
+        assert!(matches!(
+            service
+                .register(
+                    "acme",
+                    ip(1),
+                    asking_for_bound_tokens,
+                    CertificateHandling::Off
+                )
+                .await,
+            Err(RegistrationError::InvalidClientMetadata(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn a_realm_without_registration_answers_so_whatever_the_metadata_asks_for() {
         let service = service_of(
             realms_registering(false),
