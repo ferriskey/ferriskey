@@ -167,6 +167,8 @@ async fn main() -> Result<(), anyhow::Error> {
     }
 
     ferriskey_api_core::url::check_webapp_url_settings(&args).map_err(anyhow::Error::msg)?;
+    ferriskey_api_core::client_certificate::check_client_certificate_settings(&args)
+        .map_err(anyhow::Error::msg)?;
 
     let app_state = state(args.clone()).await?;
 

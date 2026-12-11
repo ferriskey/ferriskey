@@ -1,12 +1,15 @@
 #![allow(deprecated)]
 
-use std::{fmt::Display, num::NonZeroUsize, path::PathBuf, time::Duration};
+use std::{fmt::Display, net::IpAddr, num::NonZeroUsize, path::PathBuf, time::Duration};
 
+use axum::http::HeaderName;
 use clap::{Parser, Subcommand, ValueEnum};
 use ferriskey_core::domain::common::{
     DatabaseConfig, FerriskeyConfig, PasswordHashingCost, RefreshTokenCommit, RefreshTokenFormat,
 };
 use url::Url;
+
+use crate::client_certificate::TrustedNetwork;
 
 #[derive(Debug, Clone, Copy, ValueEnum, Default, PartialEq, Eq)]
 pub enum RefreshTokenFormatArg {
@@ -510,6 +513,15 @@ pub struct ServerArgs {
     pub request_timeout_seconds: u64,
     #[command(flatten)]
     pub tls: Option<ServerTlsArgs>,
+    #[command(flatten)]
+    pub client_certificate: Option<ClientCertificateArgs>,
+    #[arg(
+        long = "server-mtls-public-url",
+        env = "SERVER_MTLS_PUBLIC_URL",
+        name = "SERVER_MTLS_PUBLIC_URL",
+        long_help = "The origin clients reach to present a certificate, as https://host[:port]: a certificate is only presented over TLS. It is published as mtls_endpoint_aliases (RFC 8705), so that only this host asks for a certificate and browsers on the public host are never prompted. Requires SERVER_PUBLIC_URL and SERVER_CLIENT_CERT_HEADER."
+    )]
+    pub mtls_public_url: Option<String>,
 }
 
 impl Default for ServerArgs {
@@ -524,6 +536,8 @@ impl Default for ServerArgs {
             token_max_in_flight: None,
             request_timeout_seconds: DEFAULT_SERVER_REQUEST_TIMEOUT_SECONDS,
             tls: None,
+            client_certificate: None,
+            mtls_public_url: None,
         }
     }
 }
@@ -531,6 +545,41 @@ impl Default for ServerArgs {
 impl ServerArgs {
     pub fn request_timeout(&self) -> Option<Duration> {
         bounded(self.request_timeout_seconds)
+    }
+
+    pub fn client_certificates_enabled(&self) -> bool {
+        self.client_certificate.is_some()
+    }
+}
+
+#[derive(clap::Args, Debug, Clone)]
+#[group(requires_all = ["SERVER_CLIENT_CERT_HEADER", "SERVER_CLIENT_CERT_TRUSTED_PROXIES"])]
+pub struct ClientCertificateArgs {
+    #[arg(
+        long = "server-client-cert-header",
+        env = "SERVER_CLIENT_CERT_HEADER",
+        name = "SERVER_CLIENT_CERT_HEADER",
+        long_help = "The request header in which the TLS-terminating proxy forwards the client certificate, as an RFC 9440 byte sequence (Client-Cert) or as percent-encoded PEM (nginx $ssl_client_escaped_cert). Setting it turns client certificate handling on. The proxy must overwrite this header on every request it forwards: a value sent by a client would otherwise be taken for a certificate the proxy saw.",
+        required = false
+    )]
+    pub header: HeaderName,
+    #[arg(
+        long = "server-client-cert-trusted-proxies",
+        env = "SERVER_CLIENT_CERT_TRUSTED_PROXIES",
+        name = "SERVER_CLIENT_CERT_TRUSTED_PROXIES",
+        num_args = 1..,
+        value_delimiter = ',',
+        long_help = "The proxies allowed to set SERVER_CLIENT_CERT_HEADER, comma-separated, each an IP address or a CIDR network. The header is read only when the TCP peer is one of them and ignored from anyone else.",
+        required = false
+    )]
+    pub trusted_proxies: Vec<TrustedNetwork>,
+}
+
+impl ClientCertificateArgs {
+    pub fn trusts(&self, peer: IpAddr) -> bool {
+        self.trusted_proxies
+            .iter()
+            .any(|network| network.contains(peer))
     }
 }
 
@@ -647,6 +696,90 @@ mod test {
     struct DatabaseOnly {
         #[command(flatten)]
         db: DatabaseArgs,
+    }
+
+    #[derive(Parser)]
+    struct ServerOnly {
+        #[command(flatten)]
+        server: ServerArgs,
+    }
+
+    mod client_certificate {
+        use super::*;
+        use clap::{CommandFactory, FromArgMatches};
+
+        fn parse<const N: usize>(arguments: [&'static str; N]) -> Result<ServerArgs, clap::Error> {
+            let command = ServerOnly::command().mut_args(|argument| argument.env(None::<&str>));
+            let matches = command.try_get_matches_from(arguments)?;
+
+            ServerOnly::from_arg_matches(&matches).map(|parsed| parsed.server)
+        }
+
+        #[test]
+        fn certificate_handling_is_off_by_default() {
+            let server = parse(["ferriskey"]).expect("parse");
+
+            assert!(server.client_certificate.is_none());
+            assert!(!server.client_certificates_enabled());
+            assert!(!ServerArgs::default().client_certificates_enabled());
+        }
+
+        #[test]
+        fn the_header_and_its_proxies_turn_it_on() {
+            let server = parse([
+                "ferriskey",
+                "--server-client-cert-header",
+                "Client-Cert",
+                "--server-client-cert-trusted-proxies",
+                "10.0.0.0/8,192.168.1.7",
+            ])
+            .expect("parse");
+            let settings = server.client_certificate.as_ref().expect("settings");
+
+            assert!(server.client_certificates_enabled());
+            assert_eq!(settings.header.as_str(), "client-cert");
+            assert_eq!(settings.trusted_proxies.len(), 2);
+            assert!(settings.trusts("10.9.9.9".parse().expect("address")));
+            assert!(settings.trusts("192.168.1.7".parse().expect("address")));
+            assert!(!settings.trusts("192.168.1.8".parse().expect("address")));
+        }
+
+        #[test]
+        fn spec_2127_3_the_header_without_its_proxies_is_refused() {
+            assert!(parse(["ferriskey", "--server-client-cert-header", "Client-Cert"]).is_err());
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-client-cert-trusted-proxies",
+                    "10.0.0.0/8"
+                ])
+                .is_err()
+            );
+        }
+
+        #[test]
+        fn an_unusable_header_name_or_proxy_is_refused() {
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-client-cert-header",
+                    "client cert",
+                    "--server-client-cert-trusted-proxies",
+                    "10.0.0.0/8",
+                ])
+                .is_err()
+            );
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-client-cert-header",
+                    "Client-Cert",
+                    "--server-client-cert-trusted-proxies",
+                    "proxy.internal",
+                ])
+                .is_err()
+            );
+        }
     }
 
     mod database_pool {
