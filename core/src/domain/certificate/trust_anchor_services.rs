@@ -7,7 +7,8 @@ use tracing::instrument;
 use crate::domain::authentication::value_objects::Identity;
 use crate::domain::certificate::{
     CreateTrustAnchorInput, RevocationSettings, TrustAnchor, TrustAnchorReference,
-    TrustAnchorRepository, TrustAnchorService, UpdateTrustAnchorInput, parse_ca_certificate_pem,
+    TrustAnchorRepository, TrustAnchorService, UnknownRevocationStatus, UpdateTrustAnchorInput,
+    parse_ca_certificate_pem,
 };
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::generate_uuid_v7;
@@ -96,6 +97,10 @@ where
                     "name": anchor.name,
                     "subject": anchor.subject,
                     "thumbprint": anchor.thumbprint,
+                    "crl_url": anchor.revocation.crl_url,
+                    "ocsp_url": anchor.revocation.ocsp_url,
+                    "accept_unknown_revocation_status":
+                        anchor.revocation.unknown_status == UnknownRevocationStatus::Accept,
                 })),
             )
             .await
@@ -236,6 +241,8 @@ where
             ..existing
         };
         self.trust_anchor_repository.update(&anchor).await?;
+        self.record(&identity, SecurityEventType::TrustAnchorUpdated, &anchor)
+            .await?;
         Ok(anchor)
     }
 }
@@ -243,7 +250,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::certificate::UnknownRevocationStatus;
     use crate::domain::certificate::trust_anchor::MockTrustAnchorRepository;
     use crate::domain::client::ports::MockClientRepository;
     use crate::domain::common::policies::FerriskeyPolicy;
@@ -795,7 +801,12 @@ mod tests {
             .withf(move |anchor| anchor.realm_id == realm_id && anchor.name == "renamed")
             .times(1)
             .returning(|_| Box::pin(async { Ok(()) }));
-        let service = service(&realm, manager(), anchors);
+        let service = service_recording(
+            &realm,
+            manager(),
+            anchors,
+            recording(SecurityEventType::TrustAnchorUpdated, Some(id)),
+        );
         let revocation = RevocationSettings {
             crl_url: Some("http://pki.example/ca.crl".to_string()),
             ocsp_url: None,

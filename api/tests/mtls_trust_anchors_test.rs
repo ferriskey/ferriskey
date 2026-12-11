@@ -490,6 +490,15 @@ fn spec_2130_update_sets_changes_and_clears_the_settings() {
             .await
             .json::<Value>();
         assert_eq!(fetched, cleared);
+        assert_eq!(
+            events_about(app, &id).await,
+            [
+                "trust_anchor_created",
+                "trust_anchor_updated",
+                "trust_anchor_updated",
+                "trust_anchor_updated",
+            ]
+        );
     });
 }
 
