@@ -8,4 +8,4 @@ ALTER TABLE clients
             )
             AND certificate_subject_value IS NOT NULL
         )
-    );
+    ) NOT VALID;
