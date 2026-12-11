@@ -156,10 +156,42 @@ fn spec_2133_1_a_realm_can_require_certificate_authentication() {
         let certificate = TestCertificate::self_signed();
         let by_secret = create_client(&server, app, json!({})).await;
         let by_certificate = self_signed_client(&server, app, &certificate).await;
+        let by_assertion = create_client(
+            &server,
+            app,
+            json!({
+                "token_endpoint_auth_method": "private_key_jwt",
+                "jwks": certificate.key_set(),
+            }),
+        )
+        .await;
 
         with_rules(app, &server, json!({ AUTHENTICATION: true })).await;
 
-        let (_, created) = create_client_response(&server, app, json!({})).await;
+        let (_, created_naming_a_secret) = create_client_response(
+            &server,
+            app,
+            json!({ "token_endpoint_auth_method": "client_secret_basic" }),
+        )
+        .await;
+        let created_without_a_method = create_client(&server, app, json!({})).await;
+        let created_for_saml = create_client(
+            &server,
+            app,
+            json!({ "protocol": "saml", "token_endpoint_auth_method": "client_secret_basic" }),
+        )
+        .await;
+        let not_yet_in_line = secret_credentials(&server, app, &created_without_a_method).await;
+        let keys_replaced = patch_client(
+            app,
+            &server,
+            &by_assertion,
+            json!({
+                "token_endpoint_auth_method": "private_key_jwt",
+                "jwks": TestCertificate::self_signed().key_set(),
+            }),
+        )
+        .await;
         let downgraded = patch_client(
             app,
             &server,
@@ -179,7 +211,21 @@ fn spec_2133_1_a_realm_can_require_certificate_authentication() {
         with_rules(app, &server, json!({})).await;
         let once_lifted = secret_credentials(&server, app, &by_secret).await;
 
-        assert_eq!(created.status_code(), 400, "{}", created.text());
+        assert_eq!(
+            created_naming_a_secret.status_code(),
+            400,
+            "{}",
+            created_naming_a_secret.text()
+        );
+        assert!(!created_for_saml.client_id.is_empty());
+        assert_eq!(
+            not_yet_in_line.status_code(),
+            400,
+            "{}",
+            not_yet_in_line.text()
+        );
+        assert_eq!(error_of(&not_yet_in_line), "unauthorized_client");
+        assert_eq!(keys_replaced.status_code(), 200, "{}", keys_replaced.text());
         assert_eq!(downgraded.status_code(), 400, "{}", downgraded.text());
         assert_eq!(renamed.status_code(), 200, "{}", renamed.text());
         assert_eq!(
@@ -253,7 +299,19 @@ fn spec_2133_2_a_realm_can_require_certificate_bound_tokens() {
 
         with_rules(app, &server, json!({ BOUND_TOKENS: true })).await;
 
-        let (_, created) = create_client_response(&server, app, json!({})).await;
+        let created_unbound = create_client(&server, app, json!({})).await;
+        let not_yet_in_line = presenting(
+            secret_credentials(&server, app, &created_unbound),
+            &certificate,
+        )
+        .await;
+        let left_unbound = patch_client(
+            app,
+            &server,
+            &unbound,
+            json!({ BOUND: false, "name": "still unbound" }),
+        )
+        .await;
         let loosened = patch_client(app, &server, &bound, json!({ BOUND: false })).await;
         let at_the_token_endpoint =
             presenting(secret_credentials(&server, app, &unbound), &certificate).await;
@@ -263,7 +321,14 @@ fn spec_2133_2_a_realm_can_require_certificate_bound_tokens() {
 
         with_rules(app, &server, json!({})).await;
 
-        assert_eq!(created.status_code(), 400, "{}", created.text());
+        assert_eq!(
+            not_yet_in_line.status_code(),
+            400,
+            "{}",
+            not_yet_in_line.text()
+        );
+        assert_eq!(error_of(&not_yet_in_line), "unauthorized_client");
+        assert_eq!(left_unbound.status_code(), 200, "{}", left_unbound.text());
         assert_eq!(loosened.status_code(), 400, "{}", loosened.text());
         assert_eq!(
             at_the_token_endpoint.status_code(),

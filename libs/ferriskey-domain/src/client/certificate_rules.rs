@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+use crate::authentication::entities::AuthProtocol;
 use crate::client::entities::Client;
 use crate::client::entities::auth_method::TokenEndpointAuthMethod;
 use crate::client::value_objects::UpdateClientRequest;
@@ -23,6 +24,7 @@ pub enum CertificateRuleViolation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CertificateUse {
     pub public_client: bool,
+    pub protocol: AuthProtocol,
     pub method: TokenEndpointAuthMethod,
     pub bound_access_tokens: bool,
 }
@@ -31,6 +33,7 @@ impl From<&Client> for CertificateUse {
     fn from(client: &Client) -> Self {
         Self {
             public_client: client.public_client,
+            protocol: client.protocol,
             method: client.token_endpoint_auth_method,
             bound_access_tokens: client.tls_client_certificate_bound_access_tokens,
         }
@@ -39,7 +42,7 @@ impl From<&Client> for CertificateUse {
 
 impl CertificateRules {
     pub fn check(self, client: CertificateUse) -> Result<(), CertificateRuleViolation> {
-        if client.public_client {
+        if client.public_client || client.protocol != AuthProtocol::OpenIdConnect {
             return Ok(());
         }
         if self.certificate_authentication && !client.method.requires_certificate() {
@@ -54,12 +57,25 @@ impl CertificateRules {
 }
 
 impl CertificateRules {
-    pub fn touched_by(self, update: &UpdateClientRequest) -> Self {
+    pub fn changed_by(self, update: &UpdateClientRequest, client: &Client) -> Self {
         Self {
             certificate_authentication: self.certificate_authentication
-                && update.token_endpoint_auth_method.is_some(),
+                && update
+                    .token_endpoint_auth_method
+                    .is_some_and(|method| method != client.token_endpoint_auth_method),
             bound_access_tokens: self.bound_access_tokens
-                && update.tls_client_certificate_bound_access_tokens.is_some(),
+                && update
+                    .tls_client_certificate_bound_access_tokens
+                    .is_some_and(|bound| {
+                        bound != client.tls_client_certificate_bound_access_tokens
+                    }),
+        }
+    }
+
+    pub fn named_at_creation(self, method: Option<TokenEndpointAuthMethod>) -> Self {
+        Self {
+            certificate_authentication: self.certificate_authentication && method.is_some(),
+            bound_access_tokens: false,
         }
     }
 }
@@ -68,6 +84,7 @@ impl CertificateUse {
     pub fn after(update: &UpdateClientRequest, client: &Client) -> Self {
         Self {
             public_client: client.public_client,
+            protocol: client.protocol,
             method: update
                 .token_endpoint_auth_method
                 .unwrap_or(client.token_endpoint_auth_method),
@@ -96,7 +113,6 @@ impl From<&RealmSetting> for CertificateRules {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authentication::entities::AuthProtocol;
     use crate::client::entities::{ClientConfig, ClientType};
     use crate::realm::RealmId;
 
@@ -108,6 +124,7 @@ mod tests {
     fn confidential(method: TokenEndpointAuthMethod, bound_access_tokens: bool) -> CertificateUse {
         CertificateUse {
             public_client: false,
+            protocol: AuthProtocol::OpenIdConnect,
             method,
             bound_access_tokens,
         }
@@ -172,33 +189,7 @@ mod tests {
         serde_json::from_value(fields).expect("update")
     }
 
-    #[test]
-    fn an_update_answers_only_to_the_rules_of_the_fields_it_changes() {
-        let renaming = update(serde_json::json!({ "name": "renamed" }));
-        let changing_the_method =
-            update(serde_json::json!({ "token_endpoint_auth_method": "client_secret_basic" }));
-        let changing_the_binding =
-            update(serde_json::json!({ "tls_client_certificate_bound_access_tokens": false }));
-
-        assert_eq!(BOTH.touched_by(&renaming), CertificateRules::default());
-        assert_eq!(
-            BOTH.touched_by(&changing_the_method),
-            CertificateRules {
-                certificate_authentication: true,
-                bound_access_tokens: false,
-            }
-        );
-        assert_eq!(
-            BOTH.touched_by(&changing_the_binding),
-            CertificateRules {
-                certificate_authentication: false,
-                bound_access_tokens: true,
-            }
-        );
-    }
-
-    #[test]
-    fn the_use_after_an_update_keeps_what_the_update_leaves_alone() {
+    fn service(method: TokenEndpointAuthMethod, bound_access_tokens: bool) -> Client {
         let mut client = Client::new(ClientConfig {
             realm_id: RealmId::default(),
             name: "service".to_string(),
@@ -217,8 +208,85 @@ mod tests {
             id_token_lifetime: None,
             temporary_token_lifetime: None,
         });
-        client.token_endpoint_auth_method = TokenEndpointAuthMethod::TlsClientAuth;
-        client.tls_client_certificate_bound_access_tokens = true;
+        client.token_endpoint_auth_method = method;
+        client.tls_client_certificate_bound_access_tokens = bound_access_tokens;
+        client
+    }
+
+    #[test]
+    fn an_update_answers_only_to_the_rules_of_the_settings_it_changes() {
+        let client = service(TokenEndpointAuthMethod::TlsClientAuth, true);
+        let renaming = update(serde_json::json!({ "name": "renamed" }));
+        let changing_the_method =
+            update(serde_json::json!({ "token_endpoint_auth_method": "client_secret_basic" }));
+        let changing_the_binding =
+            update(serde_json::json!({ "tls_client_certificate_bound_access_tokens": false }));
+
+        assert_eq!(
+            BOTH.changed_by(&renaming, &client),
+            CertificateRules::default()
+        );
+        assert_eq!(
+            BOTH.changed_by(&changing_the_method, &client),
+            CertificateRules {
+                certificate_authentication: true,
+                bound_access_tokens: false,
+            }
+        );
+        assert_eq!(
+            BOTH.changed_by(&changing_the_binding, &client),
+            CertificateRules {
+                certificate_authentication: false,
+                bound_access_tokens: true,
+            }
+        );
+    }
+
+    #[test]
+    fn an_update_that_names_a_setting_without_changing_it_answers_to_no_rule() {
+        let client = service(TokenEndpointAuthMethod::PrivateKeyJwt, false);
+        let replacing_the_keys = update(serde_json::json!({
+            "token_endpoint_auth_method": "private_key_jwt",
+            "tls_client_certificate_bound_access_tokens": false,
+            "jwks_uri": "https://client.example/jwks.json",
+        }));
+
+        assert_eq!(
+            BOTH.changed_by(&replacing_the_keys, &client),
+            CertificateRules::default()
+        );
+    }
+
+    #[test]
+    fn a_creation_answers_to_the_first_rule_only_when_it_names_a_method() {
+        assert_eq!(BOTH.named_at_creation(None), CertificateRules::default());
+        assert_eq!(
+            BOTH.named_at_creation(Some(TokenEndpointAuthMethod::ClientSecretBasic)),
+            CertificateRules {
+                certificate_authentication: true,
+                bound_access_tokens: false,
+            }
+        );
+        assert_eq!(
+            CertificateRules::default()
+                .named_at_creation(Some(TokenEndpointAuthMethod::ClientSecretBasic)),
+            CertificateRules::default()
+        );
+    }
+
+    #[test]
+    fn a_client_of_another_protocol_is_not_affected() {
+        let saml = CertificateUse {
+            protocol: AuthProtocol::Saml,
+            ..confidential(TokenEndpointAuthMethod::ClientSecretBasic, false)
+        };
+
+        assert_eq!(BOTH.check(saml), Ok(()));
+    }
+
+    #[test]
+    fn the_use_after_an_update_keeps_what_the_update_leaves_alone() {
+        let client = service(TokenEndpointAuthMethod::TlsClientAuth, true);
 
         let unbinding =
             update(serde_json::json!({ "tls_client_certificate_bound_access_tokens": false }));
@@ -237,8 +305,7 @@ mod tests {
     fn spec_2133_3_public_clients_are_not_affected() {
         let public = CertificateUse {
             public_client: true,
-            method: TokenEndpointAuthMethod::None,
-            bound_access_tokens: false,
+            ..confidential(TokenEndpointAuthMethod::None, false)
         };
 
         assert_eq!(BOTH.check(public), Ok(()));

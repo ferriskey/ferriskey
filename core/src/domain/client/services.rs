@@ -281,8 +281,10 @@ where
         };
         auth.validate(input.public_client)?;
         CertificateRules::from(&scope)
+            .named_at_creation(input.token_endpoint_auth_method)
             .check(CertificateUse {
                 public_client: input.public_client,
+                protocol: input.protocol,
                 method: auth.method,
                 bound_access_tokens: input.tls_client_certificate_bound_access_tokens,
             })
@@ -1257,7 +1259,7 @@ where
                 .validate(target.get().public_client)?;
         }
         CertificateRules::from(&scope)
-            .touched_by(&input.payload)
+            .changed_by(&input.payload, target.get())
             .check(CertificateUse::after(&input.payload, target.get()))
             .map_err(|violation| CoreError::InvalidClientAuthentication(violation.to_string()))?;
 

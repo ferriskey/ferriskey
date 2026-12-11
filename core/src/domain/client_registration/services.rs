@@ -84,6 +84,7 @@ where
         CertificateRules::from(scope)
             .check(CertificateUse {
                 public_client: validated.public_client,
+                protocol: AuthProtocol::OpenIdConnect,
                 method: validated.auth.method,
                 bound_access_tokens: validated.certificate_bound_access_tokens,
             })
