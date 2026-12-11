@@ -27,7 +27,7 @@ FerrisKey reads no client certificate today. `TokenEndpointAuthMethod` has five 
 - A header that appears twice is ignored. [test]
 - The TLS certificate of a trusted proxy is never taken for the certificate of a client. [test]
 - A client registered with a certificate method never authenticates with a secret or an assertion, and the reverse. [test]
-- A trust anchor of one realm never validates a certificate for another realm. [every repository call takes the `RealmId` of the client's realm, and test]
+- A trust anchor of one realm never validates a certificate for another realm. [authentication lists the anchors by the `RealmId` of the client's realm; `get` and `delete` take the realm with the id; `create` and `update` take an anchor that carries its realm; and test]
 - Certificate methods cannot be saved on a client while certificate handling is off. [test]
 - A bound token is refused where FerrisKey consumes it unless the request carries the certificate of its thumbprint. [test]
 - A subject pattern matches the whole distinguished name. [type: anchored at construction]
@@ -202,3 +202,4 @@ Amended: 2026-12-10 the admin API takes `certificate_subject` as a kind and a va
 Amended: 2026-12-10 #2130 refreshes a CRL when it is read and too old, not from a background task.
 Amended: 2026-12-10 after review: a trust anchor outside its own validity period issues nothing; a fetched CRL older than the one in use never replaces it and at most 256 CRLs are kept; an OCSP answer without `nextUpdate` is accepted for an hour after its `thisUpdate`.
 Amended: 2026-12-10 realm rules are checked on an update only for the setting the update changes (decision 6).
+Amended: 2026-12-11 after review: revocation evidence is judged when it arrives and a fetch has 10 seconds in all (decision 8); a refresh token is bound in the statement that stores or rotates it; a realm rule reaches the other instances after `CONFIG_CACHE_TTL_SECONDS` (decision 6).
