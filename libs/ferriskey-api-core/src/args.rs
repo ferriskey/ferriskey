@@ -527,7 +527,7 @@ pub struct ServerArgs {
         long = "server-mtls-public-url",
         env = "SERVER_MTLS_PUBLIC_URL",
         name = "SERVER_MTLS_PUBLIC_URL",
-        long_help = "The origin clients reach to present a certificate, as https://host[:port]: a certificate is only presented over TLS. It is published as mtls_endpoint_aliases (RFC 8705), so that only this host asks for a certificate and browsers on the public host are never prompted. Requires SERVER_PUBLIC_URL and SERVER_CLIENT_CERT_HEADER."
+        long_help = "The origin clients reach to present a certificate, as https://host[:port]: a certificate is only presented over TLS. It is published as mtls_endpoint_aliases (RFC 8705), so that only this host asks for a certificate and browsers on the public host are never prompted. Requires SERVER_PUBLIC_URL, and either SERVER_CLIENT_CERT_HEADER or SERVER_TLS_CLIENT_AUTH."
     )]
     pub mtls_public_url: Option<String>,
     #[arg(
@@ -536,7 +536,7 @@ pub struct ServerArgs {
         name = "SERVER_TLS_CLIENT_AUTH",
         value_enum,
         default_value_t = TlsClientAuth::None,
-        long_help = "Whether this server asks for a client certificate when it terminates TLS itself: `none` never asks, `request` asks and still accepts a connection without one, `required` refuses the handshake without one. Any certificate is accepted at the handshake once the client proves it holds the key; whether it is trusted is decided per realm, from its trust anchors or from the keys registered on the client. Setting it turns client certificate handling on. Requires SERVER_TLS_CERT."
+        long_help = "Whether this server asks for a client certificate when it terminates TLS itself: `none` never asks, `request` asks and still accepts a connection without one, `required` refuses the handshake without one. Any certificate is accepted at the handshake once the client proves it holds the key; whether it is trusted is decided per realm, from its trust anchors or from the keys registered on the client. Setting it turns client certificate handling on. Without SERVER_MTLS_PORT the setting applies to SERVER_PORT, the only port: `required` then also refuses health probes and browsers, which present no certificate. Requires SERVER_TLS_CERT."
     )]
     pub tls_client_auth: TlsClientAuth,
     #[arg(
