@@ -523,14 +523,9 @@ AEXbKGdk6NaU/6gUaA==
         let value = format!(":{unpadded}:");
 
         let certificate =
-            presented_certificate(&headers(&[&value]), peer(PROXY), Some(&settings()));
+            presented_certificate(&headers(&[&value]), &reached_from(PROXY), &behind_a_proxy());
 
-        assert_eq!(
-            certificate
-                .as_ref()
-                .map(|certificate| certificate.thumbprint().as_str()),
-            Some(LEAF_THUMBPRINT)
-        );
+        assert_eq!(thumbprint_of(certificate).as_deref(), Some(LEAF_THUMBPRINT));
     }
 
     #[test]
