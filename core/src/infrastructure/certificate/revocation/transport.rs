@@ -5,11 +5,13 @@ use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Client, Response, StatusCode, redirect};
 use thiserror::Error;
 use tokio::net::lookup_host;
+use tokio::time::timeout;
 use url::{Host, Url};
 
 use crate::domain::webhook::endpoint::{PrivateEndpoints, is_forbidden_address};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+const DEADLINE: Duration = Duration::from_secs(10);
+const TOO_SLOW: TransportError = TransportError("the source did not answer in time");
 const USER_AGENT: &str = concat!("FerrisKey/", env!("CARGO_PKG_VERSION"));
 const OCSP_REQUEST: &str = "application/ocsp-request";
 const OCSP_RESPONSE: &str = "application/ocsp-response";
@@ -77,8 +79,6 @@ impl ReqwestRevocationTransport {
         let builder = Client::builder()
             .no_proxy()
             .user_agent(USER_AGENT)
-            .timeout(TIMEOUT)
-            .connect_timeout(TIMEOUT)
             .redirect(redirect::Policy::none());
         let client = match name {
             Some(name) => builder.resolve_to_addrs(name, &addresses),
@@ -120,17 +120,27 @@ async fn bounded_body(mut response: Response, limit: usize) -> Result<Vec<u8>, T
     Ok(body)
 }
 
+async fn within_deadline<F>(fetch: F) -> Result<Vec<u8>, TransportError>
+where
+    F: Future<Output = Result<Vec<u8>, TransportError>>,
+{
+    timeout(DEADLINE, fetch).await.unwrap_or(Err(TOO_SLOW))
+}
+
 impl RevocationTransport for ReqwestRevocationTransport {
     async fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, TransportError> {
-        let (client, url) = self.pinned_client(url).await?;
-        let response = client
-            .get(url)
-            .header(ACCEPT, CRL)
-            .send()
-            .await
-            .map_err(|_| TransportError("the request failed"))?;
+        within_deadline(async {
+            let (client, url) = self.pinned_client(url).await?;
+            let response = client
+                .get(url)
+                .header(ACCEPT, CRL)
+                .send()
+                .await
+                .map_err(|_| TransportError("the request failed"))?;
 
-        bounded_body(response, limit).await
+            bounded_body(response, limit).await
+        })
+        .await
     }
 
     async fn post(
@@ -139,17 +149,20 @@ impl RevocationTransport for ReqwestRevocationTransport {
         body: Vec<u8>,
         limit: usize,
     ) -> Result<Vec<u8>, TransportError> {
-        let (client, url) = self.pinned_client(url).await?;
-        let response = client
-            .post(url)
-            .header(CONTENT_TYPE, OCSP_REQUEST)
-            .header(ACCEPT, OCSP_RESPONSE)
-            .body(body)
-            .send()
-            .await
-            .map_err(|_| TransportError("the request failed"))?;
+        within_deadline(async {
+            let (client, url) = self.pinned_client(url).await?;
+            let response = client
+                .post(url)
+                .header(CONTENT_TYPE, OCSP_REQUEST)
+                .header(ACCEPT, OCSP_RESPONSE)
+                .body(body)
+                .send()
+                .await
+                .map_err(|_| TransportError("the request failed"))?;
 
-        bounded_body(response, limit).await
+            bounded_body(response, limit).await
+        })
+        .await
     }
 }
 
@@ -158,6 +171,24 @@ mod tests {
     use super::*;
 
     const FORBIDDEN: TransportError = TransportError("the host resolves to a forbidden address");
+
+    #[tokio::test(start_paused = true)]
+    async fn a_source_that_never_answers_is_given_up_after_ten_seconds() {
+        let started = tokio::time::Instant::now();
+
+        assert_eq!(within_deadline(std::future::pending()).await, Err(TOO_SLOW));
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_source_that_answers_in_time_is_read() {
+        let answer = async {
+            tokio::time::sleep(Duration::from_secs(9)).await;
+            Ok(b"crl".to_vec())
+        };
+
+        assert_eq!(within_deadline(answer).await, Ok(b"crl".to_vec()));
+    }
 
     #[tokio::test]
     async fn spec_2130_4_a_private_address_is_not_contacted_unless_allowed() {

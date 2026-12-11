@@ -19,7 +19,7 @@ use x509_ocsp::{
 
 use super::attempts::{Failures, Turns};
 use super::transport::RevocationTransport;
-use super::{CLOCK_SKEW_MINUTES, RevocationStatus};
+use super::{CLOCK_SKEW_MINUTES, Clock, RevocationStatus, without_query};
 
 pub(crate) const MAX_OCSP_BYTES: usize = 64 * 1024;
 
@@ -206,7 +206,9 @@ fn verdict(answer: &SingleResponse, at: DateTime<Utc>) -> Option<Verdict> {
             if this_update < at - Duration::minutes(ACCEPTED_AGE_WITHOUT_NEXT_UPDATE_MINUTES) {
                 return None;
             }
-            at + Duration::minutes(CACHED_WITHOUT_NEXT_UPDATE_MINUTES)
+            let too_old_at =
+                this_update + Duration::minutes(ACCEPTED_AGE_WITHOUT_NEXT_UPDATE_MINUTES);
+            too_old_at.min(at + Duration::minutes(CACHED_WITHOUT_NEXT_UPDATE_MINUTES))
         }
     };
 
@@ -252,15 +254,32 @@ pub(crate) fn read_response(
     verdict(answer, at)
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct OcspCache {
     verdicts: Mutex<HashMap<Asked, Verdict>>,
+    capacity: usize,
     silent: Failures<String>,
     unanswered: Failures<Asked>,
     asking: Turns<Asked>,
 }
 
+impl Default for OcspCache {
+    fn default() -> Self {
+        Self::holding(MAX_CACHED_VERDICTS)
+    }
+}
+
 impl OcspCache {
+    pub(crate) fn holding(capacity: usize) -> Self {
+        Self {
+            verdicts: Mutex::new(HashMap::new()),
+            capacity,
+            silent: Failures::default(),
+            unanswered: Failures::default(),
+            asking: Turns::default(),
+        }
+    }
+
     fn cached(&self, asked: &Asked, at: DateTime<Utc>) -> Option<RevocationStatus> {
         self.verdicts
             .lock()
@@ -278,10 +297,19 @@ impl OcspCache {
         })
     }
 
-    fn keep(&self, asked: Asked, verdict: Verdict) -> RevocationStatus {
+    fn keep(&self, asked: Asked, verdict: Verdict, at: DateTime<Utc>) -> RevocationStatus {
         if let Ok(mut verdicts) = self.verdicts.lock() {
-            if verdicts.len() >= MAX_CACHED_VERDICTS {
-                verdicts.clear();
+            if !verdicts.contains_key(&asked) && verdicts.len() >= self.capacity {
+                verdicts.retain(|_, kept| at < kept.valid_until);
+            }
+            if !verdicts.contains_key(&asked) && verdicts.len() >= self.capacity {
+                let soonest_over = verdicts
+                    .iter()
+                    .min_by_key(|(_, kept)| kept.valid_until)
+                    .map(|(asked, _)| asked.clone());
+                if let Some(soonest_over) = soonest_over {
+                    verdicts.remove(&soonest_over);
+                }
             }
             verdicts.insert(asked, verdict);
         }
@@ -295,7 +323,7 @@ impl OcspCache {
         url: &str,
         issuer_der: &[u8],
         certificate_der: &[u8],
-        at: DateTime<Utc>,
+        clock: Clock,
     ) -> RevocationStatus {
         let Some(query) = OcspQuery::new(issuer_der, certificate_der) else {
             return RevocationStatus::Unknown;
@@ -304,36 +332,40 @@ impl OcspCache {
             responder: url.to_string(),
             request: query.request().to_vec(),
         };
-        if let Some(status) = self.known(&asked, at) {
+        if let Some(status) = self.known(&asked, clock.now()) {
             return status;
         }
 
         let turn = self.asking.of(&asked);
         let _alone = turn.lock().await;
-        if let Some(status) = self.known(&asked, at) {
+        if let Some(status) = self.known(&asked, clock.now()) {
             return status;
         }
 
-        let body = match transport
+        let answered = transport
             .post(url, query.request().to_vec(), MAX_OCSP_BYTES)
-            .await
-        {
+            .await;
+        let now = clock.now();
+        let body = match answered {
             Ok(body) => body,
             Err(error) => {
-                warn!(ocsp.url = url, %error, "the ocsp responder did not answer");
-                self.silent.remember(asked.responder, at);
+                warn!(ocsp.url = without_query(url), %error, "the ocsp responder did not answer");
+                self.silent.remember(asked.responder, now);
                 return RevocationStatus::Unknown;
             }
         };
 
-        let settled = read_response(&body, &query, issuer_der, at)
+        let settled = read_response(&body, &query, issuer_der, now)
             .filter(|verdict| verdict.status != RevocationStatus::Unknown);
 
         match settled {
-            Some(verdict) => self.keep(asked, verdict),
+            Some(verdict) => self.keep(asked, verdict, now),
             None => {
-                warn!(ocsp.url = url, "the ocsp answer gave no status");
-                self.unanswered.remember(asked, at);
+                warn!(
+                    ocsp.url = without_query(url),
+                    "the ocsp answer gave no status"
+                );
+                self.unanswered.remember(asked, now);
                 RevocationStatus::Unknown
             }
         }
