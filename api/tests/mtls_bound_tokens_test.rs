@@ -594,6 +594,72 @@ fn spec_2132_5_a_public_client_refreshes_only_with_the_certificate_of_its_refres
 
 #[test]
 #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_bound_tokens_test -- --ignored"]
+fn replaying_a_refresh_token_issued_before_binding_revokes_its_family() {
+    rt().block_on(async {
+        for app in [mtls_app(), mtls_opaque_app()] {
+            let server = through_the_proxy(app);
+            let user = app.user(&server, PASSWORD).await;
+            let client = create_client(
+                &server,
+                app,
+                json!({
+                    "public_client": true,
+                    "client_type": "public",
+                    "service_account_enabled": false,
+                    "direct_access_grants_enabled": true,
+                }),
+            )
+            .await;
+            let issued = tokens(password_grant(&server, app, &client, &user).await);
+            let issued_unbound = issued["refresh_token"].as_str().expect("refresh token");
+            let admin = app.admin_token(&server).await;
+            let bound = server
+                .patch(&app.path(&format!("/clients/{}", client.id)))
+                .add_header("Authorization", format!("Bearer {admin}"))
+                .json(&json!({ BOUND: true }))
+                .await;
+            assert_eq!(bound.status_code(), 200, "{}", bound.text());
+            let taken_with = TestCertificate::self_signed();
+            let owner = TestCertificate::self_signed();
+
+            let taken = tokens(
+                presenting(
+                    refresh_grant(&server, app, &client, issued_unbound),
+                    &taken_with,
+                )
+                .await,
+            );
+            let replayed =
+                presenting(refresh_grant(&server, app, &client, issued_unbound), &owner).await;
+            let successor = presenting(
+                refresh_grant(
+                    &server,
+                    app,
+                    &client,
+                    taken["refresh_token"].as_str().expect("refresh token"),
+                ),
+                &taken_with,
+            )
+            .await;
+
+            assert_eq!(replayed.status_code(), 400, "{}", replayed.text());
+            assert!(
+                replayed.text().contains("already been used"),
+                "{}",
+                replayed.text()
+            );
+            assert!(
+                successor.status_code().is_client_error(),
+                "the family is revoked: {} {}",
+                successor.status_code(),
+                successor.text()
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_bound_tokens_test -- --ignored"]
 fn a_refresh_token_stays_bound_once_its_client_stops_binding_tokens() {
     rt().block_on(async {
         for app in [mtls_app(), mtls_opaque_app()] {
