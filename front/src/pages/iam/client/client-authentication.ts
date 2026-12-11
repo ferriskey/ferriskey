@@ -132,6 +132,16 @@ export const bindingDirty = (
   pristine: ClientAuthenticationDraft
 ) => draft.boundAccessTokens !== pristine.boundAccessTokens
 
+const ESCAPES_AT_THE_END = /\\*$/
+
+const withoutOuterSpaces = (value: string) => {
+  const trimmed = value.trim()
+  const removedAtTheEnd = value.trimStart().slice(trimmed.length)
+  const escapes = ESCAPES_AT_THE_END.exec(trimmed)?.[0].length ?? 0
+
+  return escapes % 2 === 1 ? trimmed + removedAtTheEnd.slice(0, 1) : trimmed
+}
+
 export const updateBody = (
   draft: ClientAuthenticationDraft,
   pristine: ClientAuthenticationDraft,
@@ -146,7 +156,7 @@ export const updateBody = (
     body.jwks = inline ? (parseKeySet(draft.jwks) ?? null) : null
     body.jwks_uri = needsKeys(draft.method) && !inline ? draft.jwksUri.trim() : null
     body.certificate_subject = needsSubject(draft.method)
-      ? ({ kind: draft.subjectKind, value: draft.subjectValue.trim() } as Schemas.CertificateSubject)
+      ? ({ kind: draft.subjectKind, value: withoutOuterSpaces(draft.subjectValue) } as Schemas.CertificateSubject)
       : null
   }
 

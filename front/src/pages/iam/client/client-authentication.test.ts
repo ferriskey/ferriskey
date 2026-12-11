@@ -195,6 +195,21 @@ test('saving a certificate method sends the subject and clears the keys', () => 
   })
 })
 
+test('an escaped space at the end of the subject is sent with it', () => {
+  const stored = client()
+  const sent = (subjectValue: string) =>
+    updateBody(
+      draftOf(stored, { method: 'tls_client_auth', subjectKind: 'subject_dn', subjectValue }),
+      pristineDraft(stored),
+      true
+    ).certificate_subject?.value
+
+  assert.equal(sent('CN=billing\\ '), 'CN=billing\\ ')
+  assert.equal(sent('  CN=billing\\  \n'), 'CN=billing\\ ')
+  assert.equal(sent('CN=billing\\\\ '), 'CN=billing\\\\')
+  assert.equal(sent(' CN=billing '), 'CN=billing')
+})
+
 test('saving a self-signed method sends the keys and clears the subject', () => {
   const stored = client({
     token_endpoint_auth_method: 'tls_client_auth',
