@@ -11,7 +11,7 @@ use crate::domain::abyss::identity_provider::IdentityProviderId;
 use crate::domain::abyss::identity_provider::mapper::{
     AppliedEffect, AppliedPlan, EffectOutcome, IdentityProviderMapper,
     IdentityProviderMapperRepository, IdpMapperConfig, IdpMapperSyncMode, MapperGrant, MapperSkip,
-    MapperTarget, MappingEffect, MappingPlan, UserProperty,
+    MapperSnapshot, MapperTarget, MappingEffect, MappingPlan, UserProperty,
 };
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::generate_uuid_v7;
@@ -609,20 +609,25 @@ impl IdentityProviderMapperRepository for PostgresIdentityProviderMapperReposito
         &self,
         provider_id: IdentityProviderId,
         mapper_id: Uuid,
-    ) -> Result<IdentityProviderMapper, CoreError> {
-        let txn = self.db.begin().await.map_err(storage_error("begin"))?;
+    ) -> Result<MapperSnapshot, CoreError> {
         let removed = rows::Entity::delete_many()
             .filter(rows::Column::Id.eq(mapper_id))
             .filter(rows::Column::IdentityProviderId.eq(Uuid::from(provider_id)))
-            .exec_with_returning(&txn)
+            .exec_with_returning(&self.db)
             .await
             .map_err(storage_error("delete"))?
             .into_iter()
             .next()
             .ok_or(CoreError::NotFound)?;
-        let removed = row_to_mapper(removed)?;
-        txn.commit().await.map_err(storage_error("commit"))?;
-        Ok(removed)
+        Ok(MapperSnapshot {
+            id: removed.id,
+            identity_provider_id: IdentityProviderId::from(removed.identity_provider_id),
+            realm_id: RealmId::from(removed.realm_id),
+            name: removed.name,
+            mapper_type: removed.mapper_type,
+            sync_mode: removed.sync_mode,
+            config: removed.config,
+        })
     }
 
     #[instrument(skip(self), fields(idp_id = %provider_id))]
@@ -1024,9 +1029,12 @@ mod tests {
             .delete(provider, created.id)
             .await
             .expect("delete");
+        let (stored_type, stored_config) = attribute_config("department").to_wire();
         assert_eq!(removed.id, created.id);
         assert_eq!(removed.name, "renamed");
-        assert_eq!(removed.config, attribute_config("department"));
+        assert_eq!(removed.mapper_type, stored_type);
+        assert_eq!(removed.sync_mode, "import");
+        assert_eq!(removed.config, stored_config);
         assert!(
             world
                 .repository
@@ -1039,6 +1047,40 @@ mod tests {
             world.repository.delete(provider, created.id).await,
             Err(CoreError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_mapper_with_an_unreadable_configuration_is_still_deleted() {
+        let world = world().await;
+        let provider = IdentityProviderId::from(world.provider_id);
+        let mapper_id = Uuid::now_v7();
+        run(
+            &world.schema.pool,
+            "INSERT INTO identity_provider_mappers \
+             (id, identity_provider_id, realm_id, name, mapper_type, sync_mode, config) \
+             VALUES ($1, $2, $3, 'from-a-newer-version', 'future-type', 'force', '{}'::jsonb)",
+            &[mapper_id, world.provider_id, world.realm_id],
+        )
+        .await;
+        assert!(world.repository.get(provider, mapper_id).await.is_err());
+
+        let removed = world
+            .repository
+            .delete(provider, mapper_id)
+            .await
+            .expect("delete");
+
+        assert_eq!(removed.id, mapper_id);
+        assert_eq!(removed.mapper_type, "future-type");
+        assert_eq!(removed.config, json!({}));
+        let left = count(
+            &world.schema.pool,
+            "SELECT COUNT(*) FROM identity_provider_mappers WHERE id = $1",
+            &[mapper_id],
+        )
+        .await;
+        assert_eq!(left, 0);
     }
 
     #[tokio::test]
