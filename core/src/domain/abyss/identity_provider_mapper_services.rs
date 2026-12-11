@@ -446,9 +446,9 @@ where
             "insufficient permissions to manage identity provider mappers",
         )?;
         let provider = self.resolve_provider(&scope, &input.alias).await?;
-        let removed = self.find_mapper(&provider, input.mapper_id).await?;
-        self.mapper_repository
-            .delete(provider.id, removed.id)
+        let removed = self
+            .mapper_repository
+            .delete(provider.id, input.mapper_id)
             .await?;
         self.record(
             &identity,
@@ -1454,16 +1454,15 @@ mod tests {
             events,
             ..Mocks::default()
         };
-        mocks.mappers.expect_get().returning(move |_, _| {
-            let found = existing.clone();
-            Box::pin(async move { Ok(Some(found)) })
-        });
         mocks
             .mappers
             .expect_delete()
             .withf(move |_, mapper_id| *mapper_id == existing_id)
             .times(1)
-            .returning(|_, _| Box::pin(async { Ok(()) }));
+            .returning(move |_, _| {
+                let removed = existing.clone();
+                Box::pin(async move { Ok(removed) })
+            });
         let service = service(&realm, manager(), mocks);
 
         service
@@ -1491,9 +1490,9 @@ mod tests {
         };
         mocks
             .mappers
-            .expect_get()
-            .returning(|_, _| Box::pin(async { Ok(None) }));
-        mocks.mappers.expect_delete().never();
+            .expect_delete()
+            .returning(|_, _| Box::pin(async { Err(CoreError::NotFound) }));
+        mocks.events.expect_store_event().never();
         let service = service(&realm, manager(), mocks);
 
         let result = service

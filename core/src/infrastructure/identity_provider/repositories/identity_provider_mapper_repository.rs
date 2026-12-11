@@ -609,17 +609,20 @@ impl IdentityProviderMapperRepository for PostgresIdentityProviderMapperReposito
         &self,
         provider_id: IdentityProviderId,
         mapper_id: Uuid,
-    ) -> Result<(), CoreError> {
-        let result = rows::Entity::delete_many()
+    ) -> Result<IdentityProviderMapper, CoreError> {
+        let txn = self.db.begin().await.map_err(storage_error("begin"))?;
+        let removed = rows::Entity::delete_many()
             .filter(rows::Column::Id.eq(mapper_id))
             .filter(rows::Column::IdentityProviderId.eq(Uuid::from(provider_id)))
-            .exec(&self.db)
+            .exec_with_returning(&txn)
             .await
-            .map_err(storage_error("delete"))?;
-        if result.rows_affected == 0 {
-            return Err(CoreError::NotFound);
-        }
-        Ok(())
+            .map_err(storage_error("delete"))?
+            .into_iter()
+            .next()
+            .ok_or(CoreError::NotFound)?;
+        let removed = row_to_mapper(removed)?;
+        txn.commit().await.map_err(storage_error("commit"))?;
+        Ok(removed)
     }
 
     #[instrument(skip(self), fields(idp_id = %provider_id))]
@@ -1016,11 +1019,14 @@ mod tests {
             .expect("list");
         assert_eq!(listed.len(), 1);
 
-        world
+        let removed = world
             .repository
             .delete(provider, created.id)
             .await
             .expect("delete");
+        assert_eq!(removed.id, created.id);
+        assert_eq!(removed.name, "renamed");
+        assert_eq!(removed.config, attribute_config("department"));
         assert!(
             world
                 .repository
