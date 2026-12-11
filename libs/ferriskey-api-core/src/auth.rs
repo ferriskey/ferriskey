@@ -1,4 +1,4 @@
-use crate::client_certificate::{peer_address, presented_certificate};
+use crate::client_certificate::presented_certificate;
 use axum::{
     RequestPartsExt,
     extract::{FromRef, FromRequestParts, Request, State},
@@ -159,11 +159,8 @@ async fn authorize(
     usage: TokenUsage,
 ) -> Result<Response, StatusCode> {
     let claims = jwt.claims;
-    let client_certificate = presented_certificate(
-        req.headers(),
-        peer_address(req.extensions()),
-        state.args.server.client_certificate.as_ref(),
-    );
+    let client_certificate =
+        presented_certificate(req.headers(), req.extensions(), &state.args.server);
 
     let output = state
         .service

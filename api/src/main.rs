@@ -11,16 +11,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::sync::Arc;
 
-use axum_server::tls_rustls::RustlsConfig;
 use clap::Parser;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 
 use crate::application::http::server::http_server::{router, state};
 use crate::application::http::server::openapi::ApiDoc;
+use crate::application::http::server::tls::{listeners, serve, server_config};
 use crate::args::{Args, Command, LogArgs, ObservabilityArgs};
 use ferriskey_core::domain::common::entities::StartupConfig;
 use ferriskey_core::domain::common::ports::CoreService;
@@ -30,6 +30,7 @@ use opentelemetry_otlp::{Protocol, SpanExporter};
 use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use opentelemetry_sdk::{Resource, trace::RandomIdGenerator};
+use tokio::task::JoinSet;
 use tracing::{debug, error, info};
 use tracing_opentelemetry::MetricsLayer;
 use tracing_subscriber::layer::SubscriberExt;
@@ -220,11 +221,17 @@ async fn main() -> Result<(), anyhow::Error> {
             .install_default()
             .expect("failed to install crypto provider");
         debug!("loading tls config");
-        let tls_cfg = RustlsConfig::from_pem_file(tls.cert.clone(), tls.key.clone()).await?;
-        info!("listening on {addr}");
-        axum_server::bind_rustls(addr, tls_cfg)
-            .serve(router.into_make_service_with_connect_info::<SocketAddr>())
-            .await?;
+        let mut servers = JoinSet::new();
+        for listener in listeners(&args.server) {
+            let addr = SocketAddr::new(addr.ip(), listener.port);
+            let config = server_config(tls, listener.client_auth)?;
+            let socket = TcpListener::bind(addr)?;
+            info!(client_auth = ?listener.client_auth, "listening on {addr}");
+            servers.spawn(serve(socket, config, router.clone()));
+        }
+        while let Some(stopped) = servers.join_next().await {
+            stopped??;
+        }
     } else {
         info!("listening on {addr}");
         axum_server::bind(addr)

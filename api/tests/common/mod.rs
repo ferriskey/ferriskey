@@ -14,7 +14,7 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum_test::TestServer;
 use ferriskey_api::{
     application::http::server::{app_state::AppState, http_server::router},
-    args::{Args, ClientCertificateArgs, ServerArgs},
+    args::{Args, ClientCertificateArgs, ServerArgs, TlsClientAuth},
 };
 use ferriskey_core::{
     application::create_service_with_secrets,
@@ -53,6 +53,7 @@ static ASYNC_COMMIT_OPAQUE_APP: OnceLock<TestApp> = OnceLock::new();
 
 static MTLS_APP: OnceLock<TestApp> = OnceLock::new();
 static MTLS_OPAQUE_APP: OnceLock<TestApp> = OnceLock::new();
+static DIRECT_TLS_APP: OnceLock<TestApp> = OnceLock::new();
 
 pub const PUBLIC_URL: &str = "https://auth.test";
 pub const MTLS_PUBLIC_URL: &str = "https://mtls.auth.test";
@@ -139,6 +140,18 @@ pub fn mtls_app() -> &'static TestApp {
 pub fn mtls_opaque_app() -> &'static TestApp {
     MTLS_OPAQUE_APP
         .get_or_init(|| boot_server(reading_client_certificates(), RefreshTokenFormat::Opaque))
+}
+
+pub fn direct_tls_app() -> &'static TestApp {
+    DIRECT_TLS_APP.get_or_init(|| {
+        boot_server(
+            ServerArgs {
+                tls_client_auth: TlsClientAuth::Request,
+                ..ServerArgs::default()
+            },
+            RefreshTokenFormat::default(),
+        )
+    })
 }
 
 fn boot_blocking(
@@ -417,6 +430,10 @@ impl TestApp {
     pub fn server(&self) -> TestServer {
         let router = self.router.lock().expect("router mutex poisoned").clone();
         TestServer::new(router).expect("create test server")
+    }
+
+    pub fn router(&self) -> Router {
+        self.router.lock().expect("router mutex poisoned").clone()
     }
 
     pub fn server_reached_from(&self, peer: &str) -> TestServer {
