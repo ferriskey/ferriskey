@@ -250,6 +250,7 @@ pub async fn delete_trust_anchor(
         (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
         (status = 404, description = "Trust anchor or realm not found", body = ApiErrorResponse),
         (status = 409, description = "Name already used by another trust anchor of the realm", body = ApiErrorResponse),
+        (status = 422, description = "The name or a revocation address is empty or too long", body = ValidationErrorResponse),
     ),
 )]
 pub async fn update_trust_anchor(
