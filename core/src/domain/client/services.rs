@@ -1251,7 +1251,10 @@ where
             .client_repository
             .update_client(&target, input.payload)
             .await
-            .map_err(|_| CoreError::NotFound)?;
+            .map_err(|refused| match refused {
+                CoreError::InvalidClientAuthentication(_) => refused,
+                _ => CoreError::NotFound,
+            })?;
 
         self.webhook_repository
             .notify(

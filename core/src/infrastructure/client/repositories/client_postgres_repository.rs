@@ -409,13 +409,24 @@ impl ClientRepository for PostgresClientRepository {
         client: &Scoped<Client>,
         data: UpdateClientRequest,
     ) -> Result<Client, CoreError> {
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
         let client = ClientEntity::find()
             .filter(crate::entity::clients::Column::Id.eq(client.get().id))
             .filter(crate::entity::clients::Column::RealmId.eq(Uuid::from(client.get().realm_id)))
-            .one(&self.db)
+            .lock_exclusive()
+            .one(&transaction)
             .await
             .map_err(|_| CoreError::InternalServerError)?
             .ok_or(CoreError::NotFound)?;
+
+        if data.touches_authentication() {
+            let stored = Self::metadata_of(client.clone());
+            data.merged_auth(&stored).validate(stored.public_client)?;
+        }
 
         let mut client: ActiveModel = client.into();
         client.name = match data.name {
@@ -512,7 +523,11 @@ impl ClientRepository for PostgresClientRepository {
         client.updated_at = Set(Utc::now().naive_utc());
 
         let client = client
-            .update(&self.db)
+            .update(&transaction)
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+        transaction
+            .commit()
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
@@ -1154,7 +1169,9 @@ mod secret_rotation_tests {
     use super::*;
     use crate::domain::authentication::entities::AuthProtocol;
     use crate::domain::client::entities::ClientType;
-    use crate::domain::client::entities::auth_method::ClientAuthSettings;
+    use crate::domain::client::entities::auth_method::{
+        ClientAuthSettings, TokenEndpointAuthMethod,
+    };
     use crate::infrastructure::sealed_secrets_testing::{
         TestSchema, migrated_schema, sealing_cipher, stored,
     };
@@ -1194,6 +1211,102 @@ mod secret_rotation_tests {
             .in_realm(&schema.realm)
             .expect("the client belongs to the realm");
         (repository, schema, client)
+    }
+
+    fn unchanged() -> UpdateClientRequest {
+        UpdateClientRequest {
+            name: None,
+            client_id: None,
+            enabled: None,
+            direct_access_grants_enabled: None,
+            oauth_device_code_grant_enabled: None,
+            token_exchange_enabled: None,
+            require_pkce: None,
+            require_pushed_authorization_requests: None,
+            backchannel_logout_uri: None,
+            backchannel_logout_session_required: None,
+            access_token_lifetime: None,
+            refresh_token_lifetime: None,
+            id_token_lifetime: None,
+            temporary_token_lifetime: None,
+            maintenance_enabled: None,
+            maintenance_reason: None,
+            maintenance_session_strategy: None,
+            consent_required: None,
+            token_endpoint_auth_method: None,
+            jwks: None,
+            jwks_uri: None,
+            certificate_subject: None,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn an_update_checked_on_an_older_read_cannot_take_the_subject_from_certificate_authentication()
+     {
+        let (repository, schema, read_before) = seeded("backend").await;
+        let subject = CertificateSubject::from_kind_and_value("subject_dn", "CN=billing")
+            .expect("certificate subject");
+        repository
+            .update_client(
+                &read_before,
+                UpdateClientRequest {
+                    token_endpoint_auth_method: Some(TokenEndpointAuthMethod::TlsClientAuth),
+                    certificate_subject: Some(Some(subject.clone())),
+                    ..unchanged()
+                },
+            )
+            .await
+            .expect("switch to certificate authentication");
+
+        let cleared = repository
+            .update_client(
+                &read_before,
+                UpdateClientRequest {
+                    certificate_subject: Some(None),
+                    ..unchanged()
+                },
+            )
+            .await;
+        let renamed = repository
+            .update_client(
+                &read_before,
+                UpdateClientRequest {
+                    name: Some("renamed".to_string()),
+                    ..unchanged()
+                },
+            )
+            .await
+            .expect("an update that leaves authentication alone");
+
+        assert!(
+            matches!(cleared, Err(CoreError::InvalidClientAuthentication(_))),
+            "{cleared:?}"
+        );
+        assert_eq!(renamed.certificate_subject, Some(subject));
+        assert_eq!(schema.realm.id(), renamed.realm_id);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_client_row_never_holds_half_a_certificate_subject() {
+        let (_repository, schema, client) = seeded("backend").await;
+        let write = |kind: Option<&'static str>, value: Option<&'static str>| {
+            sqlx::query(
+                "UPDATE clients SET certificate_subject_kind = $1, certificate_subject_value = $2 \
+                 WHERE id = $3",
+            )
+            .bind(kind)
+            .bind(value)
+            .bind(client.get().id)
+            .execute(&schema.pool)
+        };
+
+        assert!(write(None, Some("CN=billing")).await.is_err());
+        assert!(write(Some("subject_dn"), None).await.is_err());
+        assert!(write(Some("unknown"), Some("CN=billing")).await.is_err());
+        assert!(write(Some("subject_dn"), Some("CN=billing")).await.is_ok());
+        assert!(write(None, None).await.is_ok());
     }
 
     #[tokio::test]
