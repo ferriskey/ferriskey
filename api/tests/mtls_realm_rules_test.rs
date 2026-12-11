@@ -200,6 +200,46 @@ fn spec_2133_1_a_realm_can_require_certificate_authentication() {
     });
 }
 
+async fn traced_flows(app: &TestApp, client: &CreatedClient) -> Vec<String> {
+    sqlx::query_scalar("SELECT status::text FROM compass_flows WHERE client_id = $1")
+        .bind(&client.client_id)
+        .fetch_all(&app.pool)
+        .await
+        .expect("read compass flows")
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn a_client_credentials_grant_refused_by_a_rule_leaves_a_failed_flow() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = mtls_app();
+        sqlx::query("UPDATE realm_settings SET compass_enabled = true WHERE realm_id = $1")
+            .bind(app.realm_id)
+            .execute(&app.pool)
+            .await
+            .expect("enable compass");
+        let server = app.server_reached_from(TRUSTED_PROXY);
+        let by_secret = create_client(&server, app, json!({})).await;
+
+        with_rules(app, &server, json!({ AUTHENTICATION: true })).await;
+        let refused = secret_credentials(&server, app, &by_secret).await;
+        with_rules(app, &server, json!({})).await;
+        assert_eq!(error_of(&refused), "unauthorized_client");
+
+        let mut flows = Vec::new();
+        for _ in 0..40 {
+            flows = traced_flows(app, &by_secret).await;
+            if !flows.is_empty() && flows.iter().all(|status| status != "pending") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert_eq!(flows.len(), 1, "the refused grant leaves one flow");
+        assert!(flows[0].eq_ignore_ascii_case("failure"), "{flows:?}");
+    });
+}
+
 #[test]
 #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
 fn spec_2133_2_a_realm_can_require_certificate_bound_tokens() {
