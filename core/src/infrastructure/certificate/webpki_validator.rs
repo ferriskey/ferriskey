@@ -1488,6 +1488,40 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_certificate_the_responder_does_not_know_is_asked_about_again_after_half_a_minute() {
+        let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Sources::answering(responder(authority.signing_key(), || {
+            Answer::of(CertStatus::Unknown(Null))
+        }));
+        let validator = validator(&sources);
+        let anchors = [authority.anchor.clone()];
+
+        for seconds in [0, 10, 29] {
+            assert_eq!(
+                validator
+                    .validate(
+                        &certificate,
+                        &anchors,
+                        mid_december() + Span::seconds(seconds)
+                    )
+                    .await,
+                Err(CertificateTrustError::RevocationStatusUnknown)
+            );
+        }
+        assert_eq!(sources.posts(), 1);
+        sources.answer_with(responder(authority.signing_key(), Answer::good));
+
+        assert_eq!(
+            validator
+                .validate(&certificate, &anchors, mid_december() + Span::seconds(31))
+                .await,
+            Ok(())
+        );
+        assert_eq!(sources.posts(), 2);
+    }
+
+    #[tokio::test]
     async fn a_responder_that_stopped_answering_does_not_hide_an_answer_still_in_force() {
         let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
         let billing = authority.numbered("billing", BILLING_SERIAL);

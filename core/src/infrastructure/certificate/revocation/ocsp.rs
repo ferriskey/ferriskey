@@ -326,10 +326,13 @@ impl OcspCache {
             }
         };
 
-        match read_response(&body, &query, issuer_der, at) {
+        let settled = read_response(&body, &query, issuer_der, at)
+            .filter(|verdict| verdict.status != RevocationStatus::Unknown);
+
+        match settled {
             Some(verdict) => self.keep(asked, verdict),
             None => {
-                warn!(ocsp.url = url, "the ocsp answer could not be used");
+                warn!(ocsp.url = url, "the ocsp answer gave no status");
                 self.unanswered.remember(asked, at);
                 RevocationStatus::Unknown
             }
