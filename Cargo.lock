@@ -1985,6 +1985,7 @@ dependencies = [
  "chrono",
  "clap",
  "cucumber",
+ "der 0.7.10",
  "dotenvy",
  "ferriskey-api-abyss",
  "ferriskey-api-account",
@@ -2045,6 +2046,8 @@ dependencies = [
  "uuid",
  "validator",
  "webauthn-rs",
+ "x509-cert",
+ "x509-ocsp",
 ]
 
 [[package]]

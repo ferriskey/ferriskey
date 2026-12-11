@@ -2,22 +2,36 @@ use axum::http::HeaderValue;
 use axum_test::{TestRequest, TestResponse, TestServer};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::get;
-use chrono::{Datelike, Days, Utc};
+use axum::body::Bytes;
+use axum::routing::{get, post};
+use chrono::{DateTime, Datelike, Days, TimeDelta, Utc};
+use der::asn1::{BitString, GeneralizedTime, Null, ObjectIdentifier, OctetString};
+use der::{Decode, Encode};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateRevocationListParams, DnType,
     ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose,
-    PKCS_ECDSA_P256_SHA256, RevokedCertParams, SerialNumber,
+    PKCS_ECDSA_P256_SHA256, RevokedCertParams, SerialNumber, SigningKey,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use x509_cert::Certificate;
+use x509_cert::spki::AlgorithmIdentifierOwned;
+use x509_ocsp::{
+    BasicOcspResponse, CertStatus, OcspGeneralizedTime, OcspRequest, OcspResponse,
+    OcspResponseStatus, ResponderId, ResponseBytes, ResponseData, RevokedInfo, SingleResponse,
+    Version,
+};
 
 use super::{CLIENT_CERT_HEADER, TestApp};
+
+const ECDSA_WITH_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
+const BASIC_OCSP_RESPONSE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1.1");
+const FIRST_OTHER_SERIAL: u64 = 0x4000_0000_0000_0000;
 
 pub struct TestCertificate {
     pub der: Vec<u8>,
@@ -47,18 +61,16 @@ pub fn client_numbered(common_name: &str, serial: u64) -> CertificateParams {
 
 pub struct CrlServer {
     pub url: String,
-    published: Arc<Mutex<Vec<u8>>>,
 }
 
 impl CrlServer {
     pub async fn publishing(crl: Vec<u8>) -> Self {
-        let published = Arc::new(Mutex::new(crl));
-        let served = Arc::clone(&published);
+        let published = Arc::new(crl);
         let router = Router::new().route(
             "/ca.crl",
             get(move || {
-                let served = Arc::clone(&served);
-                async move { served.lock().expect("crl lock").clone() }
+                let published = Arc::clone(&published);
+                async move { published.to_vec() }
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -72,11 +84,100 @@ impl CrlServer {
             axum::serve(listener, router).await.expect("serve crls");
         });
 
-        Self { url, published }
+        Self { url }
     }
+}
 
-    pub fn publish(&self, crl: Vec<u8>) {
-        *self.published.lock().expect("crl lock") = crl;
+fn generalized(at: DateTime<Utc>) -> OcspGeneralizedTime {
+    let seconds = u64::try_from(at.timestamp()).expect("after the epoch");
+    OcspGeneralizedTime(
+        GeneralizedTime::from_unix_duration(std::time::Duration::from_secs(seconds)).expect("time"),
+    )
+}
+
+fn ocsp_answer(signer: &KeyPair, request: &[u8], revoked: &[u8]) -> Vec<u8> {
+    let request = OcspRequest::from_der(request).expect("ocsp request");
+    let cert_id = request.tbs_request.request_list[0].req_cert.clone();
+    let now = Utc::now();
+    let cert_status = match cert_id.serial_number.as_bytes() == revoked {
+        true => CertStatus::Revoked(RevokedInfo {
+            revocation_time: generalized(now - TimeDelta::days(1)),
+            revocation_reason: None,
+        }),
+        false => CertStatus::Good(Null),
+    };
+
+    let data = ResponseData {
+        version: Version::V1,
+        responder_id: ResponderId::ByKey(OctetString::new(vec![7; 20]).expect("key hash")),
+        produced_at: generalized(now),
+        responses: vec![SingleResponse {
+            cert_id,
+            cert_status,
+            this_update: generalized(now - TimeDelta::hours(1)),
+            next_update: Some(generalized(now + TimeDelta::hours(6))),
+            single_extensions: None,
+        }],
+        response_extensions: None,
+    };
+    let signature = signer
+        .sign(&data.to_der().expect("encode response data"))
+        .expect("sign response");
+    let basic = BasicOcspResponse {
+        tbs_response_data: data,
+        signature_algorithm: AlgorithmIdentifierOwned {
+            oid: ECDSA_WITH_SHA256,
+            parameters: None,
+        },
+        signature: BitString::from_bytes(&signature).expect("signature"),
+        certs: None,
+    };
+
+    OcspResponse {
+        response_status: OcspResponseStatus::Successful,
+        response_bytes: Some(ResponseBytes {
+            response_type: BASIC_OCSP_RESPONSE,
+            response: OctetString::new(basic.to_der().expect("encode basic response"))
+                .expect("octets"),
+        }),
+    }
+    .to_der()
+    .expect("encode response")
+}
+
+pub struct OcspResponder {
+    pub url: String,
+}
+
+impl OcspResponder {
+    pub async fn reporting_revoked(authority: &TestAuthority, revoked: &TestCertificate) -> Self {
+        let signer = Arc::new(authority.signing_key());
+        let revoked = Certificate::from_der(&revoked.der)
+            .expect("revoked certificate")
+            .tbs_certificate
+            .serial_number
+            .as_bytes()
+            .to_vec();
+        let router = Router::new().route(
+            "/",
+            post(move |request: Bytes| {
+                let signer = Arc::clone(&signer);
+                let revoked = revoked.clone();
+                async move { ocsp_answer(&signer, &request, &revoked) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the ocsp responder");
+        let url = format!(
+            "http://{}/",
+            listener.local_addr().expect("ocsp responder address")
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("answer ocsp");
+        });
+
+        Self { url }
     }
 }
 
@@ -100,6 +201,7 @@ pub struct TestAuthority {
     pub der: Vec<u8>,
     pub pem: String,
     issuer: Issuer<'static, KeyPair>,
+    key: Vec<u8>,
 }
 
 impl TestAuthority {
@@ -113,8 +215,18 @@ impl TestAuthority {
         Self {
             der: certificate.der().to_vec(),
             pem: certificate.pem(),
+            key: key.serialize_der(),
             issuer: Issuer::new(params, key),
         }
+    }
+
+    fn signing_key(&self) -> KeyPair {
+        KeyPair::try_from(self.key.as_slice()).expect("signing key")
+    }
+
+    pub fn crl_revoking_others(&self, others: usize) -> Vec<u8> {
+        let others: Vec<u64> = (FIRST_OTHER_SERIAL..).take(others).collect();
+        self.crl(&others)
     }
 
     pub fn crl(&self, revoked: &[u64]) -> Vec<u8> {
@@ -313,15 +425,37 @@ pub async fn trust_checking(
     authority: &TestAuthority,
     crl_url: Option<&str>,
 ) -> Uuid {
+    trust_reading(server, app, authority, json!({ "crl_url": crl_url })).await
+}
+
+pub async fn trust_asking(
+    server: &TestServer,
+    app: &TestApp,
+    authority: &TestAuthority,
+    ocsp_url: &str,
+) -> Uuid {
+    trust_reading(server, app, authority, json!({ "ocsp_url": ocsp_url })).await
+}
+
+async fn trust_reading(
+    server: &TestServer,
+    app: &TestApp,
+    authority: &TestAuthority,
+    sources: Value,
+) -> Uuid {
     let token = app.admin_token(server).await;
+    let mut anchor = json!({
+        "name": format!("anchor-{}", Uuid::new_v4().simple()),
+        "certificate_pem": authority.pem,
+    });
+    anchor
+        .as_object_mut()
+        .expect("object")
+        .extend(sources.as_object().expect("object").clone());
     let response = server
         .post(&app.path("/trust-anchors"))
         .add_header("Authorization", format!("Bearer {token}"))
-        .json(&json!({
-            "name": format!("anchor-{}", Uuid::new_v4().simple()),
-            "certificate_pem": authority.pem,
-            "crl_url": crl_url,
-        }))
+        .json(&anchor)
         .await;
     assert_eq!(response.status_code(), 201, "{}", response.text());
 

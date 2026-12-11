@@ -2,8 +2,8 @@ mod common;
 
 use axum_test::{TestResponse, TestServer};
 use common::mtls::{
-    CrlServer, TestAuthority, TestCertificate, client_credentials, client_numbered, issued_client,
-    presenting, trust_checking, unreachable_url,
+    CrlServer, OcspResponder, TestAuthority, TestCertificate, client_credentials, client_numbered,
+    issued_client, presenting, trust_asking, trust_checking, unreachable_url,
 };
 use common::{TRUSTED_PROXY, TestApp, mtls_app, rt};
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ use uuid::Uuid;
 const REVOKED: u64 = 0x2001;
 const VALID: u64 = 0x2002;
 const CRL_BYTES_LIMIT: usize = 5 * 1024 * 1024;
+const CRL_ENTRY_BYTES: usize = 27;
 
 struct Holder {
     client_id: String,
@@ -79,6 +80,31 @@ fn spec_2130_1_a_certificate_listed_in_the_crl_of_its_anchor_is_refused() {
 
 #[test]
 #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_revocation_test -- --ignored"]
+fn spec_2130_2_a_certificate_an_ocsp_responder_reports_revoked_is_refused() {
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = through_the_proxy(app);
+        let authority = TestAuthority::new("Answering CA");
+        let revoked = holder(&server, app, &authority, REVOKED).await;
+        let valid = holder(&server, app, &authority, VALID).await;
+        let responder = OcspResponder::reporting_revoked(&authority, &revoked.certificate).await;
+        trust_asking(&server, app, &authority, &responder.url).await;
+
+        let refused = token_request(&server, app, &revoked).await;
+        let accepted = token_request(&server, app, &valid).await;
+
+        assert!(
+            refused_as_invalid_client(&refused),
+            "{} {}",
+            refused.status_code(),
+            refused.text()
+        );
+        assert_eq!(accepted.status_code(), 200, "{}", accepted.text());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_revocation_test -- --ignored"]
 fn spec_2130_3_an_unreadable_status_refuses_unless_the_anchor_accepts_it() {
     rt().block_on(async {
         let app = mtls_app();
@@ -121,9 +147,22 @@ fn spec_2130_4_an_oversized_crl_or_a_forbidden_address_is_not_read() {
         let server = through_the_proxy(app);
 
         let oversized = TestAuthority::new("Oversized CA");
-        let crls = CrlServer::publishing(vec![0x30; CRL_BYTES_LIMIT + 1]).await;
+        let above_the_limit = oversized.crl_revoking_others(CRL_BYTES_LIMIT / CRL_ENTRY_BYTES + 1);
+        assert!(
+            (CRL_BYTES_LIMIT + 1..CRL_BYTES_LIMIT + 1024).contains(&above_the_limit.len()),
+            "{}",
+            above_the_limit.len()
+        );
+        let crls = CrlServer::publishing(above_the_limit).await;
         trust_checking(&server, app, &oversized, Some(&crls.url)).await;
         let behind_an_oversized_crl = holder(&server, app, &oversized, VALID).await;
+
+        let sized = TestAuthority::new("Sized CA");
+        let within_the_limit =
+            CrlServer::publishing(sized.crl_revoking_others(CRL_BYTES_LIMIT / CRL_ENTRY_BYTES / 2))
+                .await;
+        trust_checking(&server, app, &sized, Some(&within_the_limit.url)).await;
+        let behind_a_large_crl = holder(&server, app, &sized, VALID).await;
 
         let metadata = TestAuthority::new("Metadata CA");
         trust_checking(
@@ -149,8 +188,7 @@ fn spec_2130_4_an_oversized_crl_or_a_forbidden_address_is_not_read() {
             );
         }
 
-        crls.publish(oversized.crl(&[]));
-        let accepted = token_request(&server, app, &behind_an_oversized_crl).await;
+        let accepted = token_request(&server, app, &behind_a_large_crl).await;
         assert_eq!(accepted.status_code(), 200, "{}", accepted.text());
     });
 }
