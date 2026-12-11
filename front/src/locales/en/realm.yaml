@@ -8,6 +8,7 @@ settings:
     general: General
     login: Login
     tokens: Tokens
+    certificates: Certificates
     mcp: MCP
     password_policy: Password Policy
     maintenance: Maintenance
@@ -28,6 +29,12 @@ settings:
     key_rotate_failed: Failed to rotate the signing key
     key_revoked: Signing key revoked.
     key_revoke_failed: Failed to revoke the signing key
+    anchor_created: Trust anchor added.
+    anchor_create_failed: Failed to add the trust anchor
+    anchor_updated: Trust anchor updated.
+    anchor_update_failed: Failed to update the trust anchor
+    anchor_deleted: Trust anchor deleted.
+    anchor_delete_failed: Failed to delete the trust anchor
 
 general:
   identity:
@@ -259,6 +266,86 @@ keys:
     consequence_tokens: Every token signed by this key is rejected at once.
     consequence_irreversible: A revoked key cannot be restored.
     confirm_action: Revoke key
+
+certificates:
+  disabled:
+    title: Client certificates are not enabled on this server
+    description: Start the server with SERVER_CLIENT_CERT_HEADER when a proxy forwards the certificate, or with SERVER_TLS_CLIENT_AUTH when the server terminates TLS itself. The options on this tab stay disabled until then.
+  checking:
+    title: Checking whether this server reads client certificates…
+  unavailable:
+    title: Could not check whether this server reads client certificates
+    description: The request for the server metadata failed. The options on this tab stay disabled until it succeeds.
+    retry: Check again
+  rules:
+    title: Certificate rules
+    description: Rules that apply to every confidential client of this realm. Public clients are not affected. A client that breaks a rule gets no token. It is also refused when it is created, and when an update changes the setting the rule is about. Other updates, such as a new name, are still saved.
+    require_certificate_authentication:
+      label: Require certificate authentication
+      description: Every confidential client of this realm must authenticate with a client certificate.
+    require_bound_access_tokens:
+      label: Require certificate-bound access tokens
+      description: Every confidential client of this realm must receive access tokens bound to its certificate.
+  anchors:
+    title: Trust anchors
+    description: Certificate authorities this realm trusts to issue client certificates.
+    add: Add trust anchor
+  error:
+    title: Failed to load trust anchors
+    description: The console could not read the trust anchors of this realm.
+  empty:
+    title: No trust anchors
+    hint: Add a certificate authority to accept client certificates it issued.
+  table:
+    name: Name
+    subject: Subject
+    expires: Expires
+    revocation: Revocation
+    actions: Actions
+    none: '-'
+  expiry:
+    expiring: Expires soon
+    expired: Expired
+  revocation:
+    crl: CRL
+    ocsp: OCSP
+    both: CRL and OCSP
+    none: None
+  edit:
+    button: Edit
+  delete:
+    button: Delete
+    confirm_title: Delete this trust anchor?
+    confirm_description: Clients can no longer authenticate with certificates issued by this trust anchor.
+    consequence_refused: Every certificate issued by this trust anchor is refused at once.
+    consequence_irreversible: This action cannot be undone.
+    confirm_action: Delete trust anchor
+  dialog:
+    create_title: Add a trust anchor
+    edit_title: Edit the trust anchor
+    description: Name and revocation sources of the certificate authority.
+    cancel: Cancel
+    create_action: Add
+    edit_action: Save
+    name:
+      label: Name
+      placeholder: Example internal CA
+    certificate_pem:
+      label: Certificate (PEM)
+      description: The certificate of the authority, in PEM format.
+    crl_url:
+      label: CRL URL
+      description: http or https address of the revocation list.
+    ocsp_url:
+      label: OCSP URL
+      description: http or https address of the OCSP responder.
+    accept_unknown_revocation_status:
+      label: Accept unknown revocation status
+      description: 'Accept a certificate whose revocation status cannot be read. This is less safe: a revoked certificate may be accepted.'
+    issues:
+      required: This field is required.
+      not_a_certificate: Enter a certificate in PEM format.
+      not_a_url: Enter an http or https URL.
 
 validation:
   cimd_host_invalid: Enter a bare host name, without scheme or path

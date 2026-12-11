@@ -237,6 +237,7 @@ export const useUpdateClient = () => {
       }).queryKey
 
       toast.success(translate('common:toast.client.updated', { name: payload.data.name }))
+      queryClient.setQueryData(keys, payload)
       queryClient.invalidateQueries({
         queryKey: keys,
       })

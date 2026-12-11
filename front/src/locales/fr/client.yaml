@@ -336,11 +336,15 @@ credentials:
         client_secret_post: Secret client (corps du formulaire)
         client_secret_jwt: JWT signé avec le secret client
         private_key_jwt: JWT signé avec une clé privée
+        tls_client_auth: Certificat client (émis par une autorité)
+        self_signed_tls_client_auth: Certificat client (auto-signé)
       hint:
         client_secret_basic: Le client envoie son secret. HTTP Basic et le corps du formulaire sont tous deux acceptés.
         client_secret_post: Le client envoie son secret. HTTP Basic et le corps du formulaire sont tous deux acceptés.
         client_secret_jwt: Le client signe un JWT de courte durée avec son secret (HS256, HS384 ou HS512). Le secret ne circule jamais.
         private_key_jwt: Le client signe un JWT de courte durée avec sa clé privée. FerrisKey ne stocke que les clés publiques.
+        tls_client_auth: Le client présente un certificat émis par une autorité de confiance du realm. Son sujet doit correspondre à celui indiqué ci-dessous.
+        self_signed_tls_client_auth: Le client présente un certificat auto-signé. Sa clé doit figurer parmi les clés enregistrées du client.
     keys:
       label: Clés publiques
       description: Une URL JWKS est récupérée et mise en cache, puis récupérée à nouveau lorsqu'une assertion désigne une clé inconnue. Un jeu de clés en ligne ne doit contenir que des clés publiques.
@@ -348,6 +352,29 @@ credentials:
       inline: JWKS en ligne
       uri_required: Saisissez l'URL où le client publie ses clés.
       invalid_json: 'Le jeu de clés doit être un objet JSON tel que { "keys" : [ … ] }.'
+    certificates_disabled: Les certificats clients ne sont pas activés sur ce serveur, ces options ne peuvent donc pas être sélectionnées.
+    certificates_checking: Vérification de la lecture des certificats clients par ce serveur…
+    certificates_unavailable: Impossible de vérifier si ce serveur lit les certificats clients. Les options de certificat restent désactivées.
+    certificates_retry: Vérifier à nouveau
+    subject:
+      label: Sujet du certificat
+      description: 'L''identité que le certificat du client doit porter.'
+      kind_label: Type de sujet
+      value_label: Valeur du sujet
+      required: Saisissez le sujet que le certificat doit porter.
+      kinds:
+        subject_dn: DN du sujet
+        subject_dn_pattern: Motif de DN du sujet
+        san_dns: Nom DNS (SAN)
+        san_uri: URI (SAN)
+        san_ip: Adresse IP (SAN)
+        san_email: E-mail (SAN)
+    bound_tokens:
+      title: Jetons liés au certificat
+      section_description: 'Un client public n''a pas de secret à présenter. Ses jetons peuvent quand même être liés au certificat avec lequel il se connecte.'
+      label: 'Jetons d''accès liés au certificat'
+      description: 'Lie les jetons d''accès de ce client à son certificat : ils sont refusés sans lui.'
+      console_client: 'La console se connecte avec ce client et ne présente aucun certificat. Lier ses jetons bloquerait l''accès de tous les administrateurs à la console.'
   rotate:
     action: Renouveler le secret
     title: Renouveler le secret client ?
