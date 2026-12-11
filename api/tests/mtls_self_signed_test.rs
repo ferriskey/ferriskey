@@ -2,14 +2,15 @@ mod common;
 
 use axum_test::TestServer;
 use common::mtls::{
-    CreatedClient, TestCertificate, client_credentials, create_client_response, presenting,
-    self_signed_client,
+    CreatedClient, TestCertificate, client_credentials, create_client, create_client_response,
+    presenting, self_signed_client,
 };
 use common::{CALLBACK, TRUSTED_PROXY, TestApp, UNTRUSTED_PEER, app, mtls_app, rt};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 const METHOD: &str = "self_signed_tls_client_auth";
+const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
 struct Endpoint<'a> {
@@ -40,6 +41,32 @@ async fn access_token(
         .as_str()
         .expect("access_token")
         .to_string()
+}
+
+async fn issuer(server: &TestServer, app: &TestApp) -> String {
+    let document = server
+        .get(&app.path("/.well-known/openid-configuration"))
+        .await;
+    assert_eq!(document.status_code(), 200, "{}", document.text());
+
+    document.json::<Value>()["issuer"]
+        .as_str()
+        .expect("issuer")
+        .to_string()
+}
+
+fn with_an_assertion(
+    server: &TestServer,
+    app: &TestApp,
+    client_id: &str,
+    assertion: &str,
+) -> axum_test::TestRequest {
+    server.post(&app.oidc("token")).form(&[
+        ("grant_type", "client_credentials"),
+        ("client_id", client_id),
+        ("client_assertion_type", ASSERTION_TYPE),
+        ("client_assertion", assertion),
+    ])
 }
 
 fn refused_as_invalid_client(response: &axum_test::TestResponse) -> bool {
@@ -126,16 +153,37 @@ fn spec_2128_3_a_secret_or_an_assertion_is_refused_for_a_certificate_client() {
             &certificate,
         )
         .await;
+        let audience = issuer(&server, app).await;
+        let assertion_client = create_client(
+            &server,
+            app,
+            json!({
+                "token_endpoint_auth_method": "private_key_jwt",
+                "jwks": certificate.key_set(),
+            }),
+        )
+        .await;
+        let accepted_elsewhere = with_an_assertion(
+            &server,
+            app,
+            &assertion_client.client_id,
+            &certificate.assertion(&assertion_client.client_id, &audience),
+        )
+        .await;
+        assert_eq!(
+            accepted_elsewhere.status_code(),
+            200,
+            "{}",
+            accepted_elsewhere.text()
+        );
+
         let with_assertion = presenting(
-            server.post(&app.oidc("token")).form(&[
-                ("grant_type", "client_credentials"),
-                ("client_id", client.client_id.as_str()),
-                (
-                    "client_assertion_type",
-                    "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-                ),
-                ("client_assertion", "e30.e30.e30"),
-            ]),
+            with_an_assertion(
+                &server,
+                app,
+                &client.client_id,
+                &certificate.assertion(&client.client_id, &audience),
+            ),
             &certificate,
         )
         .await;

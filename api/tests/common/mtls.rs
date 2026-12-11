@@ -2,6 +2,7 @@ use axum::http::HeaderValue;
 use axum_test::{TestRequest, TestResponse, TestServer};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -12,6 +13,7 @@ use super::{CLIENT_CERT_HEADER, TestApp};
 pub struct TestCertificate {
     pub der: Vec<u8>,
     pub jwk: Value,
+    signing_key: EncodingKey,
 }
 
 impl TestCertificate {
@@ -28,7 +30,29 @@ impl TestCertificate {
             "x5c": [STANDARD.encode(&der)],
         });
 
-        Self { der, jwk }
+        let signing_key =
+            EncodingKey::from_ec_pem(key.serialize_pem().as_bytes()).expect("signing key");
+
+        Self {
+            der,
+            jwk,
+            signing_key,
+        }
+    }
+
+    pub fn assertion(&self, client_id: &str, audience: &str) -> String {
+        let now = chrono::Utc::now().timestamp();
+        let claims = json!({
+            "iss": client_id,
+            "sub": client_id,
+            "aud": audience,
+            "iat": now,
+            "exp": now + 60,
+            "jti": Uuid::new_v4().to_string(),
+        });
+
+        jsonwebtoken::encode(&Header::new(Algorithm::ES256), &claims, &self.signing_key)
+            .expect("sign the assertion")
     }
 
     pub fn header(&self) -> HeaderValue {
