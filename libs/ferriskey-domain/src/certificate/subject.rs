@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 
 use regex::{Regex, RegexBuilder};
+use regex_syntax::ast::parse::Parser;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
@@ -133,11 +134,20 @@ impl CertificateSubject {
 
 fn whole_name_pattern(pattern: &str) -> Option<Regex> {
     let usable = !pattern.trim().is_empty() && pattern.chars().count() <= MAX_PATTERN_CHARS;
-    if !usable || Regex::new(pattern).is_err() {
+    if !usable {
         return None;
     }
+    let written = Parser::new().parse_with_comments(pattern).ok()?;
+    let ends_in_a_comment = written
+        .comments
+        .iter()
+        .any(|comment| comment.span.end.offset == pattern.len());
+    let closing = match ends_in_a_comment {
+        true => "\n)$",
+        false => ")$",
+    };
 
-    RegexBuilder::new(&format!("^(?:{pattern})$"))
+    RegexBuilder::new(&format!("^(?:{pattern}{closing}"))
         .size_limit(COMPILED_PATTERN_BYTES)
         .build()
         .ok()
@@ -430,6 +440,28 @@ mod tests {
         assert!(!subject("subject_dn_pattern", "CN=bill|X").matches(&certificate));
         assert!(!subject("subject_dn_pattern", "X|C=FR").matches(&certificate));
         assert!(subject("subject_dn_pattern", "X|CN=billing,C=FR").matches(&certificate));
+    }
+
+    #[test]
+    fn a_pattern_that_ends_in_a_comment_still_covers_the_whole_name() {
+        let certificate = billing_certificate();
+
+        for pattern in [
+            "(?x)CN=billing,C=FR # the billing service",
+            "(?x) CN=billing , C=FR # the billing service\n",
+            "(?x)CN=bill.* # every billing service",
+        ] {
+            assert!(
+                subject("subject_dn_pattern", pattern).matches(&certificate),
+                "{pattern}"
+            );
+        }
+        for pattern in ["(?x)CN=billing # no country", "(?x)C=FR # no name"] {
+            assert!(
+                !subject("subject_dn_pattern", pattern).matches(&certificate),
+                "{pattern}"
+            );
+        }
     }
 
     #[test]
