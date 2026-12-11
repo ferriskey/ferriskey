@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use utoipa::ToSchema;
 
-use crate::domain::client::entities::auth_method::{ClientAuthSettings, ClientJwks};
+use crate::domain::client::entities::auth_method::{
+    ClientAuthSettings, ClientJwks, TokenEndpointAuthMethod,
+};
 
 pub const MAX_REDIRECT_URIS: usize = 10;
 pub const MAX_REDIRECT_URI_BYTES: usize = 2048;
@@ -31,6 +33,27 @@ pub struct ClientRegistrationRequest {
     pub jwks: Option<ClientJwks>,
     #[serde(default)]
     pub jwks_uri: Option<String>,
+}
+
+impl ClientRegistrationRequest {
+    pub fn asks_for_a_certificate(&self) -> bool {
+        self.token_endpoint_auth_method
+            .as_deref()
+            .and_then(|method| method.parse::<TokenEndpointAuthMethod>().ok())
+            .is_some_and(TokenEndpointAuthMethod::requires_certificate)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateHandling {
+    On,
+    Off,
+}
+
+impl CertificateHandling {
+    pub fn admits(self, request: &ClientRegistrationRequest) -> bool {
+        self == Self::On || !request.asks_for_a_certificate()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]

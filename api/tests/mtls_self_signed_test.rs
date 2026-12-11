@@ -242,17 +242,25 @@ fn spec_2128_4_saving_the_method_needs_keys_and_certificate_handling() {
 
         assert_eq!(updated.status_code(), 422, "{}", updated.text());
 
+        let registration = json!({
+            "redirect_uris": [CALLBACK],
+            "token_endpoint_auth_method": METHOD,
+            "jwks": certificate.key_set(),
+        });
+        off.set_registration_toggles(false, false).await;
+        let while_closed = off
+            .server()
+            .post(&off.path("/clients/register"))
+            .json(&registration)
+            .await;
         off.set_registration_toggles(true, false).await;
         let registered = off
             .server()
             .post(&off.path("/clients/register"))
-            .json(&json!({
-                "redirect_uris": [CALLBACK],
-                "token_endpoint_auth_method": METHOD,
-                "jwks": certificate.key_set(),
-            }))
+            .json(&registration)
             .await;
 
+        assert_eq!(while_closed.status_code(), 404, "{}", while_closed.text());
         assert_eq!(registered.status_code(), 400, "{}", registered.text());
         assert_eq!(
             registered.json::<Value>()["error"],
