@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, State},
 };
 use ferriskey_api_core::api_entities::{
-    api_error::{ApiError, ApiErrorBody, ApiErrorResponse, ValidateJson},
+    api_error::{ApiError, ApiErrorBody, ApiErrorResponse, ValidateJson, ValidationErrorResponse},
     response::Response,
 };
 use ferriskey_api_core::app_state::AppState;
@@ -109,6 +109,7 @@ pub async fn list_trust_anchors(
         (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
         (status = 404, description = "Realm not found", body = ApiErrorResponse),
         (status = 409, description = "Name or certificate already registered in the realm", body = ApiErrorResponse),
+        (status = 422, description = "The name or the certificate is empty or too long", body = ValidationErrorResponse),
     ),
 )]
 pub async fn create_trust_anchor(
