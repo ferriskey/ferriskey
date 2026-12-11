@@ -113,6 +113,7 @@ pub struct PushAuthorizationRequestInput {
     pub realm_name: String,
     pub client_id: String,
     pub client_credential: ClientCredential,
+    pub client_certificate: Option<crate::domain::certificate::ClientCertificate>,
     pub parameters: AuthorizationParameters,
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,

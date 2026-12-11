@@ -141,7 +141,7 @@ fn describe(error: InvalidClientAuth) -> &'static str {
     match error {
         InvalidClientAuth::MethodMismatch => "unsupported token_endpoint_auth_method",
         InvalidClientAuth::BothKeySources => "jwks and jwks_uri cannot both be set",
-        InvalidClientAuth::MissingKeys => "private_key_jwt needs jwks or jwks_uri",
+        InvalidClientAuth::MissingKeys => "this authentication method needs jwks or jwks_uri",
         InvalidClientAuth::MalformedKeySet(_) => "jwks is not a valid JWK set",
         InvalidClientAuth::SecretKeyMaterial => "jwks must only hold public keys",
         InvalidClientAuth::InvalidJwksUri => "jwks_uri is not a valid url",

@@ -67,6 +67,8 @@ pub enum ClientAssertionError {
     KeysUnavailable(&'static str),
     #[error("no client key matches the assertion")]
     UnknownKey,
+    #[error("no client key matches the certificate")]
+    UnknownCertificate,
     #[error("the assertion did not verify: {0}")]
     Rejected(String),
     #[error("the assertion has no usable jti")]

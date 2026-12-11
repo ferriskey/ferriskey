@@ -34,6 +34,7 @@ pub struct InitiateDeviceFlowInput {
     pub realm_name: String,
     pub client_id: String,
     pub client_credential: crate::domain::authentication::client_authentication::ClientCredential,
+    pub client_certificate: Option<crate::domain::certificate::ClientCertificate>,
     pub scope: Option<String>,
 }
 

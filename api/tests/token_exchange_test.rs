@@ -382,6 +382,7 @@ mod tests {
                 ferriskey_core::domain::authentication::client_authentication::ClientCredential::secret(
                     client.secret.clone(),
                 ),
+                None,
                 TokenExchangeInput {
                     subject_token: subject_token.to_string(),
                     subject_token_type: ACCESS_TOKEN_URN.to_string(),

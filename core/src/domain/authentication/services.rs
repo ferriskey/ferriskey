@@ -37,9 +37,11 @@ use crate::domain::authentication::assurance::{
     AcrLoaMap, AcrRequest, AuthenticationContext, AuthenticationFactor, FactorUse,
     LevelOfAssurance, VerifiedFactor,
 };
-use crate::domain::authentication::client_assertion::ports::ClientAssertionVerifier;
+use crate::domain::authentication::client_assertion::ports::{
+    ClientAssertionVerifier, ClientCertificateVerifier,
+};
 use crate::domain::authentication::client_authentication::{
-    ClientGrant, ClientProof, authenticate_client, authorize_client,
+    ClientGrant, ClientPresentation, ClientProof, authenticate_client, authorize_client,
 };
 use crate::domain::authentication::login_context::{LoginContext, VerifiedLogin};
 use crate::domain::authentication::mapper_engine::{
@@ -1196,7 +1198,7 @@ pub struct AuthServiceImpl<
     LAT: LoginActionTokenRepository,
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
-    CAV: ClientAssertionVerifier,
+    CAV: ClientAssertionVerifier + ClientCertificateVerifier,
 {
     pub(crate) realm_repository: Arc<R>,
     pub(crate) client_repository: Arc<C>,
@@ -1333,7 +1335,7 @@ where
     LAT: LoginActionTokenRepository,
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
-    CAV: ClientAssertionVerifier,
+    CAV: ClientAssertionVerifier + ClientCertificateVerifier,
 {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -1516,7 +1518,7 @@ where
     LAT: LoginActionTokenRepository,
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
-    CAV: ClientAssertionVerifier,
+    CAV: ClientAssertionVerifier + ClientCertificateVerifier,
 {
     /// Everything `/auth` checks before it opens a login session. The PAR
     /// endpoint runs the same checks before it stores a request.
@@ -5394,7 +5396,7 @@ where
     LAT: LoginActionTokenRepository,
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
-    CAV: ClientAssertionVerifier,
+    CAV: ClientAssertionVerifier + ClientCertificateVerifier,
 {
     async fn admit(&self, input: AdmitLoginInput) -> Result<LoginAdmission, CoreError> {
         let client = self
@@ -5533,7 +5535,7 @@ where
     LAT: LoginActionTokenRepository,
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
-    CAV: ClientAssertionVerifier,
+    CAV: ClientAssertionVerifier + ClientCertificateVerifier,
 {
     async fn auth(&self, input: AuthInput) -> Result<AuthOutput, CoreError> {
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
@@ -5659,7 +5661,10 @@ where
         let client_proof = authenticate_client(
             self.client_assertion_verifier.as_ref(),
             &client,
-            &input.client_credential,
+            ClientPresentation {
+                credential: &input.client_credential,
+                certificate: input.client_certificate.as_ref(),
+            },
             ClientGrant::for_token_grant(&grant_type)?,
         )
         .await?;
@@ -6368,7 +6373,10 @@ where
         authenticate_client(
             self.client_assertion_verifier.as_ref(),
             &client,
-            &input.client_credential,
+            ClientPresentation {
+                credential: &input.client_credential,
+                certificate: input.client_certificate.as_ref(),
+            },
             ClientGrant::Introspection,
         )
         .await?;
@@ -6467,7 +6475,10 @@ where
         authenticate_client(
             self.client_assertion_verifier.as_ref(),
             &client,
-            &input.client_credential,
+            ClientPresentation {
+                credential: &input.client_credential,
+                certificate: input.client_certificate.as_ref(),
+            },
             ClientGrant::Revocation,
         )
         .await?;

@@ -7,11 +7,13 @@ use base64::alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
 use base64::engine::{DecodePaddingMode, Engine};
 use ferriskey_core::domain::certificate::{ClientCertificate, parse_client_certificate};
+use ferriskey_core::domain::client::entities::auth_method::TokenEndpointAuthMethod;
 use thiserror::Error;
 use url::Url;
 
+use crate::api_entities::api_error::ApiError;
 use crate::app_state::AppState;
-use crate::args::{Args, ClientCertificateArgs};
+use crate::args::{Args, ClientCertificateArgs, ServerArgs};
 
 const IPV4_BITS: u8 = 32;
 const IPV6_BITS: u8 = 128;
@@ -200,6 +202,24 @@ pub fn check_client_certificate_settings(args: &Args) -> Result<(), String> {
     }
 }
 
+pub fn check_certificate_method(
+    server: &ServerArgs,
+    method: Option<TokenEndpointAuthMethod>,
+) -> Result<(), ApiError> {
+    let unavailable = method.is_some_and(TokenEndpointAuthMethod::requires_certificate)
+        && !server.client_certificates_enabled();
+
+    if unavailable {
+        Err(ApiError::validation_error(
+            "token_endpoint_auth_method",
+            "client_certificates_disabled",
+            "Client certificate handling is not enabled on this server.",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 pub struct PresentedCertificate(pub Option<ClientCertificate>);
 
 impl FromRequestParts<AppState> for PresentedCertificate {
@@ -209,10 +229,10 @@ impl FromRequestParts<AppState> for PresentedCertificate {
         parts: &mut axum::http::request::Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let peer = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(addr)| *addr);
+        let peer = ConnectInfo::<SocketAddr>::from_request_parts(parts, state)
+            .await
+            .ok()
+            .map(|ConnectInfo(address)| address);
 
         Ok(Self(presented_certificate(
             &parts.headers,
@@ -465,6 +485,23 @@ AEXbKGdk6NaU/6gUaA==
             assert!(
                 check_client_certificate_settings(&args(Some(refused), public, true)).is_err(),
                 "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_2128_4_a_certificate_method_is_refused_while_certificates_are_off() {
+        let off = Args::default().server;
+        let on = args(None, None, true).server;
+        let certificate_method = Some(TokenEndpointAuthMethod::SelfSignedTlsClientAuth);
+
+        assert!(check_certificate_method(&off, certificate_method).is_err());
+        assert!(check_certificate_method(&on, certificate_method).is_ok());
+        for server in [&off, &on] {
+            assert!(check_certificate_method(server, None).is_ok());
+            assert!(
+                check_certificate_method(server, Some(TokenEndpointAuthMethod::PrivateKeyJwt))
+                    .is_ok()
             );
         }
     }

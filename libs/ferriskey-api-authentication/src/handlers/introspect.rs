@@ -13,13 +13,13 @@ use super::token::{record_failure, reserve_client_auth};
 use crate::client_credentials::{ClientAuthParams, assertion_audiences, presented_client};
 use crate::validators::IntrospectRequestValidator;
 use ferriskey_api_core::api_entities::api_error::ApiErrorResponse;
+use ferriskey_api_core::client_certificate::PresentedCertificate;
 use ferriskey_api_core::request_context::RequestContext;
 use ferriskey_api_core::url::FullUrl;
 use ferriskey_api_core::{
     api_entities::{api_error::ApiError, response::Response},
     app_state::AppState,
 };
-use ferriskey_core::domain::authentication::client_authentication::ClientCredential;
 use ferriskey_core::domain::common::entities::app_errors::CoreError;
 
 #[utoipa::path(
@@ -44,6 +44,7 @@ pub async fn introspect_token(
     State(state): State<AppState>,
     FullUrl(_, base_url): FullUrl,
     context: RequestContext,
+    PresentedCertificate(certificate): PresentedCertificate,
     headers: HeaderMap,
     Form(payload): Form<IntrospectRequestValidator>,
 ) -> Result<Response<TokenIntrospectionResponse>, ApiError> {
@@ -59,9 +60,10 @@ pub async fn introspect_token(
             client_assertion: payload.client_assertion.as_deref(),
         },
         || assertion_audiences(&issuer, "/protocol/openid-connect/token/introspect"),
-    )?;
+    )?
+    .with_certificate(certificate);
 
-    if presented.client_id.is_empty() || matches!(presented.credential, ClientCredential::None) {
+    if presented.client_id.is_empty() || presented.proves_nothing() {
         return Err(ApiError::Unauthorized(
             "Missing client authentication".into(),
         ));
@@ -80,6 +82,7 @@ pub async fn introspect_token(
             realm_name: realm_name.clone(),
             client_id: presented.client_id.clone(),
             client_credential: presented.credential,
+            client_certificate: presented.certificate,
             token: payload.token,
             token_type_hint: payload.token_type_hint,
         })
