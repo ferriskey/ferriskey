@@ -247,6 +247,32 @@ pub fn check_certificate_bound_tokens(
     }
 }
 
+const CERTIFICATE_RULE_FIELDS: [&str; 2] = [
+    "require_client_certificate_authentication",
+    "require_certificate_bound_access_tokens",
+];
+
+pub fn check_certificate_rules(
+    server: &ServerArgs,
+    rules: [Option<bool>; 2],
+) -> Result<(), ApiError> {
+    if server.client_certificates_enabled() {
+        return Ok(());
+    }
+    match rules
+        .iter()
+        .zip(CERTIFICATE_RULE_FIELDS)
+        .find(|(rule, _)| **rule == Some(true))
+    {
+        Some((_, field)) => Err(ApiError::validation_error(
+            field,
+            "client_certificates_disabled",
+            "Client certificate handling is not enabled on this server.",
+        )),
+        None => Ok(()),
+    }
+}
+
 pub struct PresentedCertificate(pub Option<ClientCertificate>);
 
 impl FromRequestParts<AppState> for PresentedCertificate {
@@ -538,6 +564,29 @@ AEXbKGdk6NaU/6gUaA==
         for server in [&off, &on] {
             assert!(check_certificate_bound_tokens(server, Some(false)).is_ok());
             assert!(check_certificate_bound_tokens(server, None).is_ok());
+        }
+    }
+
+    #[test]
+    fn certificate_rules_need_certificate_handling() {
+        let off = Args::default().server;
+        let on = args(None, None, true).server;
+
+        for rules in [
+            [Some(true), None],
+            [None, Some(true)],
+            [Some(true), Some(true)],
+        ] {
+            assert!(check_certificate_rules(&off, rules).is_err());
+            assert!(check_certificate_rules(&on, rules).is_ok());
+        }
+        for rules in [
+            [None, None],
+            [Some(false), Some(false)],
+            [Some(false), None],
+        ] {
+            assert!(check_certificate_rules(&off, rules).is_ok());
+            assert!(check_certificate_rules(&on, rules).is_ok());
         }
     }
 

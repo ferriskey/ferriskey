@@ -221,6 +221,8 @@ pub struct UpdateRealmSettingInput {
     pub account_chooser_enabled: Option<bool>,
     pub account_chooser_show_email: Option<bool>,
     pub require_pushed_authorization_requests: Option<bool>,
+    pub require_client_certificate_authentication: Option<bool>,
+    pub require_certificate_bound_access_tokens: Option<bool>,
     pub acr_loa_map: Option<AcrLoaMap>,
 }
 

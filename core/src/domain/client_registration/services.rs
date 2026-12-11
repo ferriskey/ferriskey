@@ -1,6 +1,9 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use ferriskey_domain::client::certificate_rules::{
+    CertificateRuleViolation, CertificateRules, CertificateUse,
+};
 use tracing::error;
 use uuid::Uuid;
 
@@ -78,6 +81,23 @@ where
             .map_err(internal)?;
 
         let validated = validate_registration(request, &registrable)?;
+        CertificateRules::from(scope)
+            .check(CertificateUse {
+                public_client: validated.public_client,
+                protocol: AuthProtocol::OpenIdConnect,
+                method: validated.auth.method,
+                bound_access_tokens: validated.certificate_bound_access_tokens,
+            })
+            .map_err(|violation| {
+                RegistrationError::InvalidClientMetadata(match violation {
+                    CertificateRuleViolation::AuthenticationMethod => {
+                        "this realm requires a certificate authentication method"
+                    }
+                    CertificateRuleViolation::UnboundAccessTokens => {
+                        "this realm requires certificate-bound access tokens"
+                    }
+                })
+            })?;
 
         let existing = self
             .client_repository

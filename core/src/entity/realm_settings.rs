@@ -55,6 +55,8 @@ pub struct Model {
     pub account_chooser_enabled: bool,
     pub account_chooser_show_email: bool,
     pub require_pushed_authorization_requests: bool,
+    pub require_client_certificate_authentication: bool,
+    pub require_certificate_bound_access_tokens: bool,
     pub acr_loa_map: Json,
 }
 
@@ -102,6 +104,8 @@ pub enum Column {
     AccountChooserEnabled,
     AccountChooserShowEmail,
     RequirePushedAuthorizationRequests,
+    RequireClientCertificateAuthentication,
+    RequireCertificateBoundAccessTokens,
     AcrLoaMap,
 }
 
@@ -172,6 +176,8 @@ impl ColumnTrait for Column {
             Self::AccountChooserEnabled => ColumnType::Boolean.def(),
             Self::AccountChooserShowEmail => ColumnType::Boolean.def(),
             Self::RequirePushedAuthorizationRequests => ColumnType::Boolean.def(),
+            Self::RequireClientCertificateAuthentication => ColumnType::Boolean.def(),
+            Self::RequireCertificateBoundAccessTokens => ColumnType::Boolean.def(),
             Self::AcrLoaMap => ColumnType::JsonBinary.def(),
         }
     }
