@@ -6312,6 +6312,7 @@ export type post_Create_trust_anchor = {
 403: Schemas.ApiErrorResponse,
 404: Schemas.ApiErrorResponse,
 409: Schemas.ApiErrorResponse,
+422: Schemas.ValidationErrorResponse,
 },
 
     }
@@ -6355,6 +6356,7 @@ export type put_Update_trust_anchor = {
 403: Schemas.ApiErrorResponse,
 404: Schemas.ApiErrorResponse,
 409: Schemas.ApiErrorResponse,
+422: Schemas.ValidationErrorResponse,
 },
 
     }
