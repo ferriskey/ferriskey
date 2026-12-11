@@ -39,7 +39,7 @@ pub trait IdentityProviderMapperRepository: Send + Sync {
         &self,
         provider_id: IdentityProviderId,
         mapper_id: Uuid,
-    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+    ) -> impl Future<Output = Result<IdentityProviderMapper, CoreError>> + Send;
 
     fn list_by_provider(
         &self,
