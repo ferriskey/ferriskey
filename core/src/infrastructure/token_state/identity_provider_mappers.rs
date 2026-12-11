@@ -59,7 +59,7 @@ impl<R: IdentityProviderMapperRepository> IdentityProviderMapperRepository
         &self,
         provider_id: IdentityProviderId,
         mapper_id: Uuid,
-    ) -> Result<(), CoreError> {
+    ) -> Result<IdentityProviderMapper, CoreError> {
         self.inner.delete(provider_id, mapper_id).await
     }
 
