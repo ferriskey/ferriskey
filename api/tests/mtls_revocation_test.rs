@@ -2,8 +2,8 @@ mod common;
 
 use axum_test::{TestResponse, TestServer};
 use common::mtls::{
-    CrlServer, OcspResponder, TestAuthority, TestCertificate, client_credentials, client_numbered,
-    issued_client, presenting, trust_asking, trust_checking, unreachable_url,
+    RevocationSource, TestAuthority, TestCertificate, client_credentials, client_numbered,
+    issued_client, presenting, trust_asking, trust_checking,
 };
 use common::{TRUSTED_PROXY, TestApp, mtls_app, rt};
 use serde_json::{Value, json};
@@ -59,7 +59,7 @@ fn spec_2130_1_a_certificate_listed_in_the_crl_of_its_anchor_is_refused() {
         let app = mtls_app();
         let server = through_the_proxy(app);
         let authority = TestAuthority::new("Revoking CA");
-        let crls = CrlServer::publishing(authority.crl(&[REVOKED])).await;
+        let crls = RevocationSource::publishing(authority.crl(&[REVOKED])).await;
         trust_checking(&server, app, &authority, Some(&crls.url)).await;
 
         let revoked = holder(&server, app, &authority, REVOKED).await;
@@ -87,7 +87,7 @@ fn spec_2130_2_a_certificate_an_ocsp_responder_reports_revoked_is_refused() {
         let authority = TestAuthority::new("Answering CA");
         let revoked = holder(&server, app, &authority, REVOKED).await;
         let valid = holder(&server, app, &authority, VALID).await;
-        let responder = OcspResponder::reporting_revoked(&authority, &revoked.certificate).await;
+        let responder = RevocationSource::reporting_revoked(&authority, &revoked.certificate).await;
         trust_asking(&server, app, &authority, &responder.url).await;
 
         let refused = token_request(&server, app, &revoked).await;
@@ -110,8 +110,9 @@ fn spec_2130_3_an_unreadable_status_refuses_unless_the_anchor_accepts_it() {
         let app = mtls_app();
         let server = through_the_proxy(app);
         let authority = TestAuthority::new("Silent CA");
-        let crl_url = unreachable_url().await;
-        let anchor = trust_checking(&server, app, &authority, Some(&crl_url)).await;
+        let unavailable = RevocationSource::unavailable().await;
+        let crl_url = &unavailable.url;
+        let anchor = trust_checking(&server, app, &authority, Some(crl_url)).await;
         let holder = holder(&server, app, &authority, VALID).await;
 
         let refused = token_request(&server, app, &holder).await;
@@ -153,14 +154,15 @@ fn spec_2130_4_an_oversized_crl_or_a_forbidden_address_is_not_read() {
             "{}",
             above_the_limit.len()
         );
-        let crls = CrlServer::publishing(above_the_limit).await;
+        let crls = RevocationSource::publishing(above_the_limit).await;
         trust_checking(&server, app, &oversized, Some(&crls.url)).await;
         let behind_an_oversized_crl = holder(&server, app, &oversized, VALID).await;
 
         let sized = TestAuthority::new("Sized CA");
-        let within_the_limit =
-            CrlServer::publishing(sized.crl_revoking_others(CRL_BYTES_LIMIT / CRL_ENTRY_BYTES / 2))
-                .await;
+        let within_the_limit = RevocationSource::publishing(
+            sized.crl_revoking_others(CRL_BYTES_LIMIT / CRL_ENTRY_BYTES / 2),
+        )
+        .await;
         trust_checking(&server, app, &sized, Some(&within_the_limit.url)).await;
         let behind_a_large_crl = holder(&server, app, &sized, VALID).await;
 

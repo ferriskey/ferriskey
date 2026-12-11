@@ -1,4 +1,4 @@
-use axum::http::HeaderValue;
+use axum::http::{HeaderValue, StatusCode};
 use axum_test::{TestRequest, TestResponse, TestServer};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -18,6 +18,7 @@ use rcgen::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 use x509_cert::Certificate;
 use x509_cert::spki::AlgorithmIdentifierOwned;
@@ -59,11 +60,35 @@ pub fn client_numbered(common_name: &str, serial: u64) -> CertificateParams {
     params
 }
 
-pub struct CrlServer {
+pub struct RevocationSource {
     pub url: String,
+    serving: JoinHandle<()>,
 }
 
-impl CrlServer {
+impl Drop for RevocationSource {
+    fn drop(&mut self) {
+        self.serving.abort();
+    }
+}
+
+impl RevocationSource {
+    async fn serving(path: &str, router: Router) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the revocation source");
+        let url = format!(
+            "http://{}{path}",
+            listener.local_addr().expect("revocation source address")
+        );
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .await
+                .expect("serve the revocation source");
+        });
+
+        Self { url, serving }
+    }
+
     pub async fn publishing(crl: Vec<u8>) -> Self {
         let published = Arc::new(crl);
         let router = Router::new().route(
@@ -73,18 +98,34 @@ impl CrlServer {
                 async move { published.to_vec() }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind the crl server");
-        let url = format!(
-            "http://{}/ca.crl",
-            listener.local_addr().expect("crl server address")
-        );
-        tokio::spawn(async move {
-            axum::serve(listener, router).await.expect("serve crls");
-        });
 
-        Self { url }
+        Self::serving("/ca.crl", router).await
+    }
+
+    pub async fn reporting_revoked(authority: &TestAuthority, revoked: &TestCertificate) -> Self {
+        let signer = Arc::new(authority.signing_key());
+        let revoked = Certificate::from_der(&revoked.der)
+            .expect("revoked certificate")
+            .tbs_certificate
+            .serial_number
+            .as_bytes()
+            .to_vec();
+        let router = Router::new().route(
+            "/",
+            post(move |request: Bytes| {
+                let signer = Arc::clone(&signer);
+                let revoked = revoked.clone();
+                async move { ocsp_answer(&signer, &request, &revoked) }
+            }),
+        );
+
+        Self::serving("/", router).await
+    }
+
+    pub async fn unavailable() -> Self {
+        let router = Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
+
+        Self::serving("/ca.crl", router).await
     }
 }
 
@@ -143,52 +184,6 @@ fn ocsp_answer(signer: &KeyPair, request: &[u8], revoked: &[u8]) -> Vec<u8> {
     }
     .to_der()
     .expect("encode response")
-}
-
-pub struct OcspResponder {
-    pub url: String,
-}
-
-impl OcspResponder {
-    pub async fn reporting_revoked(authority: &TestAuthority, revoked: &TestCertificate) -> Self {
-        let signer = Arc::new(authority.signing_key());
-        let revoked = Certificate::from_der(&revoked.der)
-            .expect("revoked certificate")
-            .tbs_certificate
-            .serial_number
-            .as_bytes()
-            .to_vec();
-        let router = Router::new().route(
-            "/",
-            post(move |request: Bytes| {
-                let signer = Arc::clone(&signer);
-                let revoked = revoked.clone();
-                async move { ocsp_answer(&signer, &request, &revoked) }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind the ocsp responder");
-        let url = format!(
-            "http://{}/",
-            listener.local_addr().expect("ocsp responder address")
-        );
-        tokio::spawn(async move {
-            axum::serve(listener, router).await.expect("answer ocsp");
-        });
-
-        Self { url }
-    }
-}
-
-pub async fn unreachable_url() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("reserve a port");
-    format!(
-        "http://{}/ca.crl",
-        listener.local_addr().expect("reserved address")
-    )
 }
 
 pub fn client_named(common_name: &str) -> CertificateParams {
