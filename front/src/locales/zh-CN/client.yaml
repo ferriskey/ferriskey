@@ -382,6 +382,7 @@ credentials:
       section_description: 公开客户端没有可出示的密钥。其令牌仍可绑定到它连接时使用的证书。
       label: 证书绑定的访问令牌
       description: 将此客户端的访问令牌绑定到其证书，没有证书时令牌会被拒绝。
+      console_client: 控制台通过此客户端登录，且不出示证书。绑定其令牌会使所有管理员无法访问控制台。
   rotate:
     action: 轮换密钥
     title: 轮换客户端密钥？

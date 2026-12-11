@@ -1,4 +1,5 @@
 import type { Schemas } from '@/api/api.client'
+import { CONSOLE_CLIENT_ID } from '../../authentication/ui/login-providers-helpers.ts'
 
 export type ConfidentialAuthMethod = Exclude<Schemas.TokenEndpointAuthMethod, 'none'>
 export type KeySource = 'jwks_uri' | 'jwks'
@@ -40,6 +41,7 @@ export interface ClientAuthenticationDraft {
 export type AuthenticatedClient = Pick<
   Schemas.Client,
   | 'id'
+  | 'client_id'
   | 'public_client'
   | 'token_endpoint_auth_method'
   | 'jwks'
@@ -47,6 +49,9 @@ export type AuthenticatedClient = Pick<
   | 'certificate_subject'
   | 'tls_client_certificate_bound_access_tokens'
 >
+
+export const isConsoleClient = (client: Pick<Schemas.Client, 'client_id'>) =>
+  client.client_id === CONSOLE_CLIENT_ID
 
 export const requiresCertificate = (method: Schemas.TokenEndpointAuthMethod) =>
   CERTIFICATE_AUTH_METHODS.some((candidate) => candidate === method)
@@ -152,7 +157,7 @@ export const updateBody = (
   if (confidential && authenticationDirty(draft, pristine)) {
     const inline = inlineKeys(draft)
 
-    body.token_endpoint_auth_method = draft.method
+    if (draft.method !== pristine.method) body.token_endpoint_auth_method = draft.method
     body.jwks = inline ? (parseKeySet(draft.jwks) ?? null) : null
     body.jwks_uri = needsKeys(draft.method) && !inline ? draft.jwksUri.trim() : null
     body.certificate_subject = needsSubject(draft.method)

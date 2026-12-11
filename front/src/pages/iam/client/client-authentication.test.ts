@@ -7,6 +7,7 @@ import {
   authenticationDirty,
   authenticationIssue,
   authenticationKey,
+  isConsoleClient,
   needsKeys,
   needsSubject,
   pristineDraft,
@@ -21,6 +22,7 @@ const KEY_SET = { keys: [{ kty: 'EC', crv: 'P-256', x: 'x', y: 'y' }] }
 
 const client = (overrides: Partial<AuthenticatedClient> = {}): AuthenticatedClient => ({
   id: 'c1',
+  client_id: 'billing',
   public_client: false,
   token_endpoint_auth_method: 'client_secret_basic',
   jwks: null,
@@ -258,4 +260,37 @@ test('a public client only ever saves the bound-token switch', () => {
   assert.deepEqual(updateBody(draft, pristine, false), {
     tls_client_certificate_bound_access_tokens: true,
   })
+})
+
+test('replacing the keys of a client leaves its method unnamed', () => {
+  const stored = client({
+    token_endpoint_auth_method: 'private_key_jwt',
+    jwks_uri: 'https://app.example/jwks.json',
+  })
+  const draft = draftOf(stored, { jwksUri: 'https://app.example/rotated.json' })
+
+  assert.deepEqual(updateBody(draft, pristineDraft(stored), true), {
+    jwks: null,
+    jwks_uri: 'https://app.example/rotated.json',
+    certificate_subject: null,
+  })
+})
+
+test('changing the subject of a certificate client leaves its method unnamed', () => {
+  const stored = client({
+    token_endpoint_auth_method: 'tls_client_auth',
+    certificate_subject: { kind: 'subject_dn', value: 'CN=billing' },
+  })
+  const draft = draftOf(stored, { subjectValue: 'CN=payroll' })
+
+  assert.deepEqual(updateBody(draft, pristineDraft(stored), true), {
+    jwks: null,
+    jwks_uri: null,
+    certificate_subject: { kind: 'subject_dn', value: 'CN=payroll' },
+  })
+})
+
+test('the client the console signs in through is told apart from the others', () => {
+  assert.equal(isConsoleClient(client({ client_id: 'security-admin-console' })), true)
+  assert.equal(isConsoleClient(client()), false)
 })

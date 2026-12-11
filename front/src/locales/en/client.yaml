@@ -368,6 +368,7 @@ credentials:
       section_description: A public client has no secret to present. Its tokens can still be bound to the certificate it connects with.
       label: Certificate-bound access tokens
       description: Bind the access tokens of this client to its certificate, so they are refused without it.
+      console_client: The console signs in through this client and presents no certificate. Binding its tokens would lock every administrator out of the console.
   rotate:
     action: Rotate secret
     title: Rotate the client secret?

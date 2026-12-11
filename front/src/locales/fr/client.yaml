@@ -374,6 +374,7 @@ credentials:
       section_description: 'Un client public n''a pas de secret à présenter. Ses jetons peuvent quand même être liés au certificat avec lequel il se connecte.'
       label: 'Jetons d''accès liés au certificat'
       description: 'Lie les jetons d''accès de ce client à son certificat : ils sont refusés sans lui.'
+      console_client: 'La console se connecte avec ce client et ne présente aucun certificat. Lier ses jetons bloquerait l''accès de tous les administrateurs à la console.'
   rotate:
     action: Renouveler le secret
     title: Renouveler le secret client ?

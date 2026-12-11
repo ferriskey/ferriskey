@@ -40,6 +40,7 @@ export interface ClientAuthenticationSectionProps {
   confidential: boolean
   storedMethod: ConfidentialAuthMethod
   storedBoundAccessTokens: boolean
+  consoleClient: boolean
   certificateHandling: CertificateHandling
   onRetryCertificateHandling: () => void
   error?: string
@@ -55,6 +56,7 @@ export default function ClientAuthenticationSection({
   confidential,
   storedMethod,
   storedBoundAccessTokens,
+  consoleClient,
   certificateHandling,
   onRetryCertificateHandling,
   error,
@@ -67,6 +69,14 @@ export default function ClientAuthenticationSection({
   const { t } = useTranslation('client')
   const certificatesOn = certificateHandling === 'on'
   const certificatesOff = certificateHandling === 'off'
+  const bindingLocksTheConsoleOut = consoleClient && !storedBoundAccessTokens
+  const boundTokensDescription = () => {
+    if (bindingLocksTheConsoleOut) return t('credentials.authentication.bound_tokens.console_client')
+    if (certificatesOff && !storedBoundAccessTokens) {
+      return t('credentials.authentication.certificates_disabled')
+    }
+    return t('credentials.authentication.bound_tokens.description')
+  }
 
   return (
     <Section
@@ -210,17 +220,13 @@ export default function ClientAuthenticationSection({
 
       <FieldRow
         label={t('credentials.authentication.bound_tokens.label')}
-        description={
-          certificatesOff && !storedBoundAccessTokens
-            ? t('credentials.authentication.certificates_disabled')
-            : t('credentials.authentication.bound_tokens.description')
-        }
+        description={boundTokensDescription()}
         htmlFor='client-bound-access-tokens'
       >
         <SwitchField
           id='client-bound-access-tokens'
           checked={draft.boundAccessTokens}
-          disabled={!certificatesOn && !storedBoundAccessTokens}
+          disabled={bindingLocksTheConsoleOut || (!certificatesOn && !storedBoundAccessTokens)}
           onCheckedChange={(value) => onChange({ boundAccessTokens: value })}
         />
       </FieldRow>
