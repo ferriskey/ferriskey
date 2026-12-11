@@ -6,13 +6,17 @@ use common::mtls::{
     presenting, self_signed_client,
 };
 use common::{
-    ADMIN_PASSWORD, ADMIN_USERNAME, SeededUser, TRUSTED_PROXY, TestApp, app, decode_unverified,
-    mtls_app, mtls_opaque_app, rt,
+    ADMIN_PASSWORD, ADMIN_USERNAME, CALLBACK, SeededUser, TRUSTED_PROXY, TestApp, app, authorize,
+    decode_unverified, mtls_app, mtls_opaque_app, query_param, rt,
 };
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 const PASSWORD: &str = "Bound-Token-Passw0rd!";
 const BOUND: &str = "tls_client_certificate_bound_access_tokens";
+const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
 fn through_the_proxy(app: &TestApp) -> TestServer {
     app.server_reached_from(TRUSTED_PROXY)
@@ -181,6 +185,185 @@ fn spec_2132_1_a_bound_token_client_gets_tokens_naming_its_certificate() {
         assert_eq!(
             decode_unverified(plain["access_token"].as_str().expect("token")).get("cnf"),
             None
+        );
+    });
+}
+
+struct SignedIn {
+    code: String,
+    sso: String,
+}
+
+async fn redirecting_to_the_callback(app: &TestApp, client: &CreatedClient) {
+    sqlx::query("INSERT INTO redirect_uris (id, client_id, value, enabled) VALUES ($1,$2,$3,true)")
+        .bind(Uuid::new_v4())
+        .bind(client.id)
+        .bind(CALLBACK)
+        .execute(&app.pool)
+        .await
+        .expect("insert redirect uri");
+}
+
+async fn sign_in(
+    server: &TestServer,
+    app: &TestApp,
+    client: &CreatedClient,
+    user: &SeededUser,
+) -> SignedIn {
+    let authorized = authorize(
+        server,
+        app,
+        &client.client_id,
+        &[
+            ("code_challenge", PKCE_CHALLENGE),
+            ("code_challenge_method", "S256"),
+        ],
+    )
+    .await;
+    assert_eq!(authorized.status_code(), 302, "{}", authorized.text());
+
+    let authenticated = server
+        .post(&app.path("/login-actions/authenticate"))
+        .add_cookie(authorized.cookie("FERRISKEY_SESSION"))
+        .add_query_param("client_id", &client.client_id)
+        .json(&json!({ "username": user.username, "password": user.password }))
+        .await;
+    assert_eq!(authenticated.status_code(), 200, "{}", authenticated.text());
+    let redirect = authenticated.json::<Value>()["url"]
+        .as_str()
+        .expect("redirect url")
+        .to_string();
+
+    SignedIn {
+        code: query_param(&redirect, "code").expect("authorization code"),
+        sso: authenticated.cookie("FERRISKEY_SSO").value().to_string(),
+    }
+}
+
+fn code_grant(
+    server: &TestServer,
+    app: &TestApp,
+    client: &CreatedClient,
+    code: &str,
+) -> TestRequest {
+    server.post(&app.oidc("token")).form(&[
+        ("grant_type", "authorization_code"),
+        ("client_id", client.client_id.as_str()),
+        ("client_secret", client.secret.as_deref().expect("secret")),
+        ("code", code),
+        ("code_verifier", PKCE_VERIFIER),
+        ("redirect_uri", CALLBACK),
+    ])
+}
+
+async fn approved_device_code(
+    server: &TestServer,
+    app: &TestApp,
+    client: &CreatedClient,
+    sso: &str,
+) -> String {
+    let started = server
+        .post(&app.oidc("auth/device"))
+        .form(&[
+            ("client_id", client.client_id.as_str()),
+            ("client_secret", client.secret.as_deref().expect("secret")),
+            ("scope", "openid"),
+        ])
+        .await;
+    assert_eq!(started.status_code(), 200, "{}", started.text());
+    let started = started.json::<Value>();
+
+    let approved = server
+        .post(&app.path("/device/verify"))
+        .add_header("Cookie", format!("FERRISKEY_SSO={sso}"))
+        .json(&json!({
+            "user_code": started["user_code"],
+            "action": "approve",
+        }))
+        .await;
+    assert_eq!(approved.status_code(), 200, "{}", approved.text());
+
+    started["device_code"]
+        .as_str()
+        .expect("device code")
+        .to_string()
+}
+
+fn device_grant(
+    server: &TestServer,
+    app: &TestApp,
+    client: &CreatedClient,
+    device_code: &str,
+) -> TestRequest {
+    server.post(&app.oidc("token")).form(&[
+        ("grant_type", DEVICE_CODE_GRANT),
+        ("client_id", client.client_id.as_str()),
+        ("client_secret", client.secret.as_deref().expect("secret")),
+        ("device_code", device_code),
+    ])
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_bound_tokens_test -- --ignored"]
+fn spec_2132_1_an_authorization_code_gives_tokens_naming_the_certificate() {
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = through_the_proxy(app);
+        let user = app.user(&server, PASSWORD).await;
+        let client = bound_secret_client(&server, app).await;
+        redirecting_to_the_callback(app, &client).await;
+        let certificate = TestCertificate::self_signed();
+
+        let refused = sign_in(&server, app, &client, &user).await;
+        let without = code_grant(&server, app, &client, &refused.code).await;
+        assert_eq!(without.status_code(), 400, "{}", without.text());
+        assert_eq!(error_of(&without), "invalid_request");
+
+        let signed_in = sign_in(&server, app, &client, &user).await;
+        let issued = tokens(
+            presenting(
+                code_grant(&server, app, &client, &signed_in.code),
+                &certificate,
+            )
+            .await,
+        );
+
+        assert_eq!(
+            bound_thumbprint(issued["access_token"].as_str().expect("token")),
+            certificate.thumbprint()
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_bound_tokens_test -- --ignored"]
+fn spec_2132_1_a_device_code_gives_tokens_naming_the_certificate() {
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = through_the_proxy(app);
+        let user = app.user(&server, PASSWORD).await;
+        let client = bound_secret_client(&server, app).await;
+        redirecting_to_the_callback(app, &client).await;
+        let certificate = TestCertificate::self_signed();
+        let signed_in = sign_in(&server, app, &client, &user).await;
+
+        let refused = approved_device_code(&server, app, &client, &signed_in.sso).await;
+        let without = device_grant(&server, app, &client, &refused).await;
+        assert_eq!(without.status_code(), 400, "{}", without.text());
+        assert_eq!(error_of(&without), "invalid_request");
+
+        let device_code = approved_device_code(&server, app, &client, &signed_in.sso).await;
+        let issued = tokens(
+            presenting(
+                device_grant(&server, app, &client, &device_code),
+                &certificate,
+            )
+            .await,
+        );
+
+        assert_eq!(
+            bound_thumbprint(issued["access_token"].as_str().expect("token")),
+            certificate.thumbprint()
         );
     });
 }
@@ -457,20 +640,21 @@ fn a_refresh_token_stays_bound_once_its_client_stops_binding_tokens() {
 fn spec_2132_6_metadata_and_the_client_api_follow_certificate_handling() {
     rt().block_on(async {
         for (app, enabled) in [(mtls_app(), true), (app(), false)] {
-            let metadata = app
-                .server()
-                .get(&format!(
-                    "/realms/{}/.well-known/openid-configuration",
+            for document in [
+                format!("/realms/{}/.well-known/openid-configuration", app.realm),
+                format!(
+                    "/.well-known/oauth-authorization-server/realms/{}",
                     app.realm
-                ))
-                .await
-                .json::<Value>();
+                ),
+            ] {
+                let metadata = app.server().get(&document).await.json::<Value>();
 
-            assert_eq!(
-                metadata.get(BOUND),
-                enabled.then_some(&Value::Bool(true)),
-                "{metadata}"
-            );
+                assert_eq!(
+                    metadata.get(BOUND),
+                    enabled.then_some(&Value::Bool(true)),
+                    "{document}: {metadata}"
+                );
+            }
         }
 
         let off = app();
