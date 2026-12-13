@@ -160,14 +160,19 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
         expected_device_session_id: Uuid,
         new_sso_token_hash: &str,
     ) -> Result<(), SessionError> {
-        self.inner
+        let rotated = self
+            .inner
             .rotate_sso_token_hash(
                 session,
                 expected_sso_token_hash,
                 expected_device_session_id,
                 new_sso_token_hash,
             )
-            .await
+            .await;
+        if rotated.is_ok() {
+            self.state.changed(Change::Session(session.get().id)).await;
+        }
+        rotated
     }
 
     async fn detach_from_device(
@@ -417,6 +422,44 @@ mod tests {
             .await;
 
         assert!(attached.is_err());
+        repository.find_by_id(live.id).await.expect("still cached");
+    }
+
+    #[tokio::test]
+    async fn rotating_the_sso_secret_makes_the_next_read_go_to_the_store() {
+        let live = session(Uuid::new_v4());
+        let mut inner = finding(Some(live.clone()), 2);
+        inner
+            .expect_rotate_sso_token_hash()
+            .times(1)
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
+        let repository = cached(inner);
+        repository.find_by_id(live.id).await.expect("warm");
+
+        repository
+            .rotate_sso_token_hash(&scoped(live.clone()), "old", Uuid::new_v4(), "new")
+            .await
+            .expect("rotated");
+
+        repository.find_by_id(live.id).await.expect("read again");
+    }
+
+    #[tokio::test]
+    async fn a_failed_rotation_keeps_the_cache() {
+        let live = session(Uuid::new_v4());
+        let mut inner = finding(Some(live.clone()), 1);
+        inner
+            .expect_rotate_sso_token_hash()
+            .times(1)
+            .returning(|_, _, _, _| Box::pin(async { Err(super::SessionError::NotFound) }));
+        let repository = cached(inner);
+        repository.find_by_id(live.id).await.expect("warm");
+
+        let rotated = repository
+            .rotate_sso_token_hash(&scoped(live.clone()), "old", Uuid::new_v4(), "new")
+            .await;
+
+        assert!(rotated.is_err());
         repository.find_by_id(live.id).await.expect("still cached");
     }
 
