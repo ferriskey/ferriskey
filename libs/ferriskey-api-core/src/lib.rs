@@ -5,6 +5,7 @@ pub mod args;
 pub mod auth;
 pub mod authentication;
 pub mod caller_session;
+pub mod client_certificate;
 pub mod config;
 pub mod cors;
 pub mod decoded_token;

@@ -3,14 +3,16 @@
 use ferriskey_core::domain::common::PasswordHashingCost;
 use std::{
     env,
+    net::SocketAddr,
     sync::{Arc, Mutex, OnceLock},
 };
 
 use axum::Router;
+use axum::extract::connect_info::MockConnectInfo;
 use axum_test::TestServer;
 use ferriskey_api::{
     application::http::server::{app_state::AppState, http_server::router},
-    args::{Args, ServerArgs},
+    args::{Args, ClientCertificateArgs, ServerArgs},
 };
 use ferriskey_core::{
     application::create_service_with_secrets,
@@ -46,6 +48,14 @@ static OPAQUE_APP: OnceLock<TestApp> = OnceLock::new();
 static OPAQUE_APP_JWT_VIEW: OnceLock<TestApp> = OnceLock::new();
 static CACHED_OPAQUE_APP: OnceLock<TestApp> = OnceLock::new();
 static ASYNC_COMMIT_OPAQUE_APP: OnceLock<TestApp> = OnceLock::new();
+
+static MTLS_APP: OnceLock<TestApp> = OnceLock::new();
+
+pub const PUBLIC_URL: &str = "https://auth.test";
+pub const MTLS_PUBLIC_URL: &str = "https://mtls.auth.test";
+pub const CLIENT_CERT_HEADER: &str = "client-cert";
+pub const TRUSTED_PROXY: &str = "10.0.0.7:41000";
+pub const UNTRUSTED_PEER: &str = "203.0.113.9:41000";
 
 pub const SEALING_KEYS: &str = "kid-a:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 
@@ -106,6 +116,20 @@ pub fn sealed_app() -> &'static TestApp {
     SEALED_APP.get_or_init(|| boot_sealed_blocking(SEALING_KEYS))
 }
 
+pub fn mtls_app() -> &'static TestApp {
+    MTLS_APP.get_or_init(|| {
+        boot_server(ServerArgs {
+            public_url: Some(PUBLIC_URL.to_string()),
+            mtls_public_url: Some(MTLS_PUBLIC_URL.to_string()),
+            client_certificate: Some(ClientCertificateArgs {
+                header: CLIENT_CERT_HEADER.parse().expect("header name"),
+                trusted_proxies: vec!["10.0.0.0/8".parse().expect("trusted network")],
+            }),
+            ..ServerArgs::default()
+        })
+    })
+}
+
 fn boot_blocking(
     config_cache_ttl_seconds: u64,
     seed_default_scopes: bool,
@@ -136,12 +160,30 @@ pub async fn master_instance(secrets_encryption_keys: &str) -> TestApp {
     TestApp::boot(
         0,
         false,
-        false,
+        ServerArgs::default(),
         secrets_encryption_keys,
         RefreshTokenFormat::default(),
         Some("master"),
     )
     .await
+}
+
+fn boot_server(server: ServerArgs) -> TestApp {
+    block_on_boot(TestApp::boot(
+        0,
+        false,
+        server,
+        "",
+        RefreshTokenFormat::default(),
+        None,
+    ))
+}
+
+fn block_on_boot(boot: impl Future<Output = TestApp>) -> TestApp {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(boot)),
+        Err(_) => rt().block_on(boot),
+    }
 }
 
 fn boot_with(
@@ -151,18 +193,17 @@ fn boot_with(
     secrets_encryption_keys: &str,
     refresh_token_format: RefreshTokenFormat,
 ) -> TestApp {
-    let boot = TestApp::boot(
+    block_on_boot(TestApp::boot(
         config_cache_ttl_seconds,
         seed_default_scopes,
-        trust_forwarded_for,
+        ServerArgs {
+            trust_forwarded_for,
+            ..ServerArgs::default()
+        },
         secrets_encryption_keys,
         refresh_token_format,
         None,
-    );
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(boot)),
-        Err(_) => rt().block_on(boot),
-    }
+    ))
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -180,7 +221,7 @@ impl TestApp {
     async fn boot(
         config_cache_ttl_seconds: u64,
         seed_default_scopes: bool,
-        trust_forwarded_for: bool,
+        server: ServerArgs,
         secrets_encryption_keys: &str,
         refresh_token_format: RefreshTokenFormat,
         master_realm: Option<&str>,
@@ -271,10 +312,7 @@ impl TestApp {
             .expect("fetch realm id");
 
         let args = Args {
-            server: ServerArgs {
-                trust_forwarded_for,
-                ..ServerArgs::default()
-            },
+            server,
             ..Args::default()
         };
         let state = AppState::new(Arc::new(args), service);
@@ -366,6 +404,12 @@ impl TestApp {
     pub fn server(&self) -> TestServer {
         let router = self.router.lock().expect("router mutex poisoned").clone();
         TestServer::new(router).expect("create test server")
+    }
+
+    pub fn server_reached_from(&self, peer: &str) -> TestServer {
+        let peer: SocketAddr = peer.parse().expect("peer address");
+        let router = self.router.lock().expect("router mutex poisoned").clone();
+        TestServer::new(router.layer(MockConnectInfo(peer))).expect("create test server")
     }
 
     pub fn path(&self, suffix: &str) -> String {

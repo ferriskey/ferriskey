@@ -3,6 +3,7 @@ pub mod account;
 pub mod account_security;
 pub mod aegis;
 pub mod authentication;
+pub mod certificate;
 pub mod client;
 pub mod client_metadata;
 pub mod client_registration;

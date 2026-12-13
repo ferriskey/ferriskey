@@ -4,6 +4,7 @@ use uuid::{NoContext, Timestamp, Uuid};
 
 pub mod auth;
 pub mod authentication;
+pub mod certificate;
 pub mod client;
 pub mod common;
 pub mod credential;

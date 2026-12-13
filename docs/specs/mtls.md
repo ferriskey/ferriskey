@@ -1,0 +1,197 @@
+# Mutual TLS client authentication and certificate-bound tokens
+
+Epic #2137. One sub-issue is one branch and one pull request, stacked in the order of the table below.
+
+## Goal
+
+A client authenticates with an X.509 certificate instead of a secret, and its access tokens only work with that certificate (RFC 8705).
+
+## Context
+
+FerrisKey reads no client certificate today. `TokenEndpointAuthMethod` has five variants, none for certificates, and `JwtClaim` has no `cnf` claim. The request comes from a deployment that replaces a Keycloak whose clients authenticate with the X509 client authenticator (subject DN, optional regular expression) and that sits behind a TLS-terminating proxy.
+
+## Glossary
+
+- **Client certificate**: the end-entity certificate a client presented during the TLS handshake.
+- **Trusted proxy**: a network peer allowed to tell FerrisKey which client certificate it saw.
+- **Certificate method**: `tls_client_auth` or `self_signed_tls_client_auth`.
+- **Trust anchor**: a CA certificate a realm trusts to issue client certificates.
+- **Thumbprint**: base64url, unpadded, of the SHA-256 of the DER certificate (`x5t#S256`).
+- **Bound token**: an access or refresh token that carries a thumbprint.
+
+## Invariants
+
+- A certificate is read from a header only when the TCP peer is a trusted proxy. [test]
+- Naming the certificate header without trusted proxies stops the process at startup. [type: clap group + check]
+- With no certificate setting, no header and no TLS peer certificate is ever read. [test]
+- A header that appears twice is ignored. [test]
+- The TLS certificate of a trusted proxy is never taken for the certificate of a client. [test]
+- A client registered with a certificate method never authenticates with a secret or an assertion, and the reverse. [test]
+- A trust anchor of one realm never validates a certificate for another realm. [type: `RealmScope` on every repository call, and test]
+- Certificate methods cannot be saved on a client while certificate handling is off. [test]
+- A bound token is refused where FerrisKey consumes it unless the request carries the certificate of its thumbprint. [test]
+- A subject pattern matches the whole distinguished name. [type: anchored at construction]
+
+## Out of scope
+
+- Signing in a person with a certificate or a smart card.
+- TLS between FerrisKey and PostgreSQL, LDAP or outbound HTTP targets.
+- DPoP (#2104). `cnf` is modelled so `jkt` fits.
+- A header that carries the intermediate certificates. A realm registers the CA that issues its client certificates.
+- The whole FAPI 2.0 profile (#2105) and other signing algorithms (#2102).
+
+## Design
+
+### Where the certificate comes from
+
+`ServerArgs` gains `client_certificate: Option<ClientCertificateArgs>` (`SERVER_CLIENT_CERT_HEADER`, `SERVER_CLIENT_CERT_TRUSTED_PROXIES`) and `mtls_public_url: Option<String>` (`SERVER_MTLS_PUBLIC_URL`). #2134 adds `SERVER_TLS_CLIENT_AUTH` and `SERVER_MTLS_PORT`.
+
+Certificate handling is on when the header is named, or when the listener itself requests certificates (#2134). `Args::client_certificates_enabled()` is the single answer.
+
+The extractor `PresentedCertificate(Option<ClientCertificate>)` lives in `ferriskey-api-core`. Peer is a trusted proxy: the header, read once, in the RFC 9440 form (`:base64:`) or as percent-encoded PEM. Peer is anything else: the TLS peer certificate when the listener requested one (#2134). An unreadable value is no certificate.
+
+`SERVER_MTLS_PUBLIC_URL` needs `SERVER_PUBLIC_URL`: without it the issuer follows the `Host` header and would differ on the mTLS host.
+
+### Types
+
+- `ferriskey-domain::certificate`: `ClientCertificate`, `CertificateThumbprint`, later `DistinguishedName`, `SubjectAlternativeNames`, `CertificatePublicKey`. Plain data, no parser.
+- `ferriskey-security::certificate`: `parse_client_certificate(der) -> Result<ClientCertificate, CertificateError>` on `x509-parser`, thumbprint on `aws-lc-rs`.
+- `ClientCredential` is unchanged. The certificate travels beside it, because a secret or assertion client can still ask for bound tokens.
+
+### Ports
+
+- `ClientCertificateVerifier` (core, `client_assertion::ports`), implemented by the type that already implements `ClientAssertionVerifier`, so services keep one generic parameter: `fn verify_certificate(&self, client: &Client, certificate: &ClientCertificate) -> impl Future<Output = Result<ClientProof, CoreError>> + Send`.
+- `TrustAnchorRepository` (#2129): realm-scoped list, create, delete.
+- `CertificateTrustValidator` (#2129): `fn validate(&self, certificate: &ClientCertificate, anchors: &[TrustAnchor], at: DateTime<Utc>) -> impl Future<Output = Result<(), CertificateTrustError>> + Send`. Adapter on `rustls-webpki`. #2130 adds CRL and OCSP inside the adapter; the port does not change.
+
+All ports are generic parameters. No `dyn`, no `async-trait`.
+
+### Client settings
+
+| Field | Lot | Stored as |
+|---|---|---|
+| `token_endpoint_auth_method`: `self_signed_tls_client_auth` | #2128 | existing column |
+| `token_endpoint_auth_method`: `tls_client_auth` | #2129 | existing column |
+| `tls_client_auth_subject_dn`, `tls_client_auth_san_dns`, `tls_client_auth_san_uri`, `tls_client_auth_san_ip`, `tls_client_auth_san_email` (exactly one) | #2129 | `certificate_subject_kind`, `certificate_subject_value` |
+| `tls_client_auth_subject_dn_pattern` (FerrisKey extension) | #2131 | same two columns, kind `dn_pattern` |
+| `tls_client_certificate_bound_access_tokens` | #2132 | boolean column |
+
+### Decisions
+
+1. Chain validation happens in FerrisKey against the realm's trust anchors. The proxy forwards without validating. A shared proxy cannot hold the CA of every tenant.
+2. A subject DN is compared structurally, in RFC 4514 order, as RFC 8705 and Keycloak's exact mode do. A pattern is matched against the RFC 4514 string and against the same string with `, ` separators, which is what Keycloak's regular expressions were written for.
+3. A self-signed certificate matches a registered JWK by `x5c[0]`, or by public key when the JWK has no `x5c`. The handshake proved possession of that key. Behind a proxy this holds only when the proxy overwrites `SERVER_CLIENT_CERT_HEADER` on every request it forwards: the header is trusted by the address of the proxy, so a value sent by a client and passed on would be taken for a certificate the proxy saw.
+4. Introspection returns `cnf` and stays `active`. The caller is the resource server with its own certificate (RFC 8705 §3.2). This departs from the acceptance line first written in #2132.
+5. Refresh tokens are bound for public clients only. A confidential client rotates its certificate and keeps its refresh tokens; it authenticates on every refresh.
+6. Realm rules (#2133) apply to confidential clients. A browser client cannot present a certificate, and the console is one.
+7. Acceptance lines are `spec_<issue>_<n>_*` tests in `api/tests/mtls_*_test.rs`. No new cucumber binary: the CI script special-cases `harness = false` binaries by name.
+
+## Acceptance
+
+### #2127
+
+1. With no setting, both metadata documents have no `mtls_endpoint_aliases`.
+2. With the header, the proxies, `SERVER_PUBLIC_URL` and `SERVER_MTLS_PUBLIC_URL` set, both documents list the token, revocation, introspection, device authorization and pushed authorization endpoints under the mTLS host, the OpenID document also `userinfo_endpoint`, and the other endpoints do not move.
+3. `SERVER_CLIENT_CERT_HEADER` without `SERVER_CLIENT_CERT_TRUSTED_PROXIES` is refused at startup. So is `SERVER_MTLS_PUBLIC_URL` without the header or without `SERVER_PUBLIC_URL`. So is a `SERVER_MTLS_PUBLIC_URL` that is not an `https` origin.
+4. A certificate in the header is read when the peer is in a trusted network, in both encodings. An RFC 9440 byte sequence is read with or without its `=` padding.
+5. The same header from another peer, a repeated header, an empty value and an unparsable value give no certificate.
+
+### #2128
+
+1. A `self_signed_tls_client_auth` client gets a token when its certificate matches a key of its `jwks`.
+2. Another certificate, or none, gets `invalid_client`.
+3. The same client presenting a secret or an assertion gets `invalid_client`.
+4. Saving the method needs `jwks` or `jwks_uri`, and is refused while certificate handling is off.
+5. Metadata lists the method only while certificate handling is on.
+6. Introspection, revocation, PAR and device authorization accept the same proof.
+
+### #2129
+
+1. A `tls_client_auth` client gets a token when its certificate chains to a trust anchor of its realm and its subject equals the registered value, for a DN and for each SAN kind.
+2. A certificate that chains to an anchor of another realm only is refused.
+3. An expired certificate, a wrong subject and an unknown issuer are refused.
+4. Saving the method needs exactly one subject field.
+5. Trust anchors are listed, created and deleted through the API of their realm, by a caller allowed to manage the realm.
+
+### #2130
+
+1. A certificate listed in the CRL of its trust anchor is refused.
+2. A certificate an OCSP responder reports revoked is refused.
+3. When the status cannot be read the certificate is refused, unless the trust anchor allows it.
+4. A CRL above the size limit, or served from a forbidden address, is not read.
+
+### #2131
+
+1. A client with a pattern is accepted when the pattern matches the whole DN.
+2. `CN=app` as a pattern does not accept `CN=app-2`.
+3. An invalid pattern is refused when the client is saved.
+
+### #2132
+
+1. A client with `tls_client_certificate_bound_access_tokens` gets an access token whose `cnf.x5t#S256` is the thumbprint of its certificate, for every grant.
+2. The same client without a certificate gets `invalid_request`.
+3. Introspection returns `cnf`.
+4. A bound token is refused at userinfo, at the admin API and as the subject or actor of a token exchange, without the certificate or with another one.
+5. A bound refresh token of a public client is refused with another certificate.
+6. Metadata announces `tls_client_certificate_bound_access_tokens` while certificate handling is on.
+
+### #2133
+
+1. With the first rule on, saving a confidential client with a secret or assertion method is refused, and an existing one is refused at the token endpoint.
+2. With the second rule on, the same holds for a confidential client without bound tokens.
+3. Public clients are not affected.
+
+### #2134
+
+1. With `SERVER_TLS_CLIENT_AUTH=request` a client that presents a certificate over TLS authenticates with it, and one that presents none still connects.
+2. With `required` a connection without a certificate fails the handshake.
+3. With `SERVER_MTLS_PORT` only that port asks for a certificate.
+4. `SERVER_TLS_CLIENT_AUTH` without `SERVER_TLS_CERT` is refused at startup.
+
+### #2135
+
+1. The client page offers the two methods, the subject and the bound-token switch, and saves them.
+2. The realm settings list, add and delete trust anchors and hold the two rules.
+3. While certificate handling is off the options are disabled and say why.
+
+### #2136
+
+1. Default values render the same manifests as before.
+2. With the values set, the Deployment carries the three variables and the Ingress and HTTPRoute carry the second host.
+
+## Risks
+
+- #2042 is open: the OIDC handlers build `iss` from the `Host` header and ignore `SERVER_PUBLIC_URL`. Until it is fixed, the proxy must send the public host as `Host` on the mTLS virtual host, or a token issued there names the mTLS host as its issuer. `SERVER_MTLS_PUBLIC_URL` already requires `SERVER_PUBLIC_URL`, so nothing has to change in a deployment once #2042 lands. Owner: #2042.
+
+## Simulation
+
+Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. #2130 caches and refreshes CRLs: tests drive time through a clock passed to the cache.
+
+## Workstreams
+
+| Order | Issue | Branch | Status |
+|---|---|---|---|
+| 1 | #2127 | `feat/2127-mtls-client-certificate-header` | in flight |
+| 2 | #2128 | `feat/2128-mtls-self-signed-client-auth` | pending |
+| 3 | #2129 | `feat/2129-mtls-pki-client-auth` | pending |
+| 4 | #2130 | `feat/2130-mtls-revocation` | pending |
+| 5 | #2131 | `feat/2131-mtls-subject-dn-pattern` | pending |
+| 6 | #2132 | `feat/2132-mtls-certificate-bound-tokens` | pending |
+| 7 | #2133 | `feat/2133-mtls-realm-rules` | pending |
+| 8 | #2134 | `feat/2134-mtls-direct-tls` | pending |
+| 9 | #2135 | `feat/2135-mtls-console` | pending |
+| 10 | #2136 | `feat/2136-mtls-helm-chart` | pending |
+
+Convergence points, written by the integrator only: `Cargo.toml` files, `mod.rs` and `lib.rs` registrations, `core/migrations/`, `core/src/application/mod.rs`, `api/tests/common/mod.rs`, the router. Regenerated, never hand-merged: `Cargo.lock`, `core/src/entity/` (`sea-orm-cli generate entity -o src/entity --expanded-format`, from a fresh database), `front/src/api/api.client.ts`.
+
+## Verify (exit)
+
+```
+cargo fmt --all -- --check
+cargo clippy --all --all-targets --exclude ferriskey-client -- -D warnings
+cargo check --all-targets
+cargo test --workspace --exclude ferriskey-client --lib
+DATABASE_NAME=<scratch> cargo test -p ferriskey-api --test <mtls suite> -- --include-ignored
+```
+
+Amended: 2026-12-10 acceptance #2127-2 no longer promises a fixed issuer, which depends on #2042.

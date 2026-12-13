@@ -1,0 +1,479 @@
+use std::net::{IpAddr, SocketAddr};
+use std::str::FromStr;
+
+use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::HeaderMap;
+use base64::alphabet;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
+use base64::engine::{DecodePaddingMode, Engine};
+use ferriskey_core::domain::certificate::{ClientCertificate, parse_client_certificate};
+use thiserror::Error;
+use url::Url;
+
+use crate::app_state::AppState;
+use crate::args::{Args, ClientCertificateArgs};
+
+const IPV4_BITS: u8 = 32;
+const IPV6_BITS: u8 = 128;
+const PEM_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+const PEM_END: &str = "-----END CERTIFICATE-----";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrustedNetwork {
+    network: IpAddr,
+    prefix_length: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("`{0}` is not an IP address or a CIDR network")]
+pub struct InvalidTrustedNetwork(String);
+
+fn address_bits(address: IpAddr) -> (u128, u8) {
+    match address {
+        IpAddr::V4(address) => (u128::from(u32::from(address)), IPV4_BITS),
+        IpAddr::V6(address) => (u128::from(address), IPV6_BITS),
+    }
+}
+
+fn network_part(bits: u128, host_bits: u8) -> u128 {
+    bits.checked_shr(u32::from(host_bits)).unwrap_or(0)
+}
+
+impl TrustedNetwork {
+    pub fn contains(&self, address: IpAddr) -> bool {
+        let (network, width) = address_bits(self.network);
+        let (address, address_width) = address_bits(address.to_canonical());
+        let host_bits = width - self.prefix_length;
+
+        width == address_width
+            && network_part(network, host_bits) == network_part(address, host_bits)
+    }
+}
+
+impl FromStr for TrustedNetwork {
+    type Err = InvalidTrustedNetwork;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let invalid = || InvalidTrustedNetwork(value.to_string());
+        let (address, prefix_length) = match value.split_once('/') {
+            Some((address, prefix_length)) => (address, Some(prefix_length)),
+            None => (value, None),
+        };
+
+        let written = address.parse::<IpAddr>().map_err(|_| invalid())?;
+        let (bits, width) = address_bits(written);
+        let prefix_length = match prefix_length {
+            Some(prefix_length) => prefix_length.parse::<u8>().map_err(|_| invalid())?,
+            None => width,
+        };
+
+        if prefix_length > width {
+            return Err(invalid());
+        }
+
+        let host_bits = width - prefix_length;
+        let aligned = network_part(bits, host_bits)
+            .checked_shl(u32::from(host_bits))
+            .unwrap_or(0)
+            == bits;
+        if !aligned {
+            return Err(invalid());
+        }
+
+        let network = written.to_canonical();
+        let (_, canonical_width) = address_bits(network);
+        let prefix_length = prefix_length
+            .checked_sub(width - canonical_width)
+            .ok_or_else(invalid)?;
+
+        Ok(Self {
+            network,
+            prefix_length,
+        })
+    }
+}
+
+fn pem_body(text: &str) -> Option<String> {
+    let body = text.trim().strip_prefix(PEM_BEGIN)?.strip_suffix(PEM_END)?;
+
+    (!body.contains(PEM_BEGIN)).then(|| {
+        body.chars()
+            .filter(|character| !character.is_ascii_whitespace())
+            .collect()
+    })
+}
+
+const BYTE_SEQUENCE: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+fn certificate_bytes(value: &str) -> Option<Vec<u8>> {
+    let value = value.trim();
+
+    if let Some(encoded) = value
+        .strip_prefix(':')
+        .and_then(|rest| rest.strip_suffix(':'))
+    {
+        return BYTE_SEQUENCE.decode(encoded).ok();
+    }
+
+    let text = urlencoding::decode(value).ok()?;
+    STANDARD.decode(pem_body(&text)?).ok()
+}
+
+pub fn presented_certificate(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    settings: Option<&ClientCertificateArgs>,
+) -> Option<ClientCertificate> {
+    let settings = settings?;
+    if !settings.trusts(peer?.ip()) {
+        return None;
+    }
+
+    let mut values = headers.get_all(&settings.header).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        tracing::warn!(header = %settings.header, "repeated client certificate header ignored");
+        return None;
+    }
+
+    let certificate = value
+        .to_str()
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            certificate_bytes(value).and_then(|der| parse_client_certificate(&der).ok())
+        })?;
+
+    if certificate.is_none() {
+        tracing::warn!(header = %settings.header, "unreadable client certificate header ignored");
+    }
+
+    certificate
+}
+
+fn is_origin(value: &str) -> bool {
+    Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && matches!(url.path(), "" | "/")
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+pub fn check_client_certificate_settings(args: &Args) -> Result<(), String> {
+    let Some(mtls_public_url) = args.server.mtls_public_url.as_deref().map(str::trim) else {
+        return Ok(());
+    };
+
+    if !is_origin(mtls_public_url) {
+        return Err(format!(
+            "SERVER_MTLS_PUBLIC_URL: `{mtls_public_url}` is not an https origin (https://host[:port])"
+        ));
+    }
+
+    if !args.server.client_certificates_enabled() {
+        return Err(
+            "SERVER_MTLS_PUBLIC_URL requires SERVER_CLIENT_CERT_HEADER: no certificate is read without it"
+                .to_string(),
+        );
+    }
+
+    let public_url_is_set = args
+        .server
+        .public_url
+        .as_deref()
+        .is_some_and(|public_url| !public_url.trim().is_empty());
+
+    if public_url_is_set {
+        Ok(())
+    } else {
+        Err(
+            "SERVER_MTLS_PUBLIC_URL requires SERVER_PUBLIC_URL: the issuer would otherwise follow the Host of the mTLS endpoints"
+                .to_string(),
+        )
+    }
+}
+
+pub struct PresentedCertificate(pub Option<ClientCertificate>);
+
+impl FromRequestParts<AppState> for PresentedCertificate {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(addr)| *addr);
+
+        Ok(Self(presented_certificate(
+            &parts.headers,
+            peer,
+            state.args.server.client_certificate.as_ref(),
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{HeaderName, HeaderValue};
+
+    use super::*;
+
+    const LEAF_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBuTCCAV+gAwIBAgIUWEEBSTX82bU1inkxBRvGWHWSHCYwCgYIKoZIzj0EAwIw
+MTELMAkGA1UEBhMCRlIxEDAOBgNVBAoMB0V4YW1wbGUxEDAOBgNVBAMMB2JpbGxp
+bmcwIBcNMjYxMjA5MjMyMzQzWhgPMjEyNjExMTUyMzIzNDNaMDExCzAJBgNVBAYT
+AkZSMRAwDgYDVQQKDAdFeGFtcGxlMRAwDgYDVQQDDAdiaWxsaW5nMFkwEwYHKoZI
+zj0CAQYIKoZIzj0DAQcDQgAEEIahEelG8NlvdB0h38aqHKkEAADL5yz+0Td6eNyl
+R1kUVg+b7YxPTqgH5wWPsYxevqf6unspR6GGKtq2omN6T6NTMFEwHQYDVR0OBBYE
+FGvymV45Y5R62PzT7GOtCPT1NBVEMB8GA1UdIwQYMBaAFGvymV45Y5R62PzT7GOt
+CPT1NBVEMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgX2VmVYpw
+Y1y+5Vabj8jnzJk6OI355wpoENRFkJ1qDQQCIQDZ9Odz64deTzTX0cTshfXCKGI9
+AEXbKGdk6NaU/6gUaA==
+-----END CERTIFICATE-----
+";
+
+    const LEAF_THUMBPRINT: &str = "t33NY0JSMaWdES7r4fsInanS0D8kc7VOzS27H3IJXAg";
+    const PROXY: &str = "10.0.0.7:41000";
+    const STRANGER: &str = "203.0.113.9:41000";
+
+    fn network(value: &str) -> TrustedNetwork {
+        value.parse().expect("trusted network")
+    }
+
+    fn settings() -> ClientCertificateArgs {
+        ClientCertificateArgs {
+            header: HeaderName::from_static("client-cert"),
+            trusted_proxies: vec![network("10.0.0.0/8")],
+        }
+    }
+
+    fn leaf_base64() -> String {
+        LEAF_PEM
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect()
+    }
+
+    fn rfc9440() -> String {
+        format!(":{}:", leaf_base64())
+    }
+
+    fn escaped_pem() -> String {
+        urlencoding::encode(LEAF_PEM).into_owned()
+    }
+
+    fn headers(values: &[&str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(
+                "client-cert",
+                HeaderValue::from_str(value).expect("header value"),
+            );
+        }
+        headers
+    }
+
+    fn peer(address: &str) -> Option<SocketAddr> {
+        Some(address.parse().expect("socket address"))
+    }
+
+    #[test]
+    fn addresses_and_networks_are_read() {
+        for value in ["10.0.0.0/8", "192.168.1.7", "fd00::/8", "::1", "0.0.0.0/0"] {
+            assert!(value.parse::<TrustedNetwork>().is_ok(), "{value}");
+        }
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        for value in [
+            "",
+            "proxy.internal",
+            "10.0.0.0/",
+            "10.0.0.0/33",
+            "fd00::/129",
+            "10.1.2.3/8",
+            "fd00::1/8",
+            "::ffff:10.0.0.7/129",
+            "::ffff:10.1.2.3/104",
+            "::ffff:10.0.0.0/8",
+        ] {
+            assert_eq!(
+                value.parse::<TrustedNetwork>(),
+                Err(InvalidTrustedNetwork(value.to_string())),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_network_contains_its_addresses_only() {
+        let cases = [
+            ("10.0.0.0/8", "10.200.3.4", true),
+            ("10.0.0.0/8", "11.0.0.1", false),
+            ("192.168.1.7", "192.168.1.7", true),
+            ("192.168.1.7", "192.168.1.8", false),
+            ("fd00::/8", "fd12:3456::1", true),
+            ("fd00::/8", "fe80::1", false),
+            ("0.0.0.0/0", "203.0.113.9", true),
+            ("0.0.0.0/0", "2001:db8::1", false),
+            ("10.0.0.0/8", "::ffff:10.1.2.3", true),
+            ("::ffff:10.0.0.7", "10.0.0.7", true),
+            ("::ffff:10.0.0.7/128", "10.0.0.7", true),
+            ("::ffff:10.0.0.7/128", "10.0.0.8", false),
+            ("::ffff:10.0.0.0/104", "10.200.3.4", true),
+            ("::ffff:10.0.0.0/104", "11.0.0.1", false),
+            ("::ffff:0.0.0.0/96", "203.0.113.9", true),
+            ("::ffff:0.0.0.0/96", "2001:db8::1", false),
+        ];
+
+        for (trusted, address, expected) in cases {
+            let address: IpAddr = address.parse().expect("address");
+            assert_eq!(
+                network(trusted).contains(address),
+                expected,
+                "{trusted} contains {address}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_2127_4_a_trusted_proxy_forwards_the_certificate_in_either_encoding() {
+        for value in [rfc9440(), escaped_pem()] {
+            let certificate =
+                presented_certificate(&headers(&[&value]), peer(PROXY), Some(&settings()));
+
+            assert_eq!(
+                certificate
+                    .as_ref()
+                    .map(|certificate| certificate.thumbprint().as_str()),
+                Some(LEAF_THUMBPRINT),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_byte_sequence_without_its_padding_is_read() {
+        let padded = leaf_base64();
+        let unpadded = padded.trim_end_matches('=');
+        assert_ne!(padded, unpadded);
+        let value = format!(":{unpadded}:");
+
+        let certificate =
+            presented_certificate(&headers(&[&value]), peer(PROXY), Some(&settings()));
+
+        assert_eq!(
+            certificate
+                .as_ref()
+                .map(|certificate| certificate.thumbprint().as_str()),
+            Some(LEAF_THUMBPRINT)
+        );
+    }
+
+    #[test]
+    fn spec_2127_5_a_header_from_another_peer_is_ignored() {
+        let headers = headers(&[&rfc9440()]);
+
+        assert_eq!(
+            presented_certificate(&headers, peer(STRANGER), Some(&settings())),
+            None
+        );
+        assert_eq!(
+            presented_certificate(&headers, None, Some(&settings())),
+            None
+        );
+    }
+
+    #[test]
+    fn spec_2127_5_a_repeated_empty_or_unreadable_header_gives_no_certificate() {
+        let twice = [rfc9440(), rfc9440()];
+        let two_blocks = urlencoding::encode(&format!("{LEAF_PEM}{LEAF_PEM}")).into_owned();
+        let cases: [Vec<&str>; 6] = [
+            vec![],
+            vec![""],
+            vec![&twice[0], &twice[1]],
+            vec![":bm90IGEgY2VydGlmaWNhdGU=:"],
+            vec!["not a certificate"],
+            vec![&two_blocks],
+        ];
+
+        for values in cases {
+            assert_eq!(
+                presented_certificate(&headers(&values), peer(PROXY), Some(&settings())),
+                None,
+                "{values:?}"
+            );
+        }
+    }
+
+    fn args(mtls: Option<&str>, public: Option<&str>, certificates: bool) -> Args {
+        let mut args = Args::default();
+        args.server.mtls_public_url = mtls.map(str::to_string);
+        args.server.public_url = public.map(str::to_string);
+        args.server.client_certificate = certificates.then(settings);
+        args
+    }
+
+    #[test]
+    fn spec_2127_3_the_mtls_host_needs_certificates_and_a_fixed_issuer() {
+        let mtls = Some("https://mtls.auth.example");
+        let public = Some("https://auth.example");
+
+        assert!(check_client_certificate_settings(&args(None, None, false)).is_ok());
+        assert!(check_client_certificate_settings(&args(None, None, true)).is_ok());
+        assert!(check_client_certificate_settings(&args(mtls, public, true)).is_ok());
+        assert!(check_client_certificate_settings(&args(mtls, public, false)).is_err());
+        assert!(check_client_certificate_settings(&args(mtls, None, true)).is_err());
+        assert!(check_client_certificate_settings(&args(mtls, Some(" "), true)).is_err());
+    }
+
+    #[test]
+    fn the_mtls_host_is_an_origin() {
+        let public = Some("https://auth.example");
+
+        for accepted in [
+            "https://mtls.auth.example",
+            "https://mtls.auth.example:8443/",
+            " https://mtls.auth.example/ ",
+        ] {
+            assert!(
+                check_client_certificate_settings(&args(Some(accepted), public, true)).is_ok(),
+                "{accepted}"
+            );
+        }
+        for refused in [
+            "mtls.auth.example",
+            "ftp://mtls.auth.example",
+            "https://mtls.auth.example/realms",
+            "https://mtls.auth.example?x=1",
+            "https://user@mtls.auth.example",
+            "http://mtls.auth.example",
+            "https://mtls.auth.example/ /",
+            " ",
+        ] {
+            assert!(
+                check_client_certificate_settings(&args(Some(refused), public, true)).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_the_setting_the_header_is_never_read() {
+        assert_eq!(
+            presented_certificate(&headers(&[&rfc9440()]), peer(PROXY), None),
+            None
+        );
+    }
+}
