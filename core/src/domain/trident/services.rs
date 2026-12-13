@@ -54,7 +54,7 @@ use crate::{
         session::ports::TokenRevocationPort,
         trident::{
             entities::{MfaRecoveryCode, PasswordResetToken, TotpSecret},
-            login_mail::{LoginMail, LoginMailKind},
+            login_mail::{LoginMail, LoginMailKind, LoginMailRejected},
             mfa_policy::{PendingAuthStep, pending_auth_step},
             ports::{
                 BurnRecoveryCodeInput, BurnRecoveryCodeOutput, ChallengeOtpInput,
@@ -674,14 +674,14 @@ where
         })
     }
 
-    async fn queue_login_mail(&self, mail: LoginMail) {
+    async fn queue_login_mail(&self, mail: LoginMail) -> Result<(), LoginMailRejected> {
         let kind = mail.kind;
         let realm_id = mail.scope.id();
         let user_id = mail.user.id;
 
-        if self.login_mail_queue.enqueue(mail).is_ok() {
-            return;
-        }
+        let Err(rejected) = self.login_mail_queue.enqueue(mail) else {
+            return Ok(());
+        };
 
         warn!(
             user_id = %user_id,
@@ -706,6 +706,8 @@ where
             )
             .await
             .inspect_err(|e| warn!("Failed to log email not sent event: {}", e));
+
+        Err(rejected)
     }
 
     async fn resolve_webauthn_credential(
@@ -2028,15 +2030,25 @@ where
             magic_token_id,
             magic_token
         );
-        self.queue_login_mail(LoginMail {
-            kind: LoginMailKind::MagicLink,
-            scope,
-            user,
-            link,
-            ttl_minutes: ttl_minutes as i64,
-            user_agent: input.user_agent,
-        })
-        .await;
+        let queued = self
+            .queue_login_mail(LoginMail {
+                kind: LoginMailKind::MagicLink,
+                scope,
+                user,
+                link,
+                ttl_minutes: ttl_minutes as i64,
+                user_agent: input.user_agent,
+            })
+            .await;
+
+        if queued.is_err()
+            && let Err(e) = self
+                .magic_link_repository
+                .delete_by_token_id(magic_token_id)
+                .await
+        {
+            warn!(error = ?e, "Failed to drop a magic link whose mail was refused");
+        }
 
         Ok(())
     }
@@ -2246,15 +2258,25 @@ where
             token_id,
             raw_token
         );
-        self.queue_login_mail(LoginMail {
-            kind: LoginMailKind::PasswordReset,
-            scope,
-            user,
-            link,
-            ttl_minutes,
-            user_agent: input.user_agent,
-        })
-        .await;
+        let queued = self
+            .queue_login_mail(LoginMail {
+                kind: LoginMailKind::PasswordReset,
+                scope,
+                user,
+                link,
+                ttl_minutes,
+                user_agent: input.user_agent,
+            })
+            .await;
+
+        if queued.is_err()
+            && let Err(e) = self
+                .password_reset_token_repository
+                .delete_by_token_id(token_id)
+                .await
+        {
+            warn!(error = ?e, "Failed to drop a reset token whose mail was refused");
+        }
 
         // Log SeaWatch event
         let _ = self
@@ -2973,6 +2995,14 @@ mod tests {
                 FlowProbe::record(&calls, format!("stored:{token_id}"));
                 Box::pin(async { Ok(()) })
             });
+        let calls = Arc::clone(&probe.calls);
+        Arc::get_mut(&mut builder.magic_link_repo)
+            .unwrap()
+            .expect_delete_by_token_id()
+            .returning(move |token_id| {
+                FlowProbe::record(&calls, format!("deleted:{token_id}"));
+                Box::pin(async { Ok(()) })
+            });
         builder
     }
 
@@ -3000,7 +3030,28 @@ mod tests {
                 FlowProbe::record(&calls, format!("stored:{}", token.token_id));
                 Box::pin(async { Ok(()) })
             });
+        let calls = Arc::clone(&probe.calls);
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_delete_by_token_id()
+            .returning(move |token_id| {
+                FlowProbe::record(&calls, format!("deleted:{token_id}"));
+                Box::pin(async { Ok(()) })
+            });
         builder
+    }
+
+    fn assert_refused_mail_dropped_its_token(probe: &FlowProbe) {
+        let calls = probe.calls();
+        let stored = calls
+            .iter()
+            .find_map(|call| call.strip_prefix("stored:"))
+            .expect("a stored token");
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some(format!("deleted:{stored}").as_str()),
+            "{calls:?}"
+        );
     }
 
     fn reset_input() -> RequestPasswordResetInput {
@@ -3114,6 +3165,7 @@ mod tests {
         assert_eq!(details["error_code"], "MAIL_QUEUE_FULL");
         assert_eq!(details["email_type"], "magic_link");
         assert_eq!(details["user_id"], user.id.to_string());
+        assert_refused_mail_dropped_its_token(&probe);
     }
 
     #[tokio::test]
@@ -3176,6 +3228,7 @@ mod tests {
         assert_eq!(details["error_code"], "MAIL_QUEUE_FULL");
         assert_eq!(details["email_type"], "reset_password");
         assert_eq!(details["user_id"], user.id.to_string());
+        assert_refused_mail_dropped_its_token(&probe);
     }
 
     #[tokio::test]
