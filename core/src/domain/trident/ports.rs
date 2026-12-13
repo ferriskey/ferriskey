@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ferriskey_trident::entities::{MagicLink, PasswordResetToken};
 use uuid::Uuid;
 
@@ -8,7 +8,7 @@ use crate::domain::{
     crypto::HashResult,
     trident::{
         entities::{MfaRecoveryCode, TotpSecret},
-        login_mail::{LoginMail, LoginMailRejected},
+        login_mail::QueuedLoginMail,
     },
     user::entities::RequiredAction,
 };
@@ -443,6 +443,14 @@ pub trait MagicLinkRepository: Send + Sync {
         magic_token_id: Uuid,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
+    fn replace_token_hash(
+        &self,
+        magic_token_id: Uuid,
+        user_id: Uuid,
+        realm_id: Uuid,
+        magic_token_hash: &HashResult,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
     fn delete_expired(
         &self,
         before: DateTime<Utc>,
@@ -477,6 +485,14 @@ pub trait PasswordResetTokenRepository: Send + Sync {
         user_id: Uuid,
     ) -> impl Future<Output = Result<i64, CoreError>> + Send;
 
+    fn replace_token_hash(
+        &self,
+        token_id: Uuid,
+        user_id: Uuid,
+        realm_id: Uuid,
+        token_hash: &str,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
     fn delete_expired(
         &self,
         before: DateTime<Utc>,
@@ -485,6 +501,21 @@ pub trait PasswordResetTokenRepository: Send + Sync {
 }
 
 #[cfg_attr(test, mockall::automock)]
-pub trait LoginMailQueue: Send + Sync {
-    fn enqueue(&self, mail: LoginMail) -> Result<(), LoginMailRejected>;
+pub trait LoginMailOutbox: Send + Sync {
+    fn enqueue(&self, mail: &QueuedLoginMail)
+    -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn claim_due(
+        &self,
+        limit: u32,
+        lease: Duration,
+    ) -> impl Future<Output = Result<Vec<QueuedLoginMail>, CoreError>> + Send;
+
+    fn complete(&self, id: Uuid) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn retry_at(
+        &self,
+        id: Uuid,
+        next_attempt_at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }

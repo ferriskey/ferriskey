@@ -1,17 +1,17 @@
 use std::{collections::HashMap, fmt, sync::Arc};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::domain::{
-    common::{email::EmailPort, entities::app_errors::CoreError},
+    common::{email::EmailPort, entities::app_errors::CoreError, generate_uuid_v7},
     email_template::{
         entities::{insert_request_variables, interpolate_variables},
         ports::{EmailTemplateRepository, TemplateRenderer},
     },
     realm::{
-        entities::{RealmScope, SmtpConfig, UnscopedOption},
+        entities::{RealmId, RealmScope, SmtpConfig, UnscopedOption},
         ports::SmtpConfigRepository,
     },
     seawatch::{
@@ -28,6 +28,8 @@ pub enum LoginMailKind {
 }
 
 impl LoginMailKind {
+    pub(crate) const ALL: [Self; 2] = [Self::MagicLink, Self::PasswordReset];
+
     pub(crate) fn subject(self) -> &'static str {
         match self {
             Self::MagicLink => "Your magic link",
@@ -39,6 +41,14 @@ impl LoginMailKind {
         match self {
             Self::MagicLink => "magic_link",
             Self::PasswordReset => "reset_password",
+        }
+    }
+
+    pub(crate) fn from_email_type(email_type: &str) -> Option<Self> {
+        match email_type {
+            "magic_link" => Some(Self::MagicLink),
+            "reset_password" => Some(Self::PasswordReset),
+            _ => None,
         }
     }
 
@@ -150,9 +160,69 @@ impl fmt::Debug for LoginMail {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("the login mail queue refused the mail")]
-pub struct LoginMailRejected;
+const RETRY_BASE_SECONDS: i64 = 15;
+const RETRY_CAP_SECONDS: i64 = 300;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedLoginMail {
+    pub id: Uuid,
+    pub kind: LoginMailKind,
+    pub realm_id: RealmId,
+    pub user_id: Uuid,
+    pub token_id: Uuid,
+    pub base_url: String,
+    pub user_agent: Option<String>,
+    pub requested_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub attempt_count: u32,
+}
+
+impl QueuedLoginMail {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        kind: LoginMailKind,
+        realm_id: RealmId,
+        user_id: Uuid,
+        token_id: Uuid,
+        base_url: String,
+        user_agent: Option<String>,
+        requested_at: DateTime<Utc>,
+        expires_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            id: generate_uuid_v7(),
+            kind,
+            realm_id,
+            user_id,
+            token_id,
+            base_url,
+            user_agent,
+            requested_at,
+            expires_at,
+            attempt_count: 0,
+        }
+    }
+
+    pub fn retry_delay(&self) -> Duration {
+        let doublings = self.attempt_count.saturating_sub(1).min(16);
+        let seconds = RETRY_BASE_SECONDS
+            .saturating_mul(1_i64 << doublings)
+            .min(RETRY_CAP_SECONDS);
+
+        Duration::seconds(seconds)
+    }
+
+    pub(crate) fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at <= now
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Sent,
+    Dropped,
+    Failed,
+}
 
 pub struct LoginMailer<ES, SC, SE, ETR, TR>
 where
@@ -193,7 +263,7 @@ where
         }
     }
 
-    pub async fn deliver(&self, mail: LoginMail) {
+    pub async fn deliver(&self, mail: LoginMail) -> Delivery {
         let kind = mail.kind;
         let realm = mail.scope.realm();
 
@@ -210,7 +280,7 @@ where
                 None,
             )
             .await;
-            return;
+            return Delivery::Dropped;
         };
 
         match (
@@ -219,7 +289,7 @@ where
         ) {
             (Some(template_id), Ok(Some(smtp_config))) => {
                 self.send(&mail, minutes_left, template_id, &smtp_config)
-                    .await;
+                    .await
             }
             (None, _) => {
                 warn!(
@@ -238,6 +308,7 @@ where
                     None,
                 )
                 .await;
+                Delivery::Dropped
             }
             (_, _) => {
                 warn!(
@@ -252,6 +323,7 @@ where
                     None,
                 )
                 .await;
+                Delivery::Dropped
             }
         }
     }
@@ -262,7 +334,7 @@ where
         minutes_left: i64,
         template_id: Uuid,
         smtp_config: &SmtpConfig,
-    ) {
+    ) -> Delivery {
         let kind = mail.kind;
         let realm = mail.scope.realm();
         let body = kind.text_body(&mail.link, minutes_left);
@@ -305,6 +377,7 @@ where
                     )
                     .await
                     .inspect_err(|e| warn!("Failed to log email sent event: {}", e));
+                Delivery::Sent
             }
             Err(e) => {
                 warn!("Failed to send {} email: {}", kind.send_label(), e);
@@ -315,6 +388,7 @@ where
                     Some(template_id),
                 )
                 .await;
+                Delivery::Failed
             }
         }
     }

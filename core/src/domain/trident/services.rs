@@ -54,12 +54,12 @@ use crate::{
         session::ports::TokenRevocationPort,
         trident::{
             entities::{MfaRecoveryCode, PasswordResetToken, TotpSecret},
-            login_mail::{LoginMail, LoginMailKind, LoginMailRejected},
+            login_mail::{LoginMailKind, QueuedLoginMail},
             mfa_policy::{PendingAuthStep, pending_auth_step},
             ports::{
                 BurnRecoveryCodeInput, BurnRecoveryCodeOutput, ChallengeOtpInput,
                 ChallengeOtpOutput, CompletePasswordResetInput, CompletePasswordResetOutput,
-                GenerateRecoveryCodeInput, GenerateRecoveryCodeOutput, LoginMailQueue,
+                GenerateRecoveryCodeInput, GenerateRecoveryCodeOutput, LoginMailOutbox,
                 LoginProgress, MagicLinkInput, MagicLinkRepository, OtpEnrollmentRepository,
                 PasskeyAuthenticateInput, PasskeyAuthenticateOutput, PasskeyRequestOptionsInput,
                 PasswordResetTokenRepository, RecoveryCodeFormatter, RecoveryCodeRepository,
@@ -251,7 +251,7 @@ pub struct TridentServiceImpl<
     ML,
     UR,
     RR,
-    LMQ,
+    LMO,
     PRT,
     SE,
     WH,
@@ -271,7 +271,7 @@ pub struct TridentServiceImpl<
     ML: MagicLinkRepository,
     UR: UserRepository,
     RR: RealmRepository,
-    LMQ: LoginMailQueue,
+    LMO: LoginMailOutbox,
     PRT: PasswordResetTokenRepository,
     SE: SecurityEventRepository,
     WH: WebhookRepository,
@@ -291,7 +291,7 @@ pub struct TridentServiceImpl<
     pub(crate) magic_link_repository: Arc<ML>,
     pub(crate) user_repository: Arc<UR>,
     pub(crate) realm_repository: Arc<RR>,
-    pub(crate) login_mail_queue: Arc<LMQ>,
+    pub(crate) login_mail_outbox: Arc<LMO>,
     pub(crate) password_reset_token_repository: Arc<PRT>,
     pub(crate) security_event_repository: Arc<SE>,
     pub(crate) webhook_repository: Arc<WH>,
@@ -305,7 +305,7 @@ pub struct TridentServiceImpl<
     pub(crate) flow_recorder: FlowRecorder,
 }
 
-impl<CR, RC, AS, H, URA, ML, UR, RR, LMQ, PRT, SE, WH, PPR, OER, URR, TRV, SSO, EL, ADM>
+impl<CR, RC, AS, H, URA, ML, UR, RR, LMO, PRT, SE, WH, PPR, OER, URR, TRV, SSO, EL, ADM>
     TridentServiceImpl<
         CR,
         RC,
@@ -315,7 +315,7 @@ impl<CR, RC, AS, H, URA, ML, UR, RR, LMQ, PRT, SE, WH, PPR, OER, URR, TRV, SSO, 
         ML,
         UR,
         RR,
-        LMQ,
+        LMO,
         PRT,
         SE,
         WH,
@@ -336,7 +336,7 @@ where
     ML: MagicLinkRepository,
     UR: UserRepository,
     RR: RealmRepository,
-    LMQ: LoginMailQueue,
+    LMO: LoginMailOutbox,
     PRT: PasswordResetTokenRepository,
     SE: SecurityEventRepository,
     WH: WebhookRepository,
@@ -358,7 +358,7 @@ where
         magic_link_repository: Arc<ML>,
         user_repository: Arc<UR>,
         realm_repository: Arc<RR>,
-        login_mail_queue: Arc<LMQ>,
+        login_mail_outbox: Arc<LMO>,
         password_reset_token_repository: Arc<PRT>,
         security_event_repository: Arc<SE>,
         webhook_repository: Arc<WH>,
@@ -380,7 +380,7 @@ where
             magic_link_repository,
             user_repository,
             realm_repository,
-            login_mail_queue,
+            login_mail_outbox,
             password_reset_token_repository,
             security_event_repository,
             webhook_repository,
@@ -674,40 +674,37 @@ where
         })
     }
 
-    async fn queue_login_mail(&self, mail: LoginMail) -> Result<(), LoginMailRejected> {
-        let kind = mail.kind;
-        let realm_id = mail.scope.id();
-        let user_id = mail.user.id;
-
-        let Err(rejected) = self.login_mail_queue.enqueue(mail) else {
+    async fn enqueue_login_mail(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
+        let Err(error) = self.login_mail_outbox.enqueue(mail).await else {
             return Ok(());
         };
 
         warn!(
-            user_id = %user_id,
-            email_type = kind.email_type(),
-            "The login mail queue is full, the mail was dropped"
+            user_id = %mail.user_id,
+            email_type = mail.kind.email_type(),
+            error = ?error,
+            "The login mail outbox is unavailable, the mail was not queued"
         );
         let _ = self
             .security_event_repository
             .store_event(
                 SecurityEvent::new(
-                    realm_id,
+                    mail.realm_id,
                     SecurityEventType::EmailNotSent,
                     EventStatus::Failure,
-                    user_id,
+                    mail.user_id,
                 )
                 .with_details(serde_json::json!({
-                    "reason": "The login mail queue is full",
-                    "email_type": kind.email_type(),
-                    "error_code": "MAIL_QUEUE_FULL",
-                    "user_id": user_id.to_string(),
+                    "reason": "The login mail outbox is unavailable",
+                    "email_type": mail.kind.email_type(),
+                    "error_code": "MAIL_OUTBOX_UNAVAILABLE",
+                    "user_id": mail.user_id.to_string(),
                 })),
             )
             .await
             .inspect_err(|e| warn!("Failed to log email not sent event: {}", e));
 
-        Err(rejected)
+        Err(error)
     }
 
     async fn resolve_webauthn_credential(
@@ -738,7 +735,7 @@ where
     }
 }
 
-impl<CR, RC, AS, H, URA, ML, UR, RR, LMQ, PRT, SE, WH, PPR, OER, URR, TRV, SSO, EL, ADM>
+impl<CR, RC, AS, H, URA, ML, UR, RR, LMO, PRT, SE, WH, PPR, OER, URR, TRV, SSO, EL, ADM>
     TridentService
     for TridentServiceImpl<
         CR,
@@ -749,7 +746,7 @@ impl<CR, RC, AS, H, URA, ML, UR, RR, LMQ, PRT, SE, WH, PPR, OER, URR, TRV, SSO, 
         ML,
         UR,
         RR,
-        LMQ,
+        LMO,
         PRT,
         SE,
         WH,
@@ -770,7 +767,7 @@ where
     ML: MagicLinkRepository,
     UR: UserRepository,
     RR: RealmRepository,
-    LMQ: LoginMailQueue,
+    LMO: LoginMailOutbox,
     PRT: PasswordResetTokenRepository,
     SE: SecurityEventRepository,
     WH: WebhookRepository,
@@ -2024,23 +2021,17 @@ where
             )
             .await?;
 
-        let link = format!(
-            "{}/realms/{}/authentication/magic-link?token_id={}&magic_token={}",
-            input.base_url,
-            scope.name(),
-            magic_token_id,
-            magic_token
-        );
         let queued = self
-            .queue_login_mail(LoginMail {
-                kind: LoginMailKind::MagicLink,
-                scope,
-                user,
-                link,
+            .enqueue_login_mail(&QueuedLoginMail::new(
+                LoginMailKind::MagicLink,
+                realm.id,
+                user.id,
+                magic_token_id,
+                input.base_url,
+                input.user_agent,
                 requested_at,
                 expires_at,
-                user_agent: input.user_agent,
-            })
+            ))
             .await;
 
         if queued.is_err()
@@ -2049,7 +2040,7 @@ where
                 .delete_by_token_id(magic_token_id)
                 .await
         {
-            warn!(error = ?e, "Failed to drop a magic link whose mail was refused");
+            warn!(error = ?e, "Failed to drop a magic link whose mail was not queued");
         }
 
         Ok(())
@@ -2253,23 +2244,17 @@ where
 
         let realm_id = scope.id();
         let user_id = user.id;
-        let link = format!(
-            "{}/realms/{}/authentication/reset-password?token_id={}&token={}",
-            input.base_url,
-            scope.name(),
-            token_id,
-            raw_token
-        );
         let queued = self
-            .queue_login_mail(LoginMail {
-                kind: LoginMailKind::PasswordReset,
-                scope,
-                user,
-                link,
+            .enqueue_login_mail(&QueuedLoginMail::new(
+                LoginMailKind::PasswordReset,
+                realm_id,
+                user_id,
+                token_id,
+                input.base_url,
+                input.user_agent,
                 requested_at,
                 expires_at,
-                user_agent: input.user_agent,
-            })
+            ))
             .await;
 
         if queued.is_err()
@@ -2278,7 +2263,7 @@ where
                 .delete_by_token_id(token_id)
                 .await
         {
-            warn!(error = ?e, "Failed to drop a reset token whose mail was refused");
+            warn!(error = ?e, "Failed to drop a reset token whose mail was not queued");
         }
 
         // Log SeaWatch event
@@ -2542,9 +2527,8 @@ mod tests {
         session::ports::MockTokenRevocationPort,
         trident::{
             entities::MagicLink,
-            login_mail::LoginMailRejected,
             ports::{
-                MockLoginMailQueue, MockMagicLinkRepository, MockOtpEnrollmentRepository,
+                MockLoginMailOutbox, MockMagicLinkRepository, MockOtpEnrollmentRepository,
                 MockPasswordResetTokenRepository, MockRecoveryCodeRepository, OtpEnrollment,
             },
         },
@@ -2573,7 +2557,7 @@ mod tests {
         MockMagicLinkRepository,
         MockUserRepository,
         MockRealmRepository,
-        MockLoginMailQueue,
+        MockLoginMailOutbox,
         MockPasswordResetTokenRepository,
         MockSecurityEventRepository,
         MockWebhookRepository,
@@ -2598,7 +2582,7 @@ mod tests {
         magic_link_repo: Arc<MockMagicLinkRepository>,
         user_repo: Arc<MockUserRepository>,
         realm_repo: Arc<MockRealmRepository>,
-        login_mail_queue: Arc<MockLoginMailQueue>,
+        login_mail_outbox: Arc<MockLoginMailOutbox>,
         prt_repo: Arc<MockPasswordResetTokenRepository>,
         security_event_repo: Arc<MockSecurityEventRepository>,
         webhook_repo: Arc<MockWebhookRepository>,
@@ -2631,7 +2615,7 @@ mod tests {
                 magic_link_repo: Arc::new(MockMagicLinkRepository::new()),
                 user_repo: Arc::new(MockUserRepository::new()),
                 realm_repo: Arc::new(MockRealmRepository::new()),
-                login_mail_queue: Arc::new(MockLoginMailQueue::new()),
+                login_mail_outbox: Arc::new(MockLoginMailOutbox::new()),
                 prt_repo: Arc::new(MockPasswordResetTokenRepository::new()),
                 security_event_repo: Arc::new(MockSecurityEventRepository::new()),
                 webhook_repo: Arc::new(MockWebhookRepository::new()),
@@ -2711,7 +2695,7 @@ mod tests {
                 builder.magic_link_repo,
                 builder.user_repo,
                 builder.realm_repo,
-                builder.login_mail_queue,
+                builder.login_mail_outbox,
                 builder.prt_repo,
                 builder.security_event_repo,
                 builder.webhook_repo,
@@ -2855,7 +2839,7 @@ mod tests {
 
     // ── request_password_reset ──────────────────────────────────────────
 
-    type Mails = Arc<Mutex<Vec<LoginMail>>>;
+    type Mails = Arc<Mutex<Vec<QueuedLoginMail>>>;
     type Stored = Arc<Mutex<Vec<SecurityEvent>>>;
     type Calls = Arc<Mutex<Vec<String>>>;
 
@@ -2874,7 +2858,7 @@ mod tests {
             }
         }
 
-        fn mails(&self) -> Vec<LoginMail> {
+        fn mails(&self) -> Vec<QueuedLoginMail> {
             self.mails.lock().map(|g| g.clone()).unwrap_or_default()
         }
 
@@ -2896,19 +2880,20 @@ mod tests {
     fn with_flow_probe(builder: &mut TridentTestBuilder, probe: &FlowProbe, accept: bool) {
         let mails = Arc::clone(&probe.mails);
         let calls = Arc::clone(&probe.calls);
-        Arc::get_mut(&mut builder.login_mail_queue)
+        Arc::get_mut(&mut builder.login_mail_outbox)
             .unwrap()
             .expect_enqueue()
             .returning(move |mail| {
                 FlowProbe::record(&calls, "enqueued".to_string());
                 if let Ok(mut guard) = mails.lock() {
-                    guard.push(mail);
+                    guard.push(mail.clone());
                 }
-                if accept {
+                let outcome = if accept {
                     Ok(())
                 } else {
-                    Err(LoginMailRejected)
-                }
+                    Err(CoreError::InternalServerError)
+                };
+                Box::pin(async move { outcome })
             });
 
         let events = Arc::clone(&probe.events);
@@ -2944,7 +2929,10 @@ mod tests {
         settings: impl Fn(RealmId) -> RealmSetting + Send + Sync + 'static,
         user: Option<User>,
     ) {
-        let realm = create_test_realm_with_name("test-realm");
+        let mut realm = create_test_realm_with_name("test-realm");
+        if let Some(user) = user.as_ref() {
+            realm.id = user.realm_id;
+        }
         let realm_settings = settings(realm.id);
         Arc::get_mut(&mut builder.realm_repo)
             .unwrap()
@@ -3078,30 +3066,28 @@ mod tests {
         }
     }
 
-    fn link_parameter<'a>(link: &'a str, name: &str) -> &'a str {
-        let marker = format!("{name}=");
-        let start = link.find(&marker).map_or(link.len(), |i| i + marker.len());
-        link[start..].split('&').next().unwrap_or_default()
+    fn assert_queued_after_storing(probe: &FlowProbe, token_id: Uuid) {
+        let calls = probe.calls();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(calls[0].starts_with("hashed:"), "{calls:?}");
+        assert_eq!(calls[1], format!("stored:{token_id}"));
+        assert_eq!(calls[2], "enqueued");
     }
 
-    fn assert_queued_after_storing(
-        probe: &FlowProbe,
-        link: &str,
-        token_param: &str,
-        id_param: &str,
+    fn assert_mail_matches(
+        mail: &QueuedLoginMail,
+        kind: LoginMailKind,
+        user: &User,
+        base_url: &str,
+        minutes: i64,
     ) {
-        let calls = probe.calls();
-        let token_id = link_parameter(link, id_param);
-        let token = link_parameter(link, token_param);
-        assert!(!token.is_empty());
-        assert_eq!(
-            calls,
-            vec![
-                format!("hashed:{token}"),
-                format!("stored:{token_id}"),
-                "enqueued".to_string()
-            ]
-        );
+        assert_eq!(mail.kind, kind);
+        assert_eq!(mail.user_id, user.id);
+        assert_eq!(mail.realm_id, user.realm_id);
+        assert_eq!(mail.base_url, base_url);
+        assert_eq!(mail.user_agent.as_deref(), Some("Mozilla/5.0 (test)"));
+        assert_eq!((mail.expires_at - mail.requested_at).num_minutes(), minutes);
+        assert_eq!(mail.attempt_count, 0);
     }
 
     #[tokio::test]
@@ -3118,16 +3104,14 @@ mod tests {
         assert!(result.is_ok());
         let mails = probe.mails();
         assert_eq!(mails.len(), 1);
-        assert_eq!(mails[0].kind, LoginMailKind::MagicLink);
-        assert_eq!(mails[0].user.id, user.id);
-        assert_eq!(mails[0].user_agent.as_deref(), Some("Mozilla/5.0 (test)"));
-        assert_eq!(mails[0].scope.name(), "test-realm");
-        assert!(
-            mails[0]
-                .link
-                .starts_with("https://auth.example/realms/test-realm/")
+        assert_mail_matches(
+            &mails[0],
+            LoginMailKind::MagicLink,
+            &user,
+            "https://auth.example",
+            15,
         );
-        assert_queued_after_storing(&probe, &mails[0].link, "magic_token", "token_id");
+        assert_queued_after_storing(&probe, mails[0].token_id);
         assert!(probe.events().is_empty());
     }
 
@@ -3147,7 +3131,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generate_magic_link_answers_ok_and_records_the_event_when_the_queue_refuses() {
+    async fn generate_magic_link_answers_ok_and_records_the_event_when_the_outbox_is_unavailable() {
         let probe = FlowProbe::new();
         let user = known_user();
         let builder = magic_flow_builder(&probe, false, Some(user.clone()));
@@ -3165,7 +3149,7 @@ mod tests {
             SecurityEventType::EmailNotSent
         ));
         let details = events[0].details.clone().unwrap_or_default();
-        assert_eq!(details["error_code"], "MAIL_QUEUE_FULL");
+        assert_eq!(details["error_code"], "MAIL_OUTBOX_UNAVAILABLE");
         assert_eq!(details["email_type"], "magic_link");
         assert_eq!(details["user_id"], user.id.to_string());
         assert_refused_mail_dropped_its_token(&probe);
@@ -3182,19 +3166,14 @@ mod tests {
         assert!(result.is_ok());
         let mails = probe.mails();
         assert_eq!(mails.len(), 1);
-        assert_eq!(mails[0].kind, LoginMailKind::PasswordReset);
-        assert_eq!(mails[0].user.id, user.id);
-        assert_eq!(
-            (mails[0].expires_at - mails[0].requested_at).num_minutes(),
-            30
+        assert_mail_matches(
+            &mails[0],
+            LoginMailKind::PasswordReset,
+            &user,
+            "http://localhost:5555",
+            30,
         );
-        assert_eq!(mails[0].user_agent.as_deref(), Some("Mozilla/5.0 (test)"));
-        assert!(
-            mails[0].link.starts_with(
-                "http://localhost:5555/realms/test-realm/authentication/reset-password?"
-            )
-        );
-        assert_queued_after_storing(&probe, &mails[0].link, "token", "token_id");
+        assert_queued_after_storing(&probe, mails[0].token_id);
         let events = probe.events();
         assert_eq!(events.len(), 1);
         assert!(matches!(
@@ -3216,7 +3195,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_password_reset_answers_ok_and_records_the_event_when_the_queue_refuses() {
+    async fn request_password_reset_answers_ok_and_records_the_event_when_the_outbox_is_unavailable()
+     {
         let probe = FlowProbe::new();
         let user = known_user();
         let builder = reset_flow_builder(&probe, false, Some(user.clone()));
@@ -3231,7 +3211,7 @@ mod tests {
             .collect();
         assert_eq!(refused.len(), 1);
         let details = refused[0].details.clone().unwrap_or_default();
-        assert_eq!(details["error_code"], "MAIL_QUEUE_FULL");
+        assert_eq!(details["error_code"], "MAIL_OUTBOX_UNAVAILABLE");
         assert_eq!(details["email_type"], "reset_password");
         assert_eq!(details["user_id"], user.id.to_string());
         assert_refused_mail_dropped_its_token(&probe);

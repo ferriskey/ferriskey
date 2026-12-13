@@ -134,7 +134,7 @@ use crate::{
             PostgresIdentityProviderMapperRepository, PostgresIdentityProviderRepository,
             ReqwestOAuthClient,
         },
-        login_mail::TokioLoginMailQueue,
+        login_mail::PostgresLoginMailOutbox,
         organization::{
             group_attribute_repository::PostgresGroupAttributeRepository,
             group_member_repository::PostgresGroupMemberRepository,
@@ -381,7 +381,7 @@ type ApplicationTridentService = TridentServiceImpl<
     MagicLinkRepo,
     PostgresUserRepository,
     RealmRepo,
-    TokioLoginMailQueue,
+    PostgresLoginMailOutbox,
     PasswordResetTokenRepo,
     SecurityEventRepo,
     WebhookRepo,

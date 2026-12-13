@@ -42,6 +42,7 @@ const BACKGROUND_WORK: &[&str] = &[
     "device_auth_sessions",
     "broker_auth_sessions",
     "password_reset_tokens",
+    "UPDATE login_mail_outbox",
     "DELETE FROM \"compass_flows\"",
     "\"compass_flows\".\"started_at\" <",
     "DELETE FROM \"access_tokens\"",

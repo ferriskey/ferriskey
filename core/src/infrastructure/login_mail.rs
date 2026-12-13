@@ -1,199 +1,808 @@
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 
-use tokio::sync::{Semaphore, mpsc};
+use chrono::{DateTime, Duration, Utc};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, FromQueryResult, Statement};
+use tokio::sync::Notify;
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
+use tracing::error;
+use uuid::Uuid;
 
 use crate::domain::{
-    common::email::EmailPort,
+    common::{email::EmailPort, entities::app_errors::CoreError},
+    crypto::HasherRepository,
     email_template::ports::{EmailTemplateRepository, TemplateRenderer},
-    realm::ports::SmtpConfigRepository,
+    realm::ports::{RealmRepository, SmtpConfigRepository},
     seawatch::ports::SecurityEventRepository,
     trident::{
-        login_mail::{LoginMail, LoginMailRejected, LoginMailer},
-        ports::LoginMailQueue,
+        login_mail::{LoginMailKind, QueuedLoginMail},
+        login_mail_delivery::{CLAIM_BATCH, LoginMailDelivery},
+        ports::{LoginMailOutbox, MagicLinkRepository, PasswordResetTokenRepository},
     },
+    user::ports::UserRepository,
 };
 
-const QUEUE_CAPACITY: usize = 1024;
-const MAX_CONCURRENT_SENDS: usize = 4;
+const POLL_PERIOD: StdDuration = StdDuration::from_secs(5);
 
-#[derive(Clone, Debug)]
-pub struct TokioLoginMailQueue {
-    sender: mpsc::Sender<LoginMail>,
+const INSERT_SQL: &str = r#"
+INSERT INTO login_mail_outbox (
+    id, realm_id, user_id, kind, token_id, base_url, user_agent,
+    requested_at, expires_at, attempt_count, next_attempt_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+"#;
+
+const CLAIM_DUE_SQL: &str = r#"
+UPDATE login_mail_outbox
+SET leased_until = $1, attempt_count = attempt_count + 1
+WHERE id IN (
+    SELECT id FROM login_mail_outbox
+    WHERE next_attempt_at <= $2 AND (leased_until IS NULL OR leased_until <= $2)
+        AND kind = ANY(string_to_array($4, ','))
+    ORDER BY next_attempt_at
+    LIMIT $3
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING *
+"#;
+
+const RETRY_SQL: &str = r#"
+UPDATE login_mail_outbox
+SET next_attempt_at = $2, leased_until = NULL
+WHERE id = $1
+"#;
+
+const COMPLETE_SQL: &str = "DELETE FROM login_mail_outbox WHERE id = $1";
+
+#[derive(Debug, Clone)]
+pub struct PostgresLoginMailOutbox {
+    db: DatabaseConnection,
+    wake: Arc<Notify>,
 }
 
-impl LoginMailQueue for TokioLoginMailQueue {
-    fn enqueue(&self, mail: LoginMail) -> Result<(), LoginMailRejected> {
-        self.sender.try_send(mail).map_err(|_| LoginMailRejected)
+impl PostgresLoginMailOutbox {
+    pub fn new(db: DatabaseConnection, wake: Arc<Notify>) -> Self {
+        Self { db, wake }
     }
 }
 
-pub fn spawn_login_mail_queue<ES, SC, SE, ETR, TR>(
-    mailer: LoginMailer<ES, SC, SE, ETR, TR>,
-) -> TokioLoginMailQueue
-where
-    ES: EmailPort + 'static,
-    SC: SmtpConfigRepository + 'static,
-    SE: SecurityEventRepository + 'static,
-    ETR: EmailTemplateRepository + 'static,
-    TR: TemplateRenderer + 'static,
-{
-    spawn_with_limits(mailer, QUEUE_CAPACITY, MAX_CONCURRENT_SENDS)
+#[derive(Debug, FromQueryResult)]
+struct OutboxRow {
+    id: Uuid,
+    realm_id: Uuid,
+    user_id: Uuid,
+    kind: String,
+    token_id: Uuid,
+    base_url: String,
+    user_agent: Option<String>,
+    requested_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    attempt_count: i32,
 }
 
-fn spawn_with_limits<ES, SC, SE, ETR, TR>(
-    mailer: LoginMailer<ES, SC, SE, ETR, TR>,
-    capacity: usize,
-    concurrency: usize,
-) -> TokioLoginMailQueue
-where
+impl TryFrom<OutboxRow> for QueuedLoginMail {
+    type Error = CoreError;
+
+    fn try_from(row: OutboxRow) -> Result<Self, Self::Error> {
+        let kind = LoginMailKind::from_email_type(&row.kind).ok_or_else(|| {
+            error!(kind = %row.kind, "A queued login mail has an unknown kind");
+            CoreError::InternalServerError
+        })?;
+
+        Ok(Self {
+            id: row.id,
+            kind,
+            realm_id: row.realm_id.into(),
+            user_id: row.user_id,
+            token_id: row.token_id,
+            base_url: row.base_url,
+            user_agent: row.user_agent,
+            requested_at: row.requested_at,
+            expires_at: row.expires_at,
+            attempt_count: u32::try_from(row.attempt_count).unwrap_or_default(),
+        })
+    }
+}
+
+fn internal(context: &'static str) -> impl FnOnce(sea_orm::DbErr) -> CoreError {
+    move |e| {
+        error!("{context}: {e}");
+        CoreError::InternalServerError
+    }
+}
+
+impl LoginMailOutbox for PostgresLoginMailOutbox {
+    async fn enqueue(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
+        let attempt_count =
+            i32::try_from(mail.attempt_count).map_err(|_| CoreError::InternalServerError)?;
+
+        self.db
+            .execute(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                INSERT_SQL,
+                [
+                    mail.id.into(),
+                    Uuid::from(mail.realm_id).into(),
+                    mail.user_id.into(),
+                    mail.kind.email_type().into(),
+                    mail.token_id.into(),
+                    mail.base_url.clone().into(),
+                    mail.user_agent.clone().into(),
+                    mail.requested_at.into(),
+                    mail.expires_at.into(),
+                    attempt_count.into(),
+                    mail.requested_at.into(),
+                ],
+            ))
+            .await
+            .map_err(internal("enqueue a login mail"))?;
+
+        self.wake.notify_one();
+
+        Ok(())
+    }
+
+    async fn claim_due(
+        &self,
+        limit: u32,
+        lease: Duration,
+    ) -> Result<Vec<QueuedLoginMail>, CoreError> {
+        let now = Utc::now();
+        let kinds = LoginMailKind::ALL.map(LoginMailKind::email_type).join(",");
+
+        OutboxRow::find_by_statement(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            CLAIM_DUE_SQL,
+            [
+                (now + lease).into(),
+                now.into(),
+                i64::from(limit).into(),
+                kinds.into(),
+            ],
+        ))
+        .all(&self.db)
+        .await
+        .map_err(internal("claim the login mails that are due"))?
+        .into_iter()
+        .map(QueuedLoginMail::try_from)
+        .collect()
+    }
+
+    async fn complete(&self, id: Uuid) -> Result<(), CoreError> {
+        self.db
+            .execute(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                COMPLETE_SQL,
+                [id.into()],
+            ))
+            .await
+            .map_err(internal("complete a login mail"))?;
+
+        Ok(())
+    }
+
+    async fn retry_at(&self, id: Uuid, next_attempt_at: DateTime<Utc>) -> Result<(), CoreError> {
+        self.db
+            .execute(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                RETRY_SQL,
+                [id.into(), next_attempt_at.into()],
+            ))
+            .await
+            .map_err(internal("reschedule a login mail"))?;
+
+        Ok(())
+    }
+}
+
+pub async fn login_mail_worker_task<O, RR, UR, H, ML, PRT, ES, SC, SE, ETR, TR>(
+    delivery: LoginMailDelivery<O, RR, UR, H, ML, PRT, ES, SC, SE, ETR, TR>,
+    wake: Arc<Notify>,
+) where
+    O: LoginMailOutbox + 'static,
+    RR: RealmRepository + 'static,
+    UR: UserRepository + 'static,
+    H: HasherRepository + 'static,
+    ML: MagicLinkRepository + 'static,
+    PRT: PasswordResetTokenRepository + 'static,
     ES: EmailPort + 'static,
     SC: SmtpConfigRepository + 'static,
     SE: SecurityEventRepository + 'static,
     ETR: EmailTemplateRepository + 'static,
     TR: TemplateRenderer + 'static,
 {
-    let (sender, mut receiver) = mpsc::channel::<LoginMail>(capacity);
-    let mailer = Arc::new(mailer);
+    let mut ticker = interval_at(Instant::now() + POLL_PERIOD, POLL_PERIOD);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let full_batch = usize::try_from(CLAIM_BATCH).unwrap_or(usize::MAX);
 
-    tokio::spawn(async move {
-        let semaphore = Arc::new(Semaphore::new(concurrency));
+    loop {
+        while delivery.deliver_due().await >= full_batch {}
 
-        while let Some(mail) = receiver.recv().await {
-            let permit = match Arc::clone(&semaphore).acquire_owned().await {
-                Ok(permit) => permit,
-                Err(_) => break,
-            };
-
-            let mailer = Arc::clone(&mailer);
-            tokio::spawn(async move {
-                mailer.deliver(mail).await;
-                drop(permit);
-            });
+        tokio::select! {
+            _ = wake.notified() => {}
+            _ = ticker.tick() => {}
         }
-    });
-
-    TokioLoginMailQueue { sender }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
+    use std::sync::Mutex;
 
-    use chrono::Utc;
-    use ferriskey_domain::realm::RealmSetting;
-    use uuid::Uuid;
+    use ferriskey_security::crypto::ports::MockHasherRepository;
+    use sea_orm::Database as SeaOrmDatabase;
+    use sqlx::Executor as _;
 
     use super::*;
     use crate::domain::{
-        common::{email::MockEmailPort, services::tests::create_test_realm_with_name},
+        common::email::MockEmailPort,
         email_template::ports::MockEmailTemplateRepository,
-        realm::{
-            entities::{RealmScope, SmtpConfig, SmtpEncryption},
-            ports::MockSmtpConfigRepository,
-        },
+        realm::ports::{MockRealmRepository, MockSmtpConfigRepository},
         seawatch::ports::MockSecurityEventRepository,
-        trident::login_mail::{LoginMailKind, test_support::NoopTemplateRenderer},
+        trident::{
+            login_mail::{LoginMailer, test_support::NoopTemplateRenderer},
+            ports::{MockMagicLinkRepository, MockPasswordResetTokenRepository},
+        },
+        user::ports::MockUserRepository,
     };
 
-    fn sample_mail() -> LoginMail {
-        let mut realm = create_test_realm_with_name("test-realm");
-        let mut settings = RealmSetting::new(realm.id, Some("RS256".to_string()));
-        settings.magic_link_template_id = Some(Uuid::new_v4());
-        realm.settings = Some(settings);
-        let user = crate::domain::common::services::tests::create_test_user_with_params_and_realm(
-            &realm,
-            "testuser",
-            "user@example.com".to_string(),
-            true,
-        );
-        LoginMail {
-            kind: LoginMailKind::MagicLink,
-            scope: RealmScope::from_realm(realm),
-            user,
-            link: "https://auth.example/x".to_string(),
-            requested_at: chrono::Utc::now(),
-            expires_at: chrono::Utc::now() + chrono::Duration::minutes(15),
-            user_agent: None,
+    #[derive(Default)]
+    struct FakeOutbox {
+        pending: Mutex<Vec<QueuedLoginMail>>,
+        completed: Mutex<Vec<Uuid>>,
+    }
+
+    impl FakeOutbox {
+        fn push(&self, mail: QueuedLoginMail) {
+            if let Ok(mut guard) = self.pending.lock() {
+                guard.push(mail);
+            }
+        }
+
+        fn completed(&self) -> Vec<Uuid> {
+            self.completed.lock().map(|g| g.clone()).unwrap_or_default()
         }
     }
 
-    fn slow_mailer(
-        sent: Arc<AtomicUsize>,
-    ) -> LoginMailer<
+    impl LoginMailOutbox for FakeOutbox {
+        async fn enqueue(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
+            self.push(mail.clone());
+            Ok(())
+        }
+
+        async fn claim_due(
+            &self,
+            limit: u32,
+            _lease: Duration,
+        ) -> Result<Vec<QueuedLoginMail>, CoreError> {
+            let mut guard = self
+                .pending
+                .lock()
+                .map_err(|_| CoreError::InternalServerError)?;
+            let take = guard.len().min(limit as usize);
+            Ok(guard.drain(..take).collect())
+        }
+
+        async fn complete(&self, id: Uuid) -> Result<(), CoreError> {
+            if let Ok(mut guard) = self.completed.lock() {
+                guard.push(id);
+            }
+            Ok(())
+        }
+
+        async fn retry_at(
+            &self,
+            _id: Uuid,
+            _next_attempt_at: DateTime<Utc>,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+    }
+
+    type FakeDelivery = LoginMailDelivery<
+        FakeOutbox,
+        MockRealmRepository,
+        MockUserRepository,
+        MockHasherRepository,
+        MockMagicLinkRepository,
+        MockPasswordResetTokenRepository,
         MockEmailPort,
         MockSmtpConfigRepository,
         MockSecurityEventRepository,
         MockEmailTemplateRepository,
         NoopTemplateRenderer,
-    > {
-        let mut email_port = MockEmailPort::new();
-        email_port
-            .expect_send_email()
-            .returning(move |_, _, _, _, _| {
-                let sent = Arc::clone(&sent);
-                Box::pin(async move {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                    sent.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                })
-            });
-        let mut smtp = MockSmtpConfigRepository::new();
-        smtp.expect_get_by_realm_id().returning(|realm_id| {
-            let config = SmtpConfig {
-                id: Uuid::new_v4(),
-                realm_id: realm_id.into(),
-                host: "smtp.example".to_string(),
-                port: 25,
-                username: "u".to_string(),
-                password: "p".to_string(),
-                from_email: "from@example.com".to_string(),
-                from_name: "From".to_string(),
-                encryption: SmtpEncryption::None,
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
-            };
-            Box::pin(async move { Ok(Some(config)) })
-        });
-        let mut events = MockSecurityEventRepository::new();
-        events
-            .expect_store_event()
-            .returning(|_| Box::pin(async { Ok(()) }));
-        let mut templates = MockEmailTemplateRepository::new();
-        templates
+    >;
+
+    fn fake_delivery(outbox: &Arc<FakeOutbox>) -> FakeDelivery {
+        let mut realms = MockRealmRepository::new();
+        realms
             .expect_get_by_id()
-            .returning(|_, _| Box::pin(async { Ok(None) }));
-        LoginMailer::new(
-            Arc::new(email_port),
-            Arc::new(smtp),
-            Arc::new(events),
-            Arc::new(templates),
-            Arc::new(NoopTemplateRenderer),
+            .returning(|_| Box::pin(async { Ok(None) }));
+
+        LoginMailDelivery::new(
+            Arc::clone(outbox),
+            Arc::new(realms),
+            Arc::new(MockUserRepository::new()),
+            Arc::new(MockHasherRepository::new()),
+            Arc::new(MockMagicLinkRepository::new()),
+            Arc::new(MockPasswordResetTokenRepository::new()),
+            LoginMailer::new(
+                Arc::new(MockEmailPort::new()),
+                Arc::new(MockSmtpConfigRepository::new()),
+                Arc::new(MockSecurityEventRepository::new()),
+                Arc::new(MockEmailTemplateRepository::new()),
+                Arc::new(NoopTemplateRenderer),
+            ),
         )
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn enqueue_returns_before_the_slow_send_completes() {
-        let sent = Arc::new(AtomicUsize::new(0));
-        let queue = spawn_login_mail_queue(slow_mailer(Arc::clone(&sent)));
+    fn pending_mail() -> QueuedLoginMail {
+        QueuedLoginMail::new(
+            LoginMailKind::MagicLink,
+            Uuid::new_v4().into(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "https://auth.example".to_string(),
+            None,
+            Utc::now(),
+            Utc::now() + Duration::minutes(15),
+        )
+    }
 
-        let accepted = queue.enqueue(sample_mail());
-
-        assert!(accepted.is_ok());
-        assert_eq!(sent.load(Ordering::SeqCst), 0);
-        tokio::time::sleep(Duration::from_secs(31)).await;
-        assert_eq!(sent.load(Ordering::SeqCst), 1);
+    fn start_worker(outbox: &Arc<FakeOutbox>) -> (Arc<Notify>, tokio::task::JoinHandle<()>) {
+        let wake = Arc::new(Notify::new());
+        let task = tokio::spawn(login_mail_worker_task(
+            fake_delivery(outbox),
+            Arc::clone(&wake),
+        ));
+        (wake, task)
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_queue_at_capacity_refuses_the_mail() {
-        let sent = Arc::new(AtomicUsize::new(0));
-        let queue = spawn_with_limits(slow_mailer(Arc::clone(&sent)), 1, 1);
+    async fn a_wake_up_delivers_the_mail_without_waiting_for_the_tick() {
+        let outbox = Arc::new(FakeOutbox::default());
+        let (wake, task) = start_worker(&outbox);
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+        let mail = pending_mail();
+        outbox.push(mail.clone());
+        let started = Instant::now();
 
-        let first = queue.enqueue(sample_mail());
-        let second = queue.enqueue(sample_mail());
+        wake.notify_one();
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
 
-        assert!(first.is_ok());
-        assert!(matches!(second, Err(LoginMailRejected)));
+        assert_eq!(outbox.completed(), vec![mail.id]);
+        assert!(started.elapsed() < POLL_PERIOD);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_mail_without_a_wake_up_is_delivered_at_the_next_tick() {
+        let outbox = Arc::new(FakeOutbox::default());
+        let (_wake, task) = start_worker(&outbox);
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+        let mail = pending_mail();
+        outbox.push(mail.clone());
+
+        tokio::time::sleep(StdDuration::from_secs(4)).await;
+        assert!(outbox.completed().is_empty());
+
+        tokio::time::sleep(StdDuration::from_secs(2)).await;
+        assert_eq!(outbox.completed(), vec![mail.id]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_mail_left_before_the_worker_started_is_delivered_at_once() {
+        let outbox = Arc::new(FakeOutbox::default());
+        let mail = pending_mail();
+        outbox.push(mail.clone());
+
+        let (_wake, task) = start_worker(&outbox);
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+
+        assert_eq!(outbox.completed(), vec![mail.id]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_batch_is_followed_by_another_claim_before_the_next_tick() {
+        let outbox = Arc::new(FakeOutbox::default());
+        let (wake, task) = start_worker(&outbox);
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+        for _ in 0..9 {
+            outbox.push(pending_mail());
+        }
+
+        wake.notify_one();
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+
+        assert_eq!(outbox.completed().len(), 9);
+        task.abort();
+    }
+
+    fn row(kind: &str) -> OutboxRow {
+        OutboxRow {
+            id: Uuid::new_v4(),
+            realm_id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            kind: kind.to_string(),
+            token_id: Uuid::new_v4(),
+            base_url: "https://auth.example".to_string(),
+            user_agent: None,
+            requested_at: Utc::now(),
+            expires_at: Utc::now(),
+            attempt_count: 2,
+        }
+    }
+
+    #[test]
+    fn a_row_converts_to_a_queued_mail_for_both_kinds() {
+        for (stored, kind) in [
+            ("magic_link", LoginMailKind::MagicLink),
+            ("reset_password", LoginMailKind::PasswordReset),
+        ] {
+            let converted = QueuedLoginMail::try_from(row(stored));
+
+            assert!(
+                matches!(converted, Ok(ref mail) if mail.kind == kind && mail.attempt_count == 2)
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_with_an_unknown_kind_is_an_internal_error() {
+        let converted = QueuedLoginMail::try_from(row("carrier_pigeon"));
+
+        assert!(matches!(converted, Err(CoreError::InternalServerError)));
+    }
+
+    struct Fixture {
+        outbox: PostgresLoginMailOutbox,
+        schema_url: String,
+        pool: sqlx::PgPool,
+        realm_id: Uuid,
+        user_id: Uuid,
+    }
+
+    async fn setup() -> Fixture {
+        let base_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgres://ferriskey:ferriskey@localhost:5432/ferriskey".to_string()
+        });
+        let schema = format!("login_mail_outbox_test_{}", Uuid::new_v4().simple());
+
+        let admin_pool = sqlx::PgPool::connect(&base_url)
+            .await
+            .expect("connect admin pool");
+        admin_pool
+            .execute(sqlx::query(&format!(r#"CREATE SCHEMA "{}""#, schema)))
+            .await
+            .expect("create test schema");
+
+        let separator = if base_url.contains('?') { '&' } else { '?' };
+        let schema_url = format!("{base_url}{separator}options=-c search_path={schema}");
+        let pool = sqlx::PgPool::connect(&schema_url)
+            .await
+            .expect("connect schema pool");
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("run migrations");
+
+        let realm_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO realms (id, name, created_at, updated_at) VALUES ($1, $2, NOW(), NOW())",
+        )
+        .bind(realm_id)
+        .bind(format!("realm-{}", realm_id.simple()))
+        .execute(&pool)
+        .await
+        .expect("insert realm");
+        let user_id = insert_user(&pool, realm_id).await;
+
+        let db = SeaOrmDatabase::connect(&schema_url)
+            .await
+            .expect("sea-orm connect");
+
+        Fixture {
+            outbox: PostgresLoginMailOutbox::new(db, Arc::new(Notify::new())),
+            schema_url,
+            pool,
+            realm_id,
+            user_id,
+        }
+    }
+
+    async fn insert_user(pool: &sqlx::PgPool, realm_id: Uuid) -> Uuid {
+        let user_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO users (id, realm_id, username, email_verified, enabled, created_at, updated_at) \
+             VALUES ($1, $2, $3, TRUE, TRUE, NOW(), NOW())",
+        )
+        .bind(user_id)
+        .bind(realm_id)
+        .bind(format!("user-{}", user_id.simple()))
+        .execute(pool)
+        .await
+        .expect("insert user");
+        user_id
+    }
+
+    fn micros(at: DateTime<Utc>) -> DateTime<Utc> {
+        DateTime::from_timestamp_micros(at.timestamp_micros()).expect("representable")
+    }
+
+    fn stored_mail(fixture: &Fixture, requested_at: DateTime<Utc>) -> QueuedLoginMail {
+        QueuedLoginMail::new(
+            LoginMailKind::PasswordReset,
+            fixture.realm_id.into(),
+            fixture.user_id,
+            Uuid::new_v4(),
+            "https://auth.example".to_string(),
+            Some("Mozilla/5.0 (test)".to_string()),
+            micros(requested_at),
+            micros(requested_at + Duration::minutes(30)),
+        )
+    }
+
+    async fn expire_lease(pool: &sqlx::PgPool, id: Uuid) {
+        sqlx::query(
+            "UPDATE login_mail_outbox SET leased_until = NOW() - INTERVAL '1 second' WHERE id = $1",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("expire lease");
+    }
+
+    async fn count(pool: &sqlx::PgPool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM login_mail_outbox")
+            .fetch_one(pool)
+            .await
+            .expect("count")
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn an_enqueued_mail_is_claimed_once_with_every_field() {
+        let fixture = setup().await;
+        let mail = stored_mail(&fixture, Utc::now() - Duration::seconds(5));
+        fixture.outbox.enqueue(&mail).await.expect("enqueue");
+
+        let claimed = fixture
+            .outbox
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("claim");
+        let again = fixture
+            .outbox
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("claim again");
+
+        assert_eq!(
+            claimed,
+            vec![QueuedLoginMail {
+                attempt_count: 1,
+                ..mail
+            }]
+        );
+        assert!(again.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_mail_whose_lease_ran_out_is_claimed_by_another_instance() {
+        let fixture = setup().await;
+        let mail = stored_mail(&fixture, Utc::now() - Duration::seconds(5));
+        fixture.outbox.enqueue(&mail).await.expect("enqueue");
+        fixture
+            .outbox
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("claim");
+        expire_lease(&fixture.pool, mail.id).await;
+        let restarted = PostgresLoginMailOutbox::new(
+            SeaOrmDatabase::connect(&fixture.schema_url)
+                .await
+                .expect("new connection"),
+            Arc::new(Notify::new()),
+        );
+
+        let claimed = restarted
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("claim");
+
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].id, mail.id);
+        assert_eq!(claimed[0].attempt_count, 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn retry_at_hides_the_mail_until_that_time() {
+        let fixture = setup().await;
+        let mail = stored_mail(&fixture, Utc::now() - Duration::seconds(5));
+        fixture.outbox.enqueue(&mail).await.expect("enqueue");
+        fixture
+            .outbox
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("claim");
+
+        fixture
+            .outbox
+            .retry_at(mail.id, Utc::now() + Duration::hours(1))
+            .await
+            .expect("retry later");
+        let hidden = fixture
+            .outbox
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("claim hidden");
+        fixture
+            .outbox
+            .retry_at(mail.id, Utc::now() - Duration::seconds(1))
+            .await
+            .expect("retry now");
+        let due = fixture
+            .outbox
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("claim due");
+
+        assert!(hidden.is_empty());
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].attempt_count, 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn complete_deletes_the_mail() {
+        let fixture = setup().await;
+        let mail = stored_mail(&fixture, Utc::now() - Duration::seconds(5));
+        fixture.outbox.enqueue(&mail).await.expect("enqueue");
+
+        fixture.outbox.complete(mail.id).await.expect("complete");
+
+        assert_eq!(count(&fixture.pool).await, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn the_limit_and_the_due_order_are_respected() {
+        let fixture = setup().await;
+        let now = Utc::now();
+        let latest = stored_mail(&fixture, now - Duration::seconds(10));
+        let earliest = stored_mail(&fixture, now - Duration::seconds(30));
+        let middle = stored_mail(&fixture, now - Duration::seconds(20));
+        for mail in [&latest, &earliest, &middle] {
+            fixture.outbox.enqueue(mail).await.expect("enqueue");
+        }
+
+        let mut first = fixture
+            .outbox
+            .claim_due(2, Duration::seconds(120))
+            .await
+            .expect("first claim");
+        first.sort_by_key(|mail| mail.requested_at);
+        let second = fixture
+            .outbox
+            .claim_due(2, Duration::seconds(120))
+            .await
+            .expect("second claim");
+
+        assert_eq!(
+            first.iter().map(|mail| mail.id).collect::<Vec<_>>(),
+            vec![earliest.id, middle.id]
+        );
+        assert_eq!(
+            second.iter().map(|mail| mail.id).collect::<Vec<_>>(),
+            vec![latest.id]
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_mail_that_is_not_due_yet_is_not_claimed() {
+        let fixture = setup().await;
+        let mail = stored_mail(&fixture, Utc::now() + Duration::hours(1));
+        fixture.outbox.enqueue(&mail).await.expect("enqueue");
+
+        let claimed = fixture
+            .outbox
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("claim");
+
+        assert!(claimed.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn deleting_the_user_deletes_its_queued_mail() {
+        let fixture = setup().await;
+        let other_user = insert_user(&fixture.pool, fixture.realm_id).await;
+        let mail = stored_mail(&fixture, Utc::now());
+        let mut kept = stored_mail(&fixture, Utc::now());
+        kept.user_id = other_user;
+        fixture.outbox.enqueue(&mail).await.expect("enqueue");
+        fixture.outbox.enqueue(&kept).await.expect("enqueue other");
+
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(fixture.user_id)
+            .execute(&fixture.pool)
+            .await
+            .expect("delete user");
+
+        assert_eq!(count(&fixture.pool).await, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn the_table_holds_no_token_and_no_link() {
+        let fixture = setup().await;
+
+        let mut columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name::text FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'login_mail_outbox'",
+        )
+        .fetch_all(&fixture.pool)
+        .await
+        .expect("columns");
+        columns.sort();
+
+        assert_eq!(
+            columns,
+            vec![
+                "attempt_count",
+                "base_url",
+                "expires_at",
+                "id",
+                "kind",
+                "leased_until",
+                "next_attempt_at",
+                "realm_id",
+                "requested_at",
+                "token_id",
+                "user_agent",
+                "user_id",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_row_of_an_unknown_kind_is_never_claimed_and_blocks_nobody() {
+        let fixture = setup().await;
+        let known = stored_mail(&fixture, Utc::now() - Duration::seconds(5));
+        fixture.outbox.enqueue(&known).await.expect("enqueue");
+        let unknown = stored_mail(&fixture, Utc::now() - Duration::seconds(10));
+        fixture.outbox.enqueue(&unknown).await.expect("enqueue");
+        sqlx::query("UPDATE login_mail_outbox SET kind = 'carrier_pigeon' WHERE id = $1")
+            .bind(unknown.id)
+            .execute(&fixture.pool)
+            .await
+            .expect("set unknown kind");
+
+        let claimed = fixture
+            .outbox
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("claim");
+
+        assert_eq!(
+            claimed.iter().map(|mail| mail.id).collect::<Vec<_>>(),
+            vec![known.id]
+        );
+        let (leased, attempts): (Option<DateTime<Utc>>, i32) = sqlx::query_as(
+            "SELECT leased_until, attempt_count FROM login_mail_outbox WHERE id = $1",
+        )
+        .bind(unknown.id)
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("read unknown row");
+        assert!(leased.is_none());
+        assert_eq!(attempts, 0);
     }
 }
