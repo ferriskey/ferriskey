@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use ferriskey_domain::common::pagination::{Page, PageRequest};
 use ferriskey_domain::realm::scope::RealmScope;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
-    QueryOrder, QueryTrait, Select, Statement, Value,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
+    QueryFilter, QueryOrder, QuerySelect, QueryTrait, Select, Statement, Value,
 };
 use tracing::error;
 use uuid::Uuid;
@@ -18,7 +18,7 @@ use crate::domain::seawatch::{
     hashing::{GENESIS_PREV_HASH, canonical_preimage},
     pii::{AuditPiiMode, PiiConfig, apply_to_event},
     ports::SecurityEventRepository,
-    value_objects::{SecurityEventFilter, SecurityEventSortField},
+    value_objects::{ChainCursor, ChainPage, SecurityEventFilter, SecurityEventSortField},
 };
 use crate::entity::security_events;
 use crate::infrastructure::pagination::{SortColumn, contains, paginate};
@@ -388,13 +388,32 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
         }
     }
 
-    async fn get_events_ordered_for_verification(
+    async fn chain_page(
         &self,
         realm_id: RealmId,
-    ) -> Result<Vec<SecurityEvent>, CoreError> {
-        let models = security_events::Entity::find()
-            .filter(security_events::Column::RealmId.eq::<Uuid>(realm_id.into()))
+        after: Option<ChainCursor>,
+        limit: u64,
+    ) -> Result<ChainPage, CoreError> {
+        let mut select = security_events::Entity::find()
+            .filter(security_events::Column::RealmId.eq::<Uuid>(realm_id.into()));
+
+        if let Some(cursor) = after {
+            let created_at = cursor.created_at.naive_utc();
+            select = select.filter(
+                Condition::any()
+                    .add(security_events::Column::CreatedAt.gt(created_at))
+                    .add(
+                        Condition::all()
+                            .add(security_events::Column::CreatedAt.eq(created_at))
+                            .add(security_events::Column::Id.gt(cursor.id)),
+                    ),
+            );
+        }
+
+        let models = select
             .order_by_asc(security_events::Column::CreatedAt)
+            .order_by_asc(security_events::Column::Id)
+            .limit(limit)
             .all(&self.db)
             .await
             .map_err(|e| {
@@ -402,7 +421,19 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
                 CoreError::InternalServerError
             })?;
 
-        Ok(models.into_iter().map(|m| m.into()).collect())
+        let next = if models.len() as u64 == limit {
+            models.last().map(|m| ChainCursor {
+                created_at: m.created_at.and_utc(),
+                id: m.id,
+            })
+        } else {
+            None
+        };
+
+        Ok(ChainPage {
+            events: models.into_iter().map(Into::into).collect(),
+            next,
+        })
     }
 }
 
@@ -536,6 +567,7 @@ mod tests {
         use crate::domain::seawatch::entities::{EventStatus, SecurityEvent, SecurityEventType};
         use crate::domain::seawatch::hashing::{GENESIS_PREV_HASH, VerifyResult, verify_chain};
         use crate::domain::seawatch::ports::SecurityEventRepository;
+        use crate::domain::seawatch::value_objects::ChainCursor;
         use crate::infrastructure::seawatch::repositories::security_event_postgres_repository::PostgresSecurityEventRepository;
 
         struct Fixture {
@@ -609,6 +641,27 @@ mod tests {
             event
         }
 
+        const TEST_PAGE_LIMIT: u64 = 7;
+
+        async fn all_events(
+            repository: &PostgresSecurityEventRepository,
+            realm_id: RealmId,
+        ) -> Vec<SecurityEvent> {
+            let mut events = Vec::new();
+            let mut after: Option<ChainCursor> = None;
+            loop {
+                let page = repository
+                    .chain_page(realm_id, after, TEST_PAGE_LIMIT)
+                    .await
+                    .expect("chain page");
+                events.extend(page.events);
+                match page.next {
+                    Some(cursor) => after = Some(cursor),
+                    None => return events,
+                }
+            }
+        }
+
         async fn stored_head(pool: &sqlx::PgPool, realm_id: RealmId) -> Option<String> {
             sqlx::query_scalar::<_, Option<String>>(
                 "SELECT event_hash FROM security_event_chain_heads WHERE realm_id = $1",
@@ -641,11 +694,7 @@ mod tests {
                 result.expect("task").expect("store_event");
             }
 
-            let events = fixture
-                .repository
-                .get_events_ordered_for_verification(realm_id)
-                .await
-                .expect("events");
+            let events = all_events(&fixture.repository, realm_id).await;
             assert_eq!(events.len(), 40);
             assert_eq!(verify_chain(&events), VerifyResult::Ok);
 
@@ -668,11 +717,7 @@ mod tests {
                 .await
                 .expect("store_event");
 
-            let events = fixture
-                .repository
-                .get_events_ordered_for_verification(realm_id)
-                .await
-                .expect("events");
+            let events = all_events(&fixture.repository, realm_id).await;
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].prev_hash, Some(GENESIS_PREV_HASH));
             assert_eq!(
@@ -714,11 +759,7 @@ mod tests {
                 result.expect("task").expect("store");
             }
 
-            let events = fixture
-                .repository
-                .get_events_ordered_for_verification(realm_id)
-                .await
-                .expect("events");
+            let events = all_events(&fixture.repository, realm_id).await;
             assert_eq!(events.len(), 50);
             assert_eq!(verify_chain(&events), VerifyResult::Ok);
             for pair in events.windows(2) {
@@ -752,11 +793,7 @@ mod tests {
                 .await
                 .expect("last event");
 
-            let events = fixture
-                .repository
-                .get_events_ordered_for_verification(realm_id)
-                .await
-                .expect("events");
+            let events = all_events(&fixture.repository, realm_id).await;
             assert_eq!(events.len(), 4);
             assert_eq!(verify_chain(&events), VerifyResult::Ok);
             for pair in events.windows(2) {
@@ -784,11 +821,7 @@ mod tests {
                 .await
                 .expect("the batch");
 
-            let events = fixture
-                .repository
-                .get_events_ordered_for_verification(realm_id)
-                .await
-                .expect("events");
+            let events = all_events(&fixture.repository, realm_id).await;
             assert_eq!(events.len(), 3);
             assert_eq!(events[0].prev_hash, Some(GENESIS_PREV_HASH));
             assert_eq!(verify_chain(&events), VerifyResult::Ok);
@@ -820,11 +853,7 @@ mod tests {
                 .await
                 .expect("third event with a stale cached head");
 
-            let events = fixture
-                .repository
-                .get_events_ordered_for_verification(realm_id)
-                .await
-                .expect("events");
+            let events = all_events(&fixture.repository, realm_id).await;
             assert_eq!(events.len(), 3);
             assert_eq!(verify_chain(&events), VerifyResult::Ok);
         }
@@ -850,17 +879,65 @@ mod tests {
                 .await
                 .expect("store_event");
 
-            let events = fixture
-                .repository
-                .get_events_ordered_for_verification(realm_id)
-                .await
-                .expect("events");
+            let events = all_events(&fixture.repository, realm_id).await;
             assert_eq!(events.len(), 2);
             assert_eq!(events[1].prev_hash, Some(GENESIS_PREV_HASH));
             assert_eq!(
                 stored_head(&fixture.pool, realm_id).await,
                 events[1].event_hash.map(hex::encode)
             );
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn chain_pages_come_back_in_order_without_overlap_or_gap() {
+            let fixture = setup().await;
+            let realm_id = insert_realm(&fixture.pool).await;
+            let other_realm = insert_realm(&fixture.pool).await;
+
+            for index in 0..16 {
+                fixture
+                    .repository
+                    .store_event(login_event(realm_id, index))
+                    .await
+                    .expect("store_event");
+                fixture
+                    .repository
+                    .store_event(login_event(other_realm, index))
+                    .await
+                    .expect("store_event in another realm");
+            }
+
+            let mut after = None;
+            let mut sizes = Vec::new();
+            let mut nexts = Vec::new();
+            let mut events = Vec::new();
+            loop {
+                let page = fixture
+                    .repository
+                    .chain_page(realm_id, after, TEST_PAGE_LIMIT)
+                    .await
+                    .expect("chain page");
+                sizes.push(page.events.len());
+                nexts.push(page.next.is_some());
+                events.extend(page.events);
+                match page.next {
+                    Some(cursor) => after = Some(cursor),
+                    None => break,
+                }
+            }
+
+            assert_eq!(sizes, vec![7, 7, 2]);
+            assert_eq!(nexts, vec![true, true, false]);
+            assert_eq!(events.len(), 16);
+            assert!(events.iter().all(|event| event.realm_id == realm_id));
+            let ids: std::collections::HashSet<_> = events.iter().map(|e| e.id.0).collect();
+            assert_eq!(ids.len(), 16);
+            for pair in events.windows(2) {
+                assert_eq!(pair[1].prev_hash, pair[0].event_hash);
+            }
+            assert_eq!(events[0].prev_hash, Some(GENESIS_PREV_HASH));
+            assert_eq!(verify_chain(&events), VerifyResult::Ok);
         }
     }
 }
