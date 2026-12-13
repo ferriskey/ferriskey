@@ -501,25 +501,29 @@ fn a_login_stays_within_its_statement_budget() {
     });
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test login_statement_budget_test -- --ignored"]
-fn the_liveness_probe_answers_without_a_statement() {
-    let _serial = serial();
-    record_statements();
-    let app = cached_app();
+async fn the_liveness_probe_answers_without_a_statement() {
+    tokio::task::spawn_blocking(|| {
+        let _serial = serial();
+        record_statements();
+        let app = cached_app();
 
-    rt().block_on(async {
-        let server = app.server();
+        rt().block_on(async {
+            let server = app.server();
 
-        let (ready, statements) = capture(async { server.get("/health/ready").await }).await;
-        assert_eq!(ready.status_code(), 200, "{}", ready.text());
-        assert!(!statements.is_empty(), "readiness keeps the database check");
+            let (ready, statements) = capture(async { server.get("/health/ready").await }).await;
+            assert_eq!(ready.status_code(), 200, "{}", ready.text());
+            assert!(!statements.is_empty(), "readiness keeps the database check");
 
-        let (live, statements) = capture(async { server.get("/health/live").await }).await;
-        assert_eq!(live.status_code(), 200, "{}", live.text());
-        assert_eq!(live.json::<Value>()["status"], json!("ok"));
-        assert_within("liveness probe", LIVENESS_BUDGET, &statements);
-    });
+            let (live, statements) = capture(async { server.get("/health/live").await }).await;
+            assert_eq!(live.status_code(), 200, "{}", live.text());
+            assert_eq!(live.json::<Value>()["status"], json!("ok"));
+            assert_within("liveness probe", LIVENESS_BUDGET, &statements);
+        });
+    })
+    .await
+    .expect("liveness scenario");
 }
 
 #[derive(Default)]
@@ -646,115 +650,119 @@ async fn user_in(
     user
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test login_statement_budget_test -- --ignored"]
-fn the_account_chooser_cost_does_not_grow_with_the_logins_of_a_device() {
-    let _serial = serial();
-    record_statements();
-    let base = common::app();
+async fn the_account_chooser_cost_does_not_grow_with_the_logins_of_a_device() {
+    tokio::task::spawn_blocking(|| {
+        let _serial = serial();
+        record_statements();
+        let base = common::app();
 
-    rt().block_on(async {
-        let server = base.server();
-        let (realm, realm_id) = base.create_realm().await;
-        sqlx::query(
-            "INSERT INTO realm_settings (id, realm_id, account_chooser_enabled) VALUES ($1, $2, TRUE)",
-        )
-        .bind(uuid::Uuid::new_v4())
-        .bind(realm_id)
-        .execute(&base.pool)
-        .await
-        .expect("enable the chooser in a dedicated realm");
-        let app = base.realm_view(&realm, realm_id);
-        let client = base.client_in(realm_id, ClientSpec::public()).await;
-        let password = "Str0ng!P@ssword#2024";
-        let alice = user_in(&server, base, realm_id, password).await;
-        let bob = user_in(&server, base, realm_id, password).await;
-        let mut browser = Browser::default();
+        rt().block_on(async {
+            let server = base.server();
+            let (realm, realm_id) = base.create_realm().await;
+            sqlx::query(
+                "INSERT INTO realm_settings (id, realm_id, account_chooser_enabled) VALUES ($1, $2, TRUE)",
+            )
+            .bind(uuid::Uuid::new_v4())
+            .bind(realm_id)
+            .execute(&base.pool)
+            .await
+            .expect("enable the chooser in a dedicated realm");
+            let app = base.realm_view(&realm, realm_id);
+            let client = base.client_in(realm_id, ClientSpec::public()).await;
+            let password = "Str0ng!P@ssword#2024";
+            let alice = user_in(&server, base, realm_id, password).await;
+            let bob = user_in(&server, base, realm_id, password).await;
+            let mut browser = Browser::default();
 
-        chooser_login(&server, &app, &client, &alice, &mut browser).await;
-        chooser_login(&server, &app, &client, &bob, &mut browser).await;
-
-        chooser_entries(&server, &app, &client, &browser).await;
-        let (listed, first) = capture(chooser_entries(&server, &app, &client, &browser)).await;
-        assert_eq!(listed.status_code(), 200, "{}", listed.text());
-        assert_eq!(listed.json::<Value>()["data"].as_array().map(Vec::len), Some(2));
-        let n1 = first.len();
-
-        for _ in 0..2 {
-            browser.sso = None;
             chooser_login(&server, &app, &client, &alice, &mut browser).await;
-        }
-        let alice_sessions: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM user_sessions WHERE user_id = $1::uuid AND device_session_id IS NOT NULL",
-        )
-        .bind(&alice.id)
-        .fetch_one(&base.pool)
-        .await
-        .expect("count sessions");
-        assert_eq!(alice_sessions, 3);
+            chooser_login(&server, &app, &client, &bob, &mut browser).await;
 
-        chooser_entries(&server, &app, &client, &browser).await;
-        let (listed, statements) = capture(chooser_entries(&server, &app, &client, &browser)).await;
-        assert_eq!(listed.status_code(), 200, "{}", listed.text());
-        let data = listed.json::<Value>()["data"].as_array().cloned().unwrap_or_default();
-        assert_eq!(data.len(), 2, "{data:?}");
-        assert_within("chooser list", CHOOSER_LIST_BUDGET, &statements);
-        assert_eq!(
-            statements.len(),
-            n1,
-            "the listing must not cost more once a user has logged in again"
-        );
+            chooser_entries(&server, &app, &client, &browser).await;
+            let (listed, first) = capture(chooser_entries(&server, &app, &client, &browser)).await;
+            assert_eq!(listed.status_code(), 200, "{}", listed.text());
+            assert_eq!(listed.json::<Value>()["data"].as_array().map(Vec::len), Some(2));
+            let n1 = first.len();
 
-        let mut returning = Browser {
-            device: browser.device.clone(),
-            sso: None,
-        };
-        let auth_session = begin_chooser_flow(&server, &app, &client, &returning, false).await;
-        let (authenticated, statements) = capture(chooser_authenticate(
-            &server,
-            &app,
-            &client,
-            &bob,
-            &returning,
-            &auth_session,
-        ))
-        .await;
-        assert_eq!(authenticated.status_code(), 200, "{}", authenticated.text());
-        returning.remember(&authenticated);
-        assert_within(
-            "chooser authenticate",
-            CHOOSER_AUTHENTICATE_BUDGET,
-            &statements,
-        );
-        assert!(
-            statements
+            for _ in 0..2 {
+                browser.sso = None;
+                chooser_login(&server, &app, &client, &alice, &mut browser).await;
+            }
+            let alice_sessions: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM user_sessions WHERE user_id = $1::uuid AND device_session_id IS NOT NULL",
+            )
+            .bind(&alice.id)
+            .fetch_one(&base.pool)
+            .await
+            .expect("count sessions");
+            assert_eq!(alice_sessions, 3);
+
+            chooser_entries(&server, &app, &client, &browser).await;
+            let (listed, statements) = capture(chooser_entries(&server, &app, &client, &browser)).await;
+            assert_eq!(listed.status_code(), 200, "{}", listed.text());
+            let data = listed.json::<Value>()["data"].as_array().cloned().unwrap_or_default();
+            assert_eq!(data.len(), 2, "{data:?}");
+            assert_within("chooser list", CHOOSER_LIST_BUDGET, &statements);
+            assert_eq!(
+                statements.len(),
+                n1,
+                "the listing must not cost more once a user has logged in again"
+            );
+
+            let mut returning = Browser {
+                device: browser.device.clone(),
+                sso: None,
+            };
+            let auth_session = begin_chooser_flow(&server, &app, &client, &returning, false).await;
+            let (authenticated, statements) = capture(chooser_authenticate(
+                &server,
+                &app,
+                &client,
+                &bob,
+                &returning,
+                &auth_session,
+            ))
+            .await;
+            assert_eq!(authenticated.status_code(), 200, "{}", authenticated.text());
+            returning.remember(&authenticated);
+            assert_within(
+                "chooser authenticate",
+                CHOOSER_AUTHENTICATE_BUDGET,
+                &statements,
+            );
+            assert!(
+                statements
+                    .iter()
+                    .all(|statement| !statement.contains("DELETE FROM \"device_sessions\"")),
+                "{statements:?}"
+            );
+
+            let selectable = data
                 .iter()
-                .all(|statement| !statement.contains("DELETE FROM \"device_sessions\"")),
-            "{statements:?}"
-        );
-
-        let selectable = data
-            .iter()
-            .find(|entry| entry["is_active"] != true)
-            .and_then(|entry| entry["session_id"].as_str())
-            .expect("a selectable entry")
-            .to_string();
-        let picker = Browser {
-            device: returning.device.clone(),
-            sso: None,
-        };
-        let auth_session = begin_chooser_flow(&server, &app, &client, &picker, false).await;
-        let (selected, statements) = capture(async {
-            server
-                .post(&app.path("/login-actions/accounts/select"))
-                .add_header("Cookie", picker.cookies(Some(&auth_session)))
-                .json(&json!({ "session_id": selectable }))
-                .await
-        })
-        .await;
-        assert_eq!(selected.status_code(), 200, "{}", selected.text());
-        assert_within("chooser select", CHOOSER_SELECT_BUDGET, &statements);
-    });
+                .find(|entry| entry["is_active"] != true)
+                .and_then(|entry| entry["session_id"].as_str())
+                .expect("a selectable entry")
+                .to_string();
+            let picker = Browser {
+                device: returning.device.clone(),
+                sso: None,
+            };
+            let auth_session = begin_chooser_flow(&server, &app, &client, &picker, false).await;
+            let (selected, statements) = capture(async {
+                server
+                    .post(&app.path("/login-actions/accounts/select"))
+                    .add_header("Cookie", picker.cookies(Some(&auth_session)))
+                    .json(&json!({ "session_id": selectable }))
+                    .await
+            })
+            .await;
+            assert_eq!(selected.status_code(), 200, "{}", selected.text());
+            assert_within("chooser select", CHOOSER_SELECT_BUDGET, &statements);
+        });
+    })
+    .await
+    .expect("chooser scenario");
 }
 
 #[test]
