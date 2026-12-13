@@ -61,6 +61,12 @@ pub fn validate_document(
 
     document_auth(document)?;
 
+    if document.tls_client_certificate_bound_access_tokens {
+        return Err(ClientMetadataError::InvalidDocument(
+            "certificate-bound access tokens are not offered to this kind of client",
+        ));
+    }
+
     if document.redirect_uris.is_empty() {
         return Err(ClientMetadataError::InvalidDocument(
             "redirect_uris is empty",
@@ -144,6 +150,7 @@ mod tests {
             token_endpoint_auth_method: Some("none".to_string()),
             jwks: None,
             jwks_uri: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 
@@ -248,6 +255,28 @@ mod tests {
                 Err(ClientMetadataError::UnsupportedAuthMethod)
             );
         }
+    }
+
+    #[test]
+    fn a_document_that_asks_for_certificate_bound_tokens_is_refused() {
+        let asking: ClientMetadataDocument = serde_json::from_value(serde_json::json!({
+            "client_id": URL,
+            "redirect_uris": [CALLBACK],
+            "tls_client_certificate_bound_access_tokens": true,
+        }))
+        .expect("document");
+        let declining: ClientMetadataDocument = serde_json::from_value(serde_json::json!({
+            "client_id": URL,
+            "redirect_uris": [CALLBACK],
+            "tls_client_certificate_bound_access_tokens": false,
+        }))
+        .expect("document");
+
+        assert!(matches!(
+            validate_document(URL, &asking, CALLBACK),
+            Err(ClientMetadataError::InvalidDocument(_))
+        ));
+        assert_eq!(validate_document(URL, &declining, CALLBACK), Ok(()));
     }
 
     #[test]

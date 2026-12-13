@@ -31,6 +31,7 @@ pub struct CreateClientInput {
     pub jwks: Option<ClientJwks>,
     pub jwks_uri: Option<String>,
     pub certificate_subject: Option<CertificateSubject>,
+    pub tls_client_certificate_bound_access_tokens: bool,
 }
 
 pub struct CreateRedirectUriInput {

@@ -108,6 +108,8 @@ impl From<Model> for Client {
             jwks: model.jwks.map(ClientJwks),
             jwks_uri: model.jwks_uri,
             certificate_subject,
+            tls_client_certificate_bound_access_tokens: model
+                .tls_client_certificate_bound_access_tokens,
         }
     }
 }

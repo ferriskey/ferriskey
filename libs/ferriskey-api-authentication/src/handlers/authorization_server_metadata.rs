@@ -109,6 +109,8 @@ pub struct AuthorizationServerMetadata {
     pub require_pushed_authorization_requests: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtls_endpoint_aliases: Option<MtlsEndpointAliases>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_client_certificate_bound_access_tokens: Option<bool>,
 }
 
 #[utoipa::path(
@@ -163,6 +165,11 @@ pub async fn get_authorization_server_metadata(
         require_pushed_authorization_requests: settings.require_pushed_authorization_requests,
         mtls_endpoint_aliases: mtls_issuer(&state.args.server, &realm_name)
             .map(|mtls_issuer| MtlsEndpointAliases::under(&mtls_issuer)),
+        tls_client_certificate_bound_access_tokens: state
+            .args
+            .server
+            .client_certificates_enabled()
+            .then_some(true),
         issuer,
     }))
 }
