@@ -79,7 +79,7 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 ### Decisions
 
 1. Chain validation happens in FerrisKey against the realm's trust anchors. The proxy forwards without validating. A shared proxy cannot hold the CA of every tenant.
-2. A subject DN is compared structurally, in RFC 4514 order, as RFC 8705 and Keycloak's exact mode do. Its values are read from UTF8String, PrintableString, IA5String, NumericString, BMPString, UniversalString and TeletexString (as Latin-1); a value of another type is kept as its encoding, written `#` and hexadecimal, and matches nothing. An email subject is compared exactly before the `@` and without case after it. A pattern is matched against the RFC 4514 string and against the same string with `, ` separators, which is what Keycloak's regular expressions were written for.
+2. A subject DN is compared structurally, in RFC 4514 order, as RFC 8705 and Keycloak's exact mode do. Its values are read from UTF8String, PrintableString, IA5String, NumericString, BMPString, UniversalString and TeletexString (as Latin-1); a value of another type is kept as its encoding, written `#` and hexadecimal, and matches nothing. An email subject is compared exactly before the `@` and without case after it. A pattern is matched against the RFC 4514 string and against the same string with `, ` separators, which is what Keycloak's regular expressions were written for. A stored pattern is compiled twice: once to check it when its client is read from the store, and once to match a certificate. The subject is compared once the chain is trusted, so the second compilation only happens for a certificate an anchor of the realm issued.
 3. A self-signed certificate matches a registered JWK by `x5c[0]`, or by public key when the JWK has no `x5c`. The handshake proved possession of that key. Behind a proxy this holds only when the proxy overwrites `SERVER_CLIENT_CERT_HEADER` on every request it forwards: the header is trusted by the address of the proxy, so a value sent by a client and passed on would be taken for a certificate the proxy saw. The validity period of a self-signed certificate is not read (RFC 8705 §2.2): the registered key is what is trusted, and it is withdrawn by removing it from the keys of the client. A confidential client keeps the secret generated when it was created whatever its method: the secret is refused while the method is a certificate one, and serves again once the method is a secret one.
 4. Introspection returns `cnf` and stays `active`. The caller is the resource server with its own certificate (RFC 8705 §3.2). This departs from the acceptance line first written in #2132.
 5. Refresh tokens are bound for public clients only. A confidential client rotates its certificate and keeps its refresh tokens; it authenticates on every refresh.
@@ -126,7 +126,7 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 
 1. A client with a pattern is accepted when the pattern matches the whole DN.
 2. `CN=app` as a pattern does not accept `CN=app-2`.
-3. An invalid pattern is refused when the client is saved.
+3. An invalid pattern is refused when the client is saved. A pattern cannot be set through dynamic registration.
 
 ### #2132
 
@@ -176,8 +176,8 @@ Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. 
 | 1 | #2127 | `feat/2127-mtls-client-certificate-header` | PR #2138 |
 | 2 | #2128 | `feat/2128-mtls-self-signed-client-auth` | PR #2139 |
 | 3 | #2129 | `feat/2129-mtls-pki-client-auth` | PR #2140 |
-| 4 | #2130 | `feat/2130-mtls-revocation` | in review |
-| 5 | #2131 | `feat/2131-mtls-subject-dn-pattern` | pending |
+| 4 | #2130 | `feat/2130-mtls-revocation` | PR #2141 |
+| 5 | #2131 | `feat/2131-mtls-subject-dn-pattern` | in review |
 | 6 | #2132 | `feat/2132-mtls-certificate-bound-tokens` | pending |
 | 7 | #2133 | `feat/2133-mtls-realm-rules` | pending |
 | 8 | #2134 | `feat/2134-mtls-direct-tls` | pending |

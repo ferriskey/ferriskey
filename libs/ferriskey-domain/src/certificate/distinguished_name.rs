@@ -119,6 +119,10 @@ impl DistinguishedName {
     }
 
     pub fn to_rfc4514(&self) -> String {
+        self.written_with(",")
+    }
+
+    pub fn written_with(&self, separator: &str) -> String {
         self.relative_names
             .iter()
             .rev()
@@ -132,7 +136,7 @@ impl DistinguishedName {
                     .join("+")
             })
             .collect::<Vec<_>>()
-            .join(",")
+            .join(separator)
     }
 
     pub fn matches(&self, other: &Self) -> bool {

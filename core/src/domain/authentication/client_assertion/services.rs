@@ -216,9 +216,6 @@ where
             .certificate_subject
             .as_ref()
             .ok_or(ClientAssertionError::NoCertificateSubject)?;
-        if !subject.matches(certificate) {
-            return Err(ClientAssertionError::SubjectMismatch);
-        }
 
         let anchors = self
             .trust_anchors
@@ -230,7 +227,11 @@ where
             .await
             .map_err(ClientAssertionError::Untrusted)?;
 
-        Ok(ClientProof::CaIssuedCertificate)
+        if subject.matches(certificate) {
+            Ok(ClientProof::CaIssuedCertificate)
+        } else {
+            Err(ClientAssertionError::SubjectMismatch)
+        }
     }
 }
 
@@ -639,13 +640,31 @@ mod tests {
     #[tokio::test]
     async fn spec_2129_3_a_trusted_certificate_with_another_subject_is_refused() {
         let client = issued_client(Some(BILLING));
-        let verifier = trusting(untouched_anchors(), never_validating());
+        let verifier = trusting(anchors_of(client.realm_id), validating(Ok(())));
 
         assert_eq!(
             verifier
                 .check_certificate(&client, &certificate_of("CN=payroll,C=FR"))
                 .await,
             Err(ClientAssertionError::SubjectMismatch)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_subject_of_a_certificate_the_realm_does_not_trust_is_not_compared() {
+        let client = issued_client(Some(BILLING));
+        let verifier = trusting(
+            anchors_of(client.realm_id),
+            validating(Err(CertificateTrustError::UnknownIssuer)),
+        );
+
+        assert_eq!(
+            verifier
+                .check_certificate(&client, &certificate_of("CN=payroll,C=FR"))
+                .await,
+            Err(ClientAssertionError::Untrusted(
+                CertificateTrustError::UnknownIssuer
+            ))
         );
     }
 
