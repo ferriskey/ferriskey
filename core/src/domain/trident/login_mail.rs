@@ -175,6 +175,7 @@ pub struct QueuedLoginMail {
     pub requested_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub attempt_count: u32,
+    pub leased_until: Option<DateTime<Utc>>,
 }
 
 impl QueuedLoginMail {
@@ -200,6 +201,7 @@ impl QueuedLoginMail {
             requested_at,
             expires_at,
             attempt_count: 0,
+            leased_until: None,
         }
     }
 
@@ -310,7 +312,15 @@ where
                 .await;
                 Delivery::Dropped
             }
-            (_, _) => {
+            (_, Err(e)) => {
+                warn!(
+                    error = ?e,
+                    "Failed to read the SMTP configuration of realm {}, the mail will be retried",
+                    realm.name
+                );
+                Delivery::Failed
+            }
+            (_, Ok(None)) => {
                 warn!(
                     "SMTP not configured for realm, logging {} instead",
                     kind.fallback_label()
@@ -572,6 +582,13 @@ mod tests {
             self
         }
 
+        fn with_failing_smtp_lookup(mut self) -> Self {
+            self.smtp
+                .expect_get_by_realm_id()
+                .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+            self
+        }
+
         fn sending(mut self, result: fn() -> Result<(), CoreError>) -> Self {
             let sent = Arc::clone(&self.sent);
             self.email_port
@@ -708,6 +725,33 @@ mod tests {
             let details = details(&stored[0]);
             assert_eq!(details["error_code"], "TEMPLATE_NOT_CONFIGURED");
             assert_eq!(details["email_type"], email_type);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_smtp_lookup_is_a_failure_that_sends_and_records_nothing() {
+        for (kind, _, _) in KINDS {
+            let (mailer, sent, stored) = Harness::new().with_failing_smtp_lookup().mailer();
+
+            let outcome = mailer.deliver(mail(kind, Some(Uuid::new_v4()))).await;
+
+            assert_eq!(outcome, Delivery::Failed);
+            assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
+            assert!(stored.lock().map(|g| g.is_empty()).unwrap_or(false));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_realm_without_a_template_stays_dropped_when_the_smtp_lookup_fails() {
+        for (kind, _, _) in KINDS {
+            let (mailer, _, stored) = Harness::new().with_failing_smtp_lookup().mailer();
+
+            let outcome = mailer.deliver(mail(kind, None)).await;
+
+            assert_eq!(outcome, Delivery::Dropped);
+            let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
+            assert_eq!(stored.len(), 1);
+            assert_eq!(details(&stored[0])["error_code"], "TEMPLATE_NOT_CONFIGURED");
         }
     }
 

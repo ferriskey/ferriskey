@@ -511,11 +511,14 @@ pub trait LoginMailOutbox: Send + Sync {
         lease: Duration,
     ) -> impl Future<Output = Result<Vec<QueuedLoginMail>, CoreError>> + Send;
 
-    fn complete(&self, id: Uuid) -> impl Future<Output = Result<(), CoreError>> + Send;
+    fn complete(
+        &self,
+        mail: &QueuedLoginMail,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
     fn retry_at(
         &self,
-        id: Uuid,
+        mail: &QueuedLoginMail,
         next_attempt_at: DateTime<Utc>,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }

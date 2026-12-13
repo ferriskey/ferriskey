@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
-use futures::future::join_all;
 use tracing::warn;
 
 use crate::domain::{
@@ -20,8 +19,8 @@ use crate::domain::{
     user::ports::UserRepository,
 };
 
-pub const CLAIM_BATCH: u32 = 4;
-const LEASE_SECONDS: i64 = 120;
+pub const MAX_IN_FLIGHT: u32 = 4;
+pub const LEASE_SECONDS: i64 = 120;
 
 pub struct LoginMailDelivery<O, RR, UR, H, ML, PRT, ES, SC, SE, ETR, TR>
 where
@@ -81,27 +80,23 @@ where
         }
     }
 
-    pub async fn deliver_due(&self) -> usize {
-        let claimed = match self
+    pub async fn claim(&self, limit: u32) -> Vec<QueuedLoginMail> {
+        match self
             .outbox
-            .claim_due(CLAIM_BATCH, Duration::seconds(LEASE_SECONDS))
+            .claim_due(limit, Duration::seconds(LEASE_SECONDS))
             .await
         {
             Ok(claimed) => claimed,
             Err(e) => {
                 warn!(error = ?e, "Failed to claim the login mails that are due");
-                return 0;
+                Vec::new()
             }
-        };
-
-        join_all(claimed.iter().map(|queued| self.process(queued))).await;
-
-        claimed.len()
+        }
     }
 
-    async fn process(&self, queued: &QueuedLoginMail) {
+    pub async fn process(&self, queued: &QueuedLoginMail) {
         let settled = match self.attempt(queued).await {
-            Ok(Delivery::Sent | Delivery::Dropped) => self.outbox.complete(queued.id).await,
+            Ok(Delivery::Sent | Delivery::Dropped) => self.outbox.complete(queued).await,
             Ok(Delivery::Failed) => self.retry_later(queued).await,
             Err(e) => {
                 warn!(
@@ -119,9 +114,15 @@ where
         }
     }
 
+    pub async fn postpone(&self, queued: &QueuedLoginMail) {
+        if let Err(e) = self.retry_later(queued).await {
+            warn!(mail_id = %queued.id, error = ?e, "Failed to postpone a login mail in the outbox");
+        }
+    }
+
     async fn retry_later(&self, queued: &QueuedLoginMail) -> Result<(), CoreError> {
         self.outbox
-            .retry_at(queued.id, Utc::now() + queued.retry_delay())
+            .retry_at(queued, Utc::now() + queued.retry_delay())
             .await
     }
 
@@ -228,6 +229,8 @@ where
 mod tests {
     use std::sync::Mutex;
 
+    use futures::future::join_all;
+
     use chrono::{DateTime, Utc};
     use ferriskey_domain::realm::{Realm, RealmSetting};
     use uuid::Uuid;
@@ -295,6 +298,7 @@ mod tests {
         replaced: bool,
         template: Option<Uuid>,
         smtp: bool,
+        smtp_lookup_fails: bool,
         send: SendOutcome,
     }
 
@@ -306,6 +310,7 @@ mod tests {
                 replaced: true,
                 template: Some(Uuid::new_v4()),
                 smtp: true,
+                smtp_lookup_fails: false,
                 send: SendOutcome::Accepted,
             }
         }
@@ -420,16 +425,16 @@ mod tests {
             Box::pin(async move { Ok(mails) })
         });
         let done = Arc::clone(&probe);
-        outbox.expect_complete().returning(move |id| {
+        outbox.expect_complete().returning(move |mail| {
             if let Ok(mut guard) = done.completed.lock() {
-                guard.push(id);
+                guard.push(mail.id);
             }
             Box::pin(async { Ok(()) })
         });
         let later = Arc::clone(&probe);
-        outbox.expect_retry_at().returning(move |id, at| {
+        outbox.expect_retry_at().returning(move |mail, at| {
             if let Ok(mut guard) = later.retried.lock() {
-                guard.push((id, at));
+                guard.push((mail.id, at));
             }
             Box::pin(async { Ok(()) })
         });
@@ -522,7 +527,11 @@ mod tests {
             });
         let mut smtp = MockSmtpConfigRepository::new();
         let configured = scenario.smtp;
+        let lookup_fails = scenario.smtp_lookup_fails;
         smtp.expect_get_by_realm_id().returning(move |realm_id| {
+            if lookup_fails {
+                return Box::pin(async { Err(CoreError::InternalServerError) });
+            }
             let config = configured.then(|| SmtpConfig {
                 id: Uuid::new_v4(),
                 realm_id: realm_id.into(),
@@ -570,6 +579,12 @@ mod tests {
         (delivery, probe)
     }
 
+    async fn deliver_due(delivery: &TestDelivery) -> usize {
+        let claimed = delivery.claim(MAX_IN_FLIGHT).await;
+        join_all(claimed.iter().map(|queued| delivery.process(queued))).await;
+        claimed.len()
+    }
+
     fn fixtures() -> (Realm, User) {
         let realm = realm_without_settings();
         let user = user_of(&realm);
@@ -597,7 +612,7 @@ mod tests {
             let mail = queued(&realm, &user, kind, 1, 15);
             let (delivery, probe) = build(&Scenario::sendable(), vec![mail.clone()]);
 
-            let claimed = delivery.deliver_due().await;
+            let claimed = deliver_due(&delivery).await;
 
             assert_eq!(claimed, 1);
             let sent = probe.sent();
@@ -639,7 +654,7 @@ mod tests {
         let mail = queued(&realm, &user, LoginMailKind::MagicLink, 1, 15);
         let (delivery, probe) = build(&Scenario::sendable(), vec![mail]);
 
-        delivery.deliver_due().await;
+        deliver_due(&delivery).await;
 
         assert_eq!(probe.replaced().len(), 1);
         assert_eq!(probe.sent().len(), 1);
@@ -657,7 +672,7 @@ mod tests {
             let (delivery, probe) = build(&scenario, vec![mail.clone()]);
             let before = Utc::now();
 
-            delivery.deliver_due().await;
+            deliver_due(&delivery).await;
 
             let after = Utc::now();
             assert_eq!(probe.sent().len(), 1);
@@ -697,7 +712,7 @@ mod tests {
             };
             let (delivery, probe) = build(&scenario, vec![mail.clone()]);
 
-            delivery.deliver_due().await;
+            deliver_due(&delivery).await;
 
             assert!(probe.sent().is_empty());
             assert_eq!(probe.completed(), vec![mail.id]);
@@ -712,7 +727,7 @@ mod tests {
             let mail = queued(&realm, &user, kind, 1, -1);
             let (delivery, probe) = build(&Scenario::sendable(), vec![mail.clone()]);
 
-            delivery.deliver_due().await;
+            deliver_due(&delivery).await;
 
             assert!(probe.replaced().is_empty());
             assert!(probe.sent().is_empty());
@@ -742,7 +757,7 @@ mod tests {
                 };
                 let (delivery, probe) = build(&scenario, vec![mail.clone()]);
 
-                delivery.deliver_due().await;
+                deliver_due(&delivery).await;
 
                 assert!(probe.sent().is_empty());
                 assert_eq!(probe.error_codes(), vec![code.to_string()]);
@@ -750,6 +765,26 @@ mod tests {
                 assert!(probe.retried().is_empty());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_smtp_lookup_retries_and_does_not_complete() {
+        let (realm, user) = fixtures();
+        let mail = queued(&realm, &user, LoginMailKind::MagicLink, 1, 15);
+        let scenario = Scenario {
+            smtp_lookup_fails: true,
+            ..Scenario::sendable()
+        };
+        let (delivery, probe) = build(&scenario, vec![mail.clone()]);
+
+        deliver_due(&delivery).await;
+
+        assert!(probe.sent().is_empty());
+        assert!(probe.events().is_empty());
+        assert!(probe.completed().is_empty());
+        let retried = probe.retried();
+        assert_eq!(retried.len(), 1);
+        assert_eq!(retried[0].0, mail.id);
     }
 
     #[tokio::test]
@@ -767,7 +802,7 @@ mod tests {
             };
             let (delivery, probe) = build(&scenario, vec![mail.clone()]);
 
-            delivery.deliver_due().await;
+            deliver_due(&delivery).await;
 
             assert!(probe.replaced().is_empty());
             assert!(probe.sent().is_empty());
@@ -791,7 +826,7 @@ mod tests {
             };
             let (delivery, probe) = build(&scenario, vec![mail.clone()]);
 
-            delivery.deliver_due().await;
+            deliver_due(&delivery).await;
 
             assert!(probe.sent().is_empty());
             assert!(probe.completed().is_empty());
@@ -811,7 +846,7 @@ mod tests {
         };
         let (delivery, probe) = build(&scenario, vec![mail]);
 
-        delivery.deliver_due().await;
+        deliver_due(&delivery).await;
 
         assert_eq!(
             probe.error_codes(),
@@ -827,7 +862,7 @@ mod tests {
             .collect();
         let (delivery, probe) = build(&Scenario::sendable(), mails.clone());
 
-        let claimed = delivery.deliver_due().await;
+        let claimed = deliver_due(&delivery).await;
 
         assert_eq!(claimed, 3);
         assert_eq!(probe.claims(), vec![(4, Duration::seconds(120))]);

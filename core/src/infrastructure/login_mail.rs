@@ -2,10 +2,11 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
+use futures::stream::{FuturesUnordered, StreamExt};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, FromQueryResult, Statement};
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
-use tracing::error;
+use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::domain::{
@@ -16,13 +17,16 @@ use crate::domain::{
     seawatch::ports::SecurityEventRepository,
     trident::{
         login_mail::{LoginMailKind, QueuedLoginMail},
-        login_mail_delivery::{CLAIM_BATCH, LoginMailDelivery},
+        login_mail_delivery::{LEASE_SECONDS, LoginMailDelivery, MAX_IN_FLIGHT},
         ports::{LoginMailOutbox, MagicLinkRepository, PasswordResetTokenRepository},
     },
     user::ports::UserRepository,
 };
 
 const POLL_PERIOD: StdDuration = StdDuration::from_secs(5);
+const ATTEMPT_DEADLINE: StdDuration = StdDuration::from_secs(90);
+
+const _: () = assert!(ATTEMPT_DEADLINE.as_secs() < LEASE_SECONDS as u64);
 
 const INSERT_SQL: &str = r#"
 INSERT INTO login_mail_outbox (
@@ -49,10 +53,11 @@ RETURNING *
 const RETRY_SQL: &str = r#"
 UPDATE login_mail_outbox
 SET next_attempt_at = $2, leased_until = NULL
-WHERE id = $1
+WHERE id = $1 AND leased_until IS NOT DISTINCT FROM $3
 "#;
 
-const COMPLETE_SQL: &str = "DELETE FROM login_mail_outbox WHERE id = $1";
+const COMPLETE_SQL: &str =
+    "DELETE FROM login_mail_outbox WHERE id = $1 AND leased_until IS NOT DISTINCT FROM $2";
 
 #[derive(Debug, Clone)]
 pub struct PostgresLoginMailOutbox {
@@ -78,6 +83,7 @@ struct OutboxRow {
     requested_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     attempt_count: i32,
+    leased_until: Option<DateTime<Utc>>,
 }
 
 impl TryFrom<OutboxRow> for QueuedLoginMail {
@@ -100,6 +106,7 @@ impl TryFrom<OutboxRow> for QueuedLoginMail {
             requested_at: row.requested_at,
             expires_at: row.expires_at,
             attempt_count: u32::try_from(row.attempt_count).unwrap_or_default(),
+            leased_until: row.leased_until,
         })
     }
 }
@@ -168,12 +175,12 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
         .collect()
     }
 
-    async fn complete(&self, id: Uuid) -> Result<(), CoreError> {
+    async fn complete(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
         self.db
             .execute(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 COMPLETE_SQL,
-                [id.into()],
+                [mail.id.into(), mail.leased_until.into()],
             ))
             .await
             .map_err(internal("complete a login mail"))?;
@@ -181,12 +188,20 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
         Ok(())
     }
 
-    async fn retry_at(&self, id: Uuid, next_attempt_at: DateTime<Utc>) -> Result<(), CoreError> {
+    async fn retry_at(
+        &self,
+        mail: &QueuedLoginMail,
+        next_attempt_at: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
         self.db
             .execute(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 RETRY_SQL,
-                [id.into(), next_attempt_at.into()],
+                [
+                    mail.id.into(),
+                    next_attempt_at.into(),
+                    mail.leased_until.into(),
+                ],
             ))
             .await
             .map_err(internal("reschedule a login mail"))?;
@@ -213,21 +228,57 @@ pub async fn login_mail_worker_task<O, RR, UR, H, ML, PRT, ES, SC, SE, ETR, TR>(
 {
     let mut ticker = interval_at(Instant::now() + POLL_PERIOD, POLL_PERIOD);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let full_batch = usize::try_from(CLAIM_BATCH).unwrap_or(usize::MAX);
+    let capacity = usize::try_from(MAX_IN_FLIGHT).unwrap_or(usize::MAX);
+    let mut in_flight = FuturesUnordered::new();
 
     loop {
-        while delivery.deliver_due().await >= full_batch {}
+        let free = capacity.saturating_sub(in_flight.len());
+        if free > 0 {
+            let limit = u32::try_from(free).unwrap_or(MAX_IN_FLIGHT);
+            for queued in delivery.claim(limit).await {
+                in_flight.push(attempt_within_deadline(&delivery, queued));
+            }
+        }
 
         tokio::select! {
+            _ = in_flight.next(), if !in_flight.is_empty() => {}
             _ = wake.notified() => {}
             _ = ticker.tick() => {}
         }
     }
 }
 
+async fn attempt_within_deadline<O, RR, UR, H, ML, PRT, ES, SC, SE, ETR, TR>(
+    delivery: &LoginMailDelivery<O, RR, UR, H, ML, PRT, ES, SC, SE, ETR, TR>,
+    queued: QueuedLoginMail,
+) where
+    O: LoginMailOutbox,
+    RR: RealmRepository,
+    UR: UserRepository,
+    H: HasherRepository,
+    ML: MagicLinkRepository,
+    PRT: PasswordResetTokenRepository,
+    ES: EmailPort,
+    SC: SmtpConfigRepository,
+    SE: SecurityEventRepository,
+    ETR: EmailTemplateRepository,
+    TR: TemplateRenderer,
+{
+    if tokio::time::timeout(ATTEMPT_DEADLINE, delivery.process(&queued))
+        .await
+        .is_err()
+    {
+        warn!(mail_id = %queued.id, "A login mail attempt ran past its deadline and was abandoned");
+        delivery.postpone(&queued).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use ferriskey_security::crypto::ports::MockHasherRepository;
     use sea_orm::Database as SeaOrmDatabase;
@@ -250,6 +301,9 @@ mod tests {
     struct FakeOutbox {
         pending: Mutex<Vec<QueuedLoginMail>>,
         completed: Mutex<Vec<Uuid>>,
+        postponed: Mutex<Vec<Uuid>>,
+        in_flight: AtomicUsize,
+        peak: AtomicUsize,
     }
 
     impl FakeOutbox {
@@ -261,6 +315,14 @@ mod tests {
 
         fn completed(&self) -> Vec<Uuid> {
             self.completed.lock().map(|g| g.clone()).unwrap_or_default()
+        }
+
+        fn postponed(&self) -> Vec<Uuid> {
+            self.postponed.lock().map(|g| g.clone()).unwrap_or_default()
+        }
+
+        fn peak(&self) -> usize {
+            self.peak.load(Ordering::SeqCst)
         }
     }
 
@@ -280,21 +342,29 @@ mod tests {
                 .lock()
                 .map_err(|_| CoreError::InternalServerError)?;
             let take = guard.len().min(limit as usize);
-            Ok(guard.drain(..take).collect())
+            let claimed: Vec<QueuedLoginMail> = guard.drain(..take).collect();
+            let now = self.in_flight.fetch_add(claimed.len(), Ordering::SeqCst) + claimed.len();
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            Ok(claimed)
         }
 
-        async fn complete(&self, id: Uuid) -> Result<(), CoreError> {
+        async fn complete(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
             if let Ok(mut guard) = self.completed.lock() {
-                guard.push(id);
+                guard.push(mail.id);
             }
             Ok(())
         }
 
         async fn retry_at(
             &self,
-            _id: Uuid,
+            mail: &QueuedLoginMail,
             _next_attempt_at: DateTime<Utc>,
         ) -> Result<(), CoreError> {
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            if let Ok(mut guard) = self.postponed.lock() {
+                guard.push(mail.id);
+            }
             Ok(())
         }
     }
@@ -313,11 +383,18 @@ mod tests {
         NoopTemplateRenderer,
     >;
 
-    fn fake_delivery(outbox: &Arc<FakeOutbox>) -> FakeDelivery {
+    fn fake_delivery(outbox: &Arc<FakeOutbox>, delays: Vec<StdDuration>) -> FakeDelivery {
         let mut realms = MockRealmRepository::new();
-        realms
-            .expect_get_by_id()
-            .returning(|_| Box::pin(async { Ok(None) }));
+        let calls = AtomicUsize::new(0);
+        realms.expect_get_by_id().returning(move |_| {
+            let delay = delays.get(calls.fetch_add(1, Ordering::SeqCst)).copied();
+            Box::pin(async move {
+                if let Some(delay) = delay {
+                    tokio::time::sleep(delay).await;
+                }
+                Ok(None)
+            })
+        });
 
         LoginMailDelivery::new(
             Arc::clone(outbox),
@@ -350,9 +427,16 @@ mod tests {
     }
 
     fn start_worker(outbox: &Arc<FakeOutbox>) -> (Arc<Notify>, tokio::task::JoinHandle<()>) {
+        start_worker_with(outbox, Vec::new())
+    }
+
+    fn start_worker_with(
+        outbox: &Arc<FakeOutbox>,
+        delays: Vec<StdDuration>,
+    ) -> (Arc<Notify>, tokio::task::JoinHandle<()>) {
         let wake = Arc::new(Notify::new());
         let task = tokio::spawn(login_mail_worker_task(
-            fake_delivery(outbox),
+            fake_delivery(outbox, delays),
             Arc::clone(&wake),
         ));
         (wake, task)
@@ -420,6 +504,43 @@ mod tests {
         task.abort();
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_finished_attempt_frees_its_slot_while_a_slow_one_is_still_running() {
+        let outbox = Arc::new(FakeOutbox::default());
+        for _ in 0..7 {
+            outbox.push(pending_mail());
+        }
+        let mut delays = vec![StdDuration::from_secs(30)];
+        delays.extend(std::iter::repeat_n(StdDuration::from_secs(1), 6));
+
+        let (_wake, task) = start_worker_with(&outbox, delays);
+        tokio::time::sleep(StdDuration::from_secs(4)).await;
+
+        assert_eq!(outbox.completed().len(), 6);
+        assert!(outbox.peak() <= MAX_IN_FLIGHT as usize);
+        assert!(outbox.peak() >= 2);
+
+        tokio::time::sleep(StdDuration::from_secs(30)).await;
+        assert_eq!(outbox.completed().len(), 7);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_still_running_at_the_deadline_is_abandoned_and_postponed() {
+        let outbox = Arc::new(FakeOutbox::default());
+        let mail = pending_mail();
+        outbox.push(mail.clone());
+
+        let (_wake, task) = start_worker_with(&outbox, vec![StdDuration::from_secs(1000)]);
+        tokio::time::sleep(StdDuration::from_secs(89)).await;
+        assert!(outbox.postponed().is_empty());
+
+        tokio::time::sleep(StdDuration::from_secs(2)).await;
+        assert_eq!(outbox.postponed(), vec![mail.id]);
+        assert!(outbox.completed().is_empty());
+        task.abort();
+    }
+
     fn row(kind: &str) -> OutboxRow {
         OutboxRow {
             id: Uuid::new_v4(),
@@ -432,6 +553,7 @@ mod tests {
             requested_at: Utc::now(),
             expires_at: Utc::now(),
             attempt_count: 2,
+            leased_until: None,
         }
     }
 
@@ -579,10 +701,13 @@ mod tests {
             .await
             .expect("claim again");
 
+        let leased_until = claimed.first().and_then(|claimed| claimed.leased_until);
+        assert!(leased_until.is_some());
         assert_eq!(
             claimed,
             vec![QueuedLoginMail {
                 attempt_count: 1,
+                leased_until,
                 ..mail
             }]
         );
@@ -624,7 +749,7 @@ mod tests {
         let fixture = setup().await;
         let mail = stored_mail(&fixture, Utc::now() - Duration::seconds(5));
         fixture.outbox.enqueue(&mail).await.expect("enqueue");
-        fixture
+        let claimed = fixture
             .outbox
             .claim_due(4, Duration::seconds(120))
             .await
@@ -632,7 +757,7 @@ mod tests {
 
         fixture
             .outbox
-            .retry_at(mail.id, Utc::now() + Duration::hours(1))
+            .retry_at(&claimed[0], Utc::now() + Duration::hours(1))
             .await
             .expect("retry later");
         let hidden = fixture
@@ -642,7 +767,7 @@ mod tests {
             .expect("claim hidden");
         fixture
             .outbox
-            .retry_at(mail.id, Utc::now() - Duration::seconds(1))
+            .retry_at(&mail, Utc::now() - Duration::seconds(1))
             .await
             .expect("retry now");
         let due = fixture
@@ -663,7 +788,7 @@ mod tests {
         let mail = stored_mail(&fixture, Utc::now() - Duration::seconds(5));
         fixture.outbox.enqueue(&mail).await.expect("enqueue");
 
-        fixture.outbox.complete(mail.id).await.expect("complete");
+        fixture.outbox.complete(&mail).await.expect("complete");
 
         assert_eq!(count(&fixture.pool).await, 0);
     }
@@ -804,5 +929,55 @@ mod tests {
         .expect("read unknown row");
         assert!(leased.is_none());
         assert_eq!(attempts, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_settlement_from_a_claim_that_was_taken_over_changes_nothing() {
+        let fixture = setup().await;
+        let mail = stored_mail(&fixture, Utc::now() - Duration::seconds(5));
+        fixture.outbox.enqueue(&mail).await.expect("enqueue");
+        let first = fixture
+            .outbox
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("first claim")
+            .remove(0);
+        expire_lease(&fixture.pool, mail.id).await;
+        let other = PostgresLoginMailOutbox::new(
+            SeaOrmDatabase::connect(&fixture.schema_url)
+                .await
+                .expect("new connection"),
+            Arc::new(Notify::new()),
+        );
+        let second = other
+            .claim_due(4, Duration::seconds(120))
+            .await
+            .expect("second claim")
+            .remove(0);
+
+        fixture
+            .outbox
+            .complete(&first)
+            .await
+            .expect("stale complete");
+        fixture
+            .outbox
+            .retry_at(&first, Utc::now() + Duration::hours(1))
+            .await
+            .expect("stale retry");
+
+        let (leased, next): (Option<DateTime<Utc>>, DateTime<Utc>) = sqlx::query_as(
+            "SELECT leased_until, next_attempt_at FROM login_mail_outbox WHERE id = $1",
+        )
+        .bind(mail.id)
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("row survives");
+        assert_eq!(leased, second.leased_until);
+        assert_eq!(next, mail.requested_at);
+
+        other.complete(&second).await.expect("holder completes");
+        assert_eq!(count(&fixture.pool).await, 0);
     }
 }
