@@ -495,25 +495,29 @@ fn a_login_stays_within_its_statement_budget() {
     });
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test login_statement_budget_test -- --ignored"]
-fn the_liveness_probe_answers_without_a_statement() {
-    let _serial = serial();
-    record_statements();
-    let app = cached_app();
+async fn the_liveness_probe_answers_without_a_statement() {
+    tokio::task::spawn_blocking(|| {
+        let _serial = serial();
+        record_statements();
+        let app = cached_app();
 
-    rt().block_on(async {
-        let server = app.server();
+        rt().block_on(async {
+            let server = app.server();
 
-        let (ready, statements) = capture(async { server.get("/health/ready").await }).await;
-        assert_eq!(ready.status_code(), 200, "{}", ready.text());
-        assert!(!statements.is_empty(), "readiness keeps the database check");
+            let (ready, statements) = capture(async { server.get("/health/ready").await }).await;
+            assert_eq!(ready.status_code(), 200, "{}", ready.text());
+            assert!(!statements.is_empty(), "readiness keeps the database check");
 
-        let (live, statements) = capture(async { server.get("/health/live").await }).await;
-        assert_eq!(live.status_code(), 200, "{}", live.text());
-        assert_eq!(live.json::<Value>()["status"], json!("ok"));
-        assert_within("liveness probe", LIVENESS_BUDGET, &statements);
-    });
+            let (live, statements) = capture(async { server.get("/health/live").await }).await;
+            assert_eq!(live.status_code(), 200, "{}", live.text());
+            assert_eq!(live.json::<Value>()["status"], json!("ok"));
+            assert_within("liveness probe", LIVENESS_BUDGET, &statements);
+        });
+    })
+    .await
+    .expect("liveness scenario");
 }
 
 #[test]
