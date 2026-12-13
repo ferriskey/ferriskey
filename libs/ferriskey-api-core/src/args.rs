@@ -527,9 +527,39 @@ pub struct ServerArgs {
         long = "server-mtls-public-url",
         env = "SERVER_MTLS_PUBLIC_URL",
         name = "SERVER_MTLS_PUBLIC_URL",
-        long_help = "The origin clients reach to present a certificate, as https://host[:port]: a certificate is only presented over TLS. It is published as mtls_endpoint_aliases (RFC 8705), so that only this host asks for a certificate and browsers on the public host are never prompted. Requires SERVER_PUBLIC_URL and SERVER_CLIENT_CERT_HEADER."
+        long_help = "The origin clients reach to present a certificate, as https://host[:port]: a certificate is only presented over TLS. It is published as mtls_endpoint_aliases (RFC 8705), so that only this host asks for a certificate and browsers on the public host are never prompted. Requires SERVER_PUBLIC_URL, and either SERVER_CLIENT_CERT_HEADER or SERVER_TLS_CLIENT_AUTH."
     )]
     pub mtls_public_url: Option<String>,
+    #[arg(
+        long = "server-tls-client-auth",
+        env = "SERVER_TLS_CLIENT_AUTH",
+        name = "SERVER_TLS_CLIENT_AUTH",
+        value_enum,
+        default_value_t = TlsClientAuth::None,
+        long_help = "Whether this server asks for a client certificate when it terminates TLS itself: `none` never asks, `request` asks and still accepts a connection without one, `required` refuses the handshake without one. Any certificate is accepted at the handshake once the client proves it holds the key; whether it is trusted is decided per realm, from its trust anchors or from the keys registered on the client. Setting it turns client certificate handling on. Without SERVER_MTLS_PORT the setting applies to SERVER_PORT, the only port: `required` then also refuses health probes and browsers, which present no certificate. Requires SERVER_TLS_CERT."
+    )]
+    pub tls_client_auth: TlsClientAuth,
+    #[arg(
+        long = "server-mtls-port",
+        env = "SERVER_MTLS_PORT",
+        name = "SERVER_MTLS_PORT",
+        long_help = "A second port that asks for the client certificate, so that SERVER_PORT never does and browsers are never prompted. Publish it with SERVER_MTLS_PUBLIC_URL. Requires SERVER_TLS_CLIENT_AUTH."
+    )]
+    pub mtls_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum TlsClientAuth {
+    #[default]
+    None,
+    Request,
+    Required,
+}
+
+impl TlsClientAuth {
+    pub fn asks_for_a_certificate(self) -> bool {
+        self != Self::None
+    }
 }
 
 impl Default for ServerArgs {
@@ -546,6 +576,8 @@ impl Default for ServerArgs {
             tls: None,
             client_certificate: None,
             mtls_public_url: None,
+            tls_client_auth: TlsClientAuth::None,
+            mtls_port: None,
         }
     }
 }
@@ -556,7 +588,7 @@ impl ServerArgs {
     }
 
     pub fn client_certificates_enabled(&self) -> bool {
-        self.client_certificate.is_some()
+        self.client_certificate.is_some() || self.tls_client_auth.asks_for_a_certificate()
     }
 }
 
@@ -731,6 +763,38 @@ mod test {
             assert!(server.client_certificate.is_none());
             assert!(!server.client_certificates_enabled());
             assert!(!ServerArgs::default().client_certificates_enabled());
+        }
+
+        #[test]
+        fn tls_client_auth_turns_it_on_without_a_proxy() {
+            for (value, expected) in [
+                ("request", TlsClientAuth::Request),
+                ("required", TlsClientAuth::Required),
+            ] {
+                let server =
+                    parse(["ferriskey", "--server-tls-client-auth", value]).expect("parse");
+
+                assert_eq!(server.tls_client_auth, expected);
+                assert!(server.client_certificate.is_none());
+                assert!(server.client_certificates_enabled());
+            }
+
+            let off = parse(["ferriskey", "--server-tls-client-auth", "none"]).expect("parse");
+            assert_eq!(off.tls_client_auth, TlsClientAuth::None);
+            assert!(!off.client_certificates_enabled());
+            assert_eq!(
+                parse(["ferriskey"]).expect("parse").tls_client_auth,
+                TlsClientAuth::None
+            );
+            assert!(parse(["ferriskey", "--server-tls-client-auth", "optional"]).is_err());
+        }
+
+        #[test]
+        fn the_mtls_port_is_read() {
+            let server = parse(["ferriskey", "--server-mtls-port", "8443"]).expect("parse");
+
+            assert_eq!(server.mtls_port, Some(8443));
+            assert_eq!(parse(["ferriskey"]).expect("parse").mtls_port, None);
         }
 
         #[test]

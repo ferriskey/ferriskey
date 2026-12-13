@@ -2022,6 +2022,7 @@ dependencies = [
  "p256",
  "rcgen",
  "regex",
+ "reqwest",
  "rustls",
  "sea-orm",
  "serde",

@@ -14,7 +14,7 @@ use url::Url;
 
 use crate::api_entities::api_error::ApiError;
 use crate::app_state::AppState;
-use crate::args::{Args, ClientCertificateArgs, ServerArgs};
+use crate::args::{Args, ClientCertificateArgs, ServerArgs, TlsClientAuth};
 
 const IPV4_BITS: u8 = 32;
 const IPV6_BITS: u8 = 128;
@@ -136,16 +136,47 @@ pub fn peer_address(extensions: &Extensions) -> Option<SocketAddr> {
         })
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TlsPeerCertificate(pub Option<Vec<u8>>);
+
 pub fn presented_certificate(
     headers: &HeaderMap,
-    peer: Option<SocketAddr>,
-    settings: Option<&ClientCertificateArgs>,
+    extensions: &Extensions,
+    server: &ServerArgs,
 ) -> Option<ClientCertificate> {
-    let settings = settings?;
-    if !settings.trusts(peer?.ip()) {
+    let peer = peer_address(extensions);
+    let trusted_proxy = server
+        .client_certificate
+        .as_ref()
+        .filter(|proxy| peer.is_some_and(|peer| proxy.trusts(peer.ip())));
+
+    match trusted_proxy {
+        Some(proxy) => forwarded_certificate(headers, proxy),
+        None => handshake_certificate(extensions, server.tls_client_auth),
+    }
+}
+
+fn handshake_certificate(
+    extensions: &Extensions,
+    client_auth: TlsClientAuth,
+) -> Option<ClientCertificate> {
+    if !client_auth.asks_for_a_certificate() {
         return None;
     }
 
+    let TlsPeerCertificate(der) = extensions.get::<TlsPeerCertificate>()?;
+    let certificate = parse_client_certificate(der.as_deref()?).ok();
+    if certificate.is_none() {
+        tracing::warn!("unreadable client certificate from the TLS handshake ignored");
+    }
+
+    certificate
+}
+
+fn forwarded_certificate(
+    headers: &HeaderMap,
+    settings: &ClientCertificateArgs,
+) -> Option<ClientCertificate> {
     let mut values = headers.get_all(&settings.header).iter();
     let value = values.next()?;
     if values.next().is_some() {
@@ -180,7 +211,31 @@ fn is_origin(value: &str) -> bool {
     })
 }
 
+fn check_tls_client_auth(server: &ServerArgs) -> Result<(), String> {
+    let asks = server.tls_client_auth.asks_for_a_certificate();
+
+    if asks && server.tls.is_none() {
+        return Err(
+            "SERVER_TLS_CLIENT_AUTH requires SERVER_TLS_CERT and SERVER_TLS_KEY: a certificate is asked for during a TLS handshake"
+                .to_string(),
+        );
+    }
+
+    match server.mtls_port {
+        Some(_) if !asks => Err(
+            "SERVER_MTLS_PORT requires SERVER_TLS_CLIENT_AUTH: the port would ask for no certificate"
+                .to_string(),
+        ),
+        Some(port) if port == server.port => {
+            Err("SERVER_MTLS_PORT must differ from SERVER_PORT".to_string())
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn check_client_certificate_settings(args: &Args) -> Result<(), String> {
+    check_tls_client_auth(&args.server)?;
+
     let Some(mtls_public_url) = args.server.mtls_public_url.as_deref().map(str::trim) else {
         return Ok(());
     };
@@ -193,7 +248,7 @@ pub fn check_client_certificate_settings(args: &Args) -> Result<(), String> {
 
     if !args.server.client_certificates_enabled() {
         return Err(
-            "SERVER_MTLS_PUBLIC_URL requires SERVER_CLIENT_CERT_HEADER: no certificate is read without it"
+            "SERVER_MTLS_PUBLIC_URL requires SERVER_CLIENT_CERT_HEADER or SERVER_TLS_CLIENT_AUTH: no certificate is read without one of them"
                 .to_string(),
         );
     }
@@ -284,8 +339,8 @@ impl FromRequestParts<AppState> for PresentedCertificate {
     ) -> Result<Self, Self::Rejection> {
         Ok(Self(presented_certificate(
             &parts.headers,
-            peer_address(&parts.extensions),
-            state.args.server.client_certificate.as_ref(),
+            &parts.extensions,
+            &state.args.server,
         )))
     }
 }
@@ -351,8 +406,39 @@ AEXbKGdk6NaU/6gUaA==
         headers
     }
 
-    fn peer(address: &str) -> Option<SocketAddr> {
-        Some(address.parse().expect("socket address"))
+    fn reached_from(address: &str) -> Extensions {
+        let address: SocketAddr = address.parse().expect("socket address");
+        let mut extensions = Extensions::new();
+        extensions.insert(ConnectInfo(address));
+        extensions
+    }
+
+    fn over_tls(address: &str, certificate: Option<Vec<u8>>) -> Extensions {
+        let mut extensions = reached_from(address);
+        extensions.insert(TlsPeerCertificate(certificate));
+        extensions
+    }
+
+    fn behind_a_proxy() -> ServerArgs {
+        ServerArgs {
+            client_certificate: Some(settings()),
+            ..ServerArgs::default()
+        }
+    }
+
+    fn terminating_tls(client_auth: TlsClientAuth) -> ServerArgs {
+        ServerArgs {
+            tls_client_auth: client_auth,
+            ..ServerArgs::default()
+        }
+    }
+
+    fn leaf_der() -> Vec<u8> {
+        STANDARD.decode(leaf_base64()).expect("leaf der")
+    }
+
+    fn thumbprint_of(certificate: Option<ClientCertificate>) -> Option<String> {
+        certificate.map(|certificate| certificate.thumbprint().as_str().to_string())
     }
 
     #[test]
@@ -419,12 +505,10 @@ AEXbKGdk6NaU/6gUaA==
     fn spec_2127_4_a_trusted_proxy_forwards_the_certificate_in_either_encoding() {
         for value in [rfc9440(), escaped_pem()] {
             let certificate =
-                presented_certificate(&headers(&[&value]), peer(PROXY), Some(&settings()));
+                presented_certificate(&headers(&[&value]), &reached_from(PROXY), &behind_a_proxy());
 
             assert_eq!(
-                certificate
-                    .as_ref()
-                    .map(|certificate| certificate.thumbprint().as_str()),
+                thumbprint_of(certificate).as_deref(),
                 Some(LEAF_THUMBPRINT),
                 "{value}"
             );
@@ -439,14 +523,9 @@ AEXbKGdk6NaU/6gUaA==
         let value = format!(":{unpadded}:");
 
         let certificate =
-            presented_certificate(&headers(&[&value]), peer(PROXY), Some(&settings()));
+            presented_certificate(&headers(&[&value]), &reached_from(PROXY), &behind_a_proxy());
 
-        assert_eq!(
-            certificate
-                .as_ref()
-                .map(|certificate| certificate.thumbprint().as_str()),
-            Some(LEAF_THUMBPRINT)
-        );
+        assert_eq!(thumbprint_of(certificate).as_deref(), Some(LEAF_THUMBPRINT));
     }
 
     #[test]
@@ -454,12 +533,92 @@ AEXbKGdk6NaU/6gUaA==
         let headers = headers(&[&rfc9440()]);
 
         assert_eq!(
-            presented_certificate(&headers, peer(STRANGER), Some(&settings())),
+            presented_certificate(&headers, &reached_from(STRANGER), &behind_a_proxy()),
             None
         );
         assert_eq!(
-            presented_certificate(&headers, None, Some(&settings())),
+            presented_certificate(&headers, &Extensions::new(), &behind_a_proxy()),
             None
+        );
+    }
+
+    #[test]
+    fn spec_2134_1_a_certificate_from_the_handshake_is_read() {
+        for client_auth in [TlsClientAuth::Request, TlsClientAuth::Required] {
+            let server = terminating_tls(client_auth);
+
+            assert_eq!(
+                thumbprint_of(presented_certificate(
+                    &HeaderMap::new(),
+                    &over_tls(STRANGER, Some(leaf_der())),
+                    &server,
+                ))
+                .as_deref(),
+                Some(LEAF_THUMBPRINT)
+            );
+            assert_eq!(
+                presented_certificate(&HeaderMap::new(), &over_tls(STRANGER, None), &server),
+                None
+            );
+            assert_eq!(
+                presented_certificate(
+                    &HeaderMap::new(),
+                    &over_tls(STRANGER, Some(b"not a certificate".to_vec())),
+                    &server,
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_handshake_certificate_is_ignored_while_tls_client_auth_is_off() {
+        assert_eq!(
+            presented_certificate(
+                &HeaderMap::new(),
+                &over_tls(STRANGER, Some(leaf_der())),
+                &terminating_tls(TlsClientAuth::None),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_header_is_never_read_from_a_direct_tls_peer() {
+        let server = ServerArgs {
+            client_certificate: Some(settings()),
+            ..terminating_tls(TlsClientAuth::Request)
+        };
+
+        assert_eq!(
+            presented_certificate(&headers(&[&rfc9440()]), &over_tls(STRANGER, None), &server),
+            None
+        );
+    }
+
+    #[test]
+    fn a_trusted_proxy_is_read_through_its_header_and_never_its_own_handshake() {
+        let server = ServerArgs {
+            client_certificate: Some(settings()),
+            ..terminating_tls(TlsClientAuth::Request)
+        };
+
+        assert_eq!(
+            presented_certificate(
+                &HeaderMap::new(),
+                &over_tls(PROXY, Some(leaf_der())),
+                &server
+            ),
+            None
+        );
+        assert_eq!(
+            thumbprint_of(presented_certificate(
+                &headers(&[&rfc9440()]),
+                &over_tls(PROXY, None),
+                &server
+            ))
+            .as_deref(),
+            Some(LEAF_THUMBPRINT)
         );
     }
 
@@ -478,7 +637,7 @@ AEXbKGdk6NaU/6gUaA==
 
         for values in cases {
             assert_eq!(
-                presented_certificate(&headers(&values), peer(PROXY), Some(&settings())),
+                presented_certificate(&headers(&values), &reached_from(PROXY), &behind_a_proxy()),
                 None,
                 "{values:?}"
             );
@@ -504,6 +663,56 @@ AEXbKGdk6NaU/6gUaA==
         assert!(check_client_certificate_settings(&args(mtls, public, false)).is_err());
         assert!(check_client_certificate_settings(&args(mtls, None, true)).is_err());
         assert!(check_client_certificate_settings(&args(mtls, Some(" "), true)).is_err());
+    }
+
+    fn tls_files() -> crate::args::ServerTlsArgs {
+        crate::args::ServerTlsArgs {
+            cert: "server.pem".into(),
+            key: "server.key".into(),
+        }
+    }
+
+    #[test]
+    fn spec_2134_4_tls_client_auth_needs_a_tls_certificate() {
+        for client_auth in [TlsClientAuth::Request, TlsClientAuth::Required] {
+            let mut args = Args::default();
+            args.server.tls_client_auth = client_auth;
+            assert!(check_client_certificate_settings(&args).is_err());
+
+            args.server.tls = Some(tls_files());
+            assert!(check_client_certificate_settings(&args).is_ok());
+        }
+
+        let mut plain = Args::default();
+        plain.server.tls = Some(tls_files());
+        assert!(check_client_certificate_settings(&plain).is_ok());
+    }
+
+    #[test]
+    fn the_mtls_port_needs_tls_client_auth_and_its_own_number() {
+        let mut args = Args::default();
+        args.server.tls = Some(tls_files());
+        args.server.mtls_port = Some(8443);
+        assert!(check_client_certificate_settings(&args).is_err());
+
+        args.server.tls_client_auth = TlsClientAuth::Request;
+        assert!(check_client_certificate_settings(&args).is_ok());
+
+        args.server.mtls_port = Some(args.server.port);
+        assert!(check_client_certificate_settings(&args).is_err());
+    }
+
+    #[test]
+    fn the_mtls_host_is_published_for_direct_tls_too() {
+        let mut args = args(
+            Some("https://auth.example:8443"),
+            Some("https://auth.example"),
+            false,
+        );
+        args.server.tls = Some(tls_files());
+        args.server.tls_client_auth = TlsClientAuth::Request;
+
+        assert!(check_client_certificate_settings(&args).is_ok());
     }
 
     #[test]
@@ -593,7 +802,11 @@ AEXbKGdk6NaU/6gUaA==
     #[test]
     fn without_the_setting_the_header_is_never_read() {
         assert_eq!(
-            presented_certificate(&headers(&[&rfc9440()]), peer(PROXY), None),
+            presented_certificate(
+                &headers(&[&rfc9440()]),
+                &reached_from(PROXY),
+                &ServerArgs::default()
+            ),
             None
         );
     }
