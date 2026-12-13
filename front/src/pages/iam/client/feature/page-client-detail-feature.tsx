@@ -25,20 +25,20 @@ export default function PageClientDetailFeature() {
   const { data: clientResponse, isLoading } = useGetClient({ realm, clientId: client_id })
   const client = clientResponse?.data
 
-  const hasSecret = Boolean(client?.secret)
+  const hasCredentials = Boolean(client?.secret) || client?.protocol === 'openid-connect'
   const isSaml = client?.protocol === 'saml'
 
   const tabList = useMemo<TabItem[]>(
     () => [
       { key: 'settings', label: t('detail.tabs.settings') },
-      ...(hasSecret ? [{ key: 'credentials', label: t('detail.tabs.credentials') }] : []),
+      ...(hasCredentials ? [{ key: 'credentials', label: t('detail.tabs.credentials') }] : []),
       { key: 'roles', label: t('detail.tabs.roles') },
       { key: 'scopes', label: t('detail.tabs.scopes') },
       { key: 'token-exchange', label: t('detail.tabs.token_exchange') },
       ...(isSaml ? [{ key: 'saml', label: t('detail.tabs.saml') }] : []),
       { key: 'maintenance', label: t('detail.tabs.maintenance') },
     ],
-    [hasSecret, isSaml, t]
+    [hasCredentials, isSaml, t]
   )
 
   const { value: tab, tabs } = useRouteTabs(CLIENT_URL(realm, client_id), tabList)

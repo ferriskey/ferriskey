@@ -4,6 +4,7 @@ import { authRefreshController } from '@/hooks/auth-refresh-controller.ts'
 import { authStore } from '@/store/auth.store.ts'
 import { errorMessageFromBody } from '@/lib/api-error.ts'
 import { translate } from '@/lib/i18n'
+import { encodeRequestBody } from './request-body.ts'
 
 export interface BaseQuery {
   realm?: string
@@ -82,19 +83,7 @@ export const fetcher: Fetcher['fetch'] = async (input) => {
     ['post', 'put', 'patch', 'delete'].includes(input.method.toLowerCase()) &&
     input.parameters?.body !== undefined
   ) {
-    const bodyData = input.parameters.body
-    if (
-      bodyData instanceof URLSearchParams ||
-      bodyData instanceof FormData ||
-      typeof bodyData === 'string' ||
-      bodyData instanceof Blob ||
-      bodyData instanceof ArrayBuffer
-    ) {
-      body = bodyData as BodyInit
-    } else {
-      body = JSON.stringify(bodyData)
-      contentType = 'application/json'
-    }
+    ;({ body, contentType } = encodeRequestBody(input.parameters.body, input.requestFormat))
   }
 
   const execute = async (token: string | null): Promise<Response> => {

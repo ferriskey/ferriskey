@@ -12,6 +12,7 @@ settings:
     general: Général
     login: Connexion
     tokens: Jetons
+    certificates: Certificats
     mcp: MCP
     password_policy: Politique de mot de passe
     maintenance: Maintenance
@@ -33,6 +34,12 @@ settings:
     key_rotate_failed: Échec du renouvellement de la clé de signature
     key_revoked: Clé de signature révoquée.
     key_revoke_failed: Échec de la révocation de la clé de signature
+    anchor_created: Autorité de confiance ajoutée.
+    anchor_create_failed: 'Échec de l''ajout de l''autorité de confiance'
+    anchor_updated: Autorité de confiance mise à jour.
+    anchor_update_failed: 'Échec de la mise à jour de l''autorité de confiance'
+    anchor_deleted: Autorité de confiance supprimée.
+    anchor_delete_failed: 'Échec de la suppression de l''autorité de confiance'
 
 general:
   identity:
@@ -268,6 +275,86 @@ keys:
     consequence_tokens: Chaque jeton signé par cette clé est rejeté immédiatement.
     consequence_irreversible: Une clé révoquée ne peut pas être restaurée.
     confirm_action: Révoquer la clé
+
+certificates:
+  disabled:
+    title: Les certificats clients ne sont pas activés sur ce serveur
+    description: 'Démarrez le serveur avec SERVER_CLIENT_CERT_HEADER quand un proxy transmet le certificat, ou avec SERVER_TLS_CLIENT_AUTH quand le serveur termine lui-même le TLS. Les options de cet onglet restent désactivées d''ici là.'
+  checking:
+    title: Vérification de la lecture des certificats clients par ce serveur…
+  unavailable:
+    title: Impossible de vérifier si ce serveur lit les certificats clients
+    description: 'La lecture des métadonnées du serveur a échoué. Les options de cet onglet restent désactivées tant qu''elle n''a pas réussi.'
+    retry: Vérifier à nouveau
+  rules:
+    title: Règles de certificat
+    description: 'Règles qui s''appliquent à tous les clients confidentiels de ce realm. Les clients publics ne sont pas concernés. Un client qui enfreint une règle n''obtient plus de jeton. Il est aussi refusé à sa création, et quand une modification touche le réglage visé par la règle. Les autres modifications, comme un nouveau nom, restent enregistrées.'
+    require_certificate_authentication:
+      label: 'Exiger l''authentification par certificat'
+      description: 'Chaque client confidentiel de ce realm doit s''authentifier avec un certificat client.'
+    require_bound_access_tokens:
+      label: 'Exiger des jetons d''accès liés au certificat'
+      description: 'Chaque client confidentiel de ce realm doit recevoir des jetons d''accès liés à son certificat.'
+  anchors:
+    title: Autorités de confiance
+    description: Autorités de certification auxquelles ce realm fait confiance pour émettre des certificats clients.
+    add: Ajouter une autorité de confiance
+  error:
+    title: Échec du chargement des autorités de confiance
+    description: 'La console n''a pas pu lire les autorités de confiance de ce realm.'
+  empty:
+    title: Aucune autorité de confiance
+    hint: 'Ajoutez une autorité de certification pour accepter les certificats clients qu''elle émet.'
+  table:
+    name: Nom
+    subject: Sujet
+    expires: Expire
+    revocation: Révocation
+    actions: Actions
+    none: '-'
+  expiry:
+    expiring: Expire bientôt
+    expired: Expiré
+  revocation:
+    crl: CRL
+    ocsp: OCSP
+    both: CRL et OCSP
+    none: Aucune
+  edit:
+    button: Modifier
+  delete:
+    button: Supprimer
+    confirm_title: Supprimer cette autorité de confiance ?
+    confirm_description: 'Les clients ne peuvent plus s''authentifier avec les certificats émis par cette autorité de confiance.'
+    consequence_refused: Tous les certificats émis par cette autorité de confiance sont refusés immédiatement.
+    consequence_irreversible: Cette action est irréversible.
+    confirm_action: 'Supprimer l''autorité de confiance'
+  dialog:
+    create_title: Ajouter une autorité de confiance
+    edit_title: 'Modifier l''autorité de confiance'
+    description: 'Nom et sources de révocation de l''autorité de certification.'
+    cancel: Annuler
+    create_action: Ajouter
+    edit_action: Enregistrer
+    name:
+      label: Nom
+      placeholder: CA interne exemple
+    certificate_pem:
+      label: Certificat (PEM)
+      description: 'Le certificat de l''autorité, au format PEM.'
+    crl_url:
+      label: URL de la CRL
+      description: Adresse http ou https de la liste de révocation.
+    ocsp_url:
+      label: URL OCSP
+      description: Adresse http ou https du répondeur OCSP.
+    accept_unknown_revocation_status:
+      label: Accepter un statut de révocation inconnu
+      description: 'Accepte un certificat dont le statut de révocation est illisible. C''est moins sûr : un certificat révoqué peut être accepté.'
+    issues:
+      required: Ce champ est obligatoire.
+      not_a_certificate: Saisissez un certificat au format PEM.
+      not_a_url: Saisissez une URL http ou https.
 
 validation:
   cimd_host_invalid: Saisissez un nom d'hôte simple, sans schéma ni chemin
