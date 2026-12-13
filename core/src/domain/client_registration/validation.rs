@@ -135,6 +135,9 @@ pub fn validate_registration(
         grant_types,
         response_types,
         scopes,
+        certificate_bound_access_tokens: request
+            .tls_client_certificate_bound_access_tokens
+            .unwrap_or(false),
     })
 }
 

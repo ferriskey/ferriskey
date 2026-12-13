@@ -28,6 +28,7 @@ pub struct CreateClientRequest {
     pub consent_required: bool,
     pub registration_source: ClientRegistrationSource,
     pub auth: ClientAuthSettings,
+    pub tls_client_certificate_bound_access_tokens: bool,
 }
 
 impl CreateClientRequest {
@@ -52,6 +53,7 @@ impl CreateClientRequest {
             consent_required: false,
             registration_source: ClientRegistrationSource::Admin,
             auth: ClientAuthSettings::default_for(true),
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 }
@@ -80,6 +82,7 @@ pub struct UpdateClientRequest {
     pub jwks: Option<Option<ClientJwks>>,
     pub jwks_uri: Option<Option<String>>,
     pub certificate_subject: Option<Option<CertificateSubject>>,
+    pub tls_client_certificate_bound_access_tokens: Option<bool>,
 }
 
 impl UpdateClientRequest {

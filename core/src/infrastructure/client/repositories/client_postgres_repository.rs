@@ -285,6 +285,9 @@ impl ClientRepository for PostgresClientRepository {
                 .certificate_subject
                 .as_ref()
                 .map(CertificateSubject::value)),
+            tls_client_certificate_bound_access_tokens: Set(
+                data.tls_client_certificate_bound_access_tokens
+            ),
             previous_secret: Set(None),
             previous_secret_expires_at: Set(None),
             created_at: Set(now.naive_utc()),
@@ -500,6 +503,10 @@ impl ClientRepository for PostgresClientRepository {
             client.certificate_subject_kind =
                 Set(subject.as_ref().map(|subject| subject.kind().to_string()));
             client.certificate_subject_value = Set(subject.as_ref().map(CertificateSubject::value));
+        }
+
+        if let Some(bound) = data.tls_client_certificate_bound_access_tokens {
+            client.tls_client_certificate_bound_access_tokens = Set(bound);
         }
 
         client.access_token_lifetime_secs = Set(data.access_token_lifetime.map(|v| v as i32));
@@ -985,6 +992,7 @@ mod sealed_secret_tests {
             consent_required: false,
             registration_source: ClientRegistrationSource::Admin,
             auth: ClientAuthSettings::default_for(false),
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 
@@ -1146,6 +1154,7 @@ mod sealed_secret_tests {
                     jwks: None,
                     jwks_uri: None,
                     certificate_subject: None,
+                    tls_client_certificate_bound_access_tokens: None,
                 },
             )
             .await
@@ -1194,6 +1203,7 @@ mod secret_rotation_tests {
             consent_required: false,
             registration_source: ClientRegistrationSource::Admin,
             auth: ClientAuthSettings::default_for(false),
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 
@@ -1237,6 +1247,7 @@ mod secret_rotation_tests {
             jwks: None,
             jwks_uri: None,
             certificate_subject: None,
+            tls_client_certificate_bound_access_tokens: None,
         }
     }
 

@@ -19,7 +19,9 @@ use crate::domain::authentication::OidcScope;
 use crate::domain::authentication::client_assertion::ports::{
     ClientAssertionVerifier, ClientCertificateVerifier,
 };
-use crate::domain::authentication::client_authentication::{ClientPresentation, prove_client};
+use crate::domain::authentication::client_authentication::{
+    ClientPresentation, prove_client, token_binding,
+};
 use crate::domain::authentication::entities::GrantType;
 use crate::domain::authentication::token_exchange::entities::{TokenExchangeError, TokenType};
 use crate::domain::authentication::token_exchange::ports::{
@@ -28,6 +30,7 @@ use crate::domain::authentication::token_exchange::ports::{
 use crate::domain::authentication::token_exchange::value_objects::{
     TokenExchangeOutput, TokenExchangeParams,
 };
+use crate::domain::certificate::{ClientCertificate, Confirmation};
 use crate::domain::client::entities::token_exchange_policy::TokenExchangePolicy;
 use crate::domain::client::entities::{Client, ClientRegistrationSource};
 use crate::domain::client::ports::{ClientRepository, TokenExchangePolicyRepository};
@@ -193,6 +196,7 @@ where
         realm: &RealmScope,
         client: &Client,
         subject_token: String,
+        certificate: Option<&ClientCertificate>,
     ) -> Result<(JwtClaim, User), TokenExchangeError> {
         let claims = self
             .token_issuer
@@ -205,7 +209,8 @@ where
                 _ => TokenExchangeError::InvalidRequest,
             })?;
 
-        if claims.typ != ClaimsTyp::Bearer {
+        if claims.typ != ClaimsTyp::Bearer || !presented_with_its_certificate(&claims, certificate)
+        {
             return Err(TokenExchangeError::InvalidRequest);
         }
 
@@ -245,6 +250,7 @@ where
         realm: &RealmScope,
         client: &Client,
         actor_token: String,
+        certificate: Option<&ClientCertificate>,
     ) -> Result<JwtClaim, TokenExchangeError> {
         let claims = self
             .token_issuer
@@ -257,7 +263,10 @@ where
                 _ => TokenExchangeError::InvalidRequest,
             })?;
 
-        if claims.typ != ClaimsTyp::Bearer || claims.azp != client.client_id {
+        if claims.typ != ClaimsTyp::Bearer
+            || claims.azp != client.client_id
+            || !presented_with_its_certificate(&claims, certificate)
+        {
             return Err(TokenExchangeError::InvalidRequest);
         }
 
@@ -337,13 +346,20 @@ where
             return Err(TokenExchangeError::InvalidTarget);
         }
 
+        let certificate = params.client_certificate.as_ref();
+        let confirmation =
+            token_binding(client, certificate).map_err(|_| TokenExchangeError::InvalidRequest)?;
+
         let (subject, user) = self
-            .verify_subject(&params.realm, client, input.subject_token)
+            .verify_subject(&params.realm, client, input.subject_token, certificate)
             .await?;
         trace.subject = Some(subject.sub);
 
         let actor = match actor_token {
-            Some(token) => Some(self.verify_actor(&params.realm, client, token).await?),
+            Some(token) => Some(
+                self.verify_actor(&params.realm, client, token, certificate)
+                    .await?,
+            ),
             None => None,
         };
         trace.actor = actor.as_ref().map(|actor| actor.sub);
@@ -399,6 +415,7 @@ where
                 scope: scope.clone(),
                 mapped,
                 act: act_claim(&subject, actor.as_ref()),
+                confirmation,
             },
             now,
             lifetime,
@@ -585,6 +602,17 @@ struct ExchangedToken {
     mapped: HashMap<String, serde_json::Value>,
     /// The RFC 8693 §4.1 `act` claim, when anyone acts for the subject.
     act: Option<serde_json::Value>,
+    confirmation: Option<Confirmation>,
+}
+
+fn presented_with_its_certificate(
+    claims: &JwtClaim,
+    certificate: Option<&ClientCertificate>,
+) -> bool {
+    claims
+        .cnf
+        .as_ref()
+        .is_none_or(|confirmation| confirmation.is_satisfied_by(certificate))
 }
 
 /// The `act` claim of the issued token (RFC 8693 §4.1). A new actor wraps
@@ -635,6 +663,7 @@ fn exchanged_claims(
     claims.iat = now;
     claims.typ = ClaimsTyp::Bearer;
     claims.azp = token.azp;
+    claims.cnf = token.confirmation;
     claims.scope = token.scope;
     claims.additional_claims = token.mapped;
     if let Some(act) = token.act {
@@ -664,6 +693,10 @@ mod tests {
     use crate::domain::authentication::client_authentication::ClientCredential;
     use crate::domain::authentication::token_exchange::ports::MockSubjectTokenIssuer;
     use crate::domain::authentication::token_exchange::value_objects::TokenExchangeInput;
+    use crate::domain::certificate::{
+        CertificateIdentity, CertificatePublicKey, CertificateThumbprint, DistinguishedName,
+        SubjectAlternativeNames,
+    };
     use crate::domain::client::entities::token_exchange_policy::TokenExchangePolicyDefinition;
     use crate::domain::client::ports::{MockClientRepository, MockTokenExchangePolicyRepository};
     use crate::domain::common::services::tests::{
@@ -725,6 +758,7 @@ mod tests {
             client_id: None,
             sid: Some(Uuid::new_v4()),
             additional_claims: HashMap::from([("roles".to_string(), json!(["reader"]))]),
+            cnf: None,
         }
     }
 
@@ -1289,6 +1323,86 @@ mod tests {
         assert_eq!(err, TokenExchangeError::InvalidClient);
     }
 
+    const FIRST_THUMBPRINT: &str = "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU";
+    const SECOND_THUMBPRINT: &str = "LCa0a2j_xo_5m0U8HTBBNBNCLXBkg7-g-YpeiGJm564";
+
+    fn certificate(thumbprint: &str) -> ClientCertificate {
+        ClientCertificate::new(
+            vec![0x30],
+            CertificateThumbprint::try_from(thumbprint.to_string()).expect("thumbprint"),
+            CertificateIdentity {
+                subject: DistinguishedName::default(),
+                alternative_names: SubjectAlternativeNames::default(),
+                public_key: CertificatePublicKey::Unsupported,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn spec_2132_4_a_bound_subject_token_is_exchanged_only_with_its_certificate() {
+        let (realm, requester, user) = standard();
+        let held = certificate(FIRST_THUMBPRINT);
+        let mut subject = subject_claims(&user, REQUESTER, "openid", 3600);
+        subject.cnf = Some(Confirmation::of_certificate(&held));
+
+        for presented in [None, Some(certificate(SECOND_THUMBPRINT))] {
+            let harness = Harness::new(&realm, requester.clone(), subject.clone());
+            let mut request = params(&realm, input(None, None));
+            request.client_certificate = presented;
+
+            let err = harness
+                .build()
+                .exchange(request)
+                .await
+                .expect_err("a bound token needs its certificate");
+
+            assert_eq!(err, TokenExchangeError::InvalidRequest);
+            assert!(harness.nothing_issued());
+        }
+
+        let harness = Harness::new(&realm, requester, subject);
+        let mut request = params(&realm, input(None, None));
+        request.client_certificate = Some(held);
+        harness
+            .build()
+            .exchange(request)
+            .await
+            .expect("the certificate of the token is presented");
+
+        assert_eq!(harness.issued().cnf, None);
+    }
+
+    #[tokio::test]
+    async fn spec_2132_1_an_exchanged_token_is_bound_to_the_certificate_of_the_requester() {
+        let (realm, mut requester, user) = standard();
+        requester.tls_client_certificate_bound_access_tokens = true;
+        let subject = subject_claims(&user, REQUESTER, "openid", 3600);
+        let presented = certificate(FIRST_THUMBPRINT);
+
+        let without = Harness::new(&realm, requester.clone(), subject.clone());
+        let err = without
+            .build()
+            .exchange(params(&realm, input(None, None)))
+            .await
+            .expect_err("a bound-token client presents a certificate");
+        assert_eq!(err, TokenExchangeError::InvalidRequest);
+        assert!(without.nothing_issued());
+
+        let harness = Harness::new(&realm, requester, subject);
+        let mut request = params(&realm, input(None, None));
+        request.client_certificate = Some(presented.clone());
+        harness
+            .build()
+            .exchange(request)
+            .await
+            .expect("exchange should succeed");
+
+        assert_eq!(
+            harness.issued().cnf,
+            Some(Confirmation::of_certificate(&presented))
+        );
+    }
+
     #[tokio::test]
     async fn a_wrong_secret_is_refused() {
         let (realm, requester, user) = standard();
@@ -1654,6 +1768,47 @@ mod tests {
             issued.additional_claims["act"],
             json!({ "sub": actor.sub, "client_id": REQUESTER })
         );
+    }
+
+    #[tokio::test]
+    async fn spec_2132_4_a_bound_actor_token_is_exchanged_only_with_its_certificate() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid", 3600);
+        let held = certificate(FIRST_THUMBPRINT);
+        let mut actor = actor_claims(&realm, REQUESTER);
+        actor.cnf = Some(Confirmation::of_certificate(&held));
+        let delegating = || {
+            Harness::new(&realm, requester.clone(), subject.clone())
+                .with_client(client(&realm, AUDIENCE))
+                .with_policy(delegating_policy(&realm, &requester))
+                .with_actor(actor.clone())
+        };
+
+        for presented in [None, Some(certificate(SECOND_THUMBPRINT))] {
+            let harness = delegating();
+            let mut request = params(&realm, delegated(Some(AUDIENCE)));
+            request.client_certificate = presented;
+
+            let err = harness
+                .build()
+                .exchange(request)
+                .await
+                .expect_err("a bound actor token needs its certificate");
+
+            assert_eq!(err, TokenExchangeError::InvalidRequest);
+            assert!(harness.nothing_issued());
+        }
+
+        let harness = delegating();
+        let mut request = params(&realm, delegated(Some(AUDIENCE)));
+        request.client_certificate = Some(held);
+        harness
+            .build()
+            .exchange(request)
+            .await
+            .expect("the certificate of the actor token is presented");
+
+        assert_eq!(harness.issued().sub, user.id);
     }
 
     #[tokio::test]

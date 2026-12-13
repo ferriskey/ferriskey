@@ -120,6 +120,8 @@ where
                 consent_required: true,
                 registration_source: ClientRegistrationSource::Dynamic,
                 auth: validated.auth.clone(),
+                tls_client_certificate_bound_access_tokens: validated
+                    .certificate_bound_access_tokens,
             })
             .await
             .map_err(internal)?;
@@ -153,6 +155,7 @@ where
             response_types: validated.response_types,
             scope: effective_scope(validated.scopes.as_deref().unwrap_or_default()),
             tls_client_auth: TlsClientAuthSubject::of(validated.auth.certificate_subject.as_ref()),
+            tls_client_certificate_bound_access_tokens: validated.certificate_bound_access_tokens,
             jwks: validated.auth.jwks,
             jwks_uri: validated.auth.jwks_uri,
         })
@@ -199,7 +202,7 @@ where
 
         if !certificates.admits(&request) {
             return Err(RegistrationError::InvalidClientMetadata(
-                "client certificate methods are not enabled on this server",
+                "client certificates are not enabled on this server",
             ));
         }
 
@@ -352,6 +355,32 @@ mod tests {
                     "acme",
                     ip(1),
                     request(CERTIFICATE_METHOD),
+                    CertificateHandling::Off
+                )
+                .await,
+            Err(RegistrationError::InvalidClientMetadata(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn bound_tokens_are_refused_while_certificate_handling_is_off() {
+        let service = service(
+            MockClientRepository::new(),
+            MockRedirectUriRepository::new(),
+            IpRateLimiter::per_minute(10),
+            RealmBudget::per_hour(10),
+        );
+        let asking_for_bound_tokens = ClientRegistrationRequest {
+            tls_client_certificate_bound_access_tokens: Some(true),
+            ..request("none")
+        };
+
+        assert!(matches!(
+            service
+                .register(
+                    "acme",
+                    ip(1),
+                    asking_for_bound_tokens,
                     CertificateHandling::Off
                 )
                 .await,

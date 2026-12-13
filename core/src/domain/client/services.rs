@@ -302,6 +302,8 @@ where
                 registration_source:
                     crate::domain::client::entities::ClientRegistrationSource::Admin,
                 auth,
+                tls_client_certificate_bound_access_tokens: input
+                    .tls_client_certificate_bound_access_tokens,
             })
             .await?;
 
@@ -1428,6 +1430,7 @@ mod tests {
                 jwks: None,
                 jwks_uri: None,
                 certificate_subject: None,
+                tls_client_certificate_bound_access_tokens: None,
             }
         }
 
@@ -1704,6 +1707,7 @@ mod tests {
                     jwks: None,
                     jwks_uri: None,
                     certificate_subject: None,
+                    tls_client_certificate_bound_access_tokens: false,
                 },
             )
             .await
@@ -1766,6 +1770,7 @@ mod tests {
                         jwks: None,
                         jwks_uri: None,
                         certificate_subject: None,
+                        tls_client_certificate_bound_access_tokens: None,
                     },
                 },
             )
@@ -2051,6 +2056,7 @@ mod tests {
                 jwks: None,
                 jwks_uri: None,
                 certificate_subject: None,
+                tls_client_certificate_bound_access_tokens: None,
             }
         }
 

@@ -42,6 +42,7 @@ use crate::domain::authentication::client_assertion::ports::{
 };
 use crate::domain::authentication::client_authentication::{
     ClientGrant, ClientPresentation, ClientProof, authenticate_client, authorize_client,
+    bound_thumbprint, ensure_refresh_binding, refresh_binding, token_binding,
 };
 use crate::domain::authentication::login_context::{LoginContext, VerifiedLogin};
 use crate::domain::authentication::mapper_engine::{
@@ -49,6 +50,7 @@ use crate::domain::authentication::mapper_engine::{
 };
 use crate::domain::authentication::scope::resolve_requested_scope;
 use crate::domain::authentication::service_account_cache::{ServiceAccount, ServiceAccountCache};
+use crate::domain::certificate::Confirmation;
 use crate::domain::maintenance::ports::{
     MaintenanceWhitelistRepository, RealmMaintenanceWhitelistRepository,
 };
@@ -95,8 +97,8 @@ use crate::domain::{
         JwtError, OpaqueRefreshToken, PresentedRefreshToken, RefreshTokenHash,
         entities::{ClaimsTyp, IdTokenClaims, JwkKey, Jwt, JwtClaim, JwtKeyPair},
         ports::{
-            AccessTokenRepository, ConsumeOutcome, RefreshTokenRepository, RefreshTokenSuccessor,
-            RotateOutcome,
+            AccessTokenRepository, ConsumeOutcome, RefreshBinding, RefreshTokenRepository,
+            RefreshTokenSuccessor, RotateOutcome,
         },
     },
     realm::{
@@ -1956,6 +1958,7 @@ where
             access_claims.aud = vec![resource.clone()];
         }
         access_claims.additional_claims = access_mapper_output.claims;
+        access_claims.cnf = input.confirmation.clone();
 
         // `preferred_username` and `email` are now injected exclusively via protocol
         // mappers bound to the `profile` / `email` scopes.  Clearing the hard-coded
@@ -2063,6 +2066,7 @@ where
             auth_time: None,
             authentication: None,
             resource: None,
+            confirmation: None,
         };
 
         // Effective role scope mappings: the user's directly-assigned roles plus roles inherited
@@ -2592,6 +2596,7 @@ where
                             plan.hash(),
                             Some(input.client_id.clone()),
                             signed.claims.scope.clone(),
+                            bound_thumbprint(input.confirmation.as_ref()),
                         )
                         .await
                         .map_err(|_| CoreError::InternalServerError)
@@ -2647,6 +2652,7 @@ where
             auth_time: None,
             authentication: None,
             resource: None,
+            confirmation: None,
         };
 
         let client_scopes = self
@@ -3177,6 +3183,7 @@ where
                         &auth_session.acr_request(),
                     ),
                     resource,
+                    confirmation: params.confirmation,
                 },
             )
             .await
@@ -3358,6 +3365,7 @@ where
                     auth_time: None,
                     authentication: None,
                     resource,
+                    confirmation: params.confirmation,
                 },
                 id_token,
                 &account.membership,
@@ -3753,6 +3761,7 @@ where
                     auth_time: Some(user_session.authenticated_at.timestamp()),
                     authentication,
                     resource,
+                    confirmation: params.confirmation,
                 },
             )
             .instrument(info_span!("auth.password.create_jwt"))
@@ -3797,8 +3806,17 @@ where
         }
     }
 
-    async fn refusal_for_unconsumed_refresh_token(&self, hash: RefreshTokenHash) -> CoreError {
+    async fn refusal_for_unconsumed_refresh_token(
+        &self,
+        hash: RefreshTokenHash,
+        binding: &RefreshBinding,
+    ) -> CoreError {
         match self.refresh_token_repository.get_by_hash(hash).await {
+            Ok(Some(stored)) if !binding.allows(stored.certificate_thumbprint.as_deref()) => {
+                CoreError::InvalidGrant(
+                    "This refresh token is bound to another certificate.".to_string(),
+                )
+            }
             Ok(Some(stored)) if !stored.status.is_active() => {
                 warn!(
                     family_id = %stored.family_id,
@@ -3832,6 +3850,8 @@ where
         let plan = RefreshPlan::new(self.refresh_token_format, lifetimes.refresh_token)?;
         let hash = token.hash();
 
+        let binding = refresh_binding(&client, params.presented_certificate.as_ref());
+
         if params.resource.is_some()
             && let Some(stored) = self
                 .refresh_token_repository
@@ -3855,7 +3875,9 @@ where
                     jti: plan.jti,
                     expires_at: Some(plan.expires_at),
                     token_hash: plan.hash(),
+                    certificate_thumbprint: bound_thumbprint(params.confirmation.as_ref()),
                 },
+                binding.clone(),
             )
             .await
             .map_err(|_| CoreError::InternalServerError)?;
@@ -3865,7 +3887,9 @@ where
             successor,
         } = outcome
         else {
-            return Err(self.refusal_for_unconsumed_refresh_token(hash).await);
+            return Err(self
+                .refusal_for_unconsumed_refresh_token(hash, &binding)
+                .await);
         };
         let family_id = consumed.family_id;
 
@@ -3953,6 +3977,7 @@ where
                     auth_time: None,
                     authentication,
                     resource,
+                    confirmation: params.confirmation,
                 },
                 plan,
                 RefreshRow::AlreadyStored,
@@ -3994,6 +4019,11 @@ where
         let client = params.client;
 
         authorize_client(&client, params.client_proof, ClientGrant::RefreshToken)?;
+
+        ensure_refresh_binding(
+            stored.certificate_thumbprint.as_deref(),
+            &refresh_binding(&client, params.presented_certificate.as_ref()),
+        )?;
 
         if !stored.status.is_active() {
             warn!(
@@ -4057,6 +4087,7 @@ where
                 plan.hash(),
                 Some(params.client_id.clone()),
                 claims.scope.clone(),
+                bound_thumbprint(params.confirmation.as_ref()),
             )
             .await
             .map_err(|_| CoreError::InternalServerError)?;
@@ -4104,6 +4135,7 @@ where
                             auth_time: None,
                             authentication,
                             resource,
+                            confirmation: params.confirmation,
                         },
                         plan,
                         RefreshRow::AlreadyStored,
@@ -5233,6 +5265,7 @@ where
             client_id: Some(claims.azp),
             username: claims.preferred_username,
             sub: Some(claims.sub.to_string()),
+            cnf: claims.cnf,
             token_type: Some(match claims.typ {
                 ClaimsTyp::Bearer => "Bearer".to_string(),
                 ClaimsTyp::Refresh => "Refresh".to_string(),
@@ -5689,28 +5722,39 @@ where
             )
         };
 
-        let params = GrantTypeParams {
-            realm: scope,
-            client,
-            base_url: input.base_url,
-            client_id: input.client_id,
-            client_proof,
-            code: input.code,
-            username: input.username,
-            password: input.password,
-            refresh_token: input.refresh_token,
-            redirect_uri: input.redirect_uri,
-            scope: input.scope,
-            code_verifier: input.code_verifier,
-            resource: input.resource,
-        };
+        let presented_certificate = input
+            .client_certificate
+            .as_ref()
+            .map(Confirmation::of_certificate);
 
-        let result = self
-            .authenticate_with_grant_type(grant_type, params)
-            .instrument(info_span!(
-                "auth.exchange_token.authenticate_with_grant_type"
-            ))
-            .await;
+        let result = match token_binding(&client, input.client_certificate.as_ref()) {
+            Ok(confirmation) => {
+                let params = GrantTypeParams {
+                    realm: scope,
+                    client,
+                    base_url: input.base_url,
+                    client_id: input.client_id,
+                    client_proof,
+                    code: input.code,
+                    username: input.username,
+                    password: input.password,
+                    refresh_token: input.refresh_token,
+                    redirect_uri: input.redirect_uri,
+                    scope: input.scope,
+                    code_verifier: input.code_verifier,
+                    resource: input.resource,
+                    confirmation,
+                    presented_certificate,
+                };
+
+                self.authenticate_with_grant_type(grant_type, params)
+                    .instrument(info_span!(
+                        "auth.exchange_token.authenticate_with_grant_type"
+                    ))
+                    .await
+            }
+            Err(refused) => Err(refused),
+        };
 
         let duration = (Utc::now() - exchange_start).num_milliseconds();
         match &result {
@@ -5780,6 +5824,12 @@ where
             .map_err(|_| CoreError::InvalidToken)?;
 
         let verified = self.verify_token(input.token, scope.id()).await?;
+
+        if let Some(confirmation) = &verified.cnf
+            && !confirmation.is_satisfied_by(input.client_certificate.as_ref())
+        {
+            return Err(CoreError::InvalidToken);
+        }
 
         let user = self
             .user_repository
@@ -6294,6 +6344,7 @@ where
                 base_url: issuer_base_url,
                 client_id: None,
                 scope: None,
+                confirmation: None,
             })
             .await?;
 
@@ -6807,6 +6858,12 @@ where
 
         if let Some(client) = client {
             let client_uuid = client.id;
+            let confirmation = match input.confirmation {
+                None if client.tls_client_certificate_bound_access_tokens => {
+                    return Err(CoreError::InvalidRequest);
+                }
+                confirmation => confirmation,
+            };
             let (scope, client_scopes) = self
                 .resolve_client_scopes(client_uuid, input.scope.as_deref())
                 .await?;
@@ -6835,6 +6892,7 @@ where
                         auth_time: Some(user_session.authenticated_at.timestamp()),
                         authentication: None,
                         resource: None,
+                        confirmation,
                     },
                 )
                 .await?;
@@ -6900,6 +6958,7 @@ where
                     plan.hash(),
                     Some(String::new()),
                     claims.scope.clone(),
+                    None,
                 )
                 .await
                 .map_err(|_| CoreError::InternalServerError)
@@ -7733,6 +7792,7 @@ mod tests {
             jwks: None,
             jwks_uri: None,
             certificate_subject: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 

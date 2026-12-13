@@ -132,6 +132,7 @@ pub async fn reset_password_with_token(
     let token = state
         .service
         .generate_tokens_for_user(GenerateTokensForUserInput {
+            confirmation: None,
             user_id: result.user_id,
             realm_id: result.realm_id,
             base_url,

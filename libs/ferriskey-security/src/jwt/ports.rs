@@ -26,6 +26,22 @@ pub struct RefreshTokenSuccessor {
     pub jti: Uuid,
     pub expires_at: Option<DateTime<Utc>>,
     pub token_hash: Option<RefreshTokenHash>,
+    pub certificate_thumbprint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshBinding {
+    Unchecked,
+    Presented(Option<String>),
+}
+
+impl RefreshBinding {
+    pub fn allows(&self, bound: Option<&str>) -> bool {
+        match (self, bound) {
+            (Self::Unchecked, _) | (_, None) => true,
+            (Self::Presented(presented), Some(bound)) => presented.as_deref() == Some(bound),
+        }
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -73,6 +89,7 @@ pub trait RefreshTokenRepository: Send + Sync {
         token_hash: Option<RefreshTokenHash>,
         client_id: Option<String>,
         scope: Option<String>,
+        certificate_thumbprint: Option<String>,
     ) -> impl Future<Output = Result<RefreshToken, SecurityError>> + Send;
 
     /// Create a new refresh token that belongs to an existing token family.
@@ -115,6 +132,7 @@ pub trait RefreshTokenRepository: Send + Sync {
         token_hash: Option<RefreshTokenHash>,
         client_id: Option<String>,
         scope: Option<String>,
+        certificate_thumbprint: Option<String>,
     ) -> impl Future<Output = Result<RotateOutcome, SecurityError>> + Send;
 
     fn consume_and_rotate(
@@ -122,6 +140,7 @@ pub trait RefreshTokenRepository: Send + Sync {
         hash: RefreshTokenHash,
         client_id: &str,
         successor: RefreshTokenSuccessor,
+        binding: RefreshBinding,
     ) -> impl Future<Output = Result<ConsumeOutcome, SecurityError>> + Send;
 
     fn get_by_hash(
