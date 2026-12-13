@@ -112,7 +112,8 @@ mod tests {
             scope: RealmScope::from_realm(realm),
             user,
             link: "https://auth.example/x".to_string(),
-            ttl_minutes: 15,
+            requested_at: chrono::Utc::now(),
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(15),
             user_agent: None,
         }
     }

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fmt, sync::Arc};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -85,13 +85,13 @@ impl LoginMailKind {
         }
     }
 
-    pub(crate) fn text_body(self, link: &str, ttl_minutes: i64) -> String {
+    pub(crate) fn text_body(self, link: &str, minutes_left: i64) -> String {
         match self {
             Self::MagicLink => format!(
-                "Click the link below to sign in:\n{link}\n\nThis link expires in {ttl_minutes} minutes.\n\nIf you did not request this, please ignore this email.",
+                "Click the link below to sign in:\n{link}\n\nThis link expires in {minutes_left} minutes.\n\nIf you did not request this, please ignore this email.",
             ),
             Self::PasswordReset => format!(
-                "A password reset was requested for your account.\n\nClick the link below to reset your password:\n{link}\n\nThis link expires in {ttl_minutes} minutes.\n\nIf you did not request this, please ignore this email.",
+                "A password reset was requested for your account.\n\nClick the link below to reset your password:\n{link}\n\nThis link expires in {minutes_left} minutes.\n\nIf you did not request this, please ignore this email.",
             ),
         }
     }
@@ -103,8 +103,41 @@ pub struct LoginMail {
     pub scope: RealmScope,
     pub user: User,
     pub link: String,
-    pub ttl_minutes: i64,
+    pub requested_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
     pub user_agent: Option<String>,
+}
+
+impl LoginMail {
+    fn minutes_left(&self, now: DateTime<Utc>) -> Option<i64> {
+        let seconds = (self.expires_at - now).num_seconds();
+
+        (seconds > 0).then(|| (seconds + 59) / 60)
+    }
+
+    fn template_variables(&self, minutes_left: i64) -> HashMap<String, String> {
+        let mut variables = HashMap::new();
+        variables.insert(
+            "user.first_name".to_string(),
+            self.user.firstname.clone().unwrap_or_default(),
+        );
+        variables.insert(
+            "user.last_name".to_string(),
+            self.user.lastname.clone().unwrap_or_default(),
+        );
+        variables.insert(
+            "user.email".to_string(),
+            self.user.email.clone().unwrap_or_default(),
+        );
+        insert_request_variables(
+            &mut variables,
+            self.requested_at,
+            self.user_agent.as_deref(),
+        );
+        variables.insert(self.kind.link_variable().to_string(), self.link.clone());
+        variables.insert("expiration".to_string(), format!("{minutes_left} minutes"));
+        variables
+    }
 }
 
 impl fmt::Debug for LoginMail {
@@ -164,12 +197,29 @@ where
         let kind = mail.kind;
         let realm = mail.scope.realm();
 
+        let Some(minutes_left) = mail.minutes_left(Utc::now()) else {
+            warn!(
+                user_id = %mail.user.id,
+                email_type = kind.email_type(),
+                "The link expired before its mail could be sent"
+            );
+            self.record_not_sent(
+                &mail,
+                "LINK_EXPIRED",
+                "The link expired before its mail could be sent".to_string(),
+                None,
+            )
+            .await;
+            return;
+        };
+
         match (
             kind.template_id(&mail.scope),
             self.smtp_config_repository.get_by_realm_id(realm.id).await,
         ) {
             (Some(template_id), Ok(Some(smtp_config))) => {
-                self.send(&mail, template_id, &smtp_config).await;
+                self.send(&mail, minutes_left, template_id, &smtp_config)
+                    .await;
             }
             (None, _) => {
                 warn!(
@@ -206,21 +256,22 @@ where
         }
     }
 
-    async fn send(&self, mail: &LoginMail, template_id: Uuid, smtp_config: &SmtpConfig) {
+    async fn send(
+        &self,
+        mail: &LoginMail,
+        minutes_left: i64,
+        template_id: Uuid,
+        smtp_config: &SmtpConfig,
+    ) {
         let kind = mail.kind;
         let realm = mail.scope.realm();
-        let body = kind.text_body(&mail.link, mail.ttl_minutes);
+        let body = kind.text_body(&mail.link, minutes_left);
 
         let html_body = self
             .render_email_template(
                 &mail.scope,
                 template_id,
-                &mail.user,
-                mail.user_agent.as_deref(),
-                &[
-                    (kind.link_variable(), mail.link.as_str()),
-                    ("expiration", &format!("{} minutes", mail.ttl_minutes)),
-                ],
+                &mail.template_variables(minutes_left),
             )
             .await
             .ok();
@@ -307,9 +358,7 @@ where
         &self,
         scope: &RealmScope,
         template_id: Uuid,
-        user: &User,
-        user_agent: Option<&str>,
-        extra_vars: &[(&str, &str)],
+        variables: &HashMap<String, String>,
     ) -> Result<String, CoreError> {
         let template = self
             .email_template_repository
@@ -324,25 +373,7 @@ where
         let mjml = self.template_renderer.render_to_intermediate(&structure)?;
         let html = self.template_renderer.render_to_html(&mjml)?;
 
-        let mut variables = HashMap::new();
-        variables.insert(
-            "user.first_name".to_string(),
-            user.firstname.clone().unwrap_or_default(),
-        );
-        variables.insert(
-            "user.last_name".to_string(),
-            user.lastname.clone().unwrap_or_default(),
-        );
-        variables.insert(
-            "user.email".to_string(),
-            user.email.clone().unwrap_or_default(),
-        );
-        insert_request_variables(&mut variables, Utc::now(), user_agent);
-        for (key, value) in extra_vars {
-            variables.insert(key.to_string(), value.to_string());
-        }
-
-        Ok(interpolate_variables(&html, &variables))
+        Ok(interpolate_variables(&html, variables))
     }
 }
 
@@ -518,7 +549,8 @@ mod tests {
             scope: RealmScope::from_realm(realm),
             user,
             link: "https://auth.example/realms/test-realm/x?token=SECRET-TOKEN".to_string(),
-            ttl_minutes: 15,
+            requested_at: Utc::now(),
+            expires_at: Utc::now() + chrono::Duration::minutes(15),
             user_agent: Some("Mozilla/5.0 (test)".to_string()),
         }
     }
@@ -542,7 +574,7 @@ mod tests {
             let template = Uuid::new_v4();
             let (mailer, sent, stored) = Harness::new().with_smtp().sending(|| Ok(())).mailer();
             let mail = mail(kind, Some(template));
-            let body = kind.text_body(&mail.link, mail.ttl_minutes);
+            let body = kind.text_body(&mail.link, 15);
 
             mailer.deliver(mail).await;
 
@@ -623,6 +655,77 @@ mod tests {
             assert_eq!(details["error_code"], "SMTP_NOT_CONFIGURED");
             assert_eq!(details["email_type"], email_type);
         }
+    }
+
+    fn queued_for(kind: LoginMailKind, waited: i64, left: i64) -> LoginMail {
+        let mut mail = mail(kind, Some(Uuid::new_v4()));
+        mail.requested_at = Utc::now() - chrono::Duration::minutes(waited);
+        mail.expires_at = Utc::now() + chrono::Duration::minutes(left);
+        mail
+    }
+
+    #[tokio::test]
+    async fn the_body_states_the_time_left_when_the_mail_is_sent() {
+        for (kind, _, _) in KINDS {
+            let (mailer, sent, _) = Harness::new().with_smtp().sending(|| Ok(())).mailer();
+
+            mailer.deliver(queued_for(kind, 20, 10)).await;
+
+            let sent = sent.lock().map(|g| g.clone()).unwrap_or_default();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].2.contains("expires in 10 minutes"), "{}", sent[0].2);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mail_whose_link_expired_in_the_queue_is_not_sent() {
+        for (kind, email_type, _) in KINDS {
+            let (mailer, sent, stored) = Harness::new().with_smtp().sending(|| Ok(())).mailer();
+
+            mailer.deliver(queued_for(kind, 31, -1)).await;
+
+            assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
+            let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
+            assert_eq!(stored.len(), 1);
+            assert!(matches!(
+                stored[0].event_type,
+                SecurityEventType::EmailNotSent
+            ));
+            let details = details(&stored[0]);
+            assert_eq!(details["error_code"], "LINK_EXPIRED");
+            assert_eq!(details["email_type"], email_type);
+        }
+    }
+
+    #[test]
+    fn the_template_carries_the_time_of_the_request_and_the_time_left() {
+        for (kind, _, _) in KINDS {
+            let mail = queued_for(kind, 20, 10);
+
+            let variables = mail.template_variables(10);
+
+            assert_eq!(
+                variables["requested_at"],
+                mail.requested_at
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            );
+            assert_eq!(variables["expiration"], "10 minutes");
+            assert_eq!(variables["user_agent"], "Mozilla/5.0 (test)");
+            assert_eq!(variables[kind.link_variable()], mail.link);
+        }
+    }
+
+    #[test]
+    fn the_time_left_rounds_up_to_the_minute_and_ends_at_expiry() {
+        let now = Utc::now();
+        let mut mail = mail(LoginMailKind::MagicLink, None);
+
+        mail.expires_at = now + chrono::Duration::seconds(15 * 60 - 2);
+        assert_eq!(mail.minutes_left(now), Some(15));
+        mail.expires_at = now + chrono::Duration::seconds(1);
+        assert_eq!(mail.minutes_left(now), Some(1));
+        mail.expires_at = now;
+        assert_eq!(mail.minutes_left(now), None);
     }
 
     #[test]

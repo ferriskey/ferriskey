@@ -1988,7 +1988,8 @@ where
             .await
             .map_err(|_| CoreError::InternalServerError)?;
         let ttl_minutes = settings.magic_link_ttl;
-        let expires_at = Utc::now() + Duration::minutes(ttl_minutes as i64);
+        let requested_at = Utc::now();
+        let expires_at = requested_at + Duration::minutes(ttl_minutes as i64);
         let auth_session_code = input
             .session_code
             .as_deref()
@@ -2036,7 +2037,8 @@ where
                 scope,
                 user,
                 link,
-                ttl_minutes: ttl_minutes as i64,
+                requested_at,
+                expires_at,
                 user_agent: input.user_agent,
             })
             .await;
@@ -2228,8 +2230,8 @@ where
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
-        let ttl_minutes = 30i64;
-        let expires_at = Utc::now() + Duration::minutes(ttl_minutes);
+        let requested_at = Utc::now();
+        let expires_at = requested_at + Duration::minutes(30);
 
         let auth_session_code = input
             .session_code
@@ -2264,7 +2266,8 @@ where
                 scope,
                 user,
                 link,
-                ttl_minutes,
+                requested_at,
+                expires_at,
                 user_agent: input.user_agent,
             })
             .await;
@@ -3181,7 +3184,10 @@ mod tests {
         assert_eq!(mails.len(), 1);
         assert_eq!(mails[0].kind, LoginMailKind::PasswordReset);
         assert_eq!(mails[0].user.id, user.id);
-        assert_eq!(mails[0].ttl_minutes, 30);
+        assert_eq!(
+            (mails[0].expires_at - mails[0].requested_at).num_minutes(),
+            30
+        );
         assert_eq!(mails[0].user_agent.as_deref(), Some("Mozilla/5.0 (test)"));
         assert!(
             mails[0].link.starts_with(
