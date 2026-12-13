@@ -56,7 +56,7 @@ The extractor `PresentedCertificate(Option<ClientCertificate>)` lives in `ferris
 
 - `ferriskey-domain::certificate`: `ClientCertificate`, `CertificateThumbprint`, later `DistinguishedName`, `SubjectAlternativeNames`, `CertificatePublicKey`. Plain data, no parser.
 - `ferriskey-security::certificate`: `parse_client_certificate(der) -> Result<ClientCertificate, CertificateError>` on `x509-parser`, thumbprint on `aws-lc-rs`.
-- `ClientCredential` is unchanged. The certificate travels beside it, because a secret or assertion client can still ask for bound tokens.
+- `ClientCredential` is unchanged. The certificate travels beside it in `ClientPresentation`, because a secret or assertion client can still ask for bound tokens.
 
 ### Ports
 
@@ -80,11 +80,12 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 
 1. Chain validation happens in FerrisKey against the realm's trust anchors. The proxy forwards without validating. A shared proxy cannot hold the CA of every tenant.
 2. A subject DN is compared structurally, in RFC 4514 order, as RFC 8705 and Keycloak's exact mode do. A pattern is matched against the RFC 4514 string and against the same string with `, ` separators, which is what Keycloak's regular expressions were written for.
-3. A self-signed certificate matches a registered JWK by `x5c[0]`, or by public key when the JWK has no `x5c`. The handshake proved possession of that key. Behind a proxy this holds only when the proxy overwrites `SERVER_CLIENT_CERT_HEADER` on every request it forwards: the header is trusted by the address of the proxy, so a value sent by a client and passed on would be taken for a certificate the proxy saw.
+3. A self-signed certificate matches a registered JWK by `x5c[0]`, or by public key when the JWK has no `x5c`. The handshake proved possession of that key. Behind a proxy this holds only when the proxy overwrites `SERVER_CLIENT_CERT_HEADER` on every request it forwards: the header is trusted by the address of the proxy, so a value sent by a client and passed on would be taken for a certificate the proxy saw. The validity period of a self-signed certificate is not read (RFC 8705 §2.2): the registered key is what is trusted, and it is withdrawn by removing it from the keys of the client. A confidential client keeps the secret generated when it was created whatever its method: the secret is refused while the method is a certificate one, and serves again once the method is a secret one.
 4. Introspection returns `cnf` and stays `active`. The caller is the resource server with its own certificate (RFC 8705 §3.2). This departs from the acceptance line first written in #2132.
 5. Refresh tokens are bound for public clients only. A confidential client rotates its certificate and keeps its refresh tokens; it authenticates on every refresh.
 6. Realm rules (#2133) apply to confidential clients. A browser client cannot present a certificate, and the console is one.
-7. Acceptance lines are `spec_<issue>_<n>_*` tests in `api/tests/mtls_*_test.rs`. No new cucumber binary: the CI script special-cases `harness = false` binaries by name.
+7. Certificate methods are refused at the HTTP boundary while certificate handling is off (`check_certificate_method`): whether a certificate can arrive is a property of the deployment, not of the realm. A client imported with such a method fails closed.
+8. Acceptance lines are `spec_<issue>_<n>_*` tests in `api/tests/mtls_*_test.rs`. No new cucumber binary: the CI script special-cases `harness = false` binaries by name.
 
 ## Acceptance
 
@@ -171,8 +172,8 @@ Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. 
 
 | Order | Issue | Branch | Status |
 |---|---|---|---|
-| 1 | #2127 | `feat/2127-mtls-client-certificate-header` | in flight |
-| 2 | #2128 | `feat/2128-mtls-self-signed-client-auth` | pending |
+| 1 | #2127 | `feat/2127-mtls-client-certificate-header` | PR #2138 |
+| 2 | #2128 | `feat/2128-mtls-self-signed-client-auth` | in review |
 | 3 | #2129 | `feat/2129-mtls-pki-client-auth` | pending |
 | 4 | #2130 | `feat/2130-mtls-revocation` | pending |
 | 5 | #2131 | `feat/2131-mtls-subject-dn-pattern` | pending |

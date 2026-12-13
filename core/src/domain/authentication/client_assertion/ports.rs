@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::domain::authentication::client_assertion::entities::ClientAssertionError;
 use crate::domain::authentication::client_authentication::{ClientAssertion, ClientProof};
+use crate::domain::certificate::ClientCertificate;
 use crate::domain::client::entities::Client;
 use crate::domain::common::entities::app_errors::CoreError;
 
@@ -46,4 +47,24 @@ pub trait ClientAssertionVerifier: Send + Sync {
         client: &Client,
         assertion: &ClientAssertion,
     ) -> impl Future<Output = Result<ClientProof, CoreError>> + Send;
+}
+
+#[cfg_attr(test, mockall::automock)]
+pub trait ClientCertificateVerifier: Send + Sync {
+    fn verify_certificate(
+        &self,
+        client: &Client,
+        certificate: &ClientCertificate,
+    ) -> impl Future<Output = Result<ClientProof, CoreError>> + Send;
+}
+
+#[cfg(test)]
+impl ClientCertificateVerifier for MockClientAssertionVerifier {
+    async fn verify_certificate(
+        &self,
+        _client: &Client,
+        _certificate: &ClientCertificate,
+    ) -> Result<ClientProof, CoreError> {
+        Err(CoreError::ClientAuthenticationFailed)
+    }
 }

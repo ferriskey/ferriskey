@@ -4,6 +4,7 @@ use ferriskey_api_core::api_entities::api_error::ApiError;
 use ferriskey_core::domain::authentication::client_authentication::{
     ClientAssertion, ClientCredential, JWT_BEARER_ASSERTION_TYPE,
 };
+use ferriskey_core::domain::certificate::ClientCertificate;
 
 use crate::basic_auth::try_parse_basic_client_credentials;
 
@@ -23,6 +24,20 @@ pub struct ClientAuthParams<'a> {
 pub struct PresentedClient {
     pub client_id: String,
     pub credential: ClientCredential,
+    pub certificate: Option<ClientCertificate>,
+}
+
+impl PresentedClient {
+    pub fn with_certificate(self, certificate: Option<ClientCertificate>) -> Self {
+        Self {
+            certificate,
+            ..self
+        }
+    }
+
+    pub fn proves_nothing(&self) -> bool {
+        !self.credential.is_present() && self.certificate.is_none()
+    }
 }
 
 /// The `aud` values an assertion sent to `endpoint_path` may carry: the realm
@@ -56,10 +71,12 @@ pub fn presented_client(
             Some((client_id, secret)) => PresentedClient {
                 client_id,
                 credential: ClientCredential::secret(secret),
+                certificate: None,
             },
             None => PresentedClient {
                 client_id: params.client_id.unwrap_or_default().to_string(),
                 credential: ClientCredential::from_secret(params.client_secret.map(str::to_string)),
+                certificate: None,
             },
         });
     };
@@ -85,6 +102,7 @@ pub fn presented_client(
             assertion.to_string(),
             audiences(),
         )),
+        certificate: None,
     })
 }
 

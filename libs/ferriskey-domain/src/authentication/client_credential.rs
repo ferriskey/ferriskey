@@ -1,5 +1,7 @@
 use maskass::Masked;
 
+use crate::certificate::ClientCertificate;
+
 pub const JWT_BEARER_ASSERTION_TYPE: &str =
     "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
@@ -52,4 +54,11 @@ pub enum ClientProof {
     Secret,
     SecretJwt,
     PrivateKeyJwt,
+    SelfSignedCertificate,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ClientPresentation<'a> {
+    pub credential: &'a ClientCredential,
+    pub certificate: Option<&'a ClientCertificate>,
 }

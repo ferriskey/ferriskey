@@ -10,7 +10,7 @@ use axum::{
 use ferriskey_api_core::app_state::AppState;
 use ferriskey_api_core::request_context::RequestContext;
 use ferriskey_core::domain::client_registration::entities::{
-    ClientRegistrationRequest, ClientRegistrationResponse, RegistrationError,
+    CertificateHandling, ClientRegistrationRequest, ClientRegistrationResponse, RegistrationError,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -105,9 +105,14 @@ pub async fn register_client(
         }
     };
 
+    let certificates = match state.args.server.client_certificates_enabled() {
+        true => CertificateHandling::On,
+        false => CertificateHandling::Off,
+    };
+
     match state
         .service
-        .register_client(&realm_name, source_ip, request)
+        .register_client(&realm_name, source_ip, request, certificates)
         .await
     {
         Ok(registered) => (

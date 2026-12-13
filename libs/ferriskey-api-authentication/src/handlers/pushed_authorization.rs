@@ -6,6 +6,7 @@ use axum::{
 };
 use ferriskey_api_core::api_entities::api_error::{ApiError, ApiErrorResponse};
 use ferriskey_api_core::app_state::AppState;
+use ferriskey_api_core::client_certificate::PresentedCertificate;
 use ferriskey_api_core::request_context::RequestContext;
 use ferriskey_api_core::url::FullUrl;
 use ferriskey_core::domain::authentication::pushed_authorization::entities::{
@@ -155,12 +156,13 @@ fn pushed_request_error(error: CoreError) -> ApiError {
         (status = 500, description = "Internal Server Error", body = ApiErrorResponse),
     )
 )]
-#[instrument(skip(state, form, headers, context), fields(realm_name = %realm_name))]
+#[instrument(skip(state, form, headers, context, certificate), fields(realm_name = %realm_name))]
 pub async fn push_authorization_request(
     Path(realm_name): Path<String>,
     State(state): State<AppState>,
     FullUrl(_, base_url): FullUrl,
     context: RequestContext,
+    PresentedCertificate(certificate): PresentedCertificate,
     headers: HeaderMap,
     form: Result<Form<PushedAuthorizationRequestForm>, FormRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -200,6 +202,7 @@ pub async fn push_authorization_request(
             realm_name,
             client_id: client_id.clone(),
             client_credential: presented.credential,
+            client_certificate: certificate,
             parameters,
             ip_address: context.ip_address,
             user_agent: context.user_agent,

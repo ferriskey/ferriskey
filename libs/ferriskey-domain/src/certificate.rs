@@ -40,15 +40,54 @@ impl From<CertificateThumbprint> for String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedCurve {
+    P256,
+    P384,
+    P521,
+    Ed25519,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CertificatePublicKey {
+    Rsa {
+        modulus: Vec<u8>,
+        exponent: Vec<u8>,
+    },
+    EllipticCurve {
+        curve: NamedCurve,
+        x: Vec<u8>,
+        y: Vec<u8>,
+    },
+    OctetKeyPair {
+        curve: NamedCurve,
+        x: Vec<u8>,
+    },
+    Unsupported,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCertificate {
     der: Vec<u8>,
     thumbprint: CertificateThumbprint,
+    public_key: CertificatePublicKey,
 }
 
 impl ClientCertificate {
-    pub fn new(der: Vec<u8>, thumbprint: CertificateThumbprint) -> Self {
-        Self { der, thumbprint }
+    pub fn new(
+        der: Vec<u8>,
+        thumbprint: CertificateThumbprint,
+        public_key: CertificatePublicKey,
+    ) -> Self {
+        Self {
+            der,
+            thumbprint,
+            public_key,
+        }
+    }
+
+    pub fn public_key(&self) -> &CertificatePublicKey {
+        &self.public_key
     }
 
     pub fn der(&self) -> &[u8] {

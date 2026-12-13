@@ -32,15 +32,17 @@ pub enum TokenEndpointAuthMethod {
     ClientSecretPost,
     ClientSecretJwt,
     PrivateKeyJwt,
+    SelfSignedTlsClientAuth,
 }
 
 impl TokenEndpointAuthMethod {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::None,
         Self::ClientSecretBasic,
         Self::ClientSecretPost,
         Self::ClientSecretJwt,
         Self::PrivateKeyJwt,
+        Self::SelfSignedTlsClientAuth,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -50,7 +52,12 @@ impl TokenEndpointAuthMethod {
             Self::ClientSecretPost => "client_secret_post",
             Self::ClientSecretJwt => "client_secret_jwt",
             Self::PrivateKeyJwt => "private_key_jwt",
+            Self::SelfSignedTlsClientAuth => "self_signed_tls_client_auth",
         }
+    }
+
+    pub fn requires_certificate(self) -> bool {
+        self == Self::SelfSignedTlsClientAuth
     }
 
     pub fn is_public(self) -> bool {
@@ -58,7 +65,7 @@ impl TokenEndpointAuthMethod {
     }
 
     pub fn uses_client_keys(self) -> bool {
-        self == Self::PrivateKeyJwt
+        matches!(self, Self::PrivateKeyJwt | Self::SelfSignedTlsClientAuth)
     }
 
     pub fn needs_secret(self) -> bool {
@@ -129,7 +136,7 @@ pub enum InvalidClientAuth {
     MethodMismatch,
     #[error("jwks and jwks_uri cannot both be set")]
     BothKeySources,
-    #[error("private_key_jwt needs jwks or jwks_uri")]
+    #[error("this authentication method needs jwks or jwks_uri")]
     MissingKeys,
     #[error("jwks is not a JWK set: {0}")]
     MalformedKeySet(&'static str),
@@ -339,6 +346,41 @@ mod tests {
             .validate(false),
             Err(InvalidClientAuth::BothKeySources)
         );
+    }
+
+    #[test]
+    fn spec_2128_4_a_self_signed_certificate_method_needs_a_key_source() {
+        use TokenEndpointAuthMethod::SelfSignedTlsClientAuth;
+        assert_eq!(
+            settings(SelfSignedTlsClientAuth, None, None).validate(false),
+            Err(InvalidClientAuth::MissingKeys)
+        );
+        assert!(
+            settings(SelfSignedTlsClientAuth, None, JWKS_URI)
+                .validate(false)
+                .is_ok()
+        );
+        assert!(
+            settings(SelfSignedTlsClientAuth, Some(rsa_public()), None)
+                .validate(false)
+                .is_ok()
+        );
+        assert_eq!(
+            settings(SelfSignedTlsClientAuth, Some(rsa_public()), None).validate(true),
+            Err(InvalidClientAuth::MethodMismatch)
+        );
+    }
+
+    #[test]
+    fn only_certificate_methods_require_a_certificate() {
+        for method in TokenEndpointAuthMethod::ALL {
+            assert_eq!(
+                method.requires_certificate(),
+                method == TokenEndpointAuthMethod::SelfSignedTlsClientAuth,
+                "{method}"
+            );
+            assert!(!(method.requires_certificate() && method.needs_secret()));
+        }
     }
 
     #[test]

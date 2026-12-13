@@ -5,14 +5,17 @@ use jsonwebtoken::jwk::{Jwk, JwkSet, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
 use tracing::warn;
 
+use crate::domain::authentication::client_assertion::certificate::key_set_holds;
 use crate::domain::authentication::client_assertion::entities::{
     ASSERTION_LEEWAY_SECONDS, AssertionClaims, CLIENT_SECRET_JWT_ALGORITHMS, ClientAssertionError,
     MAX_ASSERTION_LIFETIME_SECONDS, MAX_JTI_CHARS, PRIVATE_KEY_JWT_ALGORITHMS,
 };
 use crate::domain::authentication::client_assertion::ports::{
-    ClientAssertionReplayStore, ClientAssertionVerifier, ClientJwksFetcher,
+    ClientAssertionReplayStore, ClientAssertionVerifier, ClientCertificateVerifier,
+    ClientJwksFetcher,
 };
 use crate::domain::authentication::client_authentication::{ClientAssertion, ClientProof};
+use crate::domain::certificate::ClientCertificate;
 use crate::domain::client::entities::Client;
 use crate::domain::client::entities::auth_method::{ClientKeySource, TokenEndpointAuthMethod};
 use crate::domain::common::entities::app_errors::CoreError;
@@ -140,6 +143,59 @@ where
     }
 }
 
+impl<J, S> ClientAssertionVerifierImpl<J, S>
+where
+    J: ClientJwksFetcher,
+    S: ClientAssertionReplayStore,
+{
+    async fn check_certificate(
+        &self,
+        client: &Client,
+        certificate: &ClientCertificate,
+    ) -> Result<ClientProof, ClientAssertionError> {
+        if client.token_endpoint_auth_method != TokenEndpointAuthMethod::SelfSignedTlsClientAuth {
+            return Err(ClientAssertionError::MethodMismatch);
+        }
+
+        let held = match client.key_source().ok_or(ClientAssertionError::NoKeys)? {
+            ClientKeySource::Inline(jwks) => {
+                let set: JwkSet = serde_json::from_value(jwks.0.clone())
+                    .map_err(|_| ClientAssertionError::NoKeys)?;
+                key_set_holds(&set, certificate)
+            }
+            ClientKeySource::Uri(uri) => {
+                key_set_holds(&self.jwks_fetcher.fetch(uri, false).await?, certificate)
+                    || key_set_holds(&self.jwks_fetcher.fetch(uri, true).await?, certificate)
+            }
+        };
+
+        if held {
+            Ok(ClientProof::SelfSignedCertificate)
+        } else {
+            Err(ClientAssertionError::UnknownCertificate)
+        }
+    }
+}
+
+impl<J, S> ClientCertificateVerifier for ClientAssertionVerifierImpl<J, S>
+where
+    J: ClientJwksFetcher,
+    S: ClientAssertionReplayStore,
+{
+    async fn verify_certificate(
+        &self,
+        client: &Client,
+        certificate: &ClientCertificate,
+    ) -> Result<ClientProof, CoreError> {
+        self.check_certificate(client, certificate)
+            .await
+            .map_err(|reason| {
+                warn!(client_id = %client.client_id, %reason, "client certificate refused");
+                CoreError::from(reason)
+            })
+    }
+}
+
 impl<J, S> ClientAssertionVerifier for ClientAssertionVerifierImpl<J, S>
 where
     J: ClientJwksFetcher,
@@ -239,6 +295,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::domain::authentication::client_assertion::certificate::tests::{
+        elliptic_curve_holder, with_certificate,
+    };
     use crate::domain::authentication::client_assertion::ports::{
         MockClientAssertionReplayStore, MockClientJwksFetcher,
     };
@@ -350,6 +409,138 @@ mod tests {
         assertion: &ClientAssertion,
     ) -> Result<ClientProof, ClientAssertionError> {
         verifier.check(client, assertion).await
+    }
+
+    fn self_signed_client(jwks: Option<Value>, jwks_uri: Option<&str>) -> Client {
+        let mut client = private_key_client(jwks, jwks_uri);
+        client.token_endpoint_auth_method = TokenEndpointAuthMethod::SelfSignedTlsClientAuth;
+        client
+    }
+
+    fn published(keys: Vec<Value>) -> JwkSet {
+        serde_json::from_value(json!({ "keys": keys })).expect("jwk set")
+    }
+
+    #[tokio::test]
+    async fn spec_2128_1_a_certificate_held_by_the_inline_keys_is_accepted() {
+        let holder = elliptic_curve_holder();
+        let registered = with_certificate(holder.jwk.clone(), &holder.certificate);
+        let client = self_signed_client(Some(json!({ "keys": [registered] })), None);
+        let verifier = verifier(no_fetch(), MockClientAssertionReplayStore::new());
+
+        assert_eq!(
+            verifier
+                .check_certificate(&client, &holder.certificate)
+                .await,
+            Ok(ClientProof::SelfSignedCertificate)
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_2128_2_a_certificate_no_key_holds_is_refused() {
+        let registered = elliptic_curve_holder();
+        let presented = elliptic_curve_holder();
+        let client = self_signed_client(Some(json!({ "keys": [registered.jwk] })), None);
+        let verifier = verifier(no_fetch(), MockClientAssertionReplayStore::new());
+
+        assert_eq!(
+            verifier
+                .check_certificate(&client, &presented.certificate)
+                .await,
+            Err(ClientAssertionError::UnknownCertificate)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_certificate_published_after_the_last_fetch_is_found_by_a_refresh() {
+        let previous = elliptic_curve_holder();
+        let current = elliptic_curve_holder();
+        let stale = published(vec![previous.jwk.clone()]);
+        let fresh = published(vec![current.jwk.clone()]);
+        let mut fetcher = MockClientJwksFetcher::new();
+        fetcher
+            .expect_fetch()
+            .withf(|uri, refresh| uri == JWKS_URI && !refresh)
+            .times(1)
+            .returning(move |_, _| {
+                let stale = stale.clone();
+                Box::pin(async move { Ok(stale) })
+            });
+        fetcher
+            .expect_fetch()
+            .withf(|uri, refresh| uri == JWKS_URI && *refresh)
+            .times(1)
+            .returning(move |_, _| {
+                let fresh = fresh.clone();
+                Box::pin(async move { Ok(fresh) })
+            });
+        let client = self_signed_client(None, Some(JWKS_URI));
+        let verifier = verifier(fetcher, MockClientAssertionReplayStore::new());
+
+        assert_eq!(
+            verifier
+                .check_certificate(&client, &current.certificate)
+                .await,
+            Ok(ClientProof::SelfSignedCertificate)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_certificate_the_published_keys_never_hold_is_refused() {
+        let registered = elliptic_curve_holder();
+        let presented = elliptic_curve_holder();
+        let set = published(vec![registered.jwk.clone()]);
+        let mut fetcher = MockClientJwksFetcher::new();
+        fetcher.expect_fetch().times(2).returning(move |_, _| {
+            let set = set.clone();
+            Box::pin(async move { Ok(set) })
+        });
+        let client = self_signed_client(None, Some(JWKS_URI));
+        let verifier = verifier(fetcher, MockClientAssertionReplayStore::new());
+
+        assert_eq!(
+            verifier
+                .check_certificate(&client, &presented.certificate)
+                .await,
+            Err(ClientAssertionError::UnknownCertificate)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_of_another_method_proves_nothing_with_a_certificate() {
+        let holder = elliptic_curve_holder();
+        let keys = json!({ "keys": [holder.jwk] });
+        let verifier = verifier(no_fetch(), MockClientAssertionReplayStore::new());
+
+        for method in [
+            TokenEndpointAuthMethod::PrivateKeyJwt,
+            TokenEndpointAuthMethod::ClientSecretBasic,
+            TokenEndpointAuthMethod::ClientSecretJwt,
+        ] {
+            let mut client = private_key_client(Some(keys.clone()), None);
+            client.token_endpoint_auth_method = method;
+
+            assert_eq!(
+                verifier
+                    .check_certificate(&client, &holder.certificate)
+                    .await,
+                Err(ClientAssertionError::MethodMismatch),
+                "{method}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_self_signed_client_without_keys_is_refused() {
+        let holder = elliptic_curve_holder();
+        let verifier = verifier(no_fetch(), MockClientAssertionReplayStore::new());
+
+        assert_eq!(
+            verifier
+                .check_certificate(&self_signed_client(None, None), &holder.certificate)
+                .await,
+            Err(ClientAssertionError::NoKeys)
+        );
     }
 
     #[tokio::test]

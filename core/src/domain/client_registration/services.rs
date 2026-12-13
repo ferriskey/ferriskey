@@ -10,8 +10,8 @@ use crate::domain::client::entities::{ClientRegistrationSource, ClientType};
 use crate::domain::client::ports::{ClientRepository, RedirectUriRepository};
 use crate::domain::client::value_objects::CreateClientRequest;
 use crate::domain::client_registration::entities::{
-    ClientRegistrationRequest, ClientRegistrationResponse, MAX_DYNAMIC_CLIENTS_PER_REALM,
-    RegistrationError,
+    CertificateHandling, ClientRegistrationRequest, ClientRegistrationResponse,
+    MAX_DYNAMIC_CLIENTS_PER_REALM, RegistrationError,
 };
 use crate::domain::client_registration::ports::ClientRegistrationService;
 use crate::domain::client_registration::provision::{assign_scopes, registrable_scopes};
@@ -172,6 +172,7 @@ where
         realm_name: &str,
         source_ip: Option<IpAddr>,
         request: ClientRegistrationRequest,
+        certificates: CertificateHandling,
     ) -> Result<ClientRegistrationResponse, RegistrationError> {
         let ip = source_ip.unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
         if !self.rate_limiter.allow(ip) {
@@ -193,6 +194,12 @@ where
 
         if !self.realm_budget.allow(Uuid::from(scope.id())) {
             return Err(RegistrationError::RateLimited);
+        }
+
+        if !certificates.admits(&request) {
+            return Err(RegistrationError::InvalidClientMetadata(
+                "client certificate methods are not enabled on this server",
+            ));
         }
 
         self.store(&scope, request).await
@@ -225,6 +232,10 @@ mod tests {
     >;
 
     fn realms() -> MockRealmRepository {
+        realms_registering(true)
+    }
+
+    fn realms_registering(dcr_enabled: bool) -> MockRealmRepository {
         let mut realms = MockRealmRepository::new();
         let realm_id = create_test_realm_with_name("acme").id;
         realms.expect_get_by_name().returning(move |name| {
@@ -233,7 +244,7 @@ mod tests {
                 let mut realm = create_test_realm_with_name(&name);
                 realm.id = realm_id;
                 let mut settings = RealmSetting::new(realm.id, None);
-                settings.dcr_enabled = true;
+                settings.dcr_enabled = dcr_enabled;
                 realm.settings = Some(settings);
                 Ok(Some(realm))
             })
@@ -255,8 +266,18 @@ mod tests {
         limiter: IpRateLimiter,
         budget: RealmBudget,
     ) -> Service {
+        service_of(realms(), clients, redirects, limiter, budget)
+    }
+
+    fn service_of(
+        realms: MockRealmRepository,
+        clients: MockClientRepository,
+        redirects: MockRedirectUriRepository,
+        limiter: IpRateLimiter,
+        budget: RealmBudget,
+    ) -> Service {
         ClientRegistrationServiceImpl::new(
-            Arc::new(realms()),
+            Arc::new(realms),
             Arc::new(clients),
             Arc::new(redirects),
             Arc::new(scopes()),
@@ -313,6 +334,77 @@ mod tests {
         redirects
     }
 
+    const CERTIFICATE_METHOD: &str = "self_signed_tls_client_auth";
+
+    #[tokio::test]
+    async fn a_certificate_method_is_refused_while_certificate_handling_is_off() {
+        let service = service(
+            MockClientRepository::new(),
+            MockRedirectUriRepository::new(),
+            IpRateLimiter::per_minute(10),
+            RealmBudget::per_hour(10),
+        );
+
+        assert!(matches!(
+            service
+                .register(
+                    "acme",
+                    ip(1),
+                    request(CERTIFICATE_METHOD),
+                    CertificateHandling::Off
+                )
+                .await,
+            Err(RegistrationError::InvalidClientMetadata(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_realm_without_registration_answers_so_whatever_the_metadata_asks_for() {
+        let service = service_of(
+            realms_registering(false),
+            MockClientRepository::new(),
+            MockRedirectUriRepository::new(),
+            IpRateLimiter::per_minute(10),
+            RealmBudget::per_hour(10),
+        );
+
+        assert_eq!(
+            service
+                .register(
+                    "acme",
+                    ip(1),
+                    request(CERTIFICATE_METHOD),
+                    CertificateHandling::Off
+                )
+                .await,
+            Err(RegistrationError::Disabled)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_certificate_method_still_counts_against_the_address() {
+        let service = service(
+            MockClientRepository::new(),
+            MockRedirectUriRepository::new(),
+            IpRateLimiter::per_minute(1),
+            RealmBudget::per_hour(10),
+        );
+        let refused = || {
+            service.register(
+                "acme",
+                ip(1),
+                request(CERTIFICATE_METHOD),
+                CertificateHandling::Off,
+            )
+        };
+
+        assert!(matches!(
+            refused().await,
+            Err(RegistrationError::InvalidClientMetadata(_))
+        ));
+        assert_eq!(refused().await, Err(RegistrationError::RateLimited));
+    }
+
     #[tokio::test]
     async fn a_confidential_client_gets_a_43_character_secret() {
         let service = service(
@@ -323,7 +415,12 @@ mod tests {
         );
 
         let response = service
-            .register("acme", ip(1), request("client_secret_basic"))
+            .register(
+                "acme",
+                ip(1),
+                request("client_secret_basic"),
+                CertificateHandling::On,
+            )
             .await
             .expect("the registration must succeed");
 
@@ -342,14 +439,16 @@ mod tests {
         for last in 1..=2 {
             assert!(
                 service
-                    .register("acme", ip(last), request("none"))
+                    .register("acme", ip(last), request("none"), CertificateHandling::On)
                     .await
                     .is_ok()
             );
         }
 
         assert_eq!(
-            service.register("acme", ip(3), request("none")).await,
+            service
+                .register("acme", ip(3), request("none"), CertificateHandling::On)
+                .await,
             Err(RegistrationError::RateLimited)
         );
     }
@@ -365,12 +464,14 @@ mod tests {
 
         assert!(
             service
-                .register("acme", ip(1), request("none"))
+                .register("acme", ip(1), request("none"), CertificateHandling::On)
                 .await
                 .is_ok()
         );
         assert_eq!(
-            service.register("acme", ip(1), request("none")).await,
+            service
+                .register("acme", ip(1), request("none"), CertificateHandling::On)
+                .await,
             Err(RegistrationError::RateLimited)
         );
     }
@@ -390,7 +491,9 @@ mod tests {
         );
 
         assert!(matches!(
-            service.register("acme", ip(1), request("none")).await,
+            service
+                .register("acme", ip(1), request("none"), CertificateHandling::On)
+                .await,
             Err(RegistrationError::InvalidClientMetadata(_))
         ));
     }
@@ -406,7 +509,7 @@ mod tests {
 
         assert!(
             service
-                .register("acme", ip(1), request("none"))
+                .register("acme", ip(1), request("none"), CertificateHandling::On)
                 .await
                 .is_ok()
         );

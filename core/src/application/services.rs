@@ -8,12 +8,13 @@ use ferriskey_migrate::{entities::MigrationReport, error::MigrationError};
 use sea_orm::DatabaseConnection;
 
 use crate::domain::authentication::client_authentication::{
-    ClientCredential, ClientGrant, authenticate_client,
+    ClientCredential, ClientGrant, ClientPresentation, authenticate_client,
 };
 use crate::domain::authentication::entities::AuthInput;
 use crate::domain::authentication::pushed_authorization::entities::{
     AuthorizationParameters, PushAuthorizationRequestInput, PushedAuthorizationResponse,
 };
+use crate::domain::certificate::ClientCertificate;
 use crate::domain::client::entities::Client;
 use crate::domain::jwt::entities::{Jwt, JwtClaim};
 use crate::domain::realm::entities::{RealmId, RealmScope};
@@ -1006,7 +1007,10 @@ impl ApplicationService {
             .authenticate_client(
                 &realm_scope,
                 &input.client_id,
-                &input.client_credential,
+                ClientPresentation {
+                    credential: &input.client_credential,
+                    certificate: input.client_certificate.as_ref(),
+                },
                 ClientGrant::DeviceCode,
             )
             .await
@@ -1059,7 +1063,10 @@ impl ApplicationService {
             .authenticate_client(
                 &realm_scope,
                 &input.client_id,
-                &input.client_credential,
+                ClientPresentation {
+                    credential: &input.client_credential,
+                    certificate: input.client_certificate.as_ref(),
+                },
                 ClientGrant::DeviceCode,
             )
             .await
@@ -1084,6 +1091,7 @@ impl ApplicationService {
         realm_name: String,
         client_id: String,
         client_credential: ClientCredential,
+        client_certificate: Option<ClientCertificate>,
         input: TokenExchangeInput,
     ) -> Result<TokenExchangeOutput, TokenExchangeError> {
         // An unresolvable realm at the token endpoint is `invalid_client`.
@@ -1096,6 +1104,7 @@ impl ApplicationService {
                 realm,
                 client_id,
                 client_credential,
+                client_certificate,
                 input,
             })
             .await
@@ -1107,7 +1116,7 @@ impl ApplicationService {
         &self,
         realm: &RealmScope,
         client_id: &str,
-        credential: &ClientCredential,
+        presented: ClientPresentation<'_>,
         grant: ClientGrant,
     ) -> Result<Client, CoreError> {
         let client = self
@@ -1123,7 +1132,7 @@ impl ApplicationService {
         authenticate_client(
             self.client_assertion_verifier.as_ref(),
             &client,
-            credential,
+            presented,
             grant,
         )
         .await?;
@@ -1158,7 +1167,10 @@ impl ApplicationService {
             .authenticate_client(
                 &scope,
                 &input.client_id,
-                &input.client_credential,
+                ClientPresentation {
+                    credential: &input.client_credential,
+                    certificate: input.client_certificate.as_ref(),
+                },
                 ClientGrant::PushedAuthorization,
             )
             .await?;

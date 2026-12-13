@@ -104,7 +104,9 @@ pub async fn get_openid_configuration(
         ],
         subject_types_supported: vec!["public".to_string()],
         id_token_signing_alg_values_supported: vec!["RS256".to_string()],
-        token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(),
+        token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(
+            &state.args.server,
+        ),
         token_endpoint_auth_signing_alg_values_supported: assertion_signing_algorithms(),
         code_challenge_methods_supported: vec!["S256".to_string()],
         prompt_values_supported: PROMPT_VALUES.map(String::from).to_vec(),

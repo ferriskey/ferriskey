@@ -16,8 +16,10 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::domain::authentication::OidcScope;
-use crate::domain::authentication::client_assertion::ports::ClientAssertionVerifier;
-use crate::domain::authentication::client_authentication::prove_client;
+use crate::domain::authentication::client_assertion::ports::{
+    ClientAssertionVerifier, ClientCertificateVerifier,
+};
+use crate::domain::authentication::client_authentication::{ClientPresentation, prove_client};
 use crate::domain::authentication::entities::GrantType;
 use crate::domain::authentication::token_exchange::entities::{TokenExchangeError, TokenType};
 use crate::domain::authentication::token_exchange::ports::{
@@ -49,7 +51,7 @@ where
     I: SubjectTokenIssuer,
     R: RealmRepository,
     O: ResourceOwnerRepository,
-    V: ClientAssertionVerifier,
+    V: ClientAssertionVerifier + ClientCertificateVerifier,
 {
     pub(crate) client_repository: Arc<C>,
     pub(crate) user_repository: Arc<U>,
@@ -80,7 +82,7 @@ where
     I: SubjectTokenIssuer,
     R: RealmRepository,
     O: ResourceOwnerRepository,
-    V: ClientAssertionVerifier,
+    V: ClientAssertionVerifier + ClientCertificateVerifier,
 {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -129,7 +131,10 @@ where
         prove_client(
             self.client_assertion_verifier.as_ref(),
             &client,
-            &params.client_credential,
+            ClientPresentation {
+                credential: &params.client_credential,
+                certificate: params.client_certificate.as_ref(),
+            },
         )
         .await
         .map_err(|error| match error {
@@ -471,7 +476,7 @@ where
     I: SubjectTokenIssuer,
     R: RealmRepository,
     O: ResourceOwnerRepository,
-    V: ClientAssertionVerifier,
+    V: ClientAssertionVerifier + ClientCertificateVerifier,
 {
     async fn exchange(
         &self,
@@ -761,6 +766,7 @@ mod tests {
             realm: RealmScope::from_realm(realm.clone()),
             client_id: REQUESTER.to_string(),
             client_credential: ClientCredential::secret(SECRET),
+            client_certificate: None,
             input,
         }
     }

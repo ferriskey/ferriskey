@@ -1,7 +1,7 @@
 use std::net::IpAddr;
 
 use crate::domain::client_registration::entities::{
-    ClientRegistrationRequest, ClientRegistrationResponse, RegistrationError,
+    CertificateHandling, ClientRegistrationRequest, ClientRegistrationResponse, RegistrationError,
 };
 
 pub trait ClientRegistrationService: Send + Sync {
@@ -10,5 +10,6 @@ pub trait ClientRegistrationService: Send + Sync {
         realm_name: &str,
         source_ip: Option<IpAddr>,
         request: ClientRegistrationRequest,
+        certificates: CertificateHandling,
     ) -> impl Future<Output = Result<ClientRegistrationResponse, RegistrationError>> + Send;
 }
