@@ -910,7 +910,7 @@ mod tests {
             secret: "test-secret".to_string(),
             body: std::sync::Arc::new(b"{}".to_vec()),
             attempt_count: 0,
-            elapsed: Duration::ZERO,
+            created_at: Utc::now(),
             policy: RetryPolicy::SYSTEM_DEFAULT,
             private_endpoints: PrivateEndpoints::Forbidden,
         }
