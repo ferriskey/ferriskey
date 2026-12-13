@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use thiserror::Error;
+use url::Url;
 use uuid::Uuid;
 
 use super::{CertificateThumbprint, ClientCertificate};
@@ -19,6 +20,58 @@ pub struct TrustAnchor {
     pub not_after: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub revocation: RevocationSettings,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnknownRevocationStatus {
+    #[default]
+    Refuse,
+    Accept,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RevocationSettings {
+    pub crl_url: Option<String>,
+    pub ocsp_url: Option<String>,
+    pub unknown_status: UnknownRevocationStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum InvalidRevocationSettings {
+    #[error("crl_url must be an http(s) url without credentials")]
+    CrlUrl,
+    #[error("ocsp_url must be an http(s) url without credentials")]
+    OcspUrl,
+}
+
+impl RevocationSettings {
+    pub fn is_checked(&self) -> bool {
+        self.crl_url.is_some() || self.ocsp_url.is_some()
+    }
+
+    pub fn validate(&self) -> Result<(), InvalidRevocationSettings> {
+        if self.crl_url.as_deref().is_some_and(|url| !is_http_url(url)) {
+            return Err(InvalidRevocationSettings::CrlUrl);
+        }
+        if self
+            .ocsp_url
+            .as_deref()
+            .is_some_and(|url| !is_http_url(url))
+        {
+            return Err(InvalidRevocationSettings::OcspUrl);
+        }
+        Ok(())
+    }
+}
+
+fn is_http_url(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|url| {
+        matches!(url.scheme(), "https" | "http")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +79,14 @@ pub struct CreateTrustAnchorInput {
     pub realm_name: String,
     pub name: String,
     pub certificate_pem: String,
+    pub revocation: RevocationSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateTrustAnchorInput {
+    pub reference: TrustAnchorReference,
+    pub name: String,
+    pub revocation: RevocationSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +115,8 @@ pub trait TrustAnchorRepository: Send + Sync {
         realm_id: RealmId,
         id: Uuid,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn update(&self, anchor: &TrustAnchor) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
 pub trait TrustAnchorService: Send + Sync {
@@ -80,6 +143,12 @@ pub trait TrustAnchorService: Send + Sync {
         identity: Identity,
         reference: TrustAnchorReference,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn update_trust_anchor(
+        &self,
+        identity: Identity,
+        input: UpdateTrustAnchorInput,
+    ) -> impl Future<Output = Result<TrustAnchor, CoreError>> + Send;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -92,6 +161,8 @@ pub enum CertificateTrustError {
     NotForClientAuthentication,
     #[error("the certificate is revoked")]
     Revoked,
+    #[error("the revocation status of the certificate could not be read")]
+    RevocationStatusUnknown,
     #[error("the certificate could not be validated: {0}")]
     Invalid(String),
 }
@@ -104,4 +175,59 @@ pub trait CertificateTrustValidator: Send + Sync {
         anchors: &[TrustAnchor],
         at: DateTime<Utc>,
     ) -> impl Future<Output = Result<(), CertificateTrustError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(crl_url: Option<&str>, ocsp_url: Option<&str>) -> RevocationSettings {
+        RevocationSettings {
+            crl_url: crl_url.map(str::to_string),
+            ocsp_url: ocsp_url.map(str::to_string),
+            unknown_status: UnknownRevocationStatus::default(),
+        }
+    }
+
+    #[test]
+    fn revocation_is_checked_once_a_source_is_named() {
+        assert!(!settings(None, None).is_checked());
+        assert!(settings(Some("http://pki.example/ca.crl"), None).is_checked());
+        assert!(settings(None, Some("http://ocsp.example")).is_checked());
+        assert_eq!(
+            RevocationSettings::default().unknown_status,
+            UnknownRevocationStatus::Refuse
+        );
+    }
+
+    #[test]
+    fn sources_are_plain_http_urls() {
+        assert_eq!(settings(None, None).validate(), Ok(()));
+        assert_eq!(
+            settings(
+                Some("http://pki.example/ca.crl"),
+                Some("https://ocsp.example/")
+            )
+            .validate(),
+            Ok(())
+        );
+        for url in [
+            "",
+            "pki.example/ca.crl",
+            "ldap://pki.example/ca.crl",
+            "file:///etc/ca.crl",
+            "https://user:pw@pki.example/ca.crl",
+        ] {
+            assert_eq!(
+                settings(Some(url), None).validate(),
+                Err(InvalidRevocationSettings::CrlUrl),
+                "{url:?}"
+            );
+            assert_eq!(
+                settings(None, Some(url)).validate(),
+                Err(InvalidRevocationSettings::OcspUrl),
+                "{url:?}"
+            );
+        }
+    }
 }

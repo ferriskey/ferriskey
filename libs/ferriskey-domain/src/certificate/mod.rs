@@ -10,8 +10,9 @@ pub mod trust_anchor;
 pub use distinguished_name::{AttributeTypeAndValue, DistinguishedName, InvalidDistinguishedName};
 pub use subject::{CertificateSubject, InvalidCertificateSubject};
 pub use trust_anchor::{
-    CertificateTrustError, CertificateTrustValidator, CreateTrustAnchorInput, TrustAnchor,
-    TrustAnchorReference, TrustAnchorRepository, TrustAnchorService,
+    CertificateTrustError, CertificateTrustValidator, CreateTrustAnchorInput,
+    InvalidRevocationSettings, RevocationSettings, TrustAnchor, TrustAnchorReference,
+    TrustAnchorRepository, TrustAnchorService, UnknownRevocationStatus, UpdateTrustAnchorInput,
 };
 
 const THUMBPRINT_LENGTH: usize = 43;

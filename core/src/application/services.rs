@@ -466,7 +466,9 @@ pub(crate) type ApplicationClientAssertionVerifier =
         crate::infrastructure::client_assertion::CachedClientJwksFetcher,
         crate::infrastructure::client_assertion::PostgresClientAssertionReplayStore,
         TrustAnchorRepo,
-        crate::infrastructure::certificate::webpki_validator::WebpkiTrustValidator,
+        crate::infrastructure::certificate::webpki_validator::WebpkiTrustValidator<
+            crate::infrastructure::certificate::revocation::transport::ReqwestRevocationTransport,
+        >,
     >;
 
 type ApplicationClientMetadataFetcher =

@@ -368,7 +368,8 @@ mod tests {
     };
     use crate::domain::certificate::{
         CertificateIdentity, CertificatePublicKey, CertificateSubject, CertificateThumbprint,
-        CertificateTrustError, DistinguishedName, SubjectAlternativeNames, TrustAnchor,
+        CertificateTrustError, DistinguishedName, RevocationSettings, SubjectAlternativeNames,
+        TrustAnchor,
     };
     use crate::domain::client::entities::PreviousClientSecret;
     use crate::domain::client::entities::auth_method::ClientJwks;
@@ -535,6 +536,7 @@ mod tests {
             not_after: now,
             created_at: now,
             updated_at: now,
+            revocation: RevocationSettings::default(),
         }
     }
 

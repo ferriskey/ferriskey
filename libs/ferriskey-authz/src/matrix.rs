@@ -43,7 +43,7 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         permissions: &[Permissions::ManageRealm],
         self_bypass: false,
         file: "core/src/domain/certificate/trust_anchor_services.rs",
-        line: 74,
+        line: 80,
     },
     AuthzRow {
         service_fn: "list_trust_anchors",
@@ -57,7 +57,7 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         ],
         self_bypass: false,
         file: "core/src/domain/certificate/trust_anchor_services.rs",
-        line: 105,
+        line: 113,
     },
     AuthzRow {
         service_fn: "get_trust_anchor",
@@ -71,7 +71,7 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         ],
         self_bypass: false,
         file: "core/src/domain/certificate/trust_anchor_services.rs",
-        line: 123,
+        line: 131,
     },
     AuthzRow {
         service_fn: "delete_trust_anchor",
@@ -81,7 +81,17 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         permissions: &[Permissions::ManageRealm],
         self_bypass: false,
         file: "core/src/domain/certificate/trust_anchor_services.rs",
-        line: 144,
+        line: 152,
+    },
+    AuthzRow {
+        service_fn: "update_trust_anchor",
+        policy_fn: "can_update_realm",
+        action: actions::REALM_UPDATE,
+        resource: EntityType::REALM,
+        permissions: &[Permissions::ManageRealm],
+        self_bypass: false,
+        file: "core/src/domain/certificate/trust_anchor_services.rs",
+        line: 173,
     },
     AuthzRow {
         service_fn: "get_state",

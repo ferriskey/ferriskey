@@ -208,6 +208,7 @@ async fn boot() -> Harness {
         FerriskeyConfig {
             webhook_allow_private_endpoints: true,
             client_metadata_allow_private_endpoints: false,
+            revocation_allow_private_endpoints: false,
             config_cache_ttl_seconds: 0,
             password_hashing: PasswordHashingCost::default(),
             refresh_token_format: Default::default(),
