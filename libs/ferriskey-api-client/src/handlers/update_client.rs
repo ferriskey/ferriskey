@@ -91,6 +91,7 @@ pub async fn update_client(
                     token_endpoint_auth_method: payload.token_endpoint_auth_method,
                     jwks: payload.jwks,
                     jwks_uri: payload.jwks_uri,
+                    certificate_subject: payload.certificate_subject,
                 },
             },
         )

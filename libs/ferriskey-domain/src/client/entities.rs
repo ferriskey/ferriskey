@@ -1,3 +1,4 @@
+use crate::certificate::CertificateSubject;
 use std::fmt;
 use std::str::FromStr;
 
@@ -197,6 +198,7 @@ pub struct Client {
     pub jwks: Option<ClientJwks>,
     /// Where the public keys of a `private_key_jwt` client are published.
     pub jwks_uri: Option<String>,
+    pub certificate_subject: Option<CertificateSubject>,
 }
 
 pub struct ClientConfig {
@@ -280,6 +282,7 @@ impl Client {
             token_endpoint_auth_method: TokenEndpointAuthMethod::default_for(config.public_client),
             jwks: None,
             jwks_uri: None,
+            certificate_subject: None,
         }
     }
 
@@ -320,6 +323,7 @@ impl Client {
             token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretBasic,
             jwks: None,
             jwks_uri: None,
+            certificate_subject: None,
         }
     }
 }

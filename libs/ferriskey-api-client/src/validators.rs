@@ -1,4 +1,5 @@
 use ferriskey_core::domain::authentication::entities::AuthProtocol;
+use ferriskey_core::domain::certificate::CertificateSubject;
 use ferriskey_core::domain::client::entities::ClientType;
 use ferriskey_core::domain::client::entities::auth_method::{ClientJwks, TokenEndpointAuthMethod};
 use ferriskey_core::domain::client::entities::saml::{NameIdFormat, SamlAttributeNameFormat};
@@ -53,6 +54,8 @@ pub struct CreateClientValidator {
     /// Where a `private_key_jwt` client publishes its JWK set.
     #[serde(default)]
     pub jwks_uri: Option<String>,
+    #[serde(default)]
+    pub certificate_subject: Option<CertificateSubject>,
 }
 
 fn require_pkce_by_default() -> bool {
@@ -123,6 +126,10 @@ pub struct UpdateClientValidator {
     #[serde(default, deserialize_with = "deserialize_optional_field")]
     #[schema(value_type = Option<String>)]
     pub jwks_uri: Option<Option<String>>,
+
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<CertificateSubject>)]
+    pub certificate_subject: Option<Option<CertificateSubject>>,
 }
 
 fn deserialize_optional_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>

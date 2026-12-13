@@ -23,6 +23,7 @@ pub const BUNDLE_TABLES: &[&str] = &[
     "realm_settings",
     "password_policy",
     "smtp_configs",
+    "realm_trust_anchors",
     "user_federation_providers",
     "identity_providers",
     "identity_provider_mappers",

@@ -122,6 +122,12 @@ pub enum SecurityEventType {
     #[serde(rename = "signing_key_revoked")]
     SigningKeyRevoked,
 
+    #[serde(rename = "trust_anchor_created")]
+    TrustAnchorCreated,
+
+    #[serde(rename = "trust_anchor_deleted")]
+    TrustAnchorDeleted,
+
     #[serde(rename = "realm_exported")]
     RealmExported,
 
@@ -185,6 +191,8 @@ impl SecurityEventType {
             "device_session_created" => Self::DeviceSessionCreated,
             "signing_key_rotated" => Self::SigningKeyRotated,
             "signing_key_revoked" => Self::SigningKeyRevoked,
+            "trust_anchor_created" => Self::TrustAnchorCreated,
+            "trust_anchor_deleted" => Self::TrustAnchorDeleted,
             "realm_exported" => Self::RealmExported,
             "realm_imported" => Self::RealmImported,
             "identity_provider_mapper_applied" => Self::IdentityProviderMapperApplied,
@@ -241,6 +249,8 @@ impl Display for SecurityEventType {
             SecurityEventType::DeviceSessionCreated => write!(f, "device_session_created"),
             SecurityEventType::SigningKeyRotated => write!(f, "signing_key_rotated"),
             SecurityEventType::SigningKeyRevoked => write!(f, "signing_key_revoked"),
+            SecurityEventType::TrustAnchorCreated => write!(f, "trust_anchor_created"),
+            SecurityEventType::TrustAnchorDeleted => write!(f, "trust_anchor_deleted"),
             SecurityEventType::RealmExported => write!(f, "realm_exported"),
             SecurityEventType::RealmImported => write!(f, "realm_imported"),
             SecurityEventType::IdentityProviderMapperApplied => {

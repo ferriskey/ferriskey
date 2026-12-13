@@ -61,8 +61,8 @@ The extractor `PresentedCertificate(Option<ClientCertificate>)` lives in `ferris
 ### Ports
 
 - `ClientCertificateVerifier` (core, `client_assertion::ports`), implemented by the type that already implements `ClientAssertionVerifier`, so services keep one generic parameter: `fn verify_certificate(&self, client: &Client, certificate: &ClientCertificate) -> impl Future<Output = Result<ClientProof, CoreError>> + Send`.
-- `TrustAnchorRepository` (#2129): realm-scoped list, create, delete.
-- `CertificateTrustValidator` (#2129): `fn validate(&self, certificate: &ClientCertificate, anchors: &[TrustAnchor], at: DateTime<Utc>) -> impl Future<Output = Result<(), CertificateTrustError>> + Send`. Adapter on `rustls-webpki`. #2130 adds CRL and OCSP inside the adapter; the port does not change.
+- `TrustAnchorRepository` (#2129): list, get, create, delete, each for one `RealmId`. Trust anchors travel with a realm export.
+- `CertificateTrustValidator` (#2129): `fn validate(&self, certificate: &ClientCertificate, anchors: &[TrustAnchor], at: DateTime<Utc>) -> impl Future<Output = Result<(), CertificateTrustError>> + Send`. Adapter on `rustls-webpki`, client-auth key usage required only when the certificate lists key usages. #2130 adds CRL and OCSP inside the adapter; the port does not change.
 
 All ports are generic parameters. No `dyn`, no `async-trait`.
 
@@ -72,14 +72,14 @@ All ports are generic parameters. No `dyn`, no `async-trait`.
 |---|---|---|
 | `token_endpoint_auth_method`: `self_signed_tls_client_auth` | #2128 | existing column |
 | `token_endpoint_auth_method`: `tls_client_auth` | #2129 | existing column |
-| `tls_client_auth_subject_dn`, `tls_client_auth_san_dns`, `tls_client_auth_san_uri`, `tls_client_auth_san_ip`, `tls_client_auth_san_email` (exactly one) | #2129 | `certificate_subject_kind`, `certificate_subject_value` |
-| `tls_client_auth_subject_dn_pattern` (FerrisKey extension) | #2131 | same two columns, kind `dn_pattern` |
+| `certificate_subject`: `{ kind, value }`, kind one of `subject_dn`, `san_dns`, `san_uri`, `san_ip`, `san_email`. Dynamic registration takes the RFC 8705 names (`tls_client_auth_subject_dn`, …), exactly one | #2129 | `certificate_subject_kind`, `certificate_subject_value` |
+| `certificate_subject` of kind `subject_dn_pattern` (FerrisKey extension) | #2131 | same two columns |
 | `tls_client_certificate_bound_access_tokens` | #2132 | boolean column |
 
 ### Decisions
 
 1. Chain validation happens in FerrisKey against the realm's trust anchors. The proxy forwards without validating. A shared proxy cannot hold the CA of every tenant.
-2. A subject DN is compared structurally, in RFC 4514 order, as RFC 8705 and Keycloak's exact mode do. A pattern is matched against the RFC 4514 string and against the same string with `, ` separators, which is what Keycloak's regular expressions were written for.
+2. A subject DN is compared structurally, in RFC 4514 order, as RFC 8705 and Keycloak's exact mode do. Its values are read from UTF8String, PrintableString, IA5String, NumericString, BMPString, UniversalString and TeletexString (as Latin-1); a value of another type is kept as its encoding, written `#` and hexadecimal, and matches nothing. An email subject is compared exactly before the `@` and without case after it. A pattern is matched against the RFC 4514 string and against the same string with `, ` separators, which is what Keycloak's regular expressions were written for.
 3. A self-signed certificate matches a registered JWK by `x5c[0]`, or by public key when the JWK has no `x5c`. The handshake proved possession of that key. Behind a proxy this holds only when the proxy overwrites `SERVER_CLIENT_CERT_HEADER` on every request it forwards: the header is trusted by the address of the proxy, so a value sent by a client and passed on would be taken for a certificate the proxy saw. The validity period of a self-signed certificate is not read (RFC 8705 §2.2): the registered key is what is trusted, and it is withdrawn by removing it from the keys of the client. A confidential client keeps the secret generated when it was created whatever its method: the secret is refused while the method is a certificate one, and serves again once the method is a secret one.
 4. Introspection returns `cnf` and stays `active`. The caller is the resource server with its own certificate (RFC 8705 §3.2). This departs from the acceptance line first written in #2132.
 5. Refresh tokens are bound for public clients only. A confidential client rotates its certificate and keeps its refresh tokens; it authenticates on every refresh.
@@ -173,8 +173,8 @@ Not needed for #2127 to #2129, #2131 to #2136: no concurrency, timing or retry. 
 | Order | Issue | Branch | Status |
 |---|---|---|---|
 | 1 | #2127 | `feat/2127-mtls-client-certificate-header` | PR #2138 |
-| 2 | #2128 | `feat/2128-mtls-self-signed-client-auth` | in review |
-| 3 | #2129 | `feat/2129-mtls-pki-client-auth` | pending |
+| 2 | #2128 | `feat/2128-mtls-self-signed-client-auth` | PR #2139 |
+| 3 | #2129 | `feat/2129-mtls-pki-client-auth` | in review |
 | 4 | #2130 | `feat/2130-mtls-revocation` | pending |
 | 5 | #2131 | `feat/2131-mtls-subject-dn-pattern` | pending |
 | 6 | #2132 | `feat/2132-mtls-certificate-bound-tokens` | pending |
@@ -196,3 +196,4 @@ DATABASE_NAME=<scratch> cargo test -p ferriskey-api --test <mtls suite> -- --inc
 ```
 
 Amended: 2026-12-10 acceptance #2127-2 no longer promises a fixed issuer, which depends on #2042.
+Amended: 2026-12-10 the admin API takes `certificate_subject` as a kind and a value; the RFC 8705 field names stay on dynamic registration.

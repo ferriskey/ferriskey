@@ -1,0 +1,324 @@
+mod common;
+
+use axum_test::{TestResponse, TestServer};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use common::mtls::{TestAuthority, TestCertificate};
+use common::{ADMIN_CLIENT_ID, TestApp, app, master_instance, password_grant, rt};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+const PASSWORD: &str = "Str0ng!P@ssword#2024";
+
+fn anchors(app: &TestApp) -> String {
+    app.path("/trust-anchors")
+}
+
+fn anchor(app: &TestApp, id: &str) -> String {
+    app.path(&format!("/trust-anchors/{id}"))
+}
+
+fn unique(prefix: &str) -> String {
+    format!("{prefix}-{}", Uuid::new_v4().simple())
+}
+
+async fn register(
+    app: &TestApp,
+    server: &TestServer,
+    token: &str,
+    name: &str,
+    pem: &str,
+) -> TestResponse {
+    server
+        .post(&anchors(app))
+        .authorization_bearer(token)
+        .json(&json!({"name": name, "certificate_pem": pem}))
+        .await
+}
+
+async fn other_realm(app: &TestApp, server: &TestServer, token: &str) -> TestApp {
+    let name = unique("other");
+    let created = server
+        .post("/realms")
+        .authorization_bearer(token)
+        .json(&json!({"name": name}))
+        .await;
+    assert_eq!(
+        created.status_code(),
+        201,
+        "create realm: {}",
+        created.text()
+    );
+    let id = created.json::<Value>()["id"]
+        .as_str()
+        .expect("realm id")
+        .to_string();
+    app.realm_view(&name, Uuid::parse_str(&id).expect("realm uuid"))
+}
+
+async fn events_about(app: &TestApp, anchor_id: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT event_type FROM security_events WHERE realm_id = $1 AND target_id = $2 ORDER BY event_type",
+    )
+    .bind(app.realm_id)
+    .bind(Uuid::parse_str(anchor_id).expect("anchor id"))
+    .fetch_all(&app.pool)
+    .await
+    .expect("security events of the anchor")
+}
+
+fn der_of(pem: &str) -> Vec<u8> {
+    let body: String = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    STANDARD.decode(body).expect("base64 body")
+}
+
+async fn token_for(app: &TestApp, server: &TestServer, username: &str) -> String {
+    let response = password_grant(server, app, ADMIN_CLIENT_ID, None, username, PASSWORD).await;
+    assert_eq!(response.status_code(), 200, "grant: {}", response.text());
+    response.json::<Value>()["access_token"]
+        .as_str()
+        .expect("access_token")
+        .to_string()
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2129_5_create_list_get_delete_round_trip() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let authority = TestAuthority::new("Round Trip CA");
+        let name = unique("round-trip");
+
+        let created = register(app, &server, &admin, &name, &authority.pem).await;
+        assert_eq!(created.status_code(), 201, "create: {}", created.text());
+        let body = created.json::<Value>();
+        let id = body["id"].as_str().expect("id").to_string();
+        assert_eq!(body["name"], name);
+        assert_eq!(
+            der_of(body["certificate_pem"].as_str().expect("pem")),
+            authority.der
+        );
+        assert_eq!(
+            body["thumbprint"],
+            URL_SAFE_NO_PAD.encode(Sha256::digest(&authority.der))
+        );
+        assert!(
+            body["subject"]
+                .as_str()
+                .expect("subject")
+                .contains("Round Trip CA")
+        );
+        for field in ["not_before", "not_after", "created_at", "updated_at"] {
+            assert!(body[field].is_string(), "{field} missing in {body}");
+        }
+        assert_eq!(events_about(app, &id).await, ["trust_anchor_created"]);
+
+        let listed = server.get(&anchors(app)).authorization_bearer(&admin).await;
+        assert_eq!(listed.status_code(), 200, "list: {}", listed.text());
+        let listed = listed.json::<Value>();
+        let data = listed["data"].as_array().expect("data");
+        assert!(data.iter().any(|entry| entry["id"] == id.as_str()));
+
+        let fetched = server
+            .get(&anchor(app, &id))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(fetched.status_code(), 200, "get: {}", fetched.text());
+        assert_eq!(fetched.json::<Value>(), body);
+
+        let deleted = server
+            .delete(&anchor(app, &id))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(deleted.status_code(), 200, "delete: {}", deleted.text());
+        assert_eq!(
+            events_about(app, &id).await,
+            ["trust_anchor_created", "trust_anchor_deleted"]
+        );
+
+        let gone = server
+            .get(&anchor(app, &id))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(gone.status_code(), 404);
+        let listed = server
+            .get(&anchors(app))
+            .authorization_bearer(&admin)
+            .await
+            .json::<Value>();
+        assert!(
+            !listed["data"]
+                .as_array()
+                .expect("data")
+                .iter()
+                .any(|entry| entry["id"] == id.as_str())
+        );
+        let again = server
+            .delete(&anchor(app, &id))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(again.status_code(), 404);
+        assert_eq!(events_about(app, &id).await.len(), 2);
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2129_5_refuses_a_certificate_that_is_not_a_ca() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+
+        let leaf = TestCertificate::self_signed();
+        let response = register(app, &server, &admin, &unique("leaf"), &leaf.pem()).await;
+        assert_eq!(response.status_code(), 400, "{}", response.text());
+
+        let garbage = register(app, &server, &admin, &unique("garbage"), "not a pem").await;
+        assert_eq!(garbage.status_code(), 400, "{}", garbage.text());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2129_5_refuses_a_duplicate_in_a_realm_but_not_across_realms() {
+    rt().block_on(async {
+        let instance = master_instance("").await;
+        let app = &instance;
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let authority = TestAuthority::new("Duplicate CA");
+
+        let first = register(app, &server, &admin, &unique("first"), &authority.pem).await;
+        assert_eq!(first.status_code(), 201, "{}", first.text());
+
+        let same_certificate =
+            register(app, &server, &admin, &unique("second"), &authority.pem).await;
+        assert_eq!(
+            same_certificate.status_code(),
+            409,
+            "{}",
+            same_certificate.text()
+        );
+
+        let name = unique("named");
+        let named = register(
+            app,
+            &server,
+            &admin,
+            &name,
+            &TestAuthority::new("Other").pem,
+        )
+        .await;
+        assert_eq!(named.status_code(), 201, "{}", named.text());
+        let same_name = register(
+            app,
+            &server,
+            &admin,
+            &name,
+            &TestAuthority::new("Third").pem,
+        )
+        .await;
+        assert_eq!(same_name.status_code(), 409, "{}", same_name.text());
+
+        let other = other_realm(app, &server, &admin).await;
+        let elsewhere = register(&other, &server, &admin, &unique("first"), &authority.pem).await;
+        assert_eq!(elsewhere.status_code(), 201, "{}", elsewhere.text());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2129_5_an_anchor_is_invisible_through_another_realm() {
+    rt().block_on(async {
+        let instance = master_instance("").await;
+        let app = &instance;
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let authority = TestAuthority::new("Scoped CA");
+
+        let created = register(app, &server, &admin, &unique("scoped"), &authority.pem).await;
+        assert_eq!(created.status_code(), 201, "{}", created.text());
+        let id = created.json::<Value>()["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+
+        let other = other_realm(app, &server, &admin).await;
+
+        let read = server
+            .get(&anchor(&other, &id))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(read.status_code(), 404, "{}", read.text());
+
+        let removed = server
+            .delete(&anchor(&other, &id))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(removed.status_code(), 404, "{}", removed.text());
+
+        let listed = server
+            .get(&anchors(&other))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(listed.status_code(), 200, "{}", listed.text());
+        let listed = listed.json::<Value>();
+        assert!(listed["data"].as_array().expect("data").is_empty());
+
+        let still_there = server
+            .get(&anchor(app, &id))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(still_there.status_code(), 200);
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn spec_2129_5_a_caller_without_realm_rights_is_forbidden() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let authority = TestAuthority::new("Guarded CA");
+
+        let created = register(app, &server, &admin, &unique("guarded"), &authority.pem).await;
+        assert_eq!(created.status_code(), 201, "{}", created.text());
+        let id = created.json::<Value>()["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+
+        let user = app.user(&server, PASSWORD).await;
+        let token = token_for(app, &server, &user.username).await;
+
+        let refused = register(
+            app,
+            &server,
+            &token,
+            &unique("denied"),
+            &TestAuthority::new("Denied CA").pem,
+        )
+        .await;
+        assert_eq!(refused.status_code(), 403, "{}", refused.text());
+
+        let removal = server
+            .delete(&anchor(app, &id))
+            .authorization_bearer(&token)
+            .await;
+        assert_eq!(removal.status_code(), 403, "{}", removal.text());
+
+        let still_there = server
+            .get(&anchor(app, &id))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(still_there.status_code(), 200);
+    });
+}

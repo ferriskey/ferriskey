@@ -1,3 +1,4 @@
+use crate::certificate::CertificateSubject;
 use serde::{Deserialize, Serialize};
 
 use crate::authentication::entities::AuthProtocol;
@@ -78,11 +79,15 @@ pub struct UpdateClientRequest {
     pub token_endpoint_auth_method: Option<TokenEndpointAuthMethod>,
     pub jwks: Option<Option<ClientJwks>>,
     pub jwks_uri: Option<Option<String>>,
+    pub certificate_subject: Option<Option<CertificateSubject>>,
 }
 
 impl UpdateClientRequest {
     pub fn touches_authentication(&self) -> bool {
-        self.token_endpoint_auth_method.is_some() || self.jwks.is_some() || self.jwks_uri.is_some()
+        self.token_endpoint_auth_method.is_some()
+            || self.jwks.is_some()
+            || self.jwks_uri.is_some()
+            || self.certificate_subject.is_some()
     }
 
     /// The authentication settings `client` would have once this update applies.
@@ -96,6 +101,10 @@ impl UpdateClientRequest {
                 .jwks_uri
                 .clone()
                 .unwrap_or_else(|| client.jwks_uri.clone()),
+            certificate_subject: self
+                .certificate_subject
+                .clone()
+                .unwrap_or_else(|| client.certificate_subject.clone()),
         }
     }
 }

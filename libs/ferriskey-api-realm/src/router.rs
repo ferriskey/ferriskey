@@ -23,6 +23,11 @@ use super::handlers::signing_keys::{
     __path_list_signing_keys, __path_revoke_signing_key, __path_rotate_signing_key,
     list_signing_keys, revoke_signing_key, rotate_signing_key,
 };
+use super::handlers::trust_anchors::{
+    __path_create_trust_anchor, __path_delete_trust_anchor, __path_get_trust_anchor,
+    __path_list_trust_anchors, create_trust_anchor, delete_trust_anchor, get_trust_anchor,
+    list_trust_anchors,
+};
 use super::handlers::update_password_policy::{
     __path_update_password_policy, update_password_policy,
 };
@@ -62,6 +67,10 @@ fn realm_named_import() -> Path<String> {
     list_signing_keys,
     rotate_signing_key,
     revoke_signing_key,
+    list_trust_anchors,
+    create_trust_anchor,
+    get_trust_anchor,
+    delete_trust_anchor,
     export_realm,
     import_realm,
 ))]
@@ -146,6 +155,20 @@ pub fn realm_routes(state: AppState) -> Router<AppState> {
                 state.args.server.root_path
             ),
             post(revoke_signing_key),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/trust-anchors",
+                state.args.server.root_path
+            ),
+            get(list_trust_anchors).post(create_trust_anchor),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/trust-anchors/{{id}}",
+                state.args.server.root_path
+            ),
+            get(get_trust_anchor).delete(delete_trust_anchor),
         )
         .route(
             &format!(

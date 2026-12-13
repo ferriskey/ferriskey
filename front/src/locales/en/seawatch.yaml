@@ -39,6 +39,8 @@ event:
   client_maintenance_disabled: Client maintenance disabled
   signing_key_rotated: Signing key rotated
   signing_key_revoked: Signing key revoked
+  trust_anchor_created: Trust anchor added
+  trust_anchor_deleted: Trust anchor removed
   realm_exported: Realm exported
   realm_imported: Realm imported
   session_created: Session opened

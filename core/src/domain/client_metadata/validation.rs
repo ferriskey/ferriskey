@@ -102,6 +102,7 @@ pub fn document_auth(
             method: TokenEndpointAuthMethod::PrivateKeyJwt,
             jwks: document.jwks.clone(),
             jwks_uri: document.jwks_uri.clone(),
+            certificate_subject: None,
         },
         Some(_) => return Err(ClientMetadataError::UnsupportedAuthMethod),
     };

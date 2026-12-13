@@ -1,3 +1,4 @@
+use crate::domain::certificate::CertificateSubject;
 use chrono::{TimeZone, Utc};
 
 use crate::{
@@ -39,6 +40,22 @@ impl From<Model> for Client {
                 );
 
                 TokenEndpointAuthMethod::default_for(model.public_client)
+            });
+
+        let certificate_subject = model
+            .certificate_subject_kind
+            .as_deref()
+            .zip(model.certificate_subject_value.as_deref())
+            .and_then(|(kind, value)| {
+                CertificateSubject::from_kind_and_value(kind, value)
+                    .inspect_err(|reason| {
+                        tracing::warn!(
+                            client_id = %model.client_id,
+                            %reason,
+                            "reading a client whose stored certificate subject is unusable"
+                        );
+                    })
+                    .ok()
             });
 
         Client {
@@ -90,6 +107,7 @@ impl From<Model> for Client {
             token_endpoint_auth_method,
             jwks: model.jwks.map(ClientJwks),
             jwks_uri: model.jwks_uri,
+            certificate_subject,
         }
     }
 }

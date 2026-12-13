@@ -1,3 +1,4 @@
+use crate::domain::certificate::CertificateTrustError;
 use std::time::Duration;
 
 use jsonwebtoken::Algorithm;
@@ -69,6 +70,12 @@ pub enum ClientAssertionError {
     UnknownKey,
     #[error("no client key matches the certificate")]
     UnknownCertificate,
+    #[error("the client has no certificate subject")]
+    NoCertificateSubject,
+    #[error("the certificate does not carry the subject registered for the client")]
+    SubjectMismatch,
+    #[error("the certificate is not trusted: {0}")]
+    Untrusted(CertificateTrustError),
     #[error("the assertion did not verify: {0}")]
     Rejected(String),
     #[error("the assertion has no usable jti")]

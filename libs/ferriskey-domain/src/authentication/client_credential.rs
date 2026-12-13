@@ -55,6 +55,7 @@ pub enum ClientProof {
     SecretJwt,
     PrivateKeyJwt,
     SelfSignedCertificate,
+    CaIssuedCertificate,
 }
 
 #[derive(Debug, Clone, Copy)]

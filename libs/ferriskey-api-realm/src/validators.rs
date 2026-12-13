@@ -400,3 +400,15 @@ mod mcp_settings_validator_tests {
         assert!(empty.allowed_resources.is_none());
     }
 }
+
+#[derive(Debug, Serialize, Deserialize, Validate, ToSchema)]
+pub struct CreateTrustAnchorValidator {
+    #[validate(length(min = 1, max = 255, message = "name must be 1 to 255 characters"))]
+    pub name: String,
+    #[validate(length(
+        min = 1,
+        max = 16384,
+        message = "certificate_pem must be 1 to 16384 characters"
+    ))]
+    pub certificate_pem: String,
+}

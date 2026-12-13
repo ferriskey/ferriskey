@@ -3,6 +3,7 @@ pub mod account_security;
 pub mod aegis;
 pub mod authz;
 pub mod backchannel_logout;
+pub mod certificate;
 pub mod client;
 pub mod client_assertion;
 pub mod client_metadata;

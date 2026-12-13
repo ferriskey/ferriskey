@@ -1,5 +1,18 @@
+use std::net::IpAddr;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub mod distinguished_name;
+pub mod subject;
+pub mod trust_anchor;
+
+pub use distinguished_name::{AttributeTypeAndValue, DistinguishedName, InvalidDistinguishedName};
+pub use subject::{CertificateSubject, InvalidCertificateSubject};
+pub use trust_anchor::{
+    CertificateTrustError, CertificateTrustValidator, CreateTrustAnchorInput, TrustAnchor,
+    TrustAnchorReference, TrustAnchorRepository, TrustAnchorService,
+};
 
 const THUMBPRINT_LENGTH: usize = 43;
 
@@ -66,28 +79,51 @@ pub enum CertificatePublicKey {
     Unsupported,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubjectAlternativeNames {
+    pub dns: Vec<String>,
+    pub uri: Vec<String>,
+    pub ip: Vec<IpAddr>,
+    pub email: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertificateIdentity {
+    pub subject: DistinguishedName,
+    pub alternative_names: SubjectAlternativeNames,
+    pub public_key: CertificatePublicKey,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCertificate {
     der: Vec<u8>,
     thumbprint: CertificateThumbprint,
-    public_key: CertificatePublicKey,
+    identity: CertificateIdentity,
 }
 
 impl ClientCertificate {
     pub fn new(
         der: Vec<u8>,
         thumbprint: CertificateThumbprint,
-        public_key: CertificatePublicKey,
+        identity: CertificateIdentity,
     ) -> Self {
         Self {
             der,
             thumbprint,
-            public_key,
+            identity,
         }
     }
 
     pub fn public_key(&self) -> &CertificatePublicKey {
-        &self.public_key
+        &self.identity.public_key
+    }
+
+    pub fn subject(&self) -> &DistinguishedName {
+        &self.identity.subject
+    }
+
+    pub fn alternative_names(&self) -> &SubjectAlternativeNames {
+        &self.identity.alternative_names
     }
 
     pub fn der(&self) -> &[u8] {

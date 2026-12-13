@@ -177,6 +177,9 @@ fn proof_fits(method: TokenEndpointAuthMethod, proof: ClientProof) -> bool {
         ) | (
             TokenEndpointAuthMethod::SelfSignedTlsClientAuth,
             ClientProof::SelfSignedCertificate
+        ) | (
+            TokenEndpointAuthMethod::TlsClientAuth,
+            ClientProof::CaIssuedCertificate
         )
     )
 }
@@ -195,7 +198,8 @@ pub(crate) mod tests {
     };
     use crate::domain::authentication::entities::AuthProtocol;
     use crate::domain::certificate::{
-        CertificatePublicKey, CertificateThumbprint, ClientCertificate,
+        CertificateIdentity, CertificatePublicKey, CertificateThumbprint, ClientCertificate,
+        DistinguishedName, SubjectAlternativeNames,
     };
     use crate::domain::client::entities::auth_method::TokenEndpointAuthMethod;
     use crate::domain::client::entities::{
@@ -257,6 +261,7 @@ pub(crate) mod tests {
             token_endpoint_auth_method: TokenEndpointAuthMethod::default_for(public),
             jwks: None,
             jwks_uri: None,
+            certificate_subject: None,
         }
     }
 
@@ -320,7 +325,11 @@ pub(crate) mod tests {
                 "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU".to_string(),
             )
             .expect("thumbprint"),
-            CertificatePublicKey::Unsupported,
+            CertificateIdentity {
+                subject: DistinguishedName::default(),
+                alternative_names: SubjectAlternativeNames::default(),
+                public_key: CertificatePublicKey::Unsupported,
+            },
         )
     }
 
@@ -653,6 +662,21 @@ pub(crate) mod tests {
             (
                 TokenEndpointAuthMethod::PrivateKeyJwt,
                 ClientProof::SelfSignedCertificate,
+                false,
+            ),
+            (
+                TokenEndpointAuthMethod::TlsClientAuth,
+                ClientProof::CaIssuedCertificate,
+                true,
+            ),
+            (
+                TokenEndpointAuthMethod::TlsClientAuth,
+                ClientProof::SelfSignedCertificate,
+                false,
+            ),
+            (
+                TokenEndpointAuthMethod::SelfSignedTlsClientAuth,
+                ClientProof::CaIssuedCertificate,
                 false,
             ),
         ];

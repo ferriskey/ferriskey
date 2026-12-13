@@ -92,6 +92,9 @@ impl From<CoreError> for ApiError {
                     .to_string()
                     .into(),
             ),
+            CoreError::InvalidCertificate(detail) => {
+                Self::BadRequest(CoreError::InvalidCertificate(detail).to_string().into())
+            }
             CoreError::SamlAttributeMapperNotFound => Self::NotFound(
                 "No SAML attribute mapper is registered under this identifier".into(),
             ),

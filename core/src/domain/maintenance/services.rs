@@ -169,6 +169,7 @@ where
             token_endpoint_auth_method: None,
             jwks: None,
             jwks_uri: None,
+            certificate_subject: None,
         };
 
         self.client_repository

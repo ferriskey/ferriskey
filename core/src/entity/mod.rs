@@ -58,6 +58,7 @@ pub mod pushed_authorization_requests;
 pub mod realm_maintenance_whitelist;
 pub mod realm_resource_owners;
 pub mod realm_settings;
+pub mod realm_trust_anchors;
 pub mod realms;
 pub mod redirect_uris;
 pub mod refresh_tokens;
