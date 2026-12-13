@@ -1,6 +1,6 @@
 import { toast } from 'sonner'
 import { type Fetcher } from '@/api/api.client.ts'
-import { authRefreshController } from '@/hooks/auth-refresh-controller.ts'
+import { authRefreshController, refreshEndsSession } from '@/hooks/auth-refresh-controller.ts'
 import { authStore } from '@/store/auth.store.ts'
 import { errorMessageFromBody } from '@/lib/api-error.ts'
 import { translate } from '@/lib/i18n'
@@ -52,7 +52,9 @@ async function refreshSession(
     credentials: 'include',
   })
   if (!response.ok) {
-    throw new Error(`refresh failed: HTTP ${response.status}`)
+    const error: Error & { data?: unknown } = new Error(`refresh failed: HTTP ${response.status}`)
+    error.data = await response.json().catch(() => undefined)
+    throw error
   }
   return response.json()
 }
@@ -130,14 +132,12 @@ export const fetcher: Fetcher['fetch'] = async (input) => {
         )
         response = await execute(refreshed.access_token)
       } catch (refreshError) {
-        // Refresh failed: clear local tokens so the auth-guard redirects
-        // the next render to /login, and surface a toast in case the user
-        // is mid-flow and would otherwise see the underlying 401 silently.
+        // Refresh token refused: clear local tokens so the auth-guard
+        // redirects the next render to /login, and surface a toast in case
+        // the user is mid-flow and would otherwise see the underlying 401
+        // silently. Any other failure keeps the tokens for the next attempt.
         // The original 401 still throws below to abort the in-flight call.
-        if (
-          !(refreshError instanceof Error) ||
-          refreshError.message !== 'refresh temporarily blocked'
-        ) {
+        if (refreshEndsSession(refreshError)) {
           authStore.getState().setTokens(null, null, null)
           toast.error(translate('common:session.expired'), {
             action: {

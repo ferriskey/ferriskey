@@ -64,3 +64,17 @@ export function createRefreshController(
 }
 
 export const authRefreshController = createRefreshController()
+
+/**
+ * Whether a failed refresh means the session is over. Only an `invalid_grant`
+ * answer (RFC 6749 §5.2) says the refresh token itself was refused. A server
+ * error, a rate limit or a network failure says nothing about the token, so
+ * the session is kept and the refresh is tried again after the backoff.
+ */
+export function refreshEndsSession(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('data' in error)) return false
+  const { data } = error
+  return (
+    typeof data === 'object' && data !== null && 'error' in data && data.error === 'invalid_grant'
+  )
+}
