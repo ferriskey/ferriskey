@@ -4,11 +4,12 @@ use std::future::Future;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use axum::http::HeaderValue;
 use base64::Engine as _;
 use common::{
-    ADMIN_CLIENT_ID, ADMIN_PASSWORD, ADMIN_USERNAME, ClientSpec, TestApp, authorize, cached_app,
-    cached_opaque_app, client_credentials, exchange_code, introspect, password_grant, query_param,
-    refresh, rt,
+    ADMIN_CLIENT_ID, ADMIN_PASSWORD, ADMIN_USERNAME, ClientSpec, SeededUser, TestApp, authorize,
+    cached_app, cached_opaque_app, client_credentials, exchange_code, introspect, password_grant,
+    query_param, refresh, rt,
 };
 use serde_json::{Value, json};
 use tracing::field::{Field, Visit};
@@ -30,6 +31,9 @@ const OPAQUE_REFRESH_BUDGET: usize = 1;
 const MALFORMED_REFRESH_BUDGET: usize = 0;
 const FORGED_BEARER_BUDGET: usize = 0;
 const LIVENESS_BUDGET: usize = 0;
+const CHOOSER_LIST_BUDGET: usize = 22;
+const CHOOSER_AUTHENTICATE_BUDGET: usize = 18;
+const CHOOSER_SELECT_BUDGET: usize = 19;
 
 const BACKGROUND_WORK: &[&str] = &[
     "pg_notify",
@@ -42,6 +46,7 @@ const BACKGROUND_WORK: &[&str] = &[
     "\"compass_flows\".\"started_at\" <",
     "DELETE FROM \"access_tokens\"",
     "DELETE FROM \"refresh_tokens\"",
+    "DELETE FROM \"device_sessions\"",
     "DELETE FROM \"user_sessions\" WHERE \"user_sessions\".\"expires_at\"",
 ];
 
@@ -513,6 +518,241 @@ fn the_liveness_probe_answers_without_a_statement() {
         assert_eq!(live.status_code(), 200, "{}", live.text());
         assert_eq!(live.json::<Value>()["status"], json!("ok"));
         assert_within("liveness probe", LIVENESS_BUDGET, &statements);
+    });
+}
+
+#[derive(Default)]
+struct Browser {
+    device: Option<String>,
+    sso: Option<String>,
+}
+
+impl Browser {
+    fn cookies(&self, session: Option<&str>) -> HeaderValue {
+        let mut pairs = Vec::new();
+        if let Some(session) = session {
+            pairs.push(format!("FERRISKEY_SESSION={session}"));
+        }
+        if let Some(device) = &self.device {
+            pairs.push(format!("FERRISKEY_DEVICE={device}"));
+        }
+        if let Some(sso) = &self.sso {
+            pairs.push(format!("FERRISKEY_SSO={sso}"));
+        }
+        HeaderValue::from_str(&pairs.join("; ")).expect("cookie header")
+    }
+
+    fn remember(&mut self, response: &axum_test::TestResponse) {
+        if let Some(device) = set_cookie_value(response, "FERRISKEY_DEVICE") {
+            self.device = Some(device);
+        }
+        if let Some(sso) = set_cookie_value(response, "FERRISKEY_SSO") {
+            self.sso = Some(sso);
+        }
+    }
+}
+
+fn set_cookie_value(response: &axum_test::TestResponse, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with(&format!("{name}=")))
+        .and_then(|raw| raw.split(';').next())
+        .and_then(|pair| pair.split_once('='))
+        .map(|(_, value)| value.to_string())
+}
+
+async fn begin_chooser_flow(
+    server: &axum_test::TestServer,
+    app: &TestApp,
+    client: &common::SeededClient,
+    browser: &Browser,
+    prompt_login: bool,
+) -> String {
+    let mut request = server
+        .get(&app.oidc("auth"))
+        .add_query_param("response_type", "code")
+        .add_query_param("client_id", &client.client_id)
+        .add_query_param("redirect_uri", common::CALLBACK)
+        .add_query_param("scope", "openid")
+        .add_query_param("state", "chooser-state")
+        .add_header("Cookie", browser.cookies(None));
+    if prompt_login {
+        request = request.add_query_param("prompt", "login");
+    }
+    let response = request.await;
+    assert_eq!(response.status_code(), 302, "{}", response.text());
+    response.cookie("FERRISKEY_SESSION").value().to_string()
+}
+
+fn chooser_authenticate<'a>(
+    server: &'a axum_test::TestServer,
+    app: &'a TestApp,
+    client: &'a common::SeededClient,
+    user: &'a SeededUser,
+    browser: &'a Browser,
+    session: &'a str,
+) -> impl Future<Output = axum_test::TestResponse> + 'a {
+    server
+        .post(&app.path("/login-actions/authenticate"))
+        .add_header("Cookie", browser.cookies(Some(session)))
+        .add_query_param("client_id", &client.client_id)
+        .json(&json!({ "username": user.username, "password": user.password }))
+        .into_future()
+}
+
+async fn chooser_login(
+    server: &axum_test::TestServer,
+    app: &TestApp,
+    client: &common::SeededClient,
+    user: &SeededUser,
+    browser: &mut Browser,
+) {
+    let session = begin_chooser_flow(server, app, client, browser, browser.sso.is_some()).await;
+    let response = chooser_authenticate(server, app, client, user, browser, &session).await;
+    assert_eq!(response.status_code(), 200, "{}", response.text());
+    browser.remember(&response);
+}
+
+async fn chooser_entries(
+    server: &axum_test::TestServer,
+    app: &TestApp,
+    client: &common::SeededClient,
+    browser: &Browser,
+) -> axum_test::TestResponse {
+    server
+        .get(&app.path("/login-actions/accounts"))
+        .add_query_param("client_id", &client.client_id)
+        .add_header("Cookie", browser.cookies(None))
+        .await
+}
+
+async fn user_in(
+    server: &axum_test::TestServer,
+    base: &TestApp,
+    realm_id: uuid::Uuid,
+    password: &str,
+) -> SeededUser {
+    let user = base.user(server, password).await;
+    sqlx::query("UPDATE users SET realm_id = $1 WHERE id = $2::uuid")
+        .bind(realm_id)
+        .bind(&user.id)
+        .execute(&base.pool)
+        .await
+        .expect("move the user to the dedicated realm");
+    user
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test login_statement_budget_test -- --ignored"]
+fn the_account_chooser_cost_does_not_grow_with_the_logins_of_a_device() {
+    let _serial = serial();
+    record_statements();
+    let base = common::app();
+
+    rt().block_on(async {
+        let server = base.server();
+        let (realm, realm_id) = base.create_realm().await;
+        sqlx::query(
+            "INSERT INTO realm_settings (id, realm_id, account_chooser_enabled) VALUES ($1, $2, TRUE)",
+        )
+        .bind(uuid::Uuid::new_v4())
+        .bind(realm_id)
+        .execute(&base.pool)
+        .await
+        .expect("enable the chooser in a dedicated realm");
+        let app = base.realm_view(&realm, realm_id);
+        let client = base.client_in(realm_id, ClientSpec::public()).await;
+        let password = "Str0ng!P@ssword#2024";
+        let alice = user_in(&server, base, realm_id, password).await;
+        let bob = user_in(&server, base, realm_id, password).await;
+        let mut browser = Browser::default();
+
+        chooser_login(&server, &app, &client, &alice, &mut browser).await;
+        chooser_login(&server, &app, &client, &bob, &mut browser).await;
+
+        chooser_entries(&server, &app, &client, &browser).await;
+        let (listed, first) = capture(chooser_entries(&server, &app, &client, &browser)).await;
+        assert_eq!(listed.status_code(), 200, "{}", listed.text());
+        assert_eq!(listed.json::<Value>()["data"].as_array().map(Vec::len), Some(2));
+        let n1 = first.len();
+
+        for _ in 0..2 {
+            browser.sso = None;
+            chooser_login(&server, &app, &client, &alice, &mut browser).await;
+        }
+        let alice_sessions: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM user_sessions WHERE user_id = $1::uuid AND device_session_id IS NOT NULL",
+        )
+        .bind(&alice.id)
+        .fetch_one(&base.pool)
+        .await
+        .expect("count sessions");
+        assert_eq!(alice_sessions, 3);
+
+        chooser_entries(&server, &app, &client, &browser).await;
+        let (listed, statements) = capture(chooser_entries(&server, &app, &client, &browser)).await;
+        assert_eq!(listed.status_code(), 200, "{}", listed.text());
+        let data = listed.json::<Value>()["data"].as_array().cloned().unwrap_or_default();
+        assert_eq!(data.len(), 2, "{data:?}");
+        assert_within("chooser list", CHOOSER_LIST_BUDGET, &statements);
+        assert_eq!(
+            statements.len(),
+            n1,
+            "the listing must not cost more once a user has logged in again"
+        );
+
+        let mut returning = Browser {
+            device: browser.device.clone(),
+            sso: None,
+        };
+        let auth_session = begin_chooser_flow(&server, &app, &client, &returning, false).await;
+        let (authenticated, statements) = capture(chooser_authenticate(
+            &server,
+            &app,
+            &client,
+            &bob,
+            &returning,
+            &auth_session,
+        ))
+        .await;
+        assert_eq!(authenticated.status_code(), 200, "{}", authenticated.text());
+        returning.remember(&authenticated);
+        assert_within(
+            "chooser authenticate",
+            CHOOSER_AUTHENTICATE_BUDGET,
+            &statements,
+        );
+        assert!(
+            statements
+                .iter()
+                .all(|statement| !statement.contains("DELETE FROM \"device_sessions\"")),
+            "{statements:?}"
+        );
+
+        let selectable = data
+            .iter()
+            .find(|entry| entry["is_active"] != true)
+            .and_then(|entry| entry["session_id"].as_str())
+            .expect("a selectable entry")
+            .to_string();
+        let picker = Browser {
+            device: returning.device.clone(),
+            sso: None,
+        };
+        let auth_session = begin_chooser_flow(&server, &app, &client, &picker, false).await;
+        let (selected, statements) = capture(async {
+            server
+                .post(&app.path("/login-actions/accounts/select"))
+                .add_header("Cookie", picker.cookies(Some(&auth_session)))
+                .json(&json!({ "session_id": selectable }))
+                .await
+        })
+        .await;
+        assert_eq!(selected.status_code(), 200, "{}", selected.text());
+        assert_within("chooser select", CHOOSER_SELECT_BUDGET, &statements);
     });
 }
 

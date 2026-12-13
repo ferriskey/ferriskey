@@ -719,6 +719,9 @@ pub async fn create_service_with_secrets(
         auth_sessions: PostgresAuthSessionRepository::new(postgres.get_db()),
         email_verification_tokens: PostgresEmailVerificationTokenRepository::new(postgres.get_db()),
         broker_auth_sessions: PostgresBrokerAuthSessionRepository::new(postgres.get_db()),
+        device_sessions: crate::infrastructure::repositories::device_session_repository::PostgresDeviceSessionRepository::new(
+            postgres.get_db(),
+        ),
     }));
 
     let app = ApplicationService {
