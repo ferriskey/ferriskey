@@ -556,6 +556,7 @@ impl WebhookRepository for PostgresWebhookRepository {
             );
             let delivery_id = delivery.id;
             let attempt_count = delivery.attempt_count;
+            let created_at = delivery.created_at;
 
             if let Err(err) = self.deliveries.enqueue(delivery).await {
                 error!(
@@ -600,7 +601,7 @@ impl WebhookRepository for PostgresWebhookRepository {
                 secret: webhook.secret,
                 body: body.clone(),
                 attempt_count,
-                elapsed: std::time::Duration::ZERO,
+                created_at,
                 policy,
                 private_endpoints: self.private_endpoints,
             };

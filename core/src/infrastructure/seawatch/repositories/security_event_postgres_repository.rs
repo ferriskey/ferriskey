@@ -241,6 +241,32 @@ impl SortColumn<security_events::Entity> for SecurityEventSortField {
     }
 }
 
+fn chain_page_select(
+    realm_id: Uuid,
+    after: Option<ChainCursor>,
+    limit: u64,
+) -> Select<security_events::Entity> {
+    use security_events::Column;
+
+    let mut select = security_events::Entity::find().filter(Column::RealmId.eq(realm_id));
+
+    if let Some(cursor) = after {
+        let created_at = cursor.created_at.naive_utc();
+        select = select.filter(Column::CreatedAt.gte(created_at)).filter(
+            Condition::any().add(Column::CreatedAt.gt(created_at)).add(
+                Condition::all()
+                    .add(Column::CreatedAt.eq(created_at))
+                    .add(Column::Id.gt(cursor.id)),
+            ),
+        );
+    }
+
+    select
+        .order_by_asc(Column::CreatedAt)
+        .order_by_asc(Column::Id)
+        .limit(limit)
+}
+
 fn listing_select(realm_id: Uuid, filter: &SecurityEventFilter) -> Select<security_events::Entity> {
     use security_events::Column;
 
@@ -394,26 +420,7 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
         after: Option<ChainCursor>,
         limit: u64,
     ) -> Result<ChainPage, CoreError> {
-        let mut select = security_events::Entity::find()
-            .filter(security_events::Column::RealmId.eq::<Uuid>(realm_id.into()));
-
-        if let Some(cursor) = after {
-            let created_at = cursor.created_at.naive_utc();
-            select = select.filter(
-                Condition::any()
-                    .add(security_events::Column::CreatedAt.gt(created_at))
-                    .add(
-                        Condition::all()
-                            .add(security_events::Column::CreatedAt.eq(created_at))
-                            .add(security_events::Column::Id.gt(cursor.id)),
-                    ),
-            );
-        }
-
-        let models = select
-            .order_by_asc(security_events::Column::CreatedAt)
-            .order_by_asc(security_events::Column::Id)
-            .limit(limit)
+        let models = chain_page_select(realm_id.into(), after, limit)
             .all(&self.db)
             .await
             .map_err(|e| {
@@ -443,16 +450,55 @@ mod tests {
     use sea_orm::{DbBackend, QueryTrait};
     use uuid::Uuid;
 
-    use super::listing_select;
+    use super::{chain_page_select, listing_select};
     use crate::domain::seawatch::{
         entities::{EventStatus, SecurityEventType},
-        value_objects::SecurityEventFilter,
+        value_objects::{ChainCursor, SecurityEventFilter},
     };
 
     fn sql(filter: &SecurityEventFilter) -> String {
         listing_select(Uuid::nil(), filter)
             .build(DbBackend::Postgres)
             .to_string()
+    }
+
+    fn chain_page_sql(after: Option<ChainCursor>) -> String {
+        chain_page_select(Uuid::nil(), after, 1_000)
+            .build(DbBackend::Postgres)
+            .to_string()
+    }
+
+    #[test]
+    fn a_chain_page_after_a_cursor_bounds_the_index_scan_at_the_cursor() {
+        let cursor = ChainCursor {
+            created_at: Utc.with_ymd_and_hms(2026, 1, 5, 1, 13, 20).unwrap(),
+            id: Uuid::from_u128(7),
+        };
+
+        let sql = chain_page_sql(Some(cursor));
+
+        assert!(
+            sql.contains(r#""security_events"."created_at" >= '2026-01-05 01:13:20"#),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(r#""security_events"."id" > '00000000-0000-0000-0000-000000000007'"#),
+            "{sql}"
+        );
+        assert!(
+            sql.ends_with(
+                r#"ORDER BY "security_events"."created_at" ASC, "security_events"."id" ASC LIMIT 1000"#
+            ),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn the_first_chain_page_has_no_cursor_predicate() {
+        let sql = chain_page_sql(None);
+
+        assert!(!sql.contains(r#""created_at" >"#), "{sql}");
+        assert!(sql.ends_with("LIMIT 1000"), "{sql}");
     }
 
     #[test]

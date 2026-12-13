@@ -152,8 +152,6 @@ where
         }
     };
 
-    let elapsed = delivery.elapsed_since_created(Utc::now());
-
     Some(DeliveryJob {
         delivery_id: delivery.id,
         realm_id: delivery.realm_id,
@@ -164,7 +162,7 @@ where
         secret: webhook.secret,
         body: Arc::new(body),
         attempt_count: delivery.attempt_count,
-        elapsed,
+        created_at: delivery.created_at,
         policy,
         private_endpoints,
     })
@@ -235,7 +233,7 @@ pub(crate) async fn settle_unreadable_secret<D, S>(
         webhook_id: delivery.webhook_id,
         event: delivery.event.clone(),
         attempt_count: delivery.attempt_count,
-        elapsed: delivery.elapsed_since_created(Utc::now()),
+        created_at: delivery.created_at,
         policy,
     };
 
@@ -296,7 +294,7 @@ mod tests {
             secret: String::new(),
             body: Arc::new(Vec::new()),
             attempt_count: 0,
-            elapsed: Duration::ZERO,
+            created_at: chrono::Utc::now(),
             policy: RetryPolicy::SYSTEM_DEFAULT,
             private_endpoints: PrivateEndpoints::default(),
         }
