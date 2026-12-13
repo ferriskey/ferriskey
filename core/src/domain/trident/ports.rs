@@ -6,7 +6,10 @@ use crate::domain::{
     authentication::{ports::OpenedSsoSession, value_objects::Identity},
     common::entities::app_errors::CoreError,
     crypto::HashResult,
-    trident::entities::{MfaRecoveryCode, TotpSecret},
+    trident::{
+        entities::{MfaRecoveryCode, TotpSecret},
+        login_mail::{LoginMail, LoginMailRejected},
+    },
     user::entities::RequiredAction,
 };
 
@@ -440,8 +443,11 @@ pub trait MagicLinkRepository: Send + Sync {
         magic_token_id: Uuid,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
-    fn cleanup_expired(&self, realm_id: Uuid)
-    -> impl Future<Output = Result<(), CoreError>> + Send;
+    fn delete_expired(
+        &self,
+        before: DateTime<Utc>,
+        limit: u64,
+    ) -> impl Future<Output = Result<u64, CoreError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]
@@ -471,5 +477,14 @@ pub trait PasswordResetTokenRepository: Send + Sync {
         user_id: Uuid,
     ) -> impl Future<Output = Result<i64, CoreError>> + Send;
 
-    fn cleanup_expired(&self) -> impl Future<Output = Result<u64, CoreError>> + Send;
+    fn delete_expired(
+        &self,
+        before: DateTime<Utc>,
+        limit: u64,
+    ) -> impl Future<Output = Result<u64, CoreError>> + Send;
+}
+
+#[cfg_attr(test, mockall::automock)]
+pub trait LoginMailQueue: Send + Sync {
+    fn enqueue(&self, mail: LoginMail) -> Result<(), LoginMailRejected>;
 }

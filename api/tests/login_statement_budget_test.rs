@@ -47,6 +47,7 @@ const BACKGROUND_WORK: &[&str] = &[
     "DELETE FROM \"access_tokens\"",
     "DELETE FROM \"refresh_tokens\"",
     "DELETE FROM \"device_sessions\"",
+    "DELETE FROM \"magic_links\"",
     "DELETE FROM \"user_sessions\" WHERE \"user_sessions\".\"expires_at\"",
 ];
 
