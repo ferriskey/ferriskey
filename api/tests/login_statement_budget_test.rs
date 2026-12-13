@@ -46,7 +46,6 @@ const BACKGROUND_WORK: &[&str] = &[
     "\"compass_flows\".\"started_at\" <",
     "DELETE FROM \"access_tokens\"",
     "DELETE FROM \"refresh_tokens\"",
-    "DELETE FROM \"device_sessions\"",
     "DELETE FROM \"user_sessions\" WHERE \"user_sessions\".\"expires_at\"",
 ];
 
