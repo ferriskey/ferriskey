@@ -1,3 +1,4 @@
+pub mod certificate_rules;
 pub mod commands;
 pub mod entities;
 pub mod ports;

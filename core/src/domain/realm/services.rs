@@ -892,6 +892,8 @@ where
                 input.account_chooser_enabled,
                 input.account_chooser_show_email,
                 input.require_pushed_authorization_requests,
+                input.require_client_certificate_authentication,
+                input.require_certificate_bound_access_tokens,
                 input.acr_loa_map,
             )
             .await?;

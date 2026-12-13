@@ -9,6 +9,7 @@ use chrono::Utc;
 use ferriskey_compass::entities::{FlowStatus, FlowStepName};
 use ferriskey_compass::recorder::FlowRecorder;
 use ferriskey_compass::value_objects::StepOutcome;
+use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use ferriskey_domain::generate_uuid_v7;
 use ferriskey_domain::token_lifetime::TokenLifetimes;
 use serde_json::json;
@@ -345,6 +346,10 @@ where
         if input.resource.is_some() {
             return Err(TokenExchangeError::InvalidTarget);
         }
+
+        CertificateRules::from(&params.realm)
+            .check(CertificateUse::from(client))
+            .map_err(|_| TokenExchangeError::UnauthorizedClient)?;
 
         let certificate = params.client_certificate.as_ref();
         let confirmation =

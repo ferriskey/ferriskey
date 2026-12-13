@@ -64,6 +64,7 @@ use crate::domain::{
     },
 };
 use ferriskey_aegis::ports::{ClientScopeMappingRepository, ClientScopeRepository};
+use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use tracing::warn;
 
 #[derive(Clone, Debug)]
@@ -279,6 +280,15 @@ where
             certificate_subject: input.certificate_subject,
         };
         auth.validate(input.public_client)?;
+        CertificateRules::from(&scope)
+            .named_at_creation(input.token_endpoint_auth_method)
+            .check(CertificateUse {
+                public_client: input.public_client,
+                protocol: input.protocol,
+                method: auth.method,
+                bound_access_tokens: input.tls_client_certificate_bound_access_tokens,
+            })
+            .map_err(|violation| CoreError::InvalidClientAuthentication(violation.to_string()))?;
 
         let secret = (!input.public_client).then(generate_random_string);
 
@@ -1248,6 +1258,10 @@ where
                 .merged_auth(target.get())
                 .validate(target.get().public_client)?;
         }
+        CertificateRules::from(&scope)
+            .changed_by(&input.payload, target.get())
+            .check(CertificateUse::after(&input.payload, target.get()))
+            .map_err(|violation| CoreError::InvalidClientAuthentication(violation.to_string()))?;
 
         let client = self
             .client_repository

@@ -7,6 +7,7 @@ use ferriskey_core::domain::realm::ports::{
 use ferriskey_api_core::api_entities::api_error::{ApiError, ApiErrorResponse, ValidateJson};
 use ferriskey_api_core::api_entities::response::Response;
 use ferriskey_api_core::app_state::AppState;
+use ferriskey_api_core::client_certificate::check_certificate_rules;
 
 use axum::extract::{Path, State};
 
@@ -142,7 +143,7 @@ pub struct UpdateRealmSettingResponse {
         (status = 400, description = "Invalid request data", body = ApiErrorResponse),
         (status = 401, description = "Realm not found", body = ApiErrorResponse),
         (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
-        (status = 422, description = "Invalid locale configuration", body = ApiErrorResponse),
+        (status = 422, description = "Invalid locale configuration, or a certificate rule while client certificates are disabled", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     ),
     request_body = UpdateRealmSettingValidator
@@ -154,6 +155,13 @@ pub async fn update_realm_setting(
     ValidateJson(payload): ValidateJson<UpdateRealmSettingValidator>,
 ) -> Result<Response<UpdateRealmSettingResponse>, ApiError> {
     ensure_retry_policy_is_valid(&payload)?;
+    check_certificate_rules(
+        &state.args.server,
+        [
+            payload.require_client_certificate_authentication,
+            payload.require_certificate_bound_access_tokens,
+        ],
+    )?;
 
     let locales = resolve_locales(&state, &identity, &name, &payload).await?;
 
@@ -200,6 +208,10 @@ pub async fn update_realm_setting(
                 account_chooser_show_email: payload.account_chooser_show_email,
                 require_pushed_authorization_requests: payload
                     .require_pushed_authorization_requests,
+                require_client_certificate_authentication: payload
+                    .require_client_certificate_authentication,
+                require_certificate_bound_access_tokens: payload
+                    .require_certificate_bound_access_tokens,
                 acr_loa_map: payload.acr_loa_map,
             },
         )

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use chrono::Utc;
 
 use ferriskey_compass::recorder::FlowRecorder;
+use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use ferriskey_migrate::{entities::MigrationReport, error::MigrationError};
 use sea_orm::DatabaseConnection;
 
@@ -1080,6 +1081,9 @@ impl ApplicationService {
             )
             .await
             .map_err(device_flow_client_error)?;
+        CertificateRules::from(&realm_scope)
+            .check(CertificateUse::from(&client))
+            .map_err(|_| DeviceFlowError::UnauthorizedClient)?;
 
         self.device_flow_service
             .poll(PollDeviceTokenParams {
