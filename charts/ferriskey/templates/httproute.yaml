@@ -22,6 +22,15 @@ spec:
         - path:
             type: PathPrefix
             value: {{ .Values.api.server.rootPath }}
+      {{- with .Values.api.server.clientCertificate }}
+      {{- if and .header .host }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove:
+              - {{ .header | quote }}
+      {{- end }}
+      {{- end }}
       backendRefs:
         - name: {{ include "ferriskey.api.name" . }}
           port: {{ .Values.api.server.port }}
