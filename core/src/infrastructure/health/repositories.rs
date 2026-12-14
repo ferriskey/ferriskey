@@ -32,7 +32,7 @@ impl PostgresHealthCheckRepository {
             Ok(Ok(_)) => Ok(start.elapsed().as_millis() as u64),
             Ok(Err(e)) => Err(CoreError::ServiceUnavailable(e.to_string())),
             Err(_) => Err(CoreError::ServiceUnavailable(
-                "Database query timeout after 3 seconds".to_string(),
+                "Database query timeout after 2 seconds".to_string(),
             )),
         }
     }
