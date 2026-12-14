@@ -48,7 +48,6 @@
     "@tiptap/starter-kit": "^3.35.2",
     "axios": "^1.22.0",
     "canvas-confetti": "^1.9.4",
-    "cheerio": "^1.2.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
