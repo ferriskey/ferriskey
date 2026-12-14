@@ -483,9 +483,14 @@ impl UserSessionRepository for PostgresUserSessionRepository {
   FROM user_sessions
   WHERE device_session_id = $1 AND realm_id = $2
     AND sso_token_hash IS NOT NULL AND expires_at > NOW()
-  ORDER BY user_id, (sso_token_hash = $3) DESC NULLS LAST, last_seen_at DESC NULLS LAST
+    AND EXISTS (
+      SELECT 1 FROM users WHERE users.id = user_sessions.user_id AND users.enabled
+    )
+  ORDER BY user_id, (sso_token_hash = $3) DESC NULLS LAST, last_seen_at DESC NULLS LAST,
+    created_at DESC, id
 ) AS best
-ORDER BY last_seen_at DESC NULLS LAST
+ORDER BY (sso_token_hash = $3) DESC NULLS LAST, last_seen_at DESC NULLS LAST,
+  created_at DESC, id
 LIMIT $4"#,
                 [
                     device_session_id.into(),
