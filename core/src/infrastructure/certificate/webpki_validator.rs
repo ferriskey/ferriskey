@@ -240,7 +240,7 @@ pub(crate) mod tests {
     use rcgen::{
         BasicConstraints, CertificateParams, CertificateRevocationListParams, DnType,
         ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose,
-        RevokedCertParams, SerialNumber, SigningKey,
+        PKCS_ECDSA_P256_SHA256, RevokedCertParams, SerialNumber, SigningKey,
     };
     use tokio::sync::Semaphore;
     use uuid::Uuid;
@@ -443,7 +443,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn new_authority(common_name: &str) -> Authority {
-        let key = KeyPair::generate().expect("generate key");
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("generate key");
         let params = authority_named(common_name);
         let certificate = params.self_signed(&key).expect("self sign");
         let parsed = parse_ca_certificate_pem(&certificate.pem()).expect("parse authority");
@@ -476,7 +476,7 @@ pub(crate) mod tests {
 
     impl Authority {
         pub(crate) fn issue(&self, params: &CertificateParams) -> ClientCertificate {
-            let key = KeyPair::generate().expect("generate key");
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("generate key");
             let certificate = params.signed_by(&key, &self.issuer).expect("issue");
 
             parse_client_certificate(certificate.der()).expect("parse leaf")
@@ -562,7 +562,7 @@ pub(crate) mod tests {
         }
 
         fn delegate(&self, usage: ExtendedKeyUsagePurpose) -> (KeyPair, Vec<u8>) {
-            let key = KeyPair::generate().expect("generate key");
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("generate key");
             let mut params = named("OCSP responder");
             params.extended_key_usages = vec![usage];
             let certificate = params
