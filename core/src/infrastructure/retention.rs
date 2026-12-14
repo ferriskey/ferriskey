@@ -424,6 +424,7 @@ mod db_tests {
                 user_id: fixture.user_id,
                 realm_id: fixture.realm_id,
                 token_hash: token_hash.clone(),
+                email: "retention@example.com".to_string(),
                 expires_at,
             })
             .await

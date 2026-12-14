@@ -1,5 +1,6 @@
 use super::handlers::activate_theme::{__path_activate_theme, activate_theme};
 use super::handlers::create_theme::{__path_create_theme, create_theme};
+use super::handlers::deactivate_theme::{__path_deactivate_theme, deactivate_theme};
 use super::handlers::delete_theme::{__path_delete_theme, delete_theme};
 use super::handlers::export_theme::{__path_export_theme, export_theme};
 use super::handlers::get_active_theme::{__path_get_active_theme, get_active_theme};
@@ -29,6 +30,7 @@ use utoipa::OpenApi;
     delete_theme,
     update_theme_page,
     activate_theme,
+    deactivate_theme,
     import_theme,
     export_theme,
 ))]
@@ -85,6 +87,13 @@ pub fn portal_theme_routes(state: AppState) -> Router<AppState> {
                 state.args.server.root_path
             ),
             post(activate_theme),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/portal/themes/deactivate",
+                state.args.server.root_path
+            ),
+            post(deactivate_theme),
         )
         .route(
             &format!(
