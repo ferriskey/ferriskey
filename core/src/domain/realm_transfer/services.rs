@@ -243,6 +243,19 @@ where
     ) -> Result<ImportMode, CoreError> {
         let realm = &header.realm;
         let Some(existing) = self.realm_repository.get_by_id(realm.id.into()).await? else {
+            // Create mode replaces the `{name}-realm` client before any row is
+            // written, so a taken name must stop the import here.
+            if self
+                .realm_repository
+                .get_by_name(&realm.name)
+                .await?
+                .is_some()
+            {
+                return Err(CoreError::RealmBundleConflict(format!(
+                    "a realm named {:?} already exists here with another id",
+                    realm.name
+                )));
+            }
             return Ok(ImportMode::Create);
         };
         if existing.name != realm.name {
