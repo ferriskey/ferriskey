@@ -58,7 +58,7 @@
     "input-otp": "^1.5.0",
     "lucide-react": "^1.90.0",
     "mjml-browser": "^5.4.1",
-    "motion": "^14.8.0",
+    "motion": "^15.0.2",
     "next-themes": "^0.4.6",
     "qrcode.react": "^4.2.0",
     "radix-ui": "^1.8.4",
