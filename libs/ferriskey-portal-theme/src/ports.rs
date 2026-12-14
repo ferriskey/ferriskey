@@ -71,6 +71,12 @@ pub trait PortalThemeService: Send + Sync {
         input: GetThemeByIdInput,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
+    fn deactivate_theme(
+        &self,
+        identity: Identity,
+        input: ListThemesInput,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
     fn delete_theme(
         &self,
         identity: Identity,
@@ -135,6 +141,8 @@ pub trait PortalThemeRepository: Send + Sync {
         &self,
         theme: &Scoped<PortalTheme>,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn deactivate(&self, scope: &RealmScope) -> impl Future<Output = Result<(), CoreError>> + Send;
 
     fn delete(
         &self,

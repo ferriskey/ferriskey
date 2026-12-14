@@ -1,5 +1,6 @@
 pub mod activate_theme;
 pub mod create_theme;
+pub mod deactivate_theme;
 pub mod delete_theme;
 pub mod export_theme;
 pub mod get_active_theme;
