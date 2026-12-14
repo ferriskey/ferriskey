@@ -12,10 +12,10 @@ use crate::domain::{
     authentication::value_objects::Identity,
     client::{
         entities::{
-            Client, ClientFilter, ClientRegistrationSource, ClientSortField, CreateClientInput,
-            CreatePostLogoutRedirectUriInput, CreateRedirectUriInput, CreateRoleInput,
-            CreateSamlAttributeMapperInput, CreateWebOriginInput, DeleteClientInput,
-            DeletePostLogoutRedirectUriInput, DeleteRedirectUriInput,
+            Client, ClientFilter, ClientRegistrationSource, ClientSortField, ClientType,
+            CreateClientInput, CreatePostLogoutRedirectUriInput, CreateRedirectUriInput,
+            CreateRoleInput, CreateSamlAttributeMapperInput, CreateWebOriginInput,
+            DeleteClientInput, DeletePostLogoutRedirectUriInput, DeleteRedirectUriInput,
             DeleteSamlAttributeMapperInput, DeleteWebOriginInput, GetClientInput,
             GetClientRolesInput, GetClientSamlConfigInput, GetPostLogoutRedirectUrisInput,
             GetRedirectUrisInput, GetSamlAttributeMappersInput, GetWebOriginsInput,
@@ -46,7 +46,7 @@ use crate::domain::{
     },
     realm::{
         entities::{Realm, RealmScope, Scoped},
-        ports::RealmRepository,
+        ports::{RealmPolicy, RealmRepository},
     },
     role::{
         entities::Role,
@@ -169,6 +169,17 @@ where
         }
     }
 
+    async fn ensure_manages_master(
+        &self,
+        identity: &Identity,
+        master: &Realm,
+    ) -> Result<(), CoreError> {
+        ensure_policy(
+            self.policy.can_update_realm(identity, master).await,
+            "only an administrator of the master realm can create, rename or delete a realm management client",
+        )
+    }
+
     // A client's secret or signing key is the credential of its service
     // account, so handing either over hands that account over: the subject
     // must hold what the account holds, as for a password reset.
@@ -202,6 +213,40 @@ where
             "cannot {action} a client holding permissions you do not hold"
         )))
     }
+}
+
+const MASTER_REALM: &str = "master";
+const REALM_MANAGEMENT_SUFFIX: &str = "-realm";
+
+// The authorization engine finds who administers a realm through the master
+// client named `{realm}-realm`, so these names carry authority over a realm.
+fn names_a_realm_management_client(value: &str) -> bool {
+    value.ends_with(REALM_MANAGEMENT_SUFFIX)
+}
+
+fn is_realm_management_client(client: &Client) -> bool {
+    client.client_type == ClientType::System
+        || names_a_realm_management_client(&client.client_id)
+        || names_a_realm_management_client(&client.name)
+}
+
+fn creates_realm_management_client(input: &CreateClientInput) -> bool {
+    input.client_type == ClientType::System
+        || names_a_realm_management_client(&input.client_id)
+        || names_a_realm_management_client(&input.name)
+}
+
+fn changes_realm_management_client(client: &Client, payload: &UpdateClientRequest) -> bool {
+    let new_client_id = payload
+        .client_id
+        .as_deref()
+        .filter(|client_id| *client_id != client.client_id);
+    let new_name = payload.name.as_deref().filter(|name| *name != client.name);
+    let renamed = new_client_id.is_some() || new_name.is_some();
+
+    (renamed && is_realm_management_client(client))
+        || new_client_id.is_some_and(names_a_realm_management_client)
+        || new_name.is_some_and(names_a_realm_management_client)
 }
 
 fn ensure_update_allowed_for_source(
@@ -270,6 +315,10 @@ where
             self.policy.can_create_client(&identity, &realm).await,
             "insufficient permissions",
         )?;
+
+        if realm.name == MASTER_REALM && creates_realm_management_client(&input) {
+            self.ensure_manages_master(&identity, &realm).await?;
+        }
 
         let auth = ClientAuthSettings {
             method: input
@@ -819,6 +868,10 @@ where
             .map_err(|_| CoreError::NotFound)?
             .in_realm(&scope)?;
 
+        if realm.name == MASTER_REALM && is_realm_management_client(client.get()) {
+            self.ensure_manages_master(&identity, &realm).await?;
+        }
+
         self.client_repository.delete_by_id(&client).await?;
 
         self.webhook_repository
@@ -1245,6 +1298,12 @@ where
 
         ensure_update_allowed_for_source(target.get(), &input.payload)?;
 
+        if realm.name == MASTER_REALM
+            && changes_realm_management_client(target.get(), &input.payload)
+        {
+            self.ensure_manages_master(&identity, &realm).await?;
+        }
+
         if input.payload.touches_authentication() {
             self.ensure_covers_service_account(
                 &identity,
@@ -1580,6 +1639,10 @@ mod tests {
 
     impl Mocks {
         fn for_admin_of(realm: &Realm, identity: &Identity) -> Self {
+            Self::holding(realm, identity, &[Permissions::ManageClients])
+        }
+
+        fn holding(realm: &Realm, identity: &Identity, permissions: &[Permissions]) -> Self {
             let mut realm_repo = MockRealmRepository::new();
             let found = realm.clone();
             realm_repo.expect_get_by_name().returning(move |_| {
@@ -1591,7 +1654,10 @@ mod tests {
                 id: Uuid::new_v4(),
                 name: "admin".to_string(),
                 description: None,
-                permissions: vec![Permissions::ManageClients.name()],
+                permissions: permissions
+                    .iter()
+                    .map(|permission| permission.name())
+                    .collect(),
                 realm_id: realm.id,
                 client_id: None,
                 client: None,
@@ -2046,7 +2112,7 @@ mod tests {
             }
         }
 
-        fn empty_update() -> UpdateClientRequest {
+        pub(super) fn empty_update() -> UpdateClientRequest {
             UpdateClientRequest {
                 name: None,
                 client_id: None,
@@ -2074,7 +2140,7 @@ mod tests {
             }
         }
 
-        fn expect_update(mocks: &mut Mocks, client: &Client) {
+        pub(super) fn expect_update(mocks: &mut Mocks, client: &Client) {
             let client = client.clone();
             mocks
                 .client
@@ -2661,6 +2727,251 @@ mod tests {
                 .expect("the sweep still reports what it dropped");
 
             assert_eq!(expired, 2);
+        }
+    }
+
+    mod realm_management_clients {
+        use super::*;
+        use crate::domain::client::entities::{DeleteClientInput, UpdateClientInput};
+
+        const CLIENT_MANAGER: &[Permissions] = &[Permissions::ManageClients];
+        const MASTER_ADMIN: &[Permissions] =
+            &[Permissions::ManageClients, Permissions::ManageRealm];
+
+        fn master_with(permissions: &[Permissions]) -> (Realm, Identity, Mocks) {
+            let master = create_test_realm_with_name("master");
+            let identity = create_test_user_identity_with_realm(&master);
+            let mut mocks = Mocks::holding(&master, &identity, permissions);
+            mocks
+                .client
+                .expect_get_by_client_id()
+                .returning(|_, _| Box::pin(async { Err(CoreError::NotFound) }));
+            (master, identity, mocks)
+        }
+
+        fn management_client_of(master: &Realm, realm_name: &str) -> Client {
+            let mut client = stored_client(master, false);
+            client.client_id = format!("{realm_name}-realm");
+            client.name = format!("{realm_name}-realm");
+            client.client_type = ClientType::System;
+            client
+        }
+
+        fn expect_client(mocks: &mut Mocks, client: &Client) {
+            super::reveal_client_secret::expect_client(mocks, client);
+        }
+
+        fn update(client: &Client, payload: UpdateClientRequest) -> UpdateClientInput {
+            UpdateClientInput {
+                realm_name: "master".to_string(),
+                client_id: client.id,
+                payload,
+            }
+        }
+
+        fn change_client_id(to: &str) -> UpdateClientRequest {
+            UpdateClientRequest {
+                client_id: Some(to.to_string()),
+                ..super::update_client_authentication::empty_update()
+            }
+        }
+
+        fn change_name(to: &str) -> UpdateClientRequest {
+            UpdateClientRequest {
+                name: Some(to.to_string()),
+                ..super::update_client_authentication::empty_update()
+            }
+        }
+
+        fn creation(
+            realm_name: &str,
+            client_id: &str,
+            client_type: ClientType,
+        ) -> CreateClientInput {
+            CreateClientInput {
+                realm_name: realm_name.to_string(),
+                name: client_id.to_string(),
+                client_id: client_id.to_string(),
+                client_type,
+                service_account_enabled: false,
+                public_client: false,
+                protocol: AuthProtocol::OpenIdConnect,
+                enabled: true,
+                direct_access_grants_enabled: false,
+                oauth_device_code_grant_enabled: false,
+                token_exchange_enabled: false,
+                consent_required: false,
+                require_pkce: true,
+                token_endpoint_auth_method: None,
+                jwks: None,
+                jwks_uri: None,
+                certificate_subject: None,
+                tls_client_certificate_bound_access_tokens: false,
+            }
+        }
+
+        fn assert_forbidden<T: std::fmt::Debug>(result: Result<T, CoreError>) {
+            assert!(
+                matches!(result, Err(CoreError::Forbidden(_))),
+                "got {result:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn ghsa_m92q_wgrc_4pfv_a_client_manager_of_master_cannot_repoint_a_realm_management_client()
+         {
+            let (master, identity, mut mocks) = master_with(CLIENT_MANAGER);
+            let client = management_client_of(&master, "acme");
+            expect_client(&mut mocks, &client);
+            mocks.client.expect_update_client().never();
+
+            let result = mocks
+                .build()
+                .update_client(identity, update(&client, change_client_id("parked")))
+                .await;
+
+            assert_forbidden(result);
+        }
+
+        #[tokio::test]
+        async fn ghsa_m92q_wgrc_4pfv_a_client_manager_of_master_cannot_claim_a_realm_management_client_id()
+         {
+            let (master, identity, mut mocks) = master_with(CLIENT_MANAGER);
+            let client = stored_client(&master, false);
+            expect_client(&mut mocks, &client);
+            mocks.client.expect_update_client().never();
+
+            let result = mocks
+                .build()
+                .update_client(identity, update(&client, change_client_id("acme-realm")))
+                .await;
+
+            assert_forbidden(result);
+        }
+
+        #[tokio::test]
+        async fn ghsa_m92q_wgrc_4pfv_a_client_manager_of_master_cannot_claim_a_realm_management_name()
+         {
+            let (master, identity, mut mocks) = master_with(CLIENT_MANAGER);
+            let client = stored_client(&master, false);
+            expect_client(&mut mocks, &client);
+            mocks.client.expect_update_client().never();
+
+            let result = mocks
+                .build()
+                .update_client(identity, update(&client, change_name("acme-realm")))
+                .await;
+
+            assert_forbidden(result);
+        }
+
+        #[tokio::test]
+        async fn ghsa_m92q_wgrc_4pfv_a_client_manager_of_master_cannot_delete_a_realm_management_client()
+         {
+            let (master, identity, mut mocks) = master_with(CLIENT_MANAGER);
+            let client = management_client_of(&master, "acme");
+            expect_client(&mut mocks, &client);
+            mocks.client.expect_delete_by_id().never();
+
+            let result = mocks
+                .build()
+                .delete_client(
+                    identity,
+                    DeleteClientInput {
+                        realm_name: "master".to_string(),
+                        client_id: client.id,
+                    },
+                )
+                .await;
+
+            assert_forbidden(result);
+        }
+
+        #[tokio::test]
+        async fn ghsa_m92q_wgrc_4pfv_a_client_manager_of_master_cannot_create_a_realm_management_client()
+         {
+            for input in [
+                creation("master", "acme-realm", ClientType::Confidential),
+                creation("master", "api", ClientType::System),
+            ] {
+                let (_, identity, mut mocks) = master_with(CLIENT_MANAGER);
+                mocks.client.expect_create_client().never();
+
+                let result = mocks.build().create_client(identity, input).await;
+
+                assert_forbidden(result);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_master_administrator_can_repoint_a_realm_management_client() {
+            let (master, identity, mut mocks) = master_with(MASTER_ADMIN);
+            let client = management_client_of(&master, "acme");
+            expect_client(&mut mocks, &client);
+            super::update_client_authentication::expect_update(&mut mocks, &client);
+
+            mocks
+                .build()
+                .update_client(
+                    identity,
+                    update(&client, change_client_id("acme-realm-old")),
+                )
+                .await
+                .expect("an administrator of master may rename it");
+        }
+
+        #[tokio::test]
+        async fn an_update_that_keeps_the_names_needs_no_master_administration() {
+            let (master, identity, mut mocks) = master_with(CLIENT_MANAGER);
+            let client = management_client_of(&master, "acme");
+            expect_client(&mut mocks, &client);
+            super::update_client_authentication::expect_update(&mut mocks, &client);
+
+            let payload = UpdateClientRequest {
+                client_id: Some(client.client_id.clone()),
+                name: Some(client.name.clone()),
+                enabled: Some(true),
+                ..super::update_client_authentication::empty_update()
+            };
+
+            mocks
+                .build()
+                .update_client(identity, update(&client, payload))
+                .await
+                .expect("nothing that names a realm changes");
+        }
+
+        #[tokio::test]
+        async fn other_realms_may_use_the_realm_suffix() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            let created_in = realm.clone();
+            mocks
+                .client
+                .expect_create_client()
+                .times(1)
+                .returning(move |_| {
+                    let client = stored_client(&created_in, false);
+                    Box::pin(async move { Ok(client) })
+                });
+            mocks
+                .client_scope
+                .expect_find_by_realm_id()
+                .returning(|_| Box::pin(async { Ok(vec![]) }));
+            mocks
+                .security_event
+                .expect_store_event()
+                .returning(|_| Box::pin(async { Ok(()) }));
+
+            mocks
+                .build()
+                .create_client(
+                    identity,
+                    creation("acme", "billing-realm", ClientType::Confidential),
+                )
+                .await
+                .expect("the suffix only carries authority in master");
         }
     }
 }
