@@ -87,6 +87,7 @@ pub const PORTAL_LAYOUT_READ: ActionId = ActionId::new("portal_layout:read");
 pub const PORTAL_LAYOUT_UPDATE: ActionId = ActionId::new("portal_layout:update");
 pub const PORTAL_THEME_ACTIVATE: ActionId = ActionId::new("portal_theme:activate");
 pub const PORTAL_THEME_CREATE: ActionId = ActionId::new("portal_theme:create");
+pub const PORTAL_THEME_DEACTIVATE: ActionId = ActionId::new("portal_theme:deactivate");
 pub const PORTAL_THEME_DELETE: ActionId = ActionId::new("portal_theme:delete");
 pub const PORTAL_THEME_LIST: ActionId = ActionId::new("portal_theme:list");
 pub const PORTAL_THEME_READ: ActionId = ActionId::new("portal_theme:read");
@@ -205,6 +206,7 @@ pub const ALL: &[ActionId] = &[
     PORTAL_LAYOUT_UPDATE,
     PORTAL_THEME_ACTIVATE,
     PORTAL_THEME_CREATE,
+    PORTAL_THEME_DEACTIVATE,
     PORTAL_THEME_DELETE,
     PORTAL_THEME_LIST,
     PORTAL_THEME_READ,
