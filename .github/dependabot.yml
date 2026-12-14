@@ -42,6 +42,9 @@ updates:
         update-types:
           - minor
           - patch
+      front-major:
+        update-types:
+          - major
       front-security:
         applies-to: security-updates
         patterns:
