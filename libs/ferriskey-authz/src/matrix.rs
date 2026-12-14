@@ -2157,6 +2157,16 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         line: 239,
     },
     AuthzRow {
+        service_fn: "deactivate_theme",
+        policy_fn: "can_manage_theme",
+        action: actions::PORTAL_THEME_DEACTIVATE,
+        resource: EntityType::REALM,
+        permissions: &[Permissions::ManageRealm],
+        self_bypass: false,
+        file: "libs/ferriskey-portal-theme/src/services.rs",
+        line: 275,
+    },
+    AuthzRow {
         service_fn: "delete_theme",
         policy_fn: "can_manage_theme",
         action: actions::PORTAL_THEME_DELETE,
