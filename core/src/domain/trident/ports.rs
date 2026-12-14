@@ -513,6 +513,9 @@ pub trait LoginMailOutbox: Send + Sync {
         mail: &QueuedLoginMail,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
+    fn discard(&self, mail: &QueuedLoginMail)
+    -> impl Future<Output = Result<(), CoreError>> + Send;
+
     fn retry_at(
         &self,
         mail: &QueuedLoginMail,

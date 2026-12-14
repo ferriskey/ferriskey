@@ -170,6 +170,10 @@ pub(crate) fn is_pending_token_hash(hash: &str) -> bool {
     hash.starts_with(PENDING_TOKEN_HASH_PREFIX)
 }
 
+pub(crate) fn pending_token_hash_pattern() -> String {
+    format!("{PENDING_TOKEN_HASH_PREFIX}%")
+}
+
 const RETRY_BASE_SECONDS: i64 = 15;
 const RETRY_CAP_SECONDS: i64 = 300;
 
@@ -236,6 +240,7 @@ impl QueuedLoginMail {
 pub enum Delivery {
     Sent,
     Dropped,
+    Discarded,
     Failed,
 }
 
@@ -249,6 +254,13 @@ impl Attempted {
     pub(crate) fn dropped() -> Self {
         Self {
             delivery: Delivery::Dropped,
+            event: None,
+        }
+    }
+
+    pub(crate) fn discarded() -> Self {
+        Self {
+            delivery: Delivery::Discarded,
             event: None,
         }
     }

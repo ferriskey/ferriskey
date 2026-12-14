@@ -31,6 +31,7 @@ pub const LEASE_SECONDS: i64 = 120;
 const ATTEMPT_BUDGET: StdDuration = StdDuration::from_secs(90);
 const SETTLE_BUDGET: StdDuration = StdDuration::from_secs(10);
 const AUDIT_BUDGET: StdDuration = StdDuration::from_secs(5);
+const SETTLE_RETRY_PAUSE: StdDuration = StdDuration::from_secs(1);
 
 const _: () = assert!(ATTEMPT_BUDGET.as_secs() + SETTLE_BUDGET.as_secs() < LEASE_SECONDS as u64);
 
@@ -117,17 +118,15 @@ where
             }
         };
 
-        match timeout(SETTLE_BUDGET, self.settle(queued, attempted.delivery)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                warn!(mail_id = %queued.id, error = ?e, "Failed to settle a login mail in the outbox");
-            }
-            Err(_) => {
-                warn!(
-                    mail_id = %queued.id,
-                    "Settling a login mail took too long, its lease will release it"
-                );
-            }
+        let budget = settle_budget(queued.leased_until, Utc::now());
+        if timeout(budget, self.settle_until_done(queued, attempted.delivery))
+            .await
+            .is_err()
+        {
+            warn!(
+                mail_id = %queued.id,
+                "A login mail could not be settled in the outbox, its lease will release it"
+            );
         }
 
         if let Some(event) = attempted.event
@@ -139,9 +138,21 @@ where
         }
     }
 
+    async fn settle_until_done(&self, queued: &QueuedLoginMail, delivery: Delivery) {
+        while let Err(e) = self.settle(queued, delivery).await {
+            warn!(
+                mail_id = %queued.id,
+                error = ?e,
+                "Failed to settle a login mail in the outbox, trying again"
+            );
+            tokio::time::sleep(SETTLE_RETRY_PAUSE).await;
+        }
+    }
+
     async fn settle(&self, queued: &QueuedLoginMail, delivery: Delivery) -> Result<(), CoreError> {
         let now = Utc::now();
         match delivery {
+            Delivery::Discarded => self.outbox.discard(queued).await,
             Delivery::Failed if !queued.is_expired(now) => {
                 self.outbox
                     .retry_at(queued, now + queued.retry_delay())
@@ -175,9 +186,9 @@ where
         if user.email.as_deref() != Some(queued.email.as_str()) {
             warn!(
                 mail_id = %queued.id,
-                "The address of the account changed since the login mail was requested, it is dropped"
+                "The address of the account changed since the login mail was requested, it is discarded"
             );
-            return Ok(Attempted::dropped());
+            return Ok(Attempted::discarded());
         }
 
         let link = if queued.is_expired(Utc::now()) {
@@ -238,6 +249,13 @@ fn attempt_budget(leased_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> St
         .saturating_sub(SETTLE_BUDGET);
 
     left.min(ATTEMPT_BUDGET)
+}
+
+fn settle_budget(leased_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> StdDuration {
+    leased_until
+        .and_then(|leased_until| (leased_until - now).to_std().ok())
+        .unwrap_or_default()
+        .max(SETTLE_BUDGET)
 }
 
 fn link_to(queued: &QueuedLoginMail, scope: &RealmScope, token_id: Uuid, token: &str) -> String {
@@ -332,6 +350,7 @@ mod tests {
         send: SendOutcome,
         audit_stuck: bool,
         settle_stuck: bool,
+        settle_failures: usize,
     }
 
     impl Scenario {
@@ -346,6 +365,7 @@ mod tests {
                 send: SendOutcome::Accepted,
                 audit_stuck: false,
                 settle_stuck: false,
+                settle_failures: 0,
             }
         }
     }
@@ -361,6 +381,8 @@ mod tests {
     #[derive(Default)]
     struct Probe {
         completed: Mutex<Vec<Uuid>>,
+        discarded: Mutex<Vec<Uuid>>,
+        settle_calls: Mutex<usize>,
         retried: Mutex<Vec<(Uuid, DateTime<Utc>)>>,
         issued: Mutex<Vec<Issued>>,
         sent: Mutex<Vec<(String, String)>>,
@@ -371,6 +393,22 @@ mod tests {
     impl Probe {
         fn completed(&self) -> Vec<Uuid> {
             self.completed.lock().map(|g| g.clone()).unwrap_or_default()
+        }
+
+        fn discarded(&self) -> Vec<Uuid> {
+            self.discarded.lock().map(|g| g.clone()).unwrap_or_default()
+        }
+
+        fn settle_calls(&self) -> usize {
+            self.settle_calls.lock().map(|g| *g).unwrap_or_default()
+        }
+
+        fn settle_fails(&self, failures: usize) -> bool {
+            let Ok(mut calls) = self.settle_calls.lock() else {
+                return false;
+            };
+            *calls += 1;
+            *calls <= failures
         }
 
         fn retried(&self) -> Vec<(Uuid, DateTime<Utc>)> {
@@ -479,6 +517,7 @@ mod tests {
                 Box::pin(async move { Ok(issued) })
             });
         let settle_stuck = scenario.settle_stuck;
+        let settle_failures = scenario.settle_failures;
         let done = Arc::clone(&probe);
         outbox.expect_complete().returning(move |mail| {
             let done = Arc::clone(&done);
@@ -487,11 +526,21 @@ mod tests {
                 if settle_stuck {
                     tokio::time::sleep(STUCK).await;
                 }
+                if done.settle_fails(settle_failures) {
+                    return Err(CoreError::InternalServerError);
+                }
                 if let Ok(mut guard) = done.completed.lock() {
                     guard.push(mail_id);
                 }
                 Ok(())
             })
+        });
+        let dropped = Arc::clone(&probe);
+        outbox.expect_discard().returning(move |mail| {
+            if let Ok(mut guard) = dropped.discarded.lock() {
+                guard.push(mail.id);
+            }
+            Box::pin(async { Ok(()) })
         });
         let later = Arc::clone(&probe);
         outbox.expect_retry_at().returning(move |mail, at| {
@@ -810,7 +859,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mail_queued_for_an_address_the_account_no_longer_has_is_dropped() {
+    async fn a_mail_queued_for_an_address_the_account_no_longer_has_is_discarded() {
         for kind in KINDS {
             let (realm, user) = fixtures();
             let mut mail = queued(&realm, &user, kind, 1, 15);
@@ -821,9 +870,49 @@ mod tests {
 
             assert!(probe.issued().is_empty());
             assert!(probe.sent().is_empty());
-            assert_eq!(probe.completed(), vec![mail.id]);
+            assert_eq!(probe.discarded(), vec![mail.id]);
+            assert!(probe.completed().is_empty());
             assert!(probe.retried().is_empty());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_completion_that_fails_is_tried_again_and_the_mail_is_not_sent_twice() {
+        let (realm, user) = fixtures();
+        let mail = queued(&realm, &user, LoginMailKind::MagicLink, 1, 15);
+        let scenario = Scenario {
+            settle_failures: 3,
+            ..Scenario::sendable()
+        };
+        let (delivery, probe) = build(&scenario, vec![mail.clone()]);
+
+        delivery.process(&mail).await;
+
+        assert_eq!(probe.sent().len(), 1);
+        assert_eq!(probe.settle_calls(), 4);
+        assert_eq!(probe.completed(), vec![mail.id]);
+        assert!(probe.retried().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_completion_that_keeps_failing_is_given_up_when_the_lease_ends() {
+        let (realm, user) = fixtures();
+        let mut mail = queued(&realm, &user, LoginMailKind::MagicLink, 1, 15);
+        mail.leased_until = Some(Utc::now() + Duration::seconds(60));
+        let scenario = Scenario {
+            settle_failures: usize::MAX,
+            ..Scenario::sendable()
+        };
+        let (delivery, probe) = build(&scenario, vec![mail.clone()]);
+        let started = Instant::now();
+
+        delivery.process(&mail).await;
+
+        let elapsed = started.elapsed();
+        assert!(elapsed > SETTLE_BUDGET, "{elapsed:?}");
+        assert!(elapsed <= StdDuration::from_secs(60), "{elapsed:?}");
+        assert!(probe.settle_calls() > 10, "{}", probe.settle_calls());
+        assert!(probe.completed().is_empty());
     }
 
     #[tokio::test]
@@ -1012,6 +1101,19 @@ mod tests {
             assert!(probe.completed().is_empty());
             assert!(probe.retried().is_empty());
         }
+    }
+
+    #[test]
+    fn the_settle_budget_lasts_as_long_as_the_lease_and_at_least_ten_seconds() {
+        let now = Utc::now();
+        let budgets: Vec<u64> = [None, Some(120), Some(40), Some(3), Some(-5)]
+            .into_iter()
+            .map(|left| {
+                settle_budget(left.map(|left| now + Duration::seconds(left)), now).as_secs()
+            })
+            .collect();
+
+        assert_eq!(budgets, vec![10, 120, 40, 10, 10]);
     }
 
     #[test]

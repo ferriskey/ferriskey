@@ -20,7 +20,7 @@ use crate::domain::{
     },
     seawatch::ports::SecurityEventRepository,
     trident::{
-        login_mail::{LoginMailKind, QueuedLoginMail},
+        login_mail::{LoginMailKind, QueuedLoginMail, pending_token_hash_pattern},
         login_mail_delivery::{LoginMailDelivery, MAX_IN_FLIGHT, MAX_IN_FLIGHT_PER_REALM},
         ports::LoginMailOutbox,
     },
@@ -80,6 +80,26 @@ const RETRY_SQL: &str = r#"
 UPDATE login_mail_outbox
 SET next_attempt_at = $2, leased_until = NULL
 WHERE id = $1 AND leased_until IS NOT DISTINCT FROM $3
+"#;
+
+const DISCARD_MAGIC_LINK_SQL: &str = r#"
+WITH held AS (
+    DELETE FROM login_mail_outbox
+    WHERE id = $1 AND leased_until IS NOT DISTINCT FROM $2
+    RETURNING token_id
+)
+DELETE FROM magic_links
+WHERE token_id = (SELECT token_id FROM held) AND user_id = $3 AND realm_id = $4 AND token LIKE $5
+"#;
+
+const DISCARD_RESET_TOKEN_SQL: &str = r#"
+WITH held AS (
+    DELETE FROM login_mail_outbox
+    WHERE id = $1 AND leased_until IS NOT DISTINCT FROM $2
+    RETURNING token_id
+)
+DELETE FROM password_reset_tokens
+WHERE token_id = (SELECT token_id FROM held) AND user_id = $3 AND realm_id = $4 AND token_hash LIKE $5
 "#;
 
 const COMPLETE_SQL: &str =
@@ -249,6 +269,30 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
             ))
             .await
             .map_err(internal("complete a login mail"))?;
+
+        Ok(())
+    }
+
+    async fn discard(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
+        let sql = match mail.kind {
+            LoginMailKind::MagicLink => DISCARD_MAGIC_LINK_SQL,
+            LoginMailKind::PasswordReset => DISCARD_RESET_TOKEN_SQL,
+        };
+
+        self.db
+            .execute(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                sql,
+                [
+                    mail.id.into(),
+                    mail.leased_until.into(),
+                    mail.user_id.into(),
+                    Uuid::from(mail.realm_id).into(),
+                    pending_token_hash_pattern().into(),
+                ],
+            ))
+            .await
+            .map_err(internal("discard a login mail and its pending token"))?;
 
         Ok(())
     }
@@ -456,6 +500,11 @@ mod tests {
         }
 
         async fn complete(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
+            self.settle(mail, &self.completed);
+            Ok(())
+        }
+
+        async fn discard(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
             self.settle(mail, &self.completed);
             Ok(())
         }
@@ -1326,6 +1375,77 @@ mod tests {
             assert_eq!(
                 stored_tokens(&fixture, kind).await,
                 vec![(foreign, format!("pending:{foreign}"))]
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn discarding_a_mail_deletes_it_with_its_pending_token() {
+        for kind in KINDS {
+            let fixture = setup().await;
+            let requested = store_token(&fixture, kind, fixture.user_id).await;
+            let kept = store_token(&fixture, kind, fixture.user_id).await;
+            let mail = stored_mail_of(&fixture, kind, requested, Utc::now() - Duration::seconds(5));
+            fixture.outbox.enqueue(&mail).await.expect("enqueue");
+            let claimed = claim(&fixture.outbox).await.expect("claimed");
+
+            fixture.outbox.discard(&claimed).await.expect("discard");
+
+            assert_eq!(count(&fixture.pool).await, 0);
+            assert_eq!(
+                stored_tokens(&fixture, kind).await,
+                vec![(kept, format!("pending:{kept}"))]
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn discarding_a_mail_keeps_a_token_that_was_already_issued() {
+        for kind in KINDS {
+            let fixture = setup().await;
+            let requested = store_token(&fixture, kind, fixture.user_id).await;
+            let mail = stored_mail_of(&fixture, kind, requested, Utc::now() - Duration::seconds(5));
+            fixture.outbox.enqueue(&mail).await.expect("enqueue");
+            let claimed = claim(&fixture.outbox).await.expect("claimed");
+            let issued_id = Uuid::new_v4();
+            fixture
+                .outbox
+                .issue_token(&claimed, issued_id, "issued-hash")
+                .await
+                .expect("issue");
+
+            fixture.outbox.discard(&claimed).await.expect("discard");
+
+            assert_eq!(count(&fixture.pool).await, 0);
+            assert_eq!(
+                stored_tokens(&fixture, kind).await,
+                vec![(issued_id, "issued-hash".to_string())]
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_claim_that_was_taken_over_discards_nothing() {
+        for kind in KINDS {
+            let fixture = setup().await;
+            let requested = store_token(&fixture, kind, fixture.user_id).await;
+            let mail = stored_mail_of(&fixture, kind, requested, Utc::now() - Duration::seconds(5));
+            fixture.outbox.enqueue(&mail).await.expect("enqueue");
+            let stale = claim(&fixture.outbox).await.expect("first claim");
+            expire_lease(&fixture.pool, mail.id).await;
+            claim(&another_instance(&fixture).await)
+                .await
+                .expect("second claim");
+
+            fixture.outbox.discard(&stale).await.expect("discard");
+
+            assert_eq!(count(&fixture.pool).await, 1);
+            assert_eq!(
+                stored_tokens(&fixture, kind).await,
+                vec![(requested, format!("pending:{requested}"))]
             );
         }
     }
