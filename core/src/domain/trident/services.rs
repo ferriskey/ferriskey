@@ -92,6 +92,7 @@ type HmacSha1 = Hmac<Sha1>;
 /// `verify_otp`. Short enough that an abandoned enrolment is not left standing as a
 /// second, silently-valid factor.
 const OTP_ENROLLMENT_TTL_MINUTES: i64 = 5;
+const MAX_ACTIVE_MAGIC_LINKS: i64 = 3;
 
 /// How long a WebAuthn registration challenge stays usable. The challenge was already
 /// stamped with `webauthn_challenge_issued_at` but nothing ever read it back.
@@ -1980,6 +1981,17 @@ where
                 return Ok(()); // Valid on purpose to avoid leaking email existence
             }
         };
+
+        let active_links = self
+            .magic_link_repository
+            .count_active_by_user_id(user.id)
+            .await?;
+
+        if active_links >= MAX_ACTIVE_MAGIC_LINKS {
+            warn!("Too many active magic links for user {}", user.id);
+            return Ok(());
+        }
+
         let magic_token_id = generate_uuid_v7();
         let magic_token = generate_random_token();
         let magic_token_hash = self
@@ -2777,6 +2789,10 @@ mod tests {
                 let u = user.clone();
                 Box::pin(async move { Ok(Some(u)) })
             });
+        Arc::get_mut(&mut builder.magic_link_repo)
+            .unwrap()
+            .expect_count_active_by_user_id()
+            .returning(|_| Box::pin(async { Ok(0) }));
         Arc::get_mut(&mut builder.hasher_repo)
             .unwrap()
             .expect_hash_magic_token()
@@ -2979,7 +2995,20 @@ mod tests {
         accept: bool,
         user: Option<User>,
     ) -> TridentTestBuilder {
+        magic_flow_builder_with_active_links(probe, accept, user, 0)
+    }
+
+    fn magic_flow_builder_with_active_links(
+        probe: &FlowProbe,
+        accept: bool,
+        user: Option<User>,
+        active_links: i64,
+    ) -> TridentTestBuilder {
         let mut builder = TridentTestBuilder::new();
+        Arc::get_mut(&mut builder.magic_link_repo)
+            .unwrap()
+            .expect_count_active_by_user_id()
+            .returning(move |_| Box::pin(async move { Ok(active_links) }));
         with_realm_and_email_lookup(
             &mut builder,
             |realm_id| {
@@ -3129,6 +3158,35 @@ mod tests {
         );
         assert_queued_after_storing(&probe, &mails[0].link, "magic_token", "token_id");
         assert!(probe.events().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_magic_link_past_the_active_link_limit_stores_and_enqueues_nothing() {
+        let probe = FlowProbe::new();
+        let builder = magic_flow_builder_with_active_links(&probe, true, Some(known_user()), 3);
+
+        let result = builder
+            .build()
+            .generate_magic_link(plain_magic_link_input())
+            .await;
+
+        assert!(result.is_ok());
+        assert!(probe.mails().is_empty());
+        assert!(probe.calls().is_empty(), "{:?}", probe.calls());
+    }
+
+    #[tokio::test]
+    async fn generate_magic_link_under_the_active_link_limit_still_sends() {
+        let probe = FlowProbe::new();
+        let builder = magic_flow_builder_with_active_links(&probe, true, Some(known_user()), 2);
+
+        let result = builder
+            .build()
+            .generate_magic_link(plain_magic_link_input())
+            .await;
+
+        assert!(result.is_ok());
+        assert_eq!(probe.mails().len(), 1);
     }
 
     #[tokio::test]

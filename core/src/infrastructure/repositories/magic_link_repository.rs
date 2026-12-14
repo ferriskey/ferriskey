@@ -1,6 +1,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait,
+    PaginatorTrait, QueryFilter,
 };
 use tracing::error;
 use uuid::Uuid;
@@ -113,6 +114,20 @@ impl MagicLinkRepository for PostgresMagicLinkRepository {
             })?;
 
         Ok(())
+    }
+
+    async fn count_active_by_user_id(&self, user_id: Uuid) -> Result<i64, CoreError> {
+        let count = MagicLinkEntity::find()
+            .filter(MagicLinkColumn::UserId.eq(user_id))
+            .filter(MagicLinkColumn::ExpiresAt.gt(Utc::now().naive_utc()))
+            .count(&self.db)
+            .await
+            .map_err(|e| {
+                error!("Failed to count active magic links: {}", e);
+                CoreError::InternalServerError
+            })?;
+
+        i64::try_from(count).map_err(|_| CoreError::InternalServerError)
     }
 
     async fn delete_expired(&self, before: DateTime<Utc>, limit: u64) -> Result<u64, CoreError> {
@@ -248,6 +263,33 @@ mod tests {
         assert!(!present(&repository, also_stale).await);
         assert!(present(&repository, recent).await);
         assert!(present(&repository, live).await);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn count_active_counts_the_unexpired_links_of_that_user_only() {
+        let (db, pool) = setup().await;
+        let (realm_id, user_id) = insert_user(&pool).await;
+        let (other_realm, other_user) = insert_user(&pool).await;
+        let repository = PostgresMagicLinkRepository::new(db);
+        let now = Utc::now();
+        store(&repository, realm_id, user_id, now + Duration::minutes(5)).await;
+        store(&repository, realm_id, user_id, now + Duration::minutes(10)).await;
+        store(&repository, realm_id, user_id, now - Duration::minutes(1)).await;
+        store(
+            &repository,
+            other_realm,
+            other_user,
+            now + Duration::minutes(5),
+        )
+        .await;
+
+        let active = repository
+            .count_active_by_user_id(user_id)
+            .await
+            .expect("count");
+
+        assert_eq!(active, 2);
     }
 
     #[tokio::test]
