@@ -33,7 +33,7 @@ use crate::{
             services::format_auth_completion,
             value_objects::Identity,
         },
-        common::{entities::app_errors::CoreError, generate_random_string, generate_random_token},
+        common::{entities::app_errors::CoreError, generate_random_string},
         credential::{
             entities::{Credential, CredentialData, CredentialType},
             ports::CredentialRepository,
@@ -54,7 +54,9 @@ use crate::{
         session::ports::TokenRevocationPort,
         trident::{
             entities::{MfaRecoveryCode, PasswordResetToken, TotpSecret},
-            login_mail::{LoginMailKind, QueuedLoginMail},
+            login_mail::{
+                LoginMailKind, QueuedLoginMail, is_pending_token_hash, pending_token_hash,
+            },
             mfa_policy::{PendingAuthStep, pending_auth_step},
             ports::{
                 BurnRecoveryCodeInput, BurnRecoveryCodeOutput, ChallengeOtpInput,
@@ -1990,12 +1992,6 @@ where
         }
 
         let magic_token_id = generate_uuid_v7();
-        let magic_token = generate_random_token();
-        let magic_token_hash = self
-            .hasher_repository
-            .hash_magic_token(&magic_token)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
         let ttl_minutes = settings.magic_link_ttl;
         let requested_at = Utc::now();
         let expires_at = requested_at + Duration::minutes(ttl_minutes as i64);
@@ -2027,7 +2023,7 @@ where
                 user.id,
                 realm.id.into(),
                 magic_token_id,
-                &magic_token_hash,
+                &pending_token_hash(magic_token_id),
                 expires_at,
                 auth_session_code,
             )
@@ -2038,6 +2034,7 @@ where
                 LoginMailKind::MagicLink,
                 realm.id,
                 user.id,
+                user.email.clone().unwrap_or_default(),
                 magic_token_id,
                 input.base_url,
                 input.user_agent,
@@ -2119,6 +2116,10 @@ where
                 .inspect_err(|e| error!("Failed to delete magic link : {}", e))
                 .map_err(|_| CoreError::InternalServerError)?;
             return Err(CoreError::MagicLinkExpired);
+        }
+        if is_pending_token_hash(&magic_link.magic_token_hash) {
+            warn!("Magic link opened before its mail was sent");
+            return Err(CoreError::InvalidMagicLink);
         }
         let is_valid = self
             .hasher_repository
@@ -2226,12 +2227,6 @@ where
         }
 
         let token_id = generate_uuid_v7();
-        let raw_token = generate_random_token();
-        let token_hash = self
-            .hasher_repository
-            .hash_magic_token(&raw_token)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
 
         let requested_at = Utc::now();
         let expires_at = requested_at + Duration::minutes(30);
@@ -2246,7 +2241,7 @@ where
             user_id: user.id,
             realm_id: realm.id.into(),
             token_id,
-            token_hash: token_hash.hash,
+            token_hash: pending_token_hash(token_id),
             created_at: Utc::now(),
             expires_at,
             auth_session_code,
@@ -2261,6 +2256,7 @@ where
                 LoginMailKind::PasswordReset,
                 realm_id,
                 user_id,
+                user.email.clone().unwrap_or_default(),
                 token_id,
                 input.base_url,
                 input.user_agent,
@@ -2313,6 +2309,10 @@ where
                 .delete_by_token_id(input.token_id)
                 .await?;
             return Err(CoreError::ExpiredToken);
+        }
+
+        if is_pending_token_hash(&prt.token_hash) {
+            return Err(CoreError::InvalidToken);
         }
 
         let is_valid = self
@@ -2863,6 +2863,7 @@ mod tests {
         mails: Mails,
         events: Stored,
         calls: Calls,
+        stored_hashes: Calls,
     }
 
     impl FlowProbe {
@@ -2871,7 +2872,15 @@ mod tests {
                 mails: Arc::new(Mutex::new(Vec::new())),
                 events: Arc::new(Mutex::new(Vec::new())),
                 calls: Arc::new(Mutex::new(Vec::new())),
+                stored_hashes: Arc::new(Mutex::new(Vec::new())),
             }
+        }
+
+        fn stored_hashes(&self) -> Vec<String> {
+            self.stored_hashes
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default()
         }
 
         fn mails(&self) -> Vec<QueuedLoginMail> {
@@ -3008,11 +3017,13 @@ mod tests {
         );
         with_flow_probe(&mut builder, probe, accept);
         let calls = Arc::clone(&probe.calls);
+        let hashes = Arc::clone(&probe.stored_hashes);
         Arc::get_mut(&mut builder.magic_link_repo)
             .unwrap()
             .expect_create_magic_link()
-            .returning(move |_, _, token_id, _, _, _| {
+            .returning(move |_, _, token_id, hash, _, _| {
                 FlowProbe::record(&calls, format!("stored:{token_id}"));
+                FlowProbe::record(&hashes, hash.to_string());
                 Box::pin(async { Ok(()) })
             });
         let calls = Arc::clone(&probe.calls);
@@ -3043,11 +3054,13 @@ mod tests {
             .expect_count_active_by_user_id()
             .returning(|_| Box::pin(async { Ok(0) }));
         let calls = Arc::clone(&probe.calls);
+        let hashes = Arc::clone(&probe.stored_hashes);
         Arc::get_mut(&mut builder.prt_repo)
             .unwrap()
             .expect_create()
             .returning(move |token| {
                 FlowProbe::record(&calls, format!("stored:{}", token.token_id));
+                FlowProbe::record(&hashes, token.token_hash.clone());
                 Box::pin(async { Ok(()) })
             });
         let calls = Arc::clone(&probe.calls);
@@ -3096,11 +3109,11 @@ mod tests {
     }
 
     fn assert_queued_after_storing(probe: &FlowProbe, token_id: Uuid) {
-        let calls = probe.calls();
-        assert_eq!(calls.len(), 3, "{calls:?}");
-        assert!(calls[0].starts_with("hashed:"), "{calls:?}");
-        assert_eq!(calls[1], format!("stored:{token_id}"));
-        assert_eq!(calls[2], "enqueued");
+        assert_eq!(
+            probe.calls(),
+            vec![format!("stored:{token_id}"), "enqueued".to_string()]
+        );
+        assert_eq!(probe.stored_hashes(), vec![pending_token_hash(token_id)]);
     }
 
     fn assert_mail_matches(
@@ -3112,6 +3125,7 @@ mod tests {
     ) {
         assert_eq!(mail.kind, kind);
         assert_eq!(mail.user_id, user.id);
+        assert_eq!(Some(mail.email.as_str()), user.email.as_deref());
         assert_eq!(mail.realm_id, user.realm_id);
         assert_eq!(mail.base_url, base_url);
         assert_eq!(mail.user_agent.as_deref(), Some("Mozilla/5.0 (test)"));
@@ -4215,6 +4229,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn complete_password_reset_refuses_a_token_whose_mail_is_still_queued() {
+        let mut builder = TridentTestBuilder::new();
+        let realm = create_test_realm_with_name("test-realm");
+        let token_id = Uuid::new_v4();
+        let prt = PasswordResetToken {
+            id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            realm_id: realm.id.into(),
+            token_id,
+            token_hash: pending_token_hash(token_id),
+            created_at: Utc::now(),
+            expires_at: Utc::now() + Duration::minutes(30),
+            auth_session_code: None,
+        };
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_get_by_token_id()
+            .returning(move |_| {
+                let token = prt.clone();
+                Box::pin(async move { Ok(Some(token)) })
+            });
+
+        let result = builder
+            .build()
+            .complete_password_reset(CompletePasswordResetInput {
+                webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                browser_session: None,
+                token_id,
+                token: "any_token".to_string(),
+                new_password: "newpassword123".to_string(),
+            })
+            .await;
+
+        assert!(matches!(result, Err(CoreError::InvalidToken)));
+    }
+
+    #[tokio::test]
     async fn complete_password_reset_not_found_token_returns_error() {
         let mut builder = TridentTestBuilder::new();
         let token_id = Uuid::new_v4();
@@ -5288,12 +5339,26 @@ mod tests {
         realm: &crate::domain::realm::entities::Realm,
         user: &crate::domain::user::entities::User,
     ) -> MagicLinkFixture {
+        let mut fixture = magic_link_fixture_storing(realm, user, |_| "hashed".to_string());
+        Arc::get_mut(&mut fixture.builder.hasher_repo)
+            .unwrap()
+            .expect_verify_magic_token()
+            .returning(|_, _| Box::pin(async { Ok(true) }));
+        fixture
+    }
+
+    fn magic_link_fixture_storing(
+        realm: &crate::domain::realm::entities::Realm,
+        user: &crate::domain::user::entities::User,
+        token_hash: impl Fn(Uuid) -> String,
+    ) -> MagicLinkFixture {
         let mut builder = TridentTestBuilder::new();
         let session_code = Uuid::new_v4();
         let session = auth_session_with_challenge_issued_at(realm, session_code, None);
 
-        let magic_link = magic_link_for(user.id, Uuid::from(realm.id), session_code);
+        let mut magic_link = magic_link_for(user.id, Uuid::from(realm.id), session_code);
         let token_id = magic_link.magic_token_id;
+        magic_link.magic_token_hash = token_hash(token_id);
 
         let resolved = realm.clone();
         Arc::get_mut(&mut builder.realm_repo)
@@ -5321,16 +5386,37 @@ mod tests {
                 Box::pin(async move { Ok(Unscoped::new(s)) })
             });
 
-        Arc::get_mut(&mut builder.hasher_repo)
-            .unwrap()
-            .expect_verify_magic_token()
-            .returning(|_, _| Box::pin(async { Ok(true) }));
-
         MagicLinkFixture {
             builder,
             token_id,
             session,
         }
+    }
+
+    #[tokio::test]
+    async fn verify_magic_link_refuses_a_link_whose_mail_is_still_queued() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let MagicLinkFixture {
+            builder,
+            token_id,
+            session,
+        } = magic_link_fixture_storing(&realm, &user, pending_token_hash);
+
+        let result = builder
+            .build()
+            .verify_magic_link(VerifyMagicLinkInput {
+                webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                browser_session: Some(session.id),
+                magic_token_id: token_id,
+                magic_token: "raw_token".to_string(),
+            })
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::InvalidMagicLink)),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]

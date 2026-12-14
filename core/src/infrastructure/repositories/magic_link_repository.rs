@@ -1,7 +1,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter, sea_query::Expr,
+    PaginatorTrait, QueryFilter,
 };
 use tracing::error;
 use uuid::Uuid;
@@ -9,7 +9,6 @@ use uuid::Uuid;
 use crate::{
     domain::{
         common::{entities::app_errors::CoreError, generate_uuid_v7},
-        crypto::HashResult,
         trident::{entities::MagicLink, ports::MagicLinkRepository},
     },
     entity::magic_links::{
@@ -53,12 +52,10 @@ impl MagicLinkRepository for PostgresMagicLinkRepository {
         user_id: Uuid,
         realm_id: Uuid,
         token_id: Uuid,
-        magic_token_hash: &HashResult,
+        magic_token_hash: &str,
         expires_at: DateTime<Utc>,
         auth_session_code: Option<Uuid>,
     ) -> Result<(), CoreError> {
-        // Extract token
-        let magic_token_hash = &magic_token_hash.hash;
         if magic_token_hash.is_empty() {
             return Err(CoreError::InvalidMagicLink);
         }
@@ -114,35 +111,6 @@ impl MagicLinkRepository for PostgresMagicLinkRepository {
             })?;
 
         Ok(())
-    }
-
-    async fn replace_token_hash(
-        &self,
-        token_id: Uuid,
-        user_id: Uuid,
-        realm_id: Uuid,
-        magic_token_hash: &HashResult,
-    ) -> Result<bool, CoreError> {
-        if magic_token_hash.hash.is_empty() {
-            return Err(CoreError::InvalidMagicLink);
-        }
-
-        let result = MagicLinkEntity::update_many()
-            .col_expr(
-                MagicLinkColumn::Token,
-                Expr::value(magic_token_hash.hash.as_str()),
-            )
-            .filter(MagicLinkColumn::TokenId.eq(token_id))
-            .filter(MagicLinkColumn::UserId.eq(user_id))
-            .filter(MagicLinkColumn::RealmId.eq(realm_id))
-            .exec(&self.db)
-            .await
-            .map_err(|e| {
-                error!("Failed to replace the hash of a magic link: {}", e);
-                CoreError::InternalServerError
-            })?;
-
-        Ok(result.rows_affected > 0)
     }
 
     async fn count_active_by_user_id(&self, user_id: Uuid) -> Result<i64, CoreError> {
@@ -249,12 +217,7 @@ mod tests {
         expires_at: DateTime<Utc>,
     ) -> Uuid {
         let token_id = Uuid::new_v4();
-        let hash = HashResult::new(
-            format!("hash-{}", Uuid::new_v4().simple()),
-            "salt".to_string(),
-            1,
-            "argon2".to_string(),
-        );
+        let hash = format!("hash-{}", Uuid::new_v4().simple());
         repository
             .create_magic_link(user_id, realm_id, token_id, &hash, expires_at, None)
             .await
@@ -343,113 +306,5 @@ mod tests {
             .await
             .expect("count");
         assert_eq!(remaining, 1);
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn replace_token_hash_replaces_the_hash_of_that_token_only() {
-        let (db, pool) = setup().await;
-        let (realm_id, user_id) = insert_user(&pool).await;
-        let repository = PostgresMagicLinkRepository::new(db);
-        let expires_at = Utc::now() + Duration::hours(1);
-        let target = store(&repository, realm_id, user_id, expires_at).await;
-        let other = store(&repository, realm_id, user_id, expires_at).await;
-        let untouched = repository
-            .get_by_token_id(other)
-            .await
-            .expect("read")
-            .expect("other link")
-            .magic_token_hash;
-        let fresh = HashResult::new(
-            "fresh-hash".to_string(),
-            "salt".to_string(),
-            1,
-            "argon2".to_string(),
-        );
-
-        let replaced = repository
-            .replace_token_hash(target, user_id, realm_id, &fresh)
-            .await
-            .expect("replace");
-
-        assert!(replaced);
-        let after = repository
-            .get_by_token_id(target)
-            .await
-            .expect("read")
-            .expect("target link");
-        assert_eq!(after.magic_token_hash, "fresh-hash");
-        assert_eq!(after.user_id, user_id);
-        assert_eq!(after.magic_token_id, target);
-        let other_after = repository
-            .get_by_token_id(other)
-            .await
-            .expect("read")
-            .expect("other link");
-        assert_eq!(other_after.magic_token_hash, untouched);
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn replace_token_hash_reports_an_unknown_token() {
-        let (db, _pool) = setup().await;
-        let repository = PostgresMagicLinkRepository::new(db);
-        let fresh = HashResult::new(
-            "fresh-hash".to_string(),
-            "salt".to_string(),
-            1,
-            "argon2".to_string(),
-        );
-
-        let replaced = repository
-            .replace_token_hash(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), &fresh)
-            .await
-            .expect("replace");
-
-        assert!(!replaced);
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn replace_token_hash_refuses_another_owner() {
-        let (db, pool) = setup().await;
-        let (realm_id, user_id) = insert_user(&pool).await;
-        let (other_realm_id, other_user_id) = insert_user(&pool).await;
-        let repository = PostgresMagicLinkRepository::new(db);
-        let target = store(
-            &repository,
-            realm_id,
-            user_id,
-            Utc::now() + Duration::hours(1),
-        )
-        .await;
-        let before = repository
-            .get_by_token_id(target)
-            .await
-            .expect("read")
-            .expect("link")
-            .magic_token_hash;
-        let fresh = HashResult::new(
-            "fresh-hash".to_string(),
-            "salt".to_string(),
-            1,
-            "argon2".to_string(),
-        );
-
-        for (owner, realm) in [(other_user_id, realm_id), (user_id, other_realm_id)] {
-            let replaced = repository
-                .replace_token_hash(target, owner, realm, &fresh)
-                .await
-                .expect("replace");
-
-            assert!(!replaced);
-        }
-        let after = repository
-            .get_by_token_id(target)
-            .await
-            .expect("read")
-            .expect("link")
-            .magic_token_hash;
-        assert_eq!(after, before);
     }
 }

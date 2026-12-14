@@ -6,6 +6,7 @@ use crate::domain::{
     authentication::{ports::OpenedSsoSession, value_objects::Identity},
     common::entities::app_errors::CoreError,
     crypto::HashResult,
+    realm::entities::RealmId,
     trident::{
         entities::{MfaRecoveryCode, TotpSecret},
         login_mail::QueuedLoginMail,
@@ -428,7 +429,7 @@ pub trait MagicLinkRepository: Send + Sync {
         user_id: Uuid,
         realm_id: Uuid,
         magic_token_id: Uuid,
-        magic_token_hash: &HashResult,
+        magic_token_hash: &str,
         expires_at: DateTime<Utc>,
         auth_session_code: Option<Uuid>,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
@@ -442,14 +443,6 @@ pub trait MagicLinkRepository: Send + Sync {
         &self,
         magic_token_id: Uuid,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
-
-    fn replace_token_hash(
-        &self,
-        magic_token_id: Uuid,
-        user_id: Uuid,
-        realm_id: Uuid,
-        magic_token_hash: &HashResult,
-    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 
     fn count_active_by_user_id(
         &self,
@@ -490,14 +483,6 @@ pub trait PasswordResetTokenRepository: Send + Sync {
         user_id: Uuid,
     ) -> impl Future<Output = Result<i64, CoreError>> + Send;
 
-    fn replace_token_hash(
-        &self,
-        token_id: Uuid,
-        user_id: Uuid,
-        realm_id: Uuid,
-        token_hash: &str,
-    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
-
     fn delete_expired(
         &self,
         before: DateTime<Utc>,
@@ -510,11 +495,18 @@ pub trait LoginMailOutbox: Send + Sync {
     fn enqueue(&self, mail: &QueuedLoginMail)
     -> impl Future<Output = Result<(), CoreError>> + Send;
 
-    fn claim_due(
+    fn claim_next(
         &self,
-        limit: u32,
         lease: Duration,
-    ) -> impl Future<Output = Result<Vec<QueuedLoginMail>, CoreError>> + Send;
+        busy_realms: &[RealmId],
+    ) -> impl Future<Output = Result<Option<QueuedLoginMail>, CoreError>> + Send;
+
+    fn issue_token(
+        &self,
+        mail: &QueuedLoginMail,
+        token_id: Uuid,
+        token_hash: &str,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 
     fn complete(
         &self,

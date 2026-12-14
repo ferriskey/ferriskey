@@ -2,6 +2,7 @@ CREATE TABLE IF NOT EXISTS login_mail_outbox (
     id UUID PRIMARY KEY,
     realm_id UUID NOT NULL REFERENCES realms(id) ON DELETE CASCADE,
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
     kind VARCHAR(32) NOT NULL,
     token_id UUID NOT NULL,
     base_url TEXT NOT NULL,

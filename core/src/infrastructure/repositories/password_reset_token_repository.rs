@@ -1,7 +1,6 @@
 use chrono::{DateTime, Utc};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    sea_query::Expr,
 };
 use tracing::error;
 use uuid::Uuid;
@@ -123,31 +122,6 @@ impl PasswordResetTokenRepository for PostgresPasswordResetTokenRepository {
             })?;
 
         Ok(count as i64)
-    }
-
-    async fn replace_token_hash(
-        &self,
-        token_id: Uuid,
-        user_id: Uuid,
-        realm_id: Uuid,
-        token_hash: &str,
-    ) -> Result<bool, CoreError> {
-        let result = PrtEntity::update_many()
-            .col_expr(PrtColumn::TokenHash, Expr::value(token_hash))
-            .filter(PrtColumn::TokenId.eq(token_id))
-            .filter(PrtColumn::UserId.eq(user_id))
-            .filter(PrtColumn::RealmId.eq(realm_id))
-            .exec(&self.db)
-            .await
-            .map_err(|e| {
-                error!(
-                    "Failed to replace the hash of a password reset token: {}",
-                    e
-                );
-                CoreError::InternalServerError
-            })?;
-
-        Ok(result.rows_affected > 0)
     }
 
     async fn delete_expired(&self, before: DateTime<Utc>, limit: u64) -> Result<u64, CoreError> {
@@ -310,83 +284,5 @@ mod tests {
             .await
             .expect("count");
         assert_eq!(remaining, 1);
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn replace_token_hash_replaces_the_hash_of_that_token_only() {
-        let (db, pool) = setup().await;
-        let (realm_id, user_id) = insert_user(&pool).await;
-        let repository = PostgresPasswordResetTokenRepository::new(db);
-        let expires_at = Utc::now() + Duration::hours(1);
-        let target = store(&repository, realm_id, user_id, expires_at).await;
-        let other = store(&repository, realm_id, user_id, expires_at).await;
-
-        let replaced = repository
-            .replace_token_hash(target, user_id, realm_id, "fresh-hash")
-            .await
-            .expect("replace");
-
-        assert!(replaced);
-        let after = repository
-            .get_by_token_id(target)
-            .await
-            .expect("read")
-            .expect("target token");
-        assert_eq!(after.token_hash, "fresh-hash");
-        assert_eq!(after.user_id, user_id);
-        assert_eq!(after.token_id, target);
-        let other_after = repository
-            .get_by_token_id(other)
-            .await
-            .expect("read")
-            .expect("other token");
-        assert_eq!(other_after.token_hash, "hash");
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn replace_token_hash_reports_an_unknown_token() {
-        let (db, _pool) = setup().await;
-        let repository = PostgresPasswordResetTokenRepository::new(db);
-
-        let replaced = repository
-            .replace_token_hash(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), "fresh-hash")
-            .await
-            .expect("replace");
-
-        assert!(!replaced);
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn replace_token_hash_refuses_another_owner() {
-        let (db, pool) = setup().await;
-        let (realm_id, user_id) = insert_user(&pool).await;
-        let (other_realm_id, other_user_id) = insert_user(&pool).await;
-        let repository = PostgresPasswordResetTokenRepository::new(db);
-        let target = store(
-            &repository,
-            realm_id,
-            user_id,
-            Utc::now() + Duration::hours(1),
-        )
-        .await;
-
-        for (owner, realm) in [(other_user_id, realm_id), (user_id, other_realm_id)] {
-            let replaced = repository
-                .replace_token_hash(target, owner, realm, "fresh-hash")
-                .await
-                .expect("replace");
-
-            assert!(!replaced);
-        }
-        let after = repository
-            .get_by_token_id(target)
-            .await
-            .expect("read")
-            .expect("token")
-            .token_hash;
-        assert_eq!(after, "hash");
     }
 }

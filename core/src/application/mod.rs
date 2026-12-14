@@ -741,8 +741,6 @@ pub async fn create_service_with_secrets(
             realm.clone(),
             Arc::clone(&user_store),
             hasher.clone(),
-            magic_link.clone(),
-            password_reset_token.clone(),
             LoginMailer::new(
                 email_port.clone(),
                 smtp_config.clone(),

@@ -1,35 +1,45 @@
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
+use tokio::time::timeout;
 use tracing::warn;
+use uuid::Uuid;
 
 use crate::domain::{
-    common::{email::EmailPort, entities::app_errors::CoreError, generate_random_token},
+    common::{
+        email::EmailPort, entities::app_errors::CoreError, generate_random_token, generate_uuid_v7,
+    },
     crypto::HasherRepository,
     email_template::ports::{EmailTemplateRepository, TemplateRenderer},
     realm::{
-        entities::RealmScope,
+        entities::{RealmId, RealmScope},
         ports::{RealmRepository, SmtpConfigRepository},
     },
     seawatch::ports::SecurityEventRepository,
     trident::{
-        login_mail::{Delivery, LoginMail, LoginMailKind, LoginMailer, QueuedLoginMail},
-        ports::{LoginMailOutbox, MagicLinkRepository, PasswordResetTokenRepository},
+        login_mail::{Attempted, Delivery, LoginMail, LoginMailKind, LoginMailer, QueuedLoginMail},
+        ports::LoginMailOutbox,
     },
     user::ports::UserRepository,
 };
 
-pub const MAX_IN_FLIGHT: u32 = 4;
+pub const MAX_IN_FLIGHT: usize = 4;
+pub const MAX_IN_FLIGHT_PER_REALM: usize = 2;
 pub const LEASE_SECONDS: i64 = 120;
 
-pub struct LoginMailDelivery<O, RR, UR, H, ML, PRT, ES, SC, SE, ETR, TR>
+const ATTEMPT_BUDGET: StdDuration = StdDuration::from_secs(90);
+const SETTLE_BUDGET: StdDuration = StdDuration::from_secs(10);
+const AUDIT_BUDGET: StdDuration = StdDuration::from_secs(5);
+
+const _: () = assert!(ATTEMPT_BUDGET.as_secs() + SETTLE_BUDGET.as_secs() < LEASE_SECONDS as u64);
+
+pub struct LoginMailDelivery<O, RR, UR, H, ES, SC, SE, ETR, TR>
 where
     O: LoginMailOutbox,
     RR: RealmRepository,
     UR: UserRepository,
     H: HasherRepository,
-    ML: MagicLinkRepository,
-    PRT: PasswordResetTokenRepository,
     ES: EmailPort,
     SC: SmtpConfigRepository,
     SE: SecurityEventRepository,
@@ -40,20 +50,15 @@ where
     realm_repository: Arc<RR>,
     user_repository: Arc<UR>,
     hasher_repository: Arc<H>,
-    magic_link_repository: Arc<ML>,
-    password_reset_token_repository: Arc<PRT>,
     mailer: LoginMailer<ES, SC, SE, ETR, TR>,
 }
 
-impl<O, RR, UR, H, ML, PRT, ES, SC, SE, ETR, TR>
-    LoginMailDelivery<O, RR, UR, H, ML, PRT, ES, SC, SE, ETR, TR>
+impl<O, RR, UR, H, ES, SC, SE, ETR, TR> LoginMailDelivery<O, RR, UR, H, ES, SC, SE, ETR, TR>
 where
     O: LoginMailOutbox,
     RR: RealmRepository,
     UR: UserRepository,
     H: HasherRepository,
-    ML: MagicLinkRepository,
-    PRT: PasswordResetTokenRepository,
     ES: EmailPort,
     SC: SmtpConfigRepository,
     SE: SecurityEventRepository,
@@ -65,8 +70,6 @@ where
         realm_repository: Arc<RR>,
         user_repository: Arc<UR>,
         hasher_repository: Arc<H>,
-        magic_link_repository: Arc<ML>,
-        password_reset_token_repository: Arc<PRT>,
         mailer: LoginMailer<ES, SC, SE, ETR, TR>,
     ) -> Self {
         Self {
@@ -74,61 +77,85 @@ where
             realm_repository,
             user_repository,
             hasher_repository,
-            magic_link_repository,
-            password_reset_token_repository,
             mailer,
         }
     }
 
-    pub async fn claim(&self, limit: u32) -> Vec<QueuedLoginMail> {
+    pub async fn claim_next(&self, busy_realms: &[RealmId]) -> Option<QueuedLoginMail> {
         match self
             .outbox
-            .claim_due(limit, Duration::seconds(LEASE_SECONDS))
+            .claim_next(Duration::seconds(LEASE_SECONDS), busy_realms)
             .await
         {
             Ok(claimed) => claimed,
             Err(e) => {
-                warn!(error = ?e, "Failed to claim the login mails that are due");
-                Vec::new()
+                warn!(error = ?e, "Failed to claim the next login mail that is due");
+                None
             }
         }
     }
 
     pub async fn process(&self, queued: &QueuedLoginMail) {
-        let settled = match self.attempt(queued).await {
-            Ok(Delivery::Sent | Delivery::Dropped) => self.outbox.complete(queued).await,
-            Ok(Delivery::Failed) => self.retry_later(queued).await,
-            Err(e) => {
+        let budget = attempt_budget(queued.leased_until, Utc::now());
+        let attempted = match timeout(budget, self.attempt(queued)).await {
+            Ok(Ok(attempted)) => attempted,
+            Ok(Err(e)) => {
                 warn!(
                     mail_id = %queued.id,
                     email_type = queued.kind.email_type(),
                     error = ?e,
                     "Failed to prepare a login mail, it will be retried"
                 );
-                self.retry_later(queued).await
+                Attempted::failed()
+            }
+            Err(_) => {
+                warn!(
+                    mail_id = %queued.id,
+                    "A login mail attempt ran past its deadline and was abandoned"
+                );
+                Attempted::failed()
             }
         };
 
-        if let Err(e) = settled {
-            warn!(mail_id = %queued.id, error = ?e, "Failed to settle a login mail in the outbox");
+        match timeout(SETTLE_BUDGET, self.settle(queued, attempted.delivery)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                warn!(mail_id = %queued.id, error = ?e, "Failed to settle a login mail in the outbox");
+            }
+            Err(_) => {
+                warn!(
+                    mail_id = %queued.id,
+                    "Settling a login mail took too long, its lease will release it"
+                );
+            }
+        }
+
+        if let Some(event) = attempted.event
+            && timeout(AUDIT_BUDGET, self.mailer.record(event))
+                .await
+                .is_err()
+        {
+            warn!(mail_id = %queued.id, "Recording a login mail event took too long");
         }
     }
 
-    pub async fn postpone(&self, queued: &QueuedLoginMail) {
-        if let Err(e) = self.retry_later(queued).await {
-            warn!(mail_id = %queued.id, error = ?e, "Failed to postpone a login mail in the outbox");
+    async fn settle(&self, queued: &QueuedLoginMail, delivery: Delivery) -> Result<(), CoreError> {
+        let now = Utc::now();
+        match delivery {
+            Delivery::Failed if !queued.is_expired(now) => {
+                self.outbox
+                    .retry_at(queued, now + queued.retry_delay())
+                    .await
+            }
+            Delivery::Sent | Delivery::Dropped | Delivery::Failed => {
+                self.outbox.complete(queued).await
+            }
         }
     }
 
-    async fn retry_later(&self, queued: &QueuedLoginMail) -> Result<(), CoreError> {
-        self.outbox
-            .retry_at(queued, Utc::now() + queued.retry_delay())
-            .await
-    }
-
-    async fn attempt(&self, queued: &QueuedLoginMail) -> Result<Delivery, CoreError> {
+    async fn attempt(&self, queued: &QueuedLoginMail) -> Result<Attempted, CoreError> {
         let Some(mut realm) = self.realm_repository.get_by_id(queued.realm_id).await? else {
-            return Ok(Delivery::Dropped);
+            return Ok(Attempted::dropped());
         };
         realm.settings = self
             .realm_repository
@@ -138,18 +165,26 @@ where
 
         let user = match self.user_repository.get_by_id(queued.user_id).await {
             Ok(user) => user,
-            Err(CoreError::NotFound) => return Ok(Delivery::Dropped),
+            Err(CoreError::NotFound) => return Ok(Attempted::dropped()),
             Err(e) => return Err(e),
         };
         let Ok(user) = user.in_realm(&scope) else {
-            return Ok(Delivery::Dropped);
+            return Ok(Attempted::dropped());
         };
+        let user = user.into_inner();
+        if user.email.as_deref() != Some(queued.email.as_str()) {
+            warn!(
+                mail_id = %queued.id,
+                "The address of the account changed since the login mail was requested, it is dropped"
+            );
+            return Ok(Attempted::dropped());
+        }
 
         let link = if queued.is_expired(Utc::now()) {
             String::new()
         } else {
             let Some(link) = self.mint_link(queued, &scope).await? else {
-                return Ok(Delivery::Dropped);
+                return Ok(Attempted::dropped());
             };
             link
         };
@@ -159,7 +194,7 @@ where
             .deliver(LoginMail {
                 kind: queued.kind,
                 scope,
-                user: user.into_inner(),
+                user,
                 link,
                 requested_at: queued.requested_at,
                 expires_at: queued.expires_at,
@@ -179,60 +214,59 @@ where
             .hash_magic_token(&token)
             .await
             .map_err(|_| CoreError::InternalServerError)?;
+        let token_id = generate_uuid_v7();
 
-        let replaced = match queued.kind {
-            LoginMailKind::MagicLink => {
-                self.magic_link_repository
-                    .replace_token_hash(
-                        queued.token_id,
-                        queued.user_id,
-                        queued.realm_id.into(),
-                        &hash,
-                    )
-                    .await?
-            }
-            LoginMailKind::PasswordReset => {
-                self.password_reset_token_repository
-                    .replace_token_hash(
-                        queued.token_id,
-                        queued.user_id,
-                        queued.realm_id.into(),
-                        &hash.hash,
-                    )
-                    .await?
-            }
-        };
-        if !replaced {
+        if !self
+            .outbox
+            .issue_token(queued, token_id, &hash.hash)
+            .await?
+        {
             return Ok(None);
         }
 
-        Ok(Some(match queued.kind {
-            LoginMailKind::MagicLink => format!(
-                "{}/realms/{}/authentication/magic-link?token_id={}&magic_token={}",
-                queued.base_url,
-                scope.name(),
-                queued.token_id,
-                token
-            ),
-            LoginMailKind::PasswordReset => format!(
-                "{}/realms/{}/authentication/reset-password?token_id={}&token={}",
-                queued.base_url,
-                scope.name(),
-                queued.token_id,
-                token
-            ),
-        }))
+        Ok(Some(link_to(queued, scope, token_id, &token)))
+    }
+}
+
+fn attempt_budget(leased_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> StdDuration {
+    let Some(leased_until) = leased_until else {
+        return ATTEMPT_BUDGET;
+    };
+    let left = (leased_until - now)
+        .to_std()
+        .unwrap_or_default()
+        .saturating_sub(SETTLE_BUDGET);
+
+    left.min(ATTEMPT_BUDGET)
+}
+
+fn link_to(queued: &QueuedLoginMail, scope: &RealmScope, token_id: Uuid, token: &str) -> String {
+    match queued.kind {
+        LoginMailKind::MagicLink => format!(
+            "{}/realms/{}/authentication/magic-link?token_id={}&magic_token={}",
+            queued.base_url,
+            scope.name(),
+            token_id,
+            token
+        ),
+        LoginMailKind::PasswordReset => format!(
+            "{}/realms/{}/authentication/reset-password?token_id={}&token={}",
+            queued.base_url,
+            scope.name(),
+            token_id,
+            token
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::sync::Mutex;
-
-    use futures::future::join_all;
 
     use chrono::{DateTime, Utc};
     use ferriskey_domain::realm::{Realm, RealmSetting};
+    use tokio::time::Instant;
     use uuid::Uuid;
 
     use super::*;
@@ -248,12 +282,7 @@ mod tests {
             entities::{SecurityEvent, SecurityEventType},
             ports::MockSecurityEventRepository,
         },
-        trident::{
-            login_mail::test_support::NoopTemplateRenderer,
-            ports::{
-                MockLoginMailOutbox, MockMagicLinkRepository, MockPasswordResetTokenRepository,
-            },
-        },
+        trident::{login_mail::test_support::NoopTemplateRenderer, ports::MockLoginMailOutbox},
         user::{entities::User, ports::MockUserRepository},
     };
     use ferriskey_security::crypto::ports::MockHasherRepository;
@@ -263,14 +292,14 @@ mod tests {
         MockRealmRepository,
         MockUserRepository,
         MockHasherRepository,
-        MockMagicLinkRepository,
-        MockPasswordResetTokenRepository,
         MockEmailPort,
         MockSmtpConfigRepository,
         MockSecurityEventRepository,
         MockEmailTemplateRepository,
         NoopTemplateRenderer,
     >;
+
+    const STUCK: StdDuration = StdDuration::from_secs(1_000);
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RealmLookup {
@@ -284,6 +313,7 @@ mod tests {
         Found,
         Missing,
         Failing,
+        Stuck,
     }
 
     #[derive(Clone, Copy)]
@@ -295,11 +325,13 @@ mod tests {
     struct Scenario {
         realm: RealmLookup,
         user: UserLookup,
-        replaced: bool,
+        issued: bool,
         template: Option<Uuid>,
         smtp: bool,
         smtp_lookup_fails: bool,
         send: SendOutcome,
+        audit_stuck: bool,
+        settle_stuck: bool,
     }
 
     impl Scenario {
@@ -307,24 +339,33 @@ mod tests {
             Self {
                 realm: RealmLookup::Found,
                 user: UserLookup::Found,
-                replaced: true,
+                issued: true,
                 template: Some(Uuid::new_v4()),
                 smtp: true,
                 smtp_lookup_fails: false,
                 send: SendOutcome::Accepted,
+                audit_stuck: false,
+                settle_stuck: false,
             }
         }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Issued {
+        mail_id: Uuid,
+        previous_token_id: Uuid,
+        token_id: Uuid,
+        hash: String,
     }
 
     #[derive(Default)]
     struct Probe {
         completed: Mutex<Vec<Uuid>>,
         retried: Mutex<Vec<(Uuid, DateTime<Utc>)>>,
-        replaced: Mutex<Vec<(&'static str, Uuid, String)>>,
-        owners: Mutex<Vec<(Uuid, Uuid, Uuid)>>,
+        issued: Mutex<Vec<Issued>>,
         sent: Mutex<Vec<(String, String)>>,
         events: Mutex<Vec<SecurityEvent>>,
-        claims: Mutex<Vec<(u32, Duration)>>,
+        claims: Mutex<Vec<(Duration, Vec<RealmId>)>>,
     }
 
     impl Probe {
@@ -336,12 +377,8 @@ mod tests {
             self.retried.lock().map(|g| g.clone()).unwrap_or_default()
         }
 
-        fn replaced(&self) -> Vec<(&'static str, Uuid, String)> {
-            self.replaced.lock().map(|g| g.clone()).unwrap_or_default()
-        }
-
-        fn owners(&self) -> Vec<(Uuid, Uuid, Uuid)> {
-            self.owners.lock().map(|g| g.clone()).unwrap_or_default()
+        fn issued(&self) -> Vec<Issued> {
+            self.issued.lock().map(|g| g.clone()).unwrap_or_default()
         }
 
         fn sent(&self) -> Vec<(String, String)> {
@@ -352,7 +389,7 @@ mod tests {
             self.events.lock().map(|g| g.clone()).unwrap_or_default()
         }
 
-        fn claims(&self) -> Vec<(u32, Duration)> {
+        fn claims(&self) -> Vec<(Duration, Vec<RealmId>)> {
             self.claims.lock().map(|g| g.clone()).unwrap_or_default()
         }
 
@@ -400,6 +437,7 @@ mod tests {
             kind,
             realm.id,
             user.id,
+            "user@example.com".to_string(),
             Uuid::new_v4(),
             "https://auth.example".to_string(),
             Some("Mozilla/5.0 (test)".to_string()),
@@ -417,26 +455,57 @@ mod tests {
 
         let mut outbox = MockLoginMailOutbox::new();
         let claims = Arc::clone(&probe);
-        outbox.expect_claim_due().returning(move |limit, lease| {
+        let due = Mutex::new(VecDeque::from(mails));
+        outbox.expect_claim_next().returning(move |lease, busy| {
             if let Ok(mut guard) = claims.claims.lock() {
-                guard.push((limit, lease));
+                guard.push((lease, busy.to_vec()));
             }
-            let mails = mails.clone();
-            Box::pin(async move { Ok(mails) })
+            let next = due.lock().ok().and_then(|mut guard| guard.pop_front());
+            Box::pin(async move { Ok(next) })
         });
+        let issued = scenario.issued;
+        let seen = Arc::clone(&probe);
+        outbox
+            .expect_issue_token()
+            .returning(move |mail, token_id, hash| {
+                if let Ok(mut guard) = seen.issued.lock() {
+                    guard.push(Issued {
+                        mail_id: mail.id,
+                        previous_token_id: mail.token_id,
+                        token_id,
+                        hash: hash.to_string(),
+                    });
+                }
+                Box::pin(async move { Ok(issued) })
+            });
+        let settle_stuck = scenario.settle_stuck;
         let done = Arc::clone(&probe);
         outbox.expect_complete().returning(move |mail| {
-            if let Ok(mut guard) = done.completed.lock() {
-                guard.push(mail.id);
-            }
-            Box::pin(async { Ok(()) })
+            let done = Arc::clone(&done);
+            let mail_id = mail.id;
+            Box::pin(async move {
+                if settle_stuck {
+                    tokio::time::sleep(STUCK).await;
+                }
+                if let Ok(mut guard) = done.completed.lock() {
+                    guard.push(mail_id);
+                }
+                Ok(())
+            })
         });
         let later = Arc::clone(&probe);
         outbox.expect_retry_at().returning(move |mail, at| {
-            if let Ok(mut guard) = later.retried.lock() {
-                guard.push((mail.id, at));
-            }
-            Box::pin(async { Ok(()) })
+            let later = Arc::clone(&later);
+            let mail_id = mail.id;
+            Box::pin(async move {
+                if settle_stuck {
+                    tokio::time::sleep(STUCK).await;
+                }
+                if let Ok(mut guard) = later.retried.lock() {
+                    guard.push((mail_id, at));
+                }
+                Ok(())
+            })
         });
 
         let mut realms = MockRealmRepository::new();
@@ -467,6 +536,10 @@ mod tests {
                     UserLookup::Found => Ok(Unscoped::new(user)),
                     UserLookup::Missing => Err(CoreError::NotFound),
                     UserLookup::Failing => Err(CoreError::InternalServerError),
+                    UserLookup::Stuck => {
+                        tokio::time::sleep(STUCK).await;
+                        Ok(Unscoped::new(user))
+                    }
                 }
             })
         });
@@ -481,34 +554,6 @@ mod tests {
             );
             Box::pin(async move { Ok(hash) })
         });
-
-        let replaced = scenario.replaced;
-        let mut magic_links = MockMagicLinkRepository::new();
-        let seen = Arc::clone(&probe);
-        magic_links
-            .expect_replace_token_hash()
-            .returning(move |id, user_id, realm_id, hash| {
-                if let Ok(mut guard) = seen.owners.lock() {
-                    guard.push((id, user_id, realm_id));
-                }
-                if let Ok(mut guard) = seen.replaced.lock() {
-                    guard.push(("magic_link", id, hash.hash.clone()));
-                }
-                Box::pin(async move { Ok(replaced) })
-            });
-        let mut resets = MockPasswordResetTokenRepository::new();
-        let seen = Arc::clone(&probe);
-        resets
-            .expect_replace_token_hash()
-            .returning(move |id, user_id, realm_id, hash| {
-                if let Ok(mut guard) = seen.owners.lock() {
-                    guard.push((id, user_id, realm_id));
-                }
-                if let Ok(mut guard) = seen.replaced.lock() {
-                    guard.push(("reset_password", id, hash.to_string()));
-                }
-                Box::pin(async move { Ok(replaced) })
-            });
 
         let mut email_port = MockEmailPort::new();
         let outcome = scenario.send;
@@ -548,12 +593,19 @@ mod tests {
             Box::pin(async move { Ok(config) })
         });
         let mut events = MockSecurityEventRepository::new();
+        let audit_stuck = scenario.audit_stuck;
         let stored = Arc::clone(&probe);
         events.expect_store_event().returning(move |event| {
-            if let Ok(mut guard) = stored.events.lock() {
-                guard.push(event);
-            }
-            Box::pin(async { Ok(()) })
+            let stored = Arc::clone(&stored);
+            Box::pin(async move {
+                if audit_stuck {
+                    tokio::time::sleep(STUCK).await;
+                }
+                if let Ok(mut guard) = stored.events.lock() {
+                    guard.push(event);
+                }
+                Ok(())
+            })
         });
         let mut templates = MockEmailTemplateRepository::new();
         templates
@@ -565,8 +617,6 @@ mod tests {
             Arc::new(realms),
             Arc::new(users),
             Arc::new(hasher),
-            Arc::new(magic_links),
-            Arc::new(resets),
             LoginMailer::new(
                 Arc::new(email_port),
                 Arc::new(smtp),
@@ -580,9 +630,12 @@ mod tests {
     }
 
     async fn deliver_due(delivery: &TestDelivery) -> usize {
-        let claimed = delivery.claim(MAX_IN_FLIGHT).await;
-        join_all(claimed.iter().map(|queued| delivery.process(queued))).await;
-        claimed.len()
+        let mut claimed = 0;
+        while let Some(queued) = delivery.claim_next(&[]).await {
+            delivery.process(&queued).await;
+            claimed += 1;
+        }
+        claimed
     }
 
     fn fixtures() -> (Realm, User) {
@@ -606,7 +659,7 @@ mod tests {
     const KINDS: [LoginMailKind; 2] = [LoginMailKind::MagicLink, LoginMailKind::PasswordReset];
 
     #[tokio::test]
-    async fn a_due_mail_stores_the_hash_of_the_token_it_sends_then_completes() {
+    async fn a_due_mail_issues_the_token_it_sends_under_a_new_id_then_completes() {
         for kind in KINDS {
             let (realm, user) = fixtures();
             let mail = queued(&realm, &user, kind, 1, 15);
@@ -619,29 +672,27 @@ mod tests {
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].0, "user@example.com");
             let link = link_in(&sent[0].1);
-            let (path, id_name, token_name, repo) = match kind {
-                LoginMailKind::MagicLink => ("magic-link", "token_id", "magic_token", "magic_link"),
-                LoginMailKind::PasswordReset => {
-                    ("reset-password", "token_id", "token", "reset_password")
-                }
+            let (path, token_name) = match kind {
+                LoginMailKind::MagicLink => ("magic-link", "magic_token"),
+                LoginMailKind::PasswordReset => ("reset-password", "token"),
             };
             assert!(
                 link.starts_with(&format!(
-                    "https://auth.example/realms/test-realm/authentication/{path}?token_id={}&{token_name}=",
-                    mail.token_id
+                    "https://auth.example/realms/test-realm/authentication/{path}?token_id="
                 )),
                 "{link}"
             );
             let token = query_value(link, token_name);
-            assert_eq!(query_value(link, id_name), mail.token_id.to_string());
             assert_eq!(token.len(), 43);
+            let issued = probe.issued();
+            assert_eq!(issued.len(), 1);
+            assert_eq!(issued[0].mail_id, mail.id);
+            assert_eq!(issued[0].previous_token_id, mail.token_id);
+            assert_ne!(issued[0].token_id, mail.token_id);
+            assert_eq!(issued[0].hash, format!("hash-of-{token}"));
             assert_eq!(
-                probe.replaced(),
-                vec![(repo, mail.token_id, format!("hash-of-{token}"))]
-            );
-            assert_eq!(
-                probe.owners(),
-                vec![(mail.token_id, mail.user_id, mail.realm_id.into())]
+                query_value(link, "token_id"),
+                issued[0].token_id.to_string()
             );
             assert_eq!(probe.completed(), vec![mail.id]);
             assert!(probe.retried().is_empty());
@@ -649,15 +700,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_hash_is_stored_before_the_mail_is_sent() {
+    async fn two_attempts_of_one_mail_issue_two_token_ids() {
         let (realm, user) = fixtures();
         let mail = queued(&realm, &user, LoginMailKind::MagicLink, 1, 15);
-        let (delivery, probe) = build(&Scenario::sendable(), vec![mail]);
+        let (delivery, probe) = build(&Scenario::sendable(), vec![mail.clone(), mail]);
 
         deliver_due(&delivery).await;
 
-        assert_eq!(probe.replaced().len(), 1);
-        assert_eq!(probe.sent().len(), 1);
+        let issued = probe.issued();
+        assert_eq!(issued.len(), 2);
+        assert_ne!(issued[0].token_id, issued[1].token_id);
     }
 
     #[tokio::test]
@@ -702,12 +754,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_row_that_is_gone_sends_nothing_and_completes() {
+    async fn a_token_that_cannot_be_issued_sends_nothing_and_completes() {
         for kind in KINDS {
             let (realm, user) = fixtures();
             let mail = queued(&realm, &user, kind, 1, 15);
             let scenario = Scenario {
-                replaced: false,
+                issued: false,
                 ..Scenario::sendable()
             };
             let (delivery, probe) = build(&scenario, vec![mail.clone()]);
@@ -729,13 +781,46 @@ mod tests {
 
             deliver_due(&delivery).await;
 
-            assert!(probe.replaced().is_empty());
+            assert!(probe.issued().is_empty());
             assert!(probe.sent().is_empty());
             assert_eq!(probe.error_codes(), vec!["LINK_EXPIRED".to_string()]);
             assert!(matches!(
                 probe.events()[0].event_type,
                 SecurityEventType::EmailNotSent
             ));
+            assert_eq!(probe.completed(), vec![mail.id]);
+            assert!(probe.retried().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_mail_that_cannot_be_prepared_completes_instead_of_retrying() {
+        let (realm, user) = fixtures();
+        let mail = queued(&realm, &user, LoginMailKind::MagicLink, 4, -1);
+        let scenario = Scenario {
+            realm: RealmLookup::Failing,
+            ..Scenario::sendable()
+        };
+        let (delivery, probe) = build(&scenario, vec![mail.clone()]);
+
+        deliver_due(&delivery).await;
+
+        assert_eq!(probe.completed(), vec![mail.id]);
+        assert!(probe.retried().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_mail_queued_for_an_address_the_account_no_longer_has_is_dropped() {
+        for kind in KINDS {
+            let (realm, user) = fixtures();
+            let mut mail = queued(&realm, &user, kind, 1, 15);
+            mail.email = "before@example.com".to_string();
+            let (delivery, probe) = build(&Scenario::sendable(), vec![mail.clone()]);
+
+            deliver_due(&delivery).await;
+
+            assert!(probe.issued().is_empty());
+            assert!(probe.sent().is_empty());
             assert_eq!(probe.completed(), vec![mail.id]);
             assert!(probe.retried().is_empty());
         }
@@ -804,7 +889,7 @@ mod tests {
 
             deliver_due(&delivery).await;
 
-            assert!(probe.replaced().is_empty());
+            assert!(probe.issued().is_empty());
             assert!(probe.sent().is_empty());
             assert_eq!(probe.completed(), vec![mail.id]);
             assert!(probe.retried().is_empty());
@@ -855,20 +940,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deliver_due_counts_the_claimed_mails_and_asks_for_at_most_four() {
+    async fn a_claim_asks_for_the_lease_and_leaves_out_the_busy_realms() {
         let (realm, user) = fixtures();
-        let mails: Vec<QueuedLoginMail> = (0..3)
-            .map(|_| queued(&realm, &user, LoginMailKind::MagicLink, 1, 15))
-            .collect();
-        let (delivery, probe) = build(&Scenario::sendable(), mails.clone());
+        let mail = queued(&realm, &user, LoginMailKind::MagicLink, 1, 15);
+        let (delivery, probe) = build(&Scenario::sendable(), vec![mail.clone()]);
+        let busy = [RealmId::from(Uuid::new_v4())];
 
-        let claimed = deliver_due(&delivery).await;
+        let claimed = delivery.claim_next(&busy).await;
 
-        assert_eq!(claimed, 3);
-        assert_eq!(probe.claims(), vec![(4, Duration::seconds(120))]);
-        assert_eq!(probe.completed().len(), 3);
-        for mail in &mails {
-            assert!(probe.completed().contains(&mail.id));
+        assert_eq!(claimed.map(|claimed| claimed.id), Some(mail.id));
+        assert_eq!(
+            probe.claims(),
+            vec![(Duration::seconds(120), busy.to_vec())]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_past_its_budget_is_abandoned_and_retried_later() {
+        let (realm, user) = fixtures();
+        let mail = queued(&realm, &user, LoginMailKind::MagicLink, 1, 15);
+        let scenario = Scenario {
+            user: UserLookup::Stuck,
+            ..Scenario::sendable()
+        };
+        let (delivery, probe) = build(&scenario, vec![mail.clone()]);
+        let started = Instant::now();
+
+        delivery.process(&mail).await;
+
+        assert_eq!(started.elapsed(), ATTEMPT_BUDGET);
+        assert!(probe.sent().is_empty());
+        assert!(probe.completed().is_empty());
+        assert_eq!(probe.retried().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accepted_send_completes_even_when_its_audit_record_is_stuck() {
+        let (realm, user) = fixtures();
+        let mail = queued(&realm, &user, LoginMailKind::MagicLink, 1, 15);
+        let scenario = Scenario {
+            audit_stuck: true,
+            ..Scenario::sendable()
+        };
+        let (delivery, probe) = build(&scenario, vec![mail.clone()]);
+        let started = Instant::now();
+
+        delivery.process(&mail).await;
+
+        assert_eq!(started.elapsed(), AUDIT_BUDGET);
+        assert_eq!(probe.sent().len(), 1);
+        assert_eq!(probe.completed(), vec![mail.id]);
+        assert!(probe.retried().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_outbox_releases_the_attempt_after_the_settle_budget() {
+        for send in [SendOutcome::Accepted, SendOutcome::Refused] {
+            let (realm, user) = fixtures();
+            let mail = queued(&realm, &user, LoginMailKind::MagicLink, 1, 15);
+            let scenario = Scenario {
+                send,
+                settle_stuck: true,
+                ..Scenario::sendable()
+            };
+            let (delivery, probe) = build(&scenario, vec![mail.clone()]);
+            let started = Instant::now();
+
+            delivery.process(&mail).await;
+
+            assert_eq!(started.elapsed(), SETTLE_BUDGET);
+            assert!(probe.completed().is_empty());
+            assert!(probe.retried().is_empty());
         }
+    }
+
+    #[test]
+    fn the_attempt_budget_never_outlives_the_lease() {
+        let now = Utc::now();
+        let budgets: Vec<u64> = [None, Some(120), Some(50), Some(10), Some(-5)]
+            .into_iter()
+            .map(|left| {
+                attempt_budget(left.map(|left| now + Duration::seconds(left)), now).as_secs()
+            })
+            .collect();
+
+        assert_eq!(budgets, vec![90, 90, 40, 0, 0]);
     }
 }

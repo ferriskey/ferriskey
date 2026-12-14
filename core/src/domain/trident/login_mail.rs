@@ -160,6 +160,16 @@ impl fmt::Debug for LoginMail {
     }
 }
 
+const PENDING_TOKEN_HASH_PREFIX: &str = "pending:";
+
+pub(crate) fn pending_token_hash(token_id: Uuid) -> String {
+    format!("{PENDING_TOKEN_HASH_PREFIX}{token_id}")
+}
+
+pub(crate) fn is_pending_token_hash(hash: &str) -> bool {
+    hash.starts_with(PENDING_TOKEN_HASH_PREFIX)
+}
+
 const RETRY_BASE_SECONDS: i64 = 15;
 const RETRY_CAP_SECONDS: i64 = 300;
 
@@ -169,6 +179,7 @@ pub struct QueuedLoginMail {
     pub kind: LoginMailKind,
     pub realm_id: RealmId,
     pub user_id: Uuid,
+    pub email: String,
     pub token_id: Uuid,
     pub base_url: String,
     pub user_agent: Option<String>,
@@ -184,6 +195,7 @@ impl QueuedLoginMail {
         kind: LoginMailKind,
         realm_id: RealmId,
         user_id: Uuid,
+        email: String,
         token_id: Uuid,
         base_url: String,
         user_agent: Option<String>,
@@ -195,6 +207,7 @@ impl QueuedLoginMail {
             kind,
             realm_id,
             user_id,
+            email,
             token_id,
             base_url,
             user_agent,
@@ -224,6 +237,28 @@ pub enum Delivery {
     Sent,
     Dropped,
     Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attempted {
+    pub delivery: Delivery,
+    pub event: Option<SecurityEvent>,
+}
+
+impl Attempted {
+    pub(crate) fn dropped() -> Self {
+        Self {
+            delivery: Delivery::Dropped,
+            event: None,
+        }
+    }
+
+    pub(crate) fn failed() -> Self {
+        Self {
+            delivery: Delivery::Failed,
+            event: None,
+        }
+    }
 }
 
 pub struct LoginMailer<ES, SC, SE, ETR, TR>
@@ -265,7 +300,15 @@ where
         }
     }
 
-    pub async fn deliver(&self, mail: LoginMail) -> Delivery {
+    pub async fn record(&self, event: SecurityEvent) {
+        let _ = self
+            .security_event_repository
+            .store_event(event)
+            .await
+            .inspect_err(|e| warn!("Failed to log a login mail event: {}", e));
+    }
+
+    pub async fn deliver(&self, mail: LoginMail) -> Attempted {
         let kind = mail.kind;
         let realm = mail.scope.realm();
 
@@ -275,14 +318,13 @@ where
                 email_type = kind.email_type(),
                 "The link expired before its mail could be sent"
             );
-            self.record_not_sent(
+            return not_sent(
+                Delivery::Dropped,
                 &mail,
                 "LINK_EXPIRED",
                 "The link expired before its mail could be sent".to_string(),
                 None,
-            )
-            .await;
-            return Delivery::Dropped;
+            );
         };
 
         match (
@@ -299,7 +341,8 @@ where
                     kind.template_label(),
                     realm.name
                 );
-                self.record_not_sent(
+                not_sent(
+                    Delivery::Dropped,
                     &mail,
                     "TEMPLATE_NOT_CONFIGURED",
                     format!(
@@ -309,8 +352,6 @@ where
                     ),
                     None,
                 )
-                .await;
-                Delivery::Dropped
             }
             (_, Err(e)) => {
                 warn!(
@@ -318,7 +359,7 @@ where
                     "Failed to read the SMTP configuration of realm {}, the mail will be retried",
                     realm.name
                 );
-                Delivery::Failed
+                Attempted::failed()
             }
             (_, Ok(None)) => {
                 warn!(
@@ -326,14 +367,13 @@ where
                     kind.fallback_label()
                 );
                 debug!("{}: {}", kind.fallback_debug_label(), mail.link);
-                self.record_not_sent(
+                not_sent(
+                    Delivery::Dropped,
                     &mail,
                     "SMTP_NOT_CONFIGURED",
                     format!("SMTP not configured for realm {}", realm.name),
                     None,
                 )
-                .await;
-                Delivery::Dropped
             }
         }
     }
@@ -344,7 +384,7 @@ where
         minutes_left: i64,
         template_id: Uuid,
         smtp_config: &SmtpConfig,
-    ) -> Delivery {
+    ) -> Attempted {
         let kind = mail.kind;
         let realm = mail.scope.realm();
         let body = kind.text_body(&mail.link, minutes_left);
@@ -369,73 +409,33 @@ where
             )
             .await
         {
-            Ok(()) => {
-                let _ = self
-                    .security_event_repository
-                    .store_event(
-                        SecurityEvent::new(
-                            realm.id,
-                            SecurityEventType::EmailSent,
-                            EventStatus::Success,
-                            mail.user.id,
-                        )
-                        .with_details(serde_json::json!({
-                            "template_id": template_id.to_string(),
-                            "email_type": kind.email_type(),
-                            "user_id": mail.user.id.to_string(),
-                        })),
+            Ok(()) => Attempted {
+                delivery: Delivery::Sent,
+                event: Some(
+                    SecurityEvent::new(
+                        realm.id,
+                        SecurityEventType::EmailSent,
+                        EventStatus::Success,
+                        mail.user.id,
                     )
-                    .await
-                    .inspect_err(|e| warn!("Failed to log email sent event: {}", e));
-                Delivery::Sent
-            }
+                    .with_details(serde_json::json!({
+                        "template_id": template_id.to_string(),
+                        "email_type": kind.email_type(),
+                        "user_id": mail.user.id.to_string(),
+                    })),
+                ),
+            },
             Err(e) => {
                 warn!("Failed to send {} email: {}", kind.send_label(), e);
-                self.record_not_sent(
+                not_sent(
+                    Delivery::Failed,
                     mail,
                     "SMTP_SEND_FAILED",
                     format!("Failed to send {} email: {}", kind.send_label(), e),
                     Some(template_id),
                 )
-                .await;
-                Delivery::Failed
             }
         }
-    }
-
-    async fn record_not_sent(
-        &self,
-        mail: &LoginMail,
-        error_code: &str,
-        reason: String,
-        template_id: Option<Uuid>,
-    ) {
-        let mut details = serde_json::json!({
-            "reason": reason,
-            "email_type": mail.kind.email_type(),
-            "error_code": error_code,
-            "user_id": mail.user.id.to_string(),
-        });
-        if let (Some(template_id), Some(map)) = (template_id, details.as_object_mut()) {
-            map.insert(
-                "template_id".to_string(),
-                serde_json::Value::String(template_id.to_string()),
-            );
-        }
-
-        let _ = self
-            .security_event_repository
-            .store_event(
-                SecurityEvent::new(
-                    mail.scope.id(),
-                    SecurityEventType::EmailNotSent,
-                    EventStatus::Failure,
-                    mail.user.id,
-                )
-                .with_details(details),
-            )
-            .await
-            .inspect_err(|e| warn!("Failed to log email not sent event: {}", e));
     }
 
     async fn render_email_template(
@@ -458,6 +458,40 @@ where
         let html = self.template_renderer.render_to_html(&mjml)?;
 
         Ok(interpolate_variables(&html, variables))
+    }
+}
+
+fn not_sent(
+    delivery: Delivery,
+    mail: &LoginMail,
+    error_code: &str,
+    reason: String,
+    template_id: Option<Uuid>,
+) -> Attempted {
+    let mut details = serde_json::json!({
+        "reason": reason,
+        "email_type": mail.kind.email_type(),
+        "error_code": error_code,
+        "user_id": mail.user.id.to_string(),
+    });
+    if let (Some(template_id), Some(map)) = (template_id, details.as_object_mut()) {
+        map.insert(
+            "template_id".to_string(),
+            serde_json::Value::String(template_id.to_string()),
+        );
+    }
+
+    Attempted {
+        delivery,
+        event: Some(
+            SecurityEvent::new(
+                mail.scope.id(),
+                SecurityEventType::EmailNotSent,
+                EventStatus::Failure,
+                mail.user.id,
+            )
+            .with_details(details),
+        ),
     }
 }
 
@@ -520,6 +554,14 @@ mod tests {
 
     type Sent = Arc<Mutex<Vec<(String, String, String)>>>;
     type Events = Arc<Mutex<Vec<SecurityEvent>>>;
+
+    async fn deliver(mailer: &TestMailer, mail: LoginMail) -> Delivery {
+        let attempted = mailer.deliver(mail).await;
+        if let Some(event) = attempted.event {
+            mailer.record(event).await;
+        }
+        attempted.delivery
+    }
 
     struct Harness {
         email_port: MockEmailPort,
@@ -667,7 +709,7 @@ mod tests {
             let mail = mail(kind, Some(template));
             let body = kind.text_body(&mail.link, 15);
 
-            mailer.deliver(mail).await;
+            deliver(&mailer, mail).await;
 
             let sent = sent.lock().map(|g| g.clone()).unwrap_or_default();
             assert_eq!(
@@ -692,7 +734,7 @@ mod tests {
                 .sending(|| Err(CoreError::InternalServerError))
                 .mailer();
 
-            mailer.deliver(mail(kind, Some(template))).await;
+            deliver(&mailer, mail(kind, Some(template))).await;
 
             assert_eq!(sent.lock().map(|g| g.len()).unwrap_or_default(), 1);
             let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
@@ -713,7 +755,7 @@ mod tests {
         for (kind, email_type, _) in KINDS {
             let (mailer, sent, stored) = Harness::new().with_smtp().mailer();
 
-            mailer.deliver(mail(kind, None)).await;
+            deliver(&mailer, mail(kind, None)).await;
 
             assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
             let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
@@ -733,7 +775,7 @@ mod tests {
         for (kind, _, _) in KINDS {
             let (mailer, sent, stored) = Harness::new().with_failing_smtp_lookup().mailer();
 
-            let outcome = mailer.deliver(mail(kind, Some(Uuid::new_v4()))).await;
+            let outcome = deliver(&mailer, mail(kind, Some(Uuid::new_v4()))).await;
 
             assert_eq!(outcome, Delivery::Failed);
             assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
@@ -746,7 +788,7 @@ mod tests {
         for (kind, _, _) in KINDS {
             let (mailer, _, stored) = Harness::new().with_failing_smtp_lookup().mailer();
 
-            let outcome = mailer.deliver(mail(kind, None)).await;
+            let outcome = deliver(&mailer, mail(kind, None)).await;
 
             assert_eq!(outcome, Delivery::Dropped);
             let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
@@ -760,7 +802,7 @@ mod tests {
         for (kind, email_type, _) in KINDS {
             let (mailer, sent, stored) = Harness::new().without_smtp().mailer();
 
-            mailer.deliver(mail(kind, Some(Uuid::new_v4()))).await;
+            deliver(&mailer, mail(kind, Some(Uuid::new_v4()))).await;
 
             assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
             let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
@@ -787,7 +829,7 @@ mod tests {
         for (kind, _, _) in KINDS {
             let (mailer, sent, _) = Harness::new().with_smtp().sending(|| Ok(())).mailer();
 
-            mailer.deliver(queued_for(kind, 20, 10)).await;
+            deliver(&mailer, queued_for(kind, 20, 10)).await;
 
             let sent = sent.lock().map(|g| g.clone()).unwrap_or_default();
             assert_eq!(sent.len(), 1);
@@ -800,7 +842,7 @@ mod tests {
         for (kind, email_type, _) in KINDS {
             let (mailer, sent, stored) = Harness::new().with_smtp().sending(|| Ok(())).mailer();
 
-            mailer.deliver(queued_for(kind, 31, -1)).await;
+            deliver(&mailer, queued_for(kind, 31, -1)).await;
 
             assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
             let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
