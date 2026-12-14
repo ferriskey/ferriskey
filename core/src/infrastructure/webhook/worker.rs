@@ -8,6 +8,7 @@ use tracing::{error, info, warn};
 use ferriskey_seawatch::ports::SecurityEventRepository;
 use ferriskey_webhook::endpoint::PrivateEndpoints;
 
+use crate::domain::common::maintenance::MaintenanceLane;
 use crate::domain::webhook::ports::{WebhookDeliveryRepository, WebhookRepository};
 
 use crate::domain::common::entities::app_errors::CoreError;
@@ -178,7 +179,7 @@ pub(crate) async fn settle_unreadable_secret<D, S>(
     .await;
 }
 
-pub async fn webhook_delivery_retention_task<D>(deliveries: D)
+pub async fn webhook_delivery_retention_task<D>(deliveries: D, lane: MaintenanceLane)
 where
     D: WebhookDeliveryRepository,
 {
@@ -186,6 +187,7 @@ where
 
     loop {
         ticker.tick().await;
+        let _turn = lane.turn().await;
 
         let cutoff = Utc::now() - chrono::Duration::days(RETENTION_DAYS);
 
