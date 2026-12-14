@@ -13,10 +13,8 @@ impl PostgresHealthCheckRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
-}
 
-impl HealthCheckRepository for PostgresHealthCheckRepository {
-    async fn health(&self) -> Result<u64, CoreError> {
+    async fn response_time_ms(&self) -> Result<u64, CoreError> {
         let start = Instant::now();
 
         let timeout_duration = tokio::time::Duration::from_secs(2);
@@ -34,13 +32,15 @@ impl HealthCheckRepository for PostgresHealthCheckRepository {
             Ok(Ok(_)) => Ok(start.elapsed().as_millis() as u64),
             Ok(Err(e)) => Err(CoreError::ServiceUnavailable(e.to_string())),
             Err(_) => Err(CoreError::ServiceUnavailable(
-                "Database query timeout after 3 seconds".to_string(),
+                "Database query timeout after 2 seconds".to_string(),
             )),
         }
     }
+}
 
+impl HealthCheckRepository for PostgresHealthCheckRepository {
     async fn readness(&self) -> Result<DatabaseHealthStatus, CoreError> {
-        match self.health().await {
+        match self.response_time_ms().await {
             Ok(response_time) => {
                 let status = if response_time > 1000 {
                     "slow"
