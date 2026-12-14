@@ -265,6 +265,21 @@ where
         self.portal_theme_repository.activate(&theme).await
     }
 
+    async fn deactivate_theme(
+        &self,
+        identity: Identity,
+        input: ListThemesInput,
+    ) -> Result<(), CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
+
+        ensure_policy(
+            self.policy.can_manage_theme(&identity, scope.realm()).await,
+            "insufficient permissions",
+        )?;
+
+        self.portal_theme_repository.deactivate(&scope).await
+    }
+
     async fn delete_theme(
         &self,
         identity: Identity,
@@ -1104,5 +1119,61 @@ mod tests {
 
         assert_eq!(page.metadata().total, 4);
         assert_eq!(page.data()[0].id, expected_id);
+    }
+
+    #[tokio::test]
+    async fn deactivate_theme_clears_the_active_theme_of_the_realm() {
+        let realm = test_realm();
+        let user = test_user(&realm);
+        let (realm_repo, user_repo, user_role_repo) =
+            listing_mocks(&realm, &user, admin_role(&realm));
+        let mut theme_repo = MockPortalThemeRepository::new();
+        let realm_id = realm.id;
+        theme_repo
+            .expect_deactivate()
+            .withf(move |scope| scope.id() == realm_id)
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        theme_repo.expect_get_active().never();
+        theme_repo.expect_delete().never();
+
+        let service = build_service(realm_repo, user_repo, user_role_repo, theme_repo);
+
+        let result = service
+            .deactivate_theme(
+                Identity::User(user),
+                ListThemesInput {
+                    realm_name: realm.name.clone(),
+                },
+            )
+            .await;
+
+        assert!(result.is_ok(), "got {result:?}");
+    }
+
+    #[tokio::test]
+    async fn deactivate_theme_refuses_a_caller_without_rights_before_clearing() {
+        let realm = test_realm();
+        let user = test_user(&realm);
+        let (realm_repo, user_repo, user_role_repo) =
+            listing_mocks(&realm, &user, empty_role(&realm));
+        let mut theme_repo = MockPortalThemeRepository::new();
+        theme_repo.expect_deactivate().never();
+
+        let service = build_service(realm_repo, user_repo, user_role_repo, theme_repo);
+
+        let result = service
+            .deactivate_theme(
+                Identity::User(user),
+                ListThemesInput {
+                    realm_name: realm.name.clone(),
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "got {result:?}"
+        );
     }
 }
