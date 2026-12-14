@@ -238,6 +238,7 @@ where
                 user_id,
                 realm_id: realm.id.into(),
                 token_hash,
+                email: user_email.to_owned(),
                 expires_at,
             })
             .await?;
@@ -340,7 +341,7 @@ where
                         .await?
                         .in_realm(&scope)?
                         .into_inner();
-                    if user.email_verified {
+                    if user.email_verified && used_token.get().was_sent_to(user.email.as_deref()) {
                         // Email already verified, return success (idempotent)
                         tracing::info!(
                             user_id = %user.id,
@@ -367,6 +368,14 @@ where
             .get_by_id(token_record.get().user_id)
             .await?
             .in_realm(&scope)?;
+
+        if !token_record.get().was_sent_to(user.get().email.as_deref()) {
+            warn!(
+                user_id = %user.get().id,
+                "Email verification token was sent to another address than the account holds"
+            );
+            return Err(CoreError::InvalidOrExpiredToken);
+        }
 
         let updated_user = self
             .user_repository
@@ -558,6 +567,7 @@ mod tests {
             user_id,
             realm_id: realm_id.into(),
             token_hash,
+            email: "test@example.com".to_string(),
             expires_at: Utc::now() + Duration::hours(24),
             created_at: Utc::now(),
             used_at: None,
@@ -746,6 +756,7 @@ mod tests {
             user_id: user.id,
             realm_id: realm.id.into(),
             token_hash: token_hash.clone(),
+            email: "test@example.com".to_string(),
             expires_at: Utc::now() - Duration::hours(1),
             created_at: Utc::now() - Duration::hours(25),
             used_at: None,
@@ -805,6 +816,7 @@ mod tests {
             user_id: user.id,
             realm_id: realm.id.into(),
             token_hash: token_hash.clone(),
+            email: "test@example.com".to_string(),
             expires_at: Utc::now() + Duration::hours(1),
             created_at: Utc::now(),
             used_at: Some(Utc::now() - Duration::minutes(5)),
@@ -849,6 +861,141 @@ mod tests {
         let res = result.expect("replaying a spent token on a verified account is idempotent");
         assert_eq!(res.user_id, user.id);
         assert!(res.verified);
+    }
+
+    fn realm_repo_for(realm: &Realm) -> MockRealmRepository {
+        let realm = realm.clone();
+        let mut realm_repo = MockRealmRepository::new();
+        realm_repo.expect_get_by_name().returning(move |_| {
+            let r = realm.clone();
+            Box::pin(async move { Ok(Some(r)) })
+        });
+        realm_repo
+    }
+
+    fn user_repo_returning(user: User) -> MockUserRepository {
+        let mut user_repo = MockUserRepository::new();
+        user_repo
+            .expect_get_by_id()
+            .return_once(move |_| Box::pin(async move { Ok(Unscoped::new(user)) }));
+        user_repo
+    }
+
+    #[tokio::test]
+    async fn ghsa_38xv_qq5f_vjx9_a_token_sent_to_one_address_does_not_verify_another() {
+        let realm = test_realm();
+        let mut user = test_user(&realm);
+        let raw_token = "token-sent-to-the-first-address";
+        let token = test_token(user.id, realm.id, generate_token_hash(raw_token));
+        user.email = Some("someone-else@example.com".to_string());
+
+        let mut evrt = MockEmailVerificationTokenRepository::new();
+        evrt.expect_find_valid_by_hash()
+            .return_once(move |_, _| Box::pin(async move { Ok(Some(Unscoped::new(token))) }));
+
+        let service = build_service(
+            evrt,
+            user_repo_returning(user),
+            realm_repo_for(&realm),
+            MockUserRequiredActionRepository::new(),
+            MockEmailPort::new(),
+            MockSmtpConfigRepository::new(),
+            MockEmailTemplateRepository::new(),
+            MockWebhookRepository::new(),
+            MockSecurityEventRepository::new(),
+        );
+
+        let result = service
+            .verify_email("test-realm".to_string(), raw_token.to_string())
+            .await;
+
+        assert!(matches!(result, Err(CoreError::InvalidOrExpiredToken)));
+    }
+
+    #[tokio::test]
+    async fn ghsa_38xv_qq5f_vjx9_a_spent_token_does_not_vouch_for_another_address() {
+        let realm = test_realm();
+        let mut user = test_user(&realm);
+        let raw_token = "spent-token-of-the-first-address";
+        let mut token = test_token(user.id, realm.id, generate_token_hash(raw_token));
+        token.used_at = Some(Utc::now() - Duration::minutes(5));
+        user.email = Some("someone-else@example.com".to_string());
+        user.email_verified = true;
+
+        let mut evrt = MockEmailVerificationTokenRepository::new();
+        evrt.expect_find_valid_by_hash()
+            .return_once(|_, _| Box::pin(async move { Ok(None) }));
+        evrt.expect_find_by_hash()
+            .return_once(move |_, _| Box::pin(async move { Ok(Some(Unscoped::new(token))) }));
+
+        let service = build_service(
+            evrt,
+            user_repo_returning(user),
+            realm_repo_for(&realm),
+            MockUserRequiredActionRepository::new(),
+            MockEmailPort::new(),
+            MockSmtpConfigRepository::new(),
+            MockEmailTemplateRepository::new(),
+            MockWebhookRepository::new(),
+            MockSecurityEventRepository::new(),
+        );
+
+        let result = service
+            .verify_email("test-realm".to_string(), raw_token.to_string())
+            .await;
+
+        assert!(matches!(result, Err(CoreError::InvalidOrExpiredToken)));
+    }
+
+    #[tokio::test]
+    async fn a_token_verifies_its_address_whatever_the_case() {
+        let realm = test_realm();
+        let mut user = test_user(&realm);
+        let raw_token = "token-for-a-recased-address";
+        let token = test_token(user.id, realm.id, generate_token_hash(raw_token));
+        user.email = Some("Test@Example.COM".to_string());
+
+        let mut evrt = MockEmailVerificationTokenRepository::new();
+        evrt.expect_find_valid_by_hash()
+            .return_once(move |_, _| Box::pin(async move { Ok(Some(Unscoped::new(token))) }));
+        evrt.expect_mark_used()
+            .return_once(|_| Box::pin(async move { Ok(()) }));
+
+        let mut user_repo = user_repo_returning(user);
+        user_repo
+            .expect_update_user()
+            .times(1)
+            .returning(|_, _| Box::pin(async move { Ok(test_user(&test_realm())) }));
+        let mut ura_repo = MockUserRequiredActionRepository::new();
+        ura_repo
+            .expect_remove_required_action()
+            .returning(|_, _| Box::pin(async move { Ok(()) }));
+        let mut security_event_repo = MockSecurityEventRepository::new();
+        security_event_repo
+            .expect_store_event()
+            .returning(|_| Box::pin(async move { Ok(()) }));
+        let mut webhook_repo = MockWebhookRepository::new();
+        webhook_repo
+            .expect_notify::<User>()
+            .returning(|_, _: WebhookPayload<User>| Box::pin(async move { Ok(()) }));
+
+        let service = build_service(
+            evrt,
+            user_repo,
+            realm_repo_for(&realm),
+            ura_repo,
+            MockEmailPort::new(),
+            MockSmtpConfigRepository::new(),
+            MockEmailTemplateRepository::new(),
+            webhook_repo,
+            security_event_repo,
+        );
+
+        let result = service
+            .verify_email("test-realm".to_string(), raw_token.to_string())
+            .await;
+
+        assert!(result.is_ok_and(|verified| verified.verified));
     }
 
     #[tokio::test]
@@ -920,6 +1067,7 @@ mod tests {
                 user_id: Uuid::new_v4(),
                 realm_id: Uuid::new_v4(),
                 token_hash: "hash".to_string(),
+                email: "test@example.com".to_string(),
                 expires_at: Utc::now() + Duration::hours(24),
                 created_at: Utc::now(),
                 used_at: None,
@@ -1004,6 +1152,7 @@ mod tests {
                 user_id: Uuid::new_v4(),
                 realm_id: Uuid::new_v4(),
                 token_hash: "hash".to_string(),
+                email: "test@example.com".to_string(),
                 expires_at: Utc::now() + Duration::hours(24),
                 created_at: Utc::now(),
                 used_at: None,
@@ -1209,12 +1358,14 @@ mod tests {
                 let expected_expiry = Utc::now() + Duration::hours(1);
                 let diff = (input.expires_at - expected_expiry).num_seconds().abs();
                 assert!(diff < 5, "TTL should be approximately 1 hour");
+                assert_eq!(input.email, "test@example.com");
                 Box::pin(async move {
                     Ok(EmailVerificationToken {
                         id: Uuid::new_v4(),
                         user_id: input.user_id,
                         realm_id: input.realm_id,
                         token_hash: input.token_hash,
+                        email: input.email,
                         expires_at: input.expires_at,
                         created_at: Utc::now(),
                         used_at: None,
@@ -1310,6 +1461,7 @@ mod tests {
                     user_id: Uuid::new_v4(),
                     realm_id: Uuid::new_v4(),
                     token_hash: "hash".to_string(),
+                    email: "test@example.com".to_string(),
                     expires_at: Utc::now() + Duration::hours(24),
                     created_at: Utc::now(),
                     used_at: None,
@@ -1393,6 +1545,7 @@ mod tests {
                     user_id: Uuid::new_v4(),
                     realm_id: Uuid::new_v4(),
                     token_hash: "hash".to_string(),
+                    email: "test@example.com".to_string(),
                     expires_at: Utc::now() + Duration::hours(24),
                     created_at: Utc::now(),
                     used_at: None,
