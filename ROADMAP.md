@@ -31,6 +31,26 @@ Completed since v0.9.0: [smart account chooser and session-aware login](https://
 
 Every roadmap item that has started has an issue labelled [`epic`](https://github.com/ferriskey/ferriskey/issues?q=is%3Aissue+label%3Aepic).
 
+## Agent and workload identity
+
+AI agents and workloads get the same care as human users. Work on this track carries the [`track:agents`](https://github.com/ferriskey/ferriskey/issues?q=is%3Aissue+label%3Atrack%3Aagents) label.
+
+Available today:
+
+- a realm can be the authorization server of an MCP server, with Client ID Metadata Documents and dynamic client registration ([#1611](https://github.com/ferriskey/ferriskey/pull/1611))
+- token exchange (RFC 8693) with delegation and the `act` claim ([#1050](https://github.com/ferriskey/ferriskey/issues/1050), [#1058](https://github.com/ferriskey/ferriskey/issues/1058))
+- AuthZEN evaluation on Cedar, with built-in `Agent`, `McpServer` and `Tool` entities
+- `private_key_jwt` client authentication
+
+In progress:
+
+- [mutual TLS and certificate-bound tokens](https://github.com/ferriskey/ferriskey/issues/2137), SPIFFE IDs included (v0.13)
+- [DPoP](https://github.com/ferriskey/ferriskey/issues/2104) (v0.15)
+- [cross-domain identity chaining](https://github.com/ferriskey/ferriskey/issues/2173) (v0.15)
+- [role names in Cedar policies](https://github.com/ferriskey/ferriskey/issues/2175)
+
+Under discussion: transaction tokens, workload federation (JWT-SVID and Kubernetes service account tokens as client credentials), CIBA for human approval, and Rich Authorization Requests (RFC 9396). Join the conversation in [GitHub Discussions](https://github.com/ferriskey/ferriskey/discussions).
+
 ## How the roadmap is maintained
 
 - Each planned item is an issue in the [roadmap project](https://github.com/orgs/ferriskey/projects/1), with a milestone for the release it targets.
