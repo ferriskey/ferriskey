@@ -1,0 +1,40 @@
+name: discord discussions
+
+on:
+  discussion:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  notify:
+    name: post to discord
+    runs-on: ubuntu-latest
+    steps:
+      - name: post the new discussion
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_DISCUSSIONS_WEBHOOK }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::warning::DISCORD_DISCUSSIONS_WEBHOOK is not set, skipping"
+            exit 0
+          fi
+
+          payload=$(jq -c '
+            .discussion as $d
+            | ($d.body // "" | gsub("\r"; "")) as $body
+            | {
+                username: "FerrisKey",
+                allowed_mentions: { parse: [] },
+                embeds: [{
+                  title: ($d.title | .[0:250]),
+                  url: $d.html_url,
+                  description: (if ($body | length) > 400 then $body[0:400] + "…" else $body end),
+                  color: 5793266,
+                  author: { name: $d.user.login, url: $d.user.html_url, icon_url: $d.user.avatar_url },
+                  fields: [{ name: "Category", value: $d.category.name, inline: true }],
+                  timestamp: $d.created_at
+                }]
+              }' "$GITHUB_EVENT_PATH")
+
+          curl -fsS -X POST -H "Content-Type: application/json" -d "$payload" "$WEBHOOK_URL"

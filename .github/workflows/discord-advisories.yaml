@@ -1,0 +1,83 @@
+name: discord advisories
+
+# GitHub Actions has no trigger for repository advisories, and a repository
+# webhook would also forward private vulnerability reports. This polls the
+# published advisories instead. Each run covers the window between the start
+# of the last successful run and its own start, so windows never overlap.
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "Post advisories published after this date (ISO 8601), to backfill"
+        required: false
+
+permissions:
+  actions: read
+  security-events: read
+
+concurrency:
+  group: discord-advisories
+
+jobs:
+  notify:
+    name: post to discord
+    runs-on: ubuntu-latest
+    steps:
+      - name: post newly published advisories
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEBHOOK_URL: ${{ secrets.DISCORD_ADVISORIES_WEBHOOK }}
+          SINCE_INPUT: ${{ inputs.since }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::warning::DISCORD_ADVISORIES_WEBHOOK is not set, skipping"
+            exit 0
+          fi
+
+          until=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
+          since="$SINCE_INPUT"
+          if [ -z "$since" ]; then
+            since=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/discord-advisories.yaml/runs?status=success&per_page=1" \
+              --jq '.workflow_runs[0].run_started_at // empty')
+          fi
+          if [ -z "$since" ]; then
+            echo "first run, nothing posted; later runs start from $until"
+            exit 0
+          fi
+          echo "window: $since -> $until"
+
+          gh api "repos/$GITHUB_REPOSITORY/security-advisories?state=published&sort=published&direction=desc&per_page=100" \
+            | jq -c --arg since "$since" --arg until "$until" '
+                def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+                {critical: 10027008, high: 15029067, medium: 13801762, low: 4176208} as $colors
+                | map(select(.state == "published"
+                    and (.published_at | ts) >= ($since | ts)
+                    and (.published_at | ts) < ($until | ts)))
+                | sort_by(.published_at)
+                | .[]
+                | {
+                    username: "FerrisKey",
+                    allowed_mentions: { parse: [] },
+                    embeds: [{
+                      title: ("[\(.severity | ascii_upcase)] \(.summary)" | .[0:250]),
+                      url: .html_url,
+                      description: ([.vulnerabilities[]? | "`\(.package.name)` fixed in **\(.patched_versions // "no patched version yet")**"] | join("\n")),
+                      color: ($colors[.severity] // 9807270),
+                      fields: (
+                        [{ name: "GHSA", value: .ghsa_id, inline: true }]
+                        + (if .cve_id then [{ name: "CVE", value: .cve_id, inline: true }] else [] end)
+                        + (if .cvss_severities.cvss_v4.score then [{ name: "CVSS v4", value: (.cvss_severities.cvss_v4.score | tostring), inline: true }]
+                           elif .cvss_severities.cvss_v3.score then [{ name: "CVSS v3", value: (.cvss_severities.cvss_v3.score | tostring), inline: true }]
+                           elif .cvss.score then [{ name: "CVSS", value: (.cvss.score | tostring), inline: true }]
+                           else [] end)
+                      ),
+                      timestamp: .published_at
+                    }]
+                  }' \
+            | while IFS= read -r payload; do
+                curl -fsS -X POST -H "Content-Type: application/json" -d "$payload" "$WEBHOOK_URL"
+                sleep 1
+              done
