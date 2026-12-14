@@ -102,6 +102,16 @@ impl PortalThemeService for ApplicationService {
             .await
     }
 
+    async fn deactivate_theme(
+        &self,
+        identity: Identity,
+        input: ListThemesInput,
+    ) -> Result<(), CoreError> {
+        self.portal_theme_service
+            .deactivate_theme(identity, input)
+            .await
+    }
+
     async fn delete_theme(
         &self,
         identity: Identity,

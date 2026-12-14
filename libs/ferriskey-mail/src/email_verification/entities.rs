@@ -11,6 +11,7 @@ pub struct EmailVerificationToken {
     pub user_id: Uuid,
     pub realm_id: Uuid,
     pub token_hash: String,
+    pub email: String,
     pub expires_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub used_at: Option<DateTime<Utc>>,
@@ -34,6 +35,10 @@ impl EmailVerificationToken {
     pub fn is_valid(&self) -> bool {
         !self.is_expired() && !self.is_used()
     }
+
+    pub fn was_sent_to(&self, address: Option<&str>) -> bool {
+        address.is_some_and(|address| address.to_lowercase() == self.email.to_lowercase())
+    }
 }
 
 #[cfg(test)]
@@ -48,6 +53,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             realm_id: Uuid::new_v4(),
             token_hash: "hash123".to_string(),
+            email: "user@example.com".to_string(),
             expires_at: Utc::now() + Duration::hours(1),
             created_at: Utc::now(),
             used_at: None,
@@ -63,6 +69,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             realm_id: Uuid::new_v4(),
             token_hash: "hash123".to_string(),
+            email: "user@example.com".to_string(),
             expires_at: Utc::now() - Duration::hours(1),
             created_at: Utc::now() - Duration::hours(2),
             used_at: None,
@@ -78,6 +85,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             realm_id: Uuid::new_v4(),
             token_hash: "hash123".to_string(),
+            email: "user@example.com".to_string(),
             expires_at: Utc::now() + Duration::hours(1),
             created_at: Utc::now(),
             used_at: Some(Utc::now()),
@@ -93,6 +101,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             realm_id: Uuid::new_v4(),
             token_hash: "hash123".to_string(),
+            email: "user@example.com".to_string(),
             expires_at: Utc::now() + Duration::hours(1),
             created_at: Utc::now(),
             used_at: None,
@@ -108,6 +117,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             realm_id: Uuid::new_v4(),
             token_hash: "hash123".to_string(),
+            email: "user@example.com".to_string(),
             expires_at: Utc::now() + Duration::hours(1),
             created_at: Utc::now(),
             used_at: None,
@@ -123,6 +133,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             realm_id: Uuid::new_v4(),
             token_hash: "hash123".to_string(),
+            email: "user@example.com".to_string(),
             expires_at: Utc::now() - Duration::hours(1),
             created_at: Utc::now() - Duration::hours(2),
             used_at: None,
@@ -138,6 +149,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             realm_id: Uuid::new_v4(),
             token_hash: "hash123".to_string(),
+            email: "user@example.com".to_string(),
             expires_at: Utc::now() + Duration::hours(1),
             created_at: Utc::now(),
             used_at: Some(Utc::now()),
@@ -153,6 +165,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             realm_id: Uuid::new_v4(),
             token_hash: "hash123".to_string(),
+            email: "user@example.com".to_string(),
             expires_at: Utc::now() - Duration::hours(1),
             created_at: Utc::now() - Duration::hours(2),
             used_at: Some(Utc::now() - Duration::minutes(30)),
