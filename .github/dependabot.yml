@@ -17,6 +17,10 @@ updates:
         update-types:
           - minor
           - patch
+      cargo-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
     # sea-orm 2 requires sqlx 0.9 and both must move together, see #1758.
     ignore:
       - dependency-name: sea-orm
@@ -38,6 +42,10 @@ updates:
         update-types:
           - minor
           - patch
+      front-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
     ignore:
       - dependency-name: eslint-plugin-react-hooks
         versions: [">=7.1"]
@@ -73,3 +81,7 @@ updates:
       day: monday
     commit-message:
       prefix: build
+    groups:
+      docker:
+        patterns:
+          - "*"
