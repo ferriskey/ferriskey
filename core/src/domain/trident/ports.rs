@@ -451,6 +451,11 @@ pub trait MagicLinkRepository: Send + Sync {
         magic_token_hash: &HashResult,
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 
+    fn count_active_by_user_id(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<i64, CoreError>> + Send;
+
     fn delete_expired(
         &self,
         before: DateTime<Utc>,

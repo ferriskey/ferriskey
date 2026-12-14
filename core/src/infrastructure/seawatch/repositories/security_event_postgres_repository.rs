@@ -936,6 +936,51 @@ mod tests {
 
         #[tokio::test]
         #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn chain_pages_split_events_sharing_a_timestamp_by_id() {
+            let fixture = setup().await;
+            let realm_id = insert_realm(&fixture.pool).await;
+
+            for index in 0..16 {
+                fixture
+                    .repository
+                    .store_event(login_event(realm_id, index))
+                    .await
+                    .expect("store_event");
+            }
+            sqlx::query("UPDATE security_events SET created_at = $1 WHERE realm_id = $2")
+                .bind(chrono::Utc::now().naive_utc())
+                .bind(Uuid::from(realm_id))
+                .execute(&fixture.pool)
+                .await
+                .expect("give every event the same timestamp");
+
+            let mut after = None;
+            let mut sizes = Vec::new();
+            let mut ids = Vec::new();
+            loop {
+                let page = fixture
+                    .repository
+                    .chain_page(realm_id, after, TEST_PAGE_LIMIT)
+                    .await
+                    .expect("chain page");
+                sizes.push(page.events.len());
+                ids.extend(page.events.iter().map(|event| event.id.0));
+                match page.next {
+                    Some(cursor) => after = Some(cursor),
+                    None => break,
+                }
+            }
+
+            let mut expected = ids.clone();
+            expected.sort();
+            expected.dedup();
+            assert_eq!(sizes, vec![7, 7, 2]);
+            assert_eq!(expected.len(), 16);
+            assert_eq!(ids, expected);
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
         async fn chain_pages_come_back_in_order_without_overlap_or_gap() {
             let fixture = setup().await;
             let realm_id = insert_realm(&fixture.pool).await;
