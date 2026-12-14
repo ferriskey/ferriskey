@@ -6,6 +6,7 @@ use ferriskey_domain::client::ports::ClientRepository;
 use ferriskey_domain::common::app_errors::CoreError;
 use ferriskey_domain::common::pagination::{Page, PageRequest};
 use ferriskey_domain::common::policies::ensure_policy;
+use ferriskey_domain::realm::RealmId;
 use ferriskey_domain::realm::ports::RealmRepository;
 use ferriskey_domain::realm::scope::RealmScope;
 use ferriskey_domain::user::ports::{UserRepository, UserRoleRepository};
@@ -50,6 +51,27 @@ where
             policy,
         }
     }
+
+    async fn read_chain(&self, realm_id: RealmId) -> Result<VerifyResult, CoreError> {
+        let mut verifier = ChainVerifier::default();
+        let mut after = None;
+        loop {
+            let page = self
+                .security_event_repository
+                .chain_page(realm_id, after, CHAIN_PAGE_SIZE)
+                .await?;
+
+            let result = verifier.verify(&page.events);
+            if result != VerifyResult::Ok {
+                return Ok(result);
+            }
+
+            match page.next {
+                Some(cursor) => after = Some(cursor),
+                None => return Ok(VerifyResult::Ok),
+            }
+        }
+    }
 }
 
 impl<R, U, C, UR, SE> SecurityEventService for SecurityEventServiceImpl<R, U, C, UR, SE>
@@ -90,23 +112,9 @@ where
             "insufficient permissions",
         )?;
 
-        let mut verifier = ChainVerifier::default();
-        let mut after = None;
-        loop {
-            let page = self
-                .security_event_repository
-                .chain_page(scope.id(), after, CHAIN_PAGE_SIZE)
-                .await?;
-
-            let result = verifier.verify(&page.events);
-            if result != VerifyResult::Ok {
-                return Ok(result);
-            }
-
-            match page.next {
-                Some(cursor) => after = Some(cursor),
-                None => return Ok(VerifyResult::Ok),
-            }
+        match self.read_chain(scope.id()).await? {
+            VerifyResult::BrokenLink { .. } => self.read_chain(scope.id()).await,
+            result => Ok(result),
         }
     }
 }
@@ -380,6 +388,67 @@ mod tests {
             .expect("verified");
 
         assert_eq!(result, VerifyResult::Tampered { index: 2 });
+    }
+
+    #[tokio::test]
+    async fn verify_realm_chain_reads_the_chain_again_before_reporting_a_broken_link() {
+        let realm = test_realm();
+        let user = test_user(&realm);
+        let replaced = chained(&realm, 2, None);
+        let current = chained(&realm, 3, None);
+        let c1 = cursor(1);
+
+        let mut event_repository = MockSecurityEventRepository::new();
+        let mut sequence = mockall::Sequence::new();
+        let pages = [
+            (None, page_of(replaced, Some(c1))),
+            (Some(c1), page_of(current[2..].to_vec(), None)),
+            (None, page_of(current[..2].to_vec(), Some(c1))),
+            (Some(c1), page_of(current[2..].to_vec(), None)),
+        ];
+        for (expected_after, page) in pages {
+            event_repository
+                .expect_chain_page()
+                .withf(move |_, after, _| *after == expected_after)
+                .times(1)
+                .in_sequence(&mut sequence)
+                .return_once(move |_, _, _| Box::pin(async move { Ok(page) }));
+        }
+
+        let service = build_service(&realm, &["manage_events"], event_repository);
+
+        let result = service
+            .verify_realm_chain(Identity::User(user), realm.name.clone())
+            .await
+            .expect("verified");
+
+        assert_eq!(result, VerifyResult::Ok);
+    }
+
+    #[tokio::test]
+    async fn verify_realm_chain_reports_a_broken_link_found_on_both_reads() {
+        let realm = test_realm();
+        let user = test_user(&realm);
+        let mut events = chained(&realm, 2, None);
+        events.extend(chained(&realm, 1, Some([7; 32])));
+
+        let mut event_repository = MockSecurityEventRepository::new();
+        event_repository
+            .expect_chain_page()
+            .times(2)
+            .returning(move |_, _, _| {
+                let page = page_of(events.clone(), None);
+                Box::pin(async move { Ok(page) })
+            });
+
+        let service = build_service(&realm, &["manage_events"], event_repository);
+
+        let result = service
+            .verify_realm_chain(Identity::User(user), realm.name.clone())
+            .await
+            .expect("verified");
+
+        assert_eq!(result, VerifyResult::BrokenLink { index: 2 });
     }
 
     #[tokio::test]
