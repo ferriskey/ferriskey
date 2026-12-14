@@ -20,6 +20,7 @@ pub struct Model {
     pub expires_at: DateTimeWithTimeZone,
     pub created_at: DateTimeWithTimeZone,
     pub used_at: Option<DateTimeWithTimeZone>,
+    pub email: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -31,6 +32,7 @@ pub enum Column {
     ExpiresAt,
     CreatedAt,
     UsedAt,
+    Email,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -62,6 +64,7 @@ impl ColumnTrait for Column {
             Self::ExpiresAt => ColumnType::TimestampWithTimeZone.def(),
             Self::CreatedAt => ColumnType::TimestampWithTimeZone.def(),
             Self::UsedAt => ColumnType::TimestampWithTimeZone.def().null(),
+            Self::Email => ColumnType::Text.def(),
         }
     }
 }
