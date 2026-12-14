@@ -112,12 +112,13 @@ async fn a_mail_left_by_another_instance_is_picked_up_and_given_a_fresh_token() 
             .expect("insert magic link");
             sqlx::query(
                 "INSERT INTO login_mail_outbox \
-                 (id, realm_id, user_id, kind, token_id, base_url, user_agent, requested_at, expires_at, attempt_count, next_attempt_at) \
-                 VALUES ($1, $2, $3, 'magic_link', $4, 'https://auth.test', NULL, NOW(), NOW() + INTERVAL '15 minutes', 1, NOW())",
+                 (id, realm_id, user_id, email, kind, token_id, base_url, user_agent, requested_at, expires_at, attempt_count, next_attempt_at) \
+                 VALUES ($1, $2, $3, $4, 'magic_link', $5, 'https://auth.test', NULL, NOW(), NOW() + INTERVAL '15 minutes', 1, NOW())",
             )
             .bind(Uuid::new_v4())
             .bind(app.realm_id)
             .bind(user_id)
+            .bind(format!("{}@ferriskey.test", user.username))
             .bind(token_id)
             .execute(&app.pool)
             .await
@@ -125,12 +126,15 @@ async fn a_mail_left_by_another_instance_is_picked_up_and_given_a_fresh_token() 
 
             wait_until_consumed(app, user_id).await;
 
-            let stored: String = sqlx::query_scalar("SELECT token FROM magic_links WHERE token_id = $1")
-                .bind(token_id)
-                .fetch_one(&app.pool)
-                .await
-                .expect("read magic link");
-            assert_ne!(stored, PLACEHOLDER_HASH);
+            let stored: Vec<(Uuid, String)> =
+                sqlx::query_as("SELECT token_id, token FROM magic_links WHERE user_id = $1")
+                    .bind(user_id)
+                    .fetch_all(&app.pool)
+                    .await
+                    .expect("read magic links");
+            assert_eq!(stored.len(), 1, "{stored:?}");
+            assert_ne!(stored[0].0, token_id);
+            assert_ne!(stored[0].1, PLACEHOLDER_HASH);
         });
     })
     .await
