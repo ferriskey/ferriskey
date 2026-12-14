@@ -49,7 +49,7 @@ In progress:
 - [cross-domain identity chaining](https://github.com/ferriskey/ferriskey/issues/2173) (v0.15)
 - [role names in Cedar policies](https://github.com/ferriskey/ferriskey/issues/2175)
 
-Under discussion: transaction tokens, workload federation (JWT-SVID and Kubernetes service account tokens as client credentials), CIBA for human approval, and Rich Authorization Requests (RFC 9396). Join the conversation in [GitHub Discussions](https://github.com/ferriskey/ferriskey/discussions).
+Under discussion: transaction tokens, workload federation (JWT-SVID and Kubernetes service account tokens as client credentials), CIBA for human approval, and Rich Authorization Requests (RFC 9396). Join the conversation in [the RFC discussion](https://github.com/ferriskey/ferriskey/discussions/2189).
 
 ## How the roadmap is maintained
 
