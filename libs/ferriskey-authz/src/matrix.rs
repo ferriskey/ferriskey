@@ -510,6 +510,16 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         line: 383,
     },
     AuthzRow {
+        service_fn: "ensure_manages_master",
+        policy_fn: "can_update_realm",
+        action: actions::REALM_UPDATE,
+        resource: EntityType::REALM,
+        permissions: &[Permissions::ManageRealm],
+        self_bypass: false,
+        file: "core/src/domain/client/services.rs",
+        line: 177,
+    },
+    AuthzRow {
         service_fn: "create_client",
         policy_fn: "can_create_client",
         action: actions::CLIENT_CREATE,
