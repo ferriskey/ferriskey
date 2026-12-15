@@ -176,6 +176,11 @@ default
 {{- if and .header (eq (len .trustedProxies) 0) -}}
 {{- fail "api.server.clientCertificate.trustedProxies is required when api.server.clientCertificate.header is set" -}}
 {{- end -}}
+{{- range .trustedProxies -}}
+{{- if regexMatch "/0+$" (toString .) -}}
+{{- fail (printf "api.server.clientCertificate.trustedProxies: %s matches every address, list the proxy instead" .) -}}
+{{- end -}}
+{{- end -}}
 {{- if and (not .header) (or (gt (len .trustedProxies) 0) .host .revocationAllowPrivateEndpoints) -}}
 {{- fail "api.server.clientCertificate.header is required to use client certificates" -}}
 {{- end -}}

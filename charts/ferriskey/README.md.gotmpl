@@ -114,7 +114,7 @@ api:
       host: mtls.auth.example.com
 ```
 
-`trustedProxies` is compared with the address the API sees. Every address in it can authenticate as any certificate client by sending `header`, so list the proxy alone. A pod network such as `10.42.0.0/16`, the default of k3s, makes every pod of the cluster a trusted proxy. When the proxy has no stable address, list the smallest network that holds it and restrict the API to the pods of the proxy with a NetworkPolicy. The chart ships none.
+`trustedProxies` is compared with the address the API sees. A network that matches every address (`0.0.0.0/0`, `::/0`) is refused by the chart and by the API, and the API logs a warning for a network wider than /16 (IPv4) or /48 (IPv6). Every address in it can authenticate as any certificate client by sending `header`, so list the proxy alone. A pod network such as `10.42.0.0/16`, the default of k3s, makes every pod of the cluster a trusted proxy. When the proxy has no stable address, list the smallest network that holds it and restrict the API to the pods of the proxy with a NetworkPolicy. The chart ships none.
 
 `host` adds a route that reaches only the API: a second Ingress when `ingress.enabled` is true, a second HTTPRoute when `gatewayAPI.httpRoute.enabled` is true. The second Ingress needs `ingress.mtls.tls`, since clients present their certificate in the TLS handshake of that host; the chart refuses to render without it. Both are off by default, and the chart then creates no route: route `host` to the API yourself. The proxy has to:
 
