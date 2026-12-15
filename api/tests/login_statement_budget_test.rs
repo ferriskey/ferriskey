@@ -29,6 +29,7 @@ const REFRESH_BUDGET: usize = 4;
 const OPAQUE_REFRESH_BUDGET: usize = 1;
 const MALFORMED_REFRESH_BUDGET: usize = 0;
 const FORGED_BEARER_BUDGET: usize = 0;
+const LIVENESS_BUDGET: usize = 0;
 
 const BACKGROUND_WORK: &[&str] = &[
     "pg_notify",
@@ -492,6 +493,31 @@ fn a_login_stays_within_its_statement_budget() {
             &statements,
         );
     });
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test login_statement_budget_test -- --ignored"]
+async fn the_liveness_probe_answers_without_a_statement() {
+    tokio::task::spawn_blocking(|| {
+        let _serial = serial();
+        record_statements();
+        let app = cached_app();
+
+        rt().block_on(async {
+            let server = app.server();
+
+            let (ready, statements) = capture(async { server.get("/health/ready").await }).await;
+            assert_eq!(ready.status_code(), 200, "{}", ready.text());
+            assert!(!statements.is_empty(), "readiness keeps the database check");
+
+            let (live, statements) = capture(async { server.get("/health/live").await }).await;
+            assert_eq!(live.status_code(), 200, "{}", live.text());
+            assert_eq!(live.json::<Value>()["status"], json!("ok"));
+            assert_within("liveness probe", LIVENESS_BUDGET, &statements);
+        });
+    })
+    .await
+    .expect("liveness scenario");
 }
 
 #[test]
