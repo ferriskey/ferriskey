@@ -31,8 +31,8 @@ pub trait DeviceSessionRepository: Send + Sync {
 
     fn delete_expired(
         &self,
-        realm_id: Uuid,
-        now: DateTime<Utc>,
+        before: DateTime<Utc>,
+        limit: u64,
     ) -> impl Future<Output = Result<u64, DeviceSessionError>> + Send;
 }
 

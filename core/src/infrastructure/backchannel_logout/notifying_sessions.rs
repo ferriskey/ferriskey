@@ -207,13 +207,15 @@ where
             .await
     }
 
-    async fn find_all_by_device(
+    async fn find_resumable_by_device(
         &self,
         device_session_id: Uuid,
         realm_id: Uuid,
+        active_sso_token_hash: Option<&str>,
+        limit: u64,
     ) -> Result<Vec<UserSession>, SessionError> {
         self.inner
-            .find_all_by_device(device_session_id, realm_id)
+            .find_resumable_by_device(device_session_id, realm_id, active_sso_token_hash, limit)
             .await
     }
 }

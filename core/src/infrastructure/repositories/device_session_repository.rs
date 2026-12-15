@@ -4,7 +4,6 @@ use sea_orm::{
     prelude::Expr, sea_query::Func,
 };
 use tracing::error;
-use uuid::Uuid;
 
 use crate::domain::device_session::{
     entities::{DeviceSession, DeviceSessionError},
@@ -118,12 +117,17 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
 
     async fn delete_expired(
         &self,
-        realm_id: Uuid,
-        now: DateTime<Utc>,
+        before: DateTime<Utc>,
+        limit: u64,
     ) -> Result<u64, DeviceSessionError> {
+        let oldest = sea_orm::sea_query::Query::select()
+            .column(device_sessions::Column::Id)
+            .from(device_sessions::Entity)
+            .and_where(device_sessions::Column::ExpiresAt.lt(before.fixed_offset()))
+            .limit(limit)
+            .to_owned();
         let result = device_sessions::Entity::delete_many()
-            .filter(device_sessions::Column::RealmId.eq(realm_id))
-            .filter(device_sessions::Column::ExpiresAt.lt(now.fixed_offset()))
+            .filter(device_sessions::Column::Id.in_subquery(oldest))
             .exec(&self.db)
             .await
             .map_err(|e| {
@@ -140,6 +144,7 @@ mod tests {
     use chrono::Duration;
     use sea_orm::Database;
     use sqlx::Executor as _;
+    use uuid::Uuid;
 
     use super::*;
     use crate::domain::realm::entities::{RealmId, RealmScope};
@@ -313,7 +318,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn expired_devices_are_purged_per_realm_and_detach_their_sessions() {
+    async fn expired_devices_are_purged_and_detach_their_sessions() {
         let fixture = setup().await;
         let live = device(&fixture, "live", Duration::hours(1));
         let stale = device(&fixture, "stale", -Duration::hours(1));
@@ -327,16 +332,16 @@ mod tests {
             .await
             .expect("attach");
 
-        let other_realm = fixture
+        let before_the_cutoff = fixture
             .devices
-            .delete_expired(Uuid::new_v4(), Utc::now())
+            .delete_expired(Utc::now() - Duration::days(1), 10)
             .await
-            .expect("purge other realm");
-        assert_eq!(other_realm, 0);
+            .expect("purge before the cutoff");
+        assert_eq!(before_the_cutoff, 0);
 
         let purged = fixture
             .devices
-            .delete_expired(stale.realm_id, Utc::now())
+            .delete_expired(Utc::now(), 10)
             .await
             .expect("purge");
         assert_eq!(purged, 1);
@@ -378,7 +383,19 @@ mod tests {
 
         let on_device = fixture
             .sessions
-            .find_all_by_device(device.id, realm_id)
+            .find_resumable_by_device(device.id, realm_id, None, 10)
+            .await
+            .expect("list");
+        assert!(on_device.is_empty());
+
+        sqlx::query("UPDATE user_sessions SET sso_token_hash = 'live' WHERE id = $1")
+            .bind(first.get().id)
+            .execute(&fixture.pool)
+            .await
+            .expect("hash");
+        let on_device = fixture
+            .sessions
+            .find_resumable_by_device(device.id, realm_id, None, 10)
             .await
             .expect("list");
         assert_eq!(
@@ -388,7 +405,7 @@ mod tests {
         assert!(
             fixture
                 .sessions
-                .find_all_by_device(device.id, Uuid::new_v4())
+                .find_resumable_by_device(device.id, Uuid::new_v4(), None, 10)
                 .await
                 .expect("list")
                 .is_empty()
@@ -402,7 +419,7 @@ mod tests {
         assert!(
             fixture
                 .sessions
-                .find_all_by_device(device.id, realm_id)
+                .find_resumable_by_device(device.id, realm_id, None, 10)
                 .await
                 .expect("list")
                 .is_empty()
@@ -426,6 +443,301 @@ mod tests {
                 .attach_device(&vanished, device.id)
                 .await
                 .is_err()
+        );
+        fixture.pool.close().await;
+    }
+
+    async fn user_in_realm(fixture: &Fixture, name: &str) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO users (id, realm_id, username) VALUES ($1, $2, $3)")
+            .bind(id)
+            .bind(Uuid::from(fixture.scope.id()))
+            .bind(name)
+            .execute(&fixture.pool)
+            .await
+            .expect("insert user");
+        id
+    }
+
+    async fn attached_session(
+        fixture: &Fixture,
+        device_id: Uuid,
+        user_id: Uuid,
+        hash: Option<&str>,
+        seen_minutes_ago: Option<i64>,
+        expires_in: Duration,
+    ) -> Uuid {
+        let session = UserSession::new(
+            user_id,
+            Uuid::from(fixture.scope.id()),
+            None,
+            None,
+            expires_in,
+            None,
+        );
+        fixture
+            .sessions
+            .create(&session)
+            .await
+            .expect("create session");
+        sqlx::query(
+            "UPDATE user_sessions SET device_session_id = $2, sso_token_hash = $3, \
+             last_seen_at = NOW() - make_interval(mins => $4::int) WHERE id = $1",
+        )
+        .bind(session.id)
+        .bind(device_id)
+        .bind(hash)
+        .bind(seen_minutes_ago.map(|m| m as i32))
+        .execute(&fixture.pool)
+        .await
+        .expect("attach");
+        if seen_minutes_ago.is_none() {
+            sqlx::query("UPDATE user_sessions SET last_seen_at = NULL WHERE id = $1")
+                .bind(session.id)
+                .execute(&fixture.pool)
+                .await
+                .expect("clear last seen");
+        }
+        session.id
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn the_resumable_listing_keeps_one_live_session_per_user_most_recent_first() {
+        let fixture = setup().await;
+        let realm_id = Uuid::from(fixture.scope.id());
+        let device = device(&fixture, "listing", Duration::hours(1));
+        fixture.devices.create(&device).await.expect("create");
+        let bob = user_in_realm(&fixture, "bob").await;
+        let carol = user_in_realm(&fixture, "carol").await;
+        let hour = Duration::hours(1);
+
+        let alice_old = attached_session(
+            &fixture,
+            device.id,
+            fixture.user_id,
+            Some("a-old"),
+            Some(30),
+            hour,
+        )
+        .await;
+        let alice_new = attached_session(
+            &fixture,
+            device.id,
+            fixture.user_id,
+            Some("a-new"),
+            Some(2),
+            hour,
+        )
+        .await;
+        attached_session(
+            &fixture,
+            device.id,
+            fixture.user_id,
+            Some("a-never"),
+            None,
+            hour,
+        )
+        .await;
+        let bob_only = attached_session(&fixture, device.id, bob, Some("b"), Some(10), hour).await;
+        attached_session(&fixture, device.id, carol, None, Some(1), hour).await;
+        attached_session(
+            &fixture,
+            device.id,
+            carol,
+            Some("c-expired"),
+            Some(1),
+            -hour,
+        )
+        .await;
+
+        let listed = fixture
+            .sessions
+            .find_resumable_by_device(device.id, realm_id, None, 10)
+            .await
+            .expect("list");
+        assert_eq!(
+            listed.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![alice_new, bob_only]
+        );
+
+        let active = fixture
+            .sessions
+            .find_resumable_by_device(device.id, realm_id, Some("a-old"), 10)
+            .await
+            .expect("list");
+        assert_eq!(
+            active.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![alice_old, bob_only]
+        );
+
+        let capped = fixture
+            .sessions
+            .find_resumable_by_device(device.id, realm_id, None, 1)
+            .await
+            .expect("list");
+        assert_eq!(
+            capped.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![alice_new]
+        );
+
+        assert!(
+            fixture
+                .sessions
+                .find_resumable_by_device(device.id, Uuid::new_v4(), None, 10)
+                .await
+                .expect("list")
+                .is_empty()
+        );
+        fixture.pool.close().await;
+    }
+
+    async fn ids(
+        fixture: &Fixture,
+        device_id: Uuid,
+        active: Option<&str>,
+        limit: u64,
+    ) -> Vec<Uuid> {
+        fixture
+            .sessions
+            .find_resumable_by_device(device_id, Uuid::from(fixture.scope.id()), active, limit)
+            .await
+            .expect("list")
+            .iter()
+            .map(|session| session.id)
+            .collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn the_cap_of_the_resumable_listing_keeps_the_active_session() {
+        let fixture = setup().await;
+        let device = device(&fixture, "active-and-cap", Duration::hours(1));
+        fixture.devices.create(&device).await.expect("create");
+        let bob = user_in_realm(&fixture, "bob").await;
+        let carol = user_in_realm(&fixture, "carol").await;
+        let hour = Duration::hours(1);
+
+        let alice = attached_session(
+            &fixture,
+            device.id,
+            fixture.user_id,
+            Some("a"),
+            Some(1),
+            hour,
+        )
+        .await;
+        attached_session(&fixture, device.id, bob, Some("b"), Some(2), hour).await;
+        let signed_in = attached_session(&fixture, device.id, carol, Some("c"), None, hour).await;
+
+        assert_eq!(
+            ids(&fixture, device.id, Some("c"), 2).await,
+            vec![signed_in, alice]
+        );
+        fixture.pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn sessions_never_seen_again_are_listed_newest_first() {
+        let fixture = setup().await;
+        let device = device(&fixture, "never-seen", Duration::hours(1));
+        fixture.devices.create(&device).await.expect("create");
+        let bob = user_in_realm(&fixture, "bob").await;
+        let carol = user_in_realm(&fixture, "carol").await;
+        let hour = Duration::hours(1);
+
+        let oldest =
+            attached_session(&fixture, device.id, fixture.user_id, Some("a"), None, hour).await;
+        let middle = attached_session(&fixture, device.id, bob, Some("b"), None, hour).await;
+        let newest = attached_session(&fixture, device.id, carol, Some("c"), None, hour).await;
+        for (id, minutes_ago) in [(oldest, 30), (middle, 20), (newest, 10)] {
+            sqlx::query(
+                "UPDATE user_sessions SET created_at = NOW() - make_interval(mins => $2::int) WHERE id = $1",
+            )
+            .bind(id)
+            .bind(minutes_ago)
+            .execute(&fixture.pool)
+            .await
+            .expect("date the session");
+        }
+
+        assert_eq!(
+            ids(&fixture, device.id, None, 10).await,
+            vec![newest, middle, oldest]
+        );
+        assert_eq!(
+            ids(&fixture, device.id, None, 2).await,
+            vec![newest, middle]
+        );
+        fixture.pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_disabled_account_takes_no_place_under_the_cap() {
+        let fixture = setup().await;
+        let device = device(&fixture, "disabled", Duration::hours(1));
+        fixture.devices.create(&device).await.expect("create");
+        let bob = user_in_realm(&fixture, "bob").await;
+        let hour = Duration::hours(1);
+
+        let alice = attached_session(
+            &fixture,
+            device.id,
+            fixture.user_id,
+            Some("a"),
+            Some(30),
+            hour,
+        )
+        .await;
+        attached_session(&fixture, device.id, bob, Some("b"), Some(1), hour).await;
+        sqlx::query("UPDATE users SET enabled = FALSE WHERE id = $1")
+            .bind(bob)
+            .execute(&fixture.pool)
+            .await
+            .expect("disable bob");
+
+        assert_eq!(ids(&fixture, device.id, None, 1).await, vec![alice]);
+        fixture.pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_purge_deletes_at_most_the_limit_of_devices_expired_before_the_cutoff() {
+        let fixture = setup().await;
+        for hash in ["s1", "s2", "s3"] {
+            fixture
+                .devices
+                .create(&device(&fixture, hash, -Duration::hours(2)))
+                .await
+                .expect("create stale");
+        }
+        fixture
+            .devices
+            .create(&device(&fixture, "live", Duration::hours(1)))
+            .await
+            .expect("create live");
+
+        let first = fixture
+            .devices
+            .delete_expired(Utc::now(), 2)
+            .await
+            .expect("purge");
+        let second = fixture
+            .devices
+            .delete_expired(Utc::now(), 2)
+            .await
+            .expect("purge");
+
+        assert_eq!((first, second), (2, 1));
+        assert!(
+            fixture
+                .devices
+                .find_by_token_hash("live")
+                .await
+                .expect("find")
+                .is_some()
         );
         fixture.pool.close().await;
     }

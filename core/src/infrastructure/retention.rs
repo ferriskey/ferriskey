@@ -7,6 +7,7 @@ use ferriskey_security::jwt::ports::{AccessTokenRepository, RefreshTokenReposito
 
 use crate::domain::abyss::identity_provider::broker::BrokerAuthSessionRepository;
 use crate::domain::authentication::ports::AuthSessionRepository;
+use crate::domain::device_session::ports::DeviceSessionRepository;
 use crate::domain::session::ports::UserSessionRepository;
 
 pub const EXPIRED_ROW_RETENTION_DAYS: i64 = 7;
@@ -25,15 +26,17 @@ pub struct Swept {
     pub auth_sessions: u64,
     pub email_verification_tokens: u64,
     pub broker_auth_sessions: u64,
+    pub device_sessions: u64,
 }
 
-pub struct ExpiringRows<A, R, S, L, V, B> {
+pub struct ExpiringRows<A, R, S, L, V, B, D> {
     pub access_tokens: A,
     pub refresh_tokens: R,
     pub user_sessions: S,
     pub auth_sessions: L,
     pub email_verification_tokens: V,
     pub broker_auth_sessions: B,
+    pub device_sessions: D,
 }
 
 pub(crate) async fn purge_in_batches<F, Fut, E>(table: &str, batch: u64, mut delete_batch: F) -> u64
@@ -67,8 +70,8 @@ where
     purged
 }
 
-pub async fn sweep_expired_rows<A, R, S, L, V, B>(
-    rows: &ExpiringRows<A, R, S, L, V, B>,
+pub async fn sweep_expired_rows<A, R, S, L, V, B, D>(
+    rows: &ExpiringRows<A, R, S, L, V, B, D>,
     before: DateTime<Utc>,
     batch: u64,
 ) -> Swept
@@ -79,6 +82,7 @@ where
     L: AuthSessionRepository,
     V: EmailVerificationTokenRepository,
     B: BrokerAuthSessionRepository,
+    D: DeviceSessionRepository,
 {
     Swept {
         access_tokens: purge_in_batches("access_tokens", batch, || {
@@ -105,17 +109,23 @@ where
             rows.email_verification_tokens.delete_expired(before, batch)
         })
         .await,
+        device_sessions: purge_in_batches("device_sessions", batch, || {
+            rows.device_sessions.delete_expired(before, batch)
+        })
+        .await,
     }
 }
 
-pub async fn expired_rows_retention_task<A, R, S, L, V, B>(rows: ExpiringRows<A, R, S, L, V, B>)
-where
+pub async fn expired_rows_retention_task<A, R, S, L, V, B, D>(
+    rows: ExpiringRows<A, R, S, L, V, B, D>,
+) where
     A: AccessTokenRepository,
     R: RefreshTokenRepository,
     S: UserSessionRepository,
     L: AuthSessionRepository,
     V: EmailVerificationTokenRepository,
     B: BrokerAuthSessionRepository,
+    D: DeviceSessionRepository,
 {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -134,6 +144,7 @@ where
                 auth_sessions = swept.auth_sessions,
                 email_verification_tokens = swept.email_verification_tokens,
                 broker_auth_sessions = swept.broker_auth_sessions,
+                device_sessions = swept.device_sessions,
                 retention_days = EXPIRED_ROW_RETENTION_DAYS,
                 "Retention: purged rows expired past the retention window"
             );
@@ -161,11 +172,14 @@ mod db_tests {
     use super::{ExpiringRows, Swept, sweep_expired_rows};
     use crate::domain::authentication::entities::{AuthProtocol, AuthSession, AuthSessionParams};
     use crate::domain::authentication::ports::AuthSessionRepository;
+    use crate::domain::device_session::entities::DeviceSession;
+    use crate::domain::device_session::ports::DeviceSessionRepository;
     use crate::domain::realm::entities::RealmId;
     use crate::domain::session::entities::UserSession;
     use crate::domain::session::ports::UserSessionRepository;
     use crate::infrastructure::repositories::access_token_repository::PostgresAccessTokenRepository;
     use crate::infrastructure::repositories::auth_session_repository::PostgresAuthSessionRepository;
+    use crate::infrastructure::repositories::device_session_repository::PostgresDeviceSessionRepository;
     use crate::infrastructure::repositories::email_verification_token_repository::PostgresEmailVerificationTokenRepository;
     use crate::infrastructure::repositories::refresh_token_repository::PostgresRefreshTokenRepository;
     use crate::infrastructure::repositories::user_session_repository::PostgresUserSessionRepository;
@@ -178,6 +192,7 @@ mod db_tests {
             PostgresAuthSessionRepository,
             PostgresEmailVerificationTokenRepository,
             PostgresBrokerAuthSessionRepository,
+            PostgresDeviceSessionRepository,
         >,
         pool: sqlx::PgPool,
         realm_id: Uuid,
@@ -267,7 +282,8 @@ mod db_tests {
                 email_verification_tokens: PostgresEmailVerificationTokenRepository::new(
                     db.clone(),
                 ),
-                broker_auth_sessions: PostgresBrokerAuthSessionRepository::new(db),
+                broker_auth_sessions: PostgresBrokerAuthSessionRepository::new(db.clone()),
+                device_sessions: PostgresDeviceSessionRepository::new(db),
             },
             pool,
             realm_id,
@@ -615,6 +631,55 @@ mod db_tests {
                 .expect("read")
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_sweep_removes_devices_expired_before_the_cutoff_and_keeps_recent_ones() {
+        let fixture = setup().await;
+        let now = Utc::now();
+        let stale = device(&fixture, "stale", now - Duration::days(10));
+        let recent = device(&fixture, "recent", now - Duration::hours(1));
+        let live = device(&fixture, "live", now + Duration::hours(1));
+        for device in [&stale, &recent, &live] {
+            fixture
+                .rows
+                .device_sessions
+                .create(device)
+                .await
+                .expect("create device");
+        }
+
+        let swept = sweep_expired_rows(&fixture.rows, now - Duration::days(7), 1).await;
+
+        assert_eq!(
+            swept,
+            Swept {
+                device_sessions: 1,
+                ..Swept::default()
+            }
+        );
+        for (hash, present) in [("stale", false), ("recent", true), ("live", true)] {
+            let found = fixture
+                .rows
+                .device_sessions
+                .find_by_token_hash(hash)
+                .await
+                .expect("read");
+            assert_eq!(found.is_some(), present, "{hash}");
+        }
+    }
+
+    fn device(fixture: &Fixture, hash: &str, expires_at: chrono::DateTime<Utc>) -> DeviceSession {
+        let now = Utc::now();
+        DeviceSession {
+            id: Uuid::new_v4(),
+            realm_id: fixture.realm_id,
+            device_token_hash: hash.to_owned(),
+            created_at: now,
+            last_seen_at: now,
+            expires_at,
+        }
     }
 
     #[tokio::test]

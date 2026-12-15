@@ -18,6 +18,8 @@ use crate::session::entities::{SessionError, UserSession};
 use crate::session::ports::UserSessionRepository;
 use crate::user::ports::UserRepository;
 
+const MAX_ACCOUNTS_PER_DEVICE: u64 = 10;
+
 #[derive(Clone, Debug)]
 pub struct AccountChooserServiceImpl<D, S, U, R, G>
 where
@@ -87,26 +89,6 @@ where
         Ok((!device.get().is_expired(Utc::now())).then_some(device))
     }
 
-    async fn sessions_of_device(
-        &self,
-        device: &Scoped<DeviceSession>,
-        scope: &RealmScope,
-    ) -> Result<Vec<Scoped<UserSession>>, CoreError> {
-        let sessions = self
-            .session_repository
-            .find_all_by_device(device.get().id, device.get().realm_id)
-            .await
-            .map_err(|e| {
-                warn!(error = ?e, "Failed to list the sessions of a device");
-                CoreError::InternalServerError
-            })?;
-
-        Ok(sessions
-            .into_iter()
-            .filter_map(|session| Unscoped::new(session).in_realm(scope).ok())
-            .collect())
-    }
-
     async fn attached_session(
         &self,
         device_token: Option<&str>,
@@ -119,18 +101,23 @@ where
             .ok_or(CoreError::DeviceSessionNotFound)?;
 
         let session = self
-            .sessions_of_device(&device, scope)
-            .await?
-            .into_iter()
-            .find(|session| session.get().id == session_id)
-            .ok_or(CoreError::DeviceSessionNotFound)?;
+            .session_repository
+            .find_by_id(session_id)
+            .await
+            .map_err(|error| match error {
+                SessionError::NotFound => CoreError::DeviceSessionNotFound,
+                other => session_failure(other),
+            })?
+            .ok_or(CoreError::DeviceSessionNotFound)?
+            .in_realm(scope)
+            .map_err(|_| CoreError::DeviceSessionNotFound)?;
+
+        if session.get().device_session_id != Some(device.get().id) {
+            return Err(CoreError::DeviceSessionNotFound);
+        }
 
         Ok((device.get().id, session))
     }
-}
-
-fn supersedes(candidate: &AccountEntry, kept: &AccountEntry) -> bool {
-    (candidate.is_active, candidate.last_seen_at) > (kept.is_active, kept.last_seen_at)
 }
 
 fn device_failure(error: DeviceSessionError) -> CoreError {
@@ -222,14 +209,6 @@ where
             warn!(error = ?e, "Failed to attach the session to its device");
         }
 
-        if let Err(e) = self
-            .device_repository
-            .delete_expired(device.realm_id, now)
-            .await
-        {
-            warn!(error = ?e, "Failed to purge the expired device sessions");
-        }
-
         Ok(DeviceAttachment {
             device,
             token,
@@ -261,13 +240,52 @@ where
 
         let active_hash = active_sso_token.map(|token| self.resumption.hash_secret(token));
 
-        let mut entries: Vec<(Uuid, AccountEntry)> = Vec::new();
+        let sessions = self
+            .session_repository
+            .find_resumable_by_device(
+                device.get().id,
+                device.get().realm_id,
+                active_hash.as_deref(),
+                MAX_ACCOUNTS_PER_DEVICE,
+            )
+            .await
+            .map_err(|e| {
+                warn!(error = ?e, "Failed to list the sessions of a device");
+                CoreError::InternalServerError
+            })?;
 
-        for session in self.sessions_of_device(&device, scope).await? {
+        let mut best: Vec<(bool, Scoped<UserSession>)> = Vec::new();
+
+        for session in sessions {
+            let Ok(session) = Unscoped::new(session).in_realm(scope) else {
+                continue;
+            };
             if session.get().is_expired() || session.get().sso_token_hash.is_none() {
                 continue;
             }
 
+            let is_active = active_hash
+                .as_deref()
+                .is_some_and(|hash| session.get().sso_token_hash.as_deref() == Some(hash));
+
+            match best
+                .iter_mut()
+                .find(|(_, kept)| kept.get().user_id == session.get().user_id)
+            {
+                Some(slot)
+                    if (is_active, session.get().last_seen_at)
+                        > (slot.0, slot.1.get().last_seen_at) =>
+                {
+                    *slot = (is_active, session);
+                }
+                Some(_) => {}
+                None => best.push((is_active, session)),
+            }
+        }
+
+        let mut entries: Vec<AccountEntry> = Vec::with_capacity(best.len());
+
+        for (is_active, session) in best {
             let user = match self.user_repository.get_by_id(session.get().user_id).await {
                 Ok(user) => user,
                 Err(CoreError::NotFound) => continue,
@@ -281,10 +299,6 @@ where
             if !user.enabled {
                 continue;
             }
-
-            let is_active = active_hash
-                .as_deref()
-                .is_some_and(|hash| session.get().sso_token_hash.as_deref() == Some(hash));
 
             let candidate = session.get().clone();
 
@@ -319,14 +333,9 @@ where
                 requires_reauthentication,
             };
 
-            match entries.iter_mut().find(|(id, _)| *id == candidate.user_id) {
-                Some((_, kept)) if supersedes(&entry, kept) => *kept = entry,
-                Some(_) => {}
-                None => entries.push((candidate.user_id, entry)),
-            }
+            entries.push(entry);
         }
 
-        let mut entries: Vec<AccountEntry> = entries.into_iter().map(|(_, entry)| entry).collect();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.last_seen_at));
 
         Ok(entries)
@@ -432,6 +441,7 @@ mod tests {
     >;
 
     const TOKEN: &str = "device-token";
+    const DEVICE_ID: Uuid = Uuid::from_u128(0xdec1);
 
     fn hashed(secret: &str) -> String {
         format!("h:{secret}")
@@ -452,12 +462,15 @@ mod tests {
 
     fn device(scope: &RealmScope) -> DeviceSession {
         let now = Utc::now();
-        DeviceSession::new(
-            Uuid::from(scope.id()),
-            hashed(TOKEN),
-            now + Duration::hours(1),
-            now,
-        )
+        DeviceSession {
+            id: DEVICE_ID,
+            ..DeviceSession::new(
+                Uuid::from(scope.id()),
+                hashed(TOKEN),
+                now + Duration::hours(1),
+                now,
+            )
+        }
     }
 
     fn session(scope: &RealmScope, user_id: Uuid) -> UserSession {
@@ -470,6 +483,7 @@ mod tests {
             None,
         );
         session.sso_token_hash = Some(hashed(&Uuid::new_v4().to_string()));
+        session.device_session_id = Some(DEVICE_ID);
         session
     }
 
@@ -553,9 +567,22 @@ mod tests {
         mut sessions: MockUserSessionRepository,
         list: Vec<UserSession>,
     ) -> MockUserSessionRepository {
-        sessions.expect_find_all_by_device().returning(move |_, _| {
-            let list = list.clone();
-            Box::pin(async move { Ok(list) })
+        sessions
+            .expect_find_resumable_by_device()
+            .returning(move |_, _, _, _| {
+                let list = list.clone();
+                Box::pin(async move { Ok(list) })
+            });
+        sessions
+    }
+
+    fn sessions_holding(
+        mut sessions: MockUserSessionRepository,
+        target: UserSession,
+    ) -> MockUserSessionRepository {
+        sessions.expect_find_by_id().returning(move |id| {
+            let found = (id == target.id).then(|| Unscoped::new(target.clone()));
+            Box::pin(async move { Ok(found) })
         });
         sessions
     }
@@ -957,7 +984,7 @@ mod tests {
 
         service(
             devices_resolving(device(scope)),
-            sessions_of(sessions, vec![target]),
+            sessions_holding(sessions, target),
             MockUserRepository::new(),
             MockRealmRepository::new(),
             port,
@@ -1104,7 +1131,7 @@ mod tests {
             .returning(|_, _, _, _| Box::pin(async { Err(CoreError::ReauthenticationRequired) }));
         let service = service(
             devices_resolving(device(&scope)),
-            sessions_of(MockUserSessionRepository::new(), vec![target]),
+            sessions_holding(MockUserSessionRepository::new(), target),
             MockUserRepository::new(),
             MockRealmRepository::new(),
             port,
@@ -1186,7 +1213,7 @@ mod tests {
         sessions.expect_rotate_sso_token_hash().never();
         let service = service(
             devices_resolving(device(&scope)),
-            sessions_of(sessions, vec![target]),
+            sessions_holding(sessions, target),
             MockUserRepository::new(),
             MockRealmRepository::new(),
             resumption(),
@@ -1227,7 +1254,7 @@ mod tests {
 
         let service = service(
             devices_resolving(known),
-            sessions_of(sessions, vec![target]),
+            sessions_holding(sessions, target),
             MockUserRepository::new(),
             MockRealmRepository::new(),
             resumption(),
@@ -1251,7 +1278,7 @@ mod tests {
             .returning(|_, _| Box::pin(async { Err(SessionError::NotFound) }));
         let service = service(
             devices_resolving(device(&scope)),
-            sessions_of(sessions, vec![target]),
+            sessions_holding(sessions, target),
             MockUserRepository::new(),
             MockRealmRepository::new(),
             resumption(),
@@ -1286,7 +1313,7 @@ mod tests {
             });
         let service = service(
             devices_resolving(known),
-            sessions_of(sessions, vec![target]),
+            sessions_holding(sessions, target),
             MockUserRepository::new(),
             MockRealmRepository::new(),
             port,
@@ -1350,7 +1377,7 @@ mod tests {
             });
         let service = service(
             devices_resolving(device(&scope)),
-            sessions_of(sessions, vec![target]),
+            sessions_holding(sessions, target),
             MockUserRepository::new(),
             MockRealmRepository::new(),
             port,
@@ -1416,7 +1443,7 @@ mod tests {
         sessions.expect_detach_from_device().never();
         let service = service(
             devices_resolving(device(&scope)),
-            sessions_of(sessions, vec![session(&scope, Uuid::new_v4())]),
+            sessions_holding(sessions, session(&scope, Uuid::new_v4())),
             MockUserRepository::new(),
             MockRealmRepository::new(),
             resumption(),
@@ -1427,6 +1454,187 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(CoreError::DeviceSessionNotFound)));
+    }
+
+    #[tokio::test]
+    async fn list_costs_one_lookup_and_one_resumption_per_distinct_user() {
+        let scope = scope();
+        let alice = user(&scope);
+        let bob = user_in(scope.id());
+        let now = Utc::now();
+        let mut first = session(&scope, alice.id);
+        first.last_seen_at = Some(now - Duration::minutes(5));
+        let mut second = session(&scope, alice.id);
+        second.last_seen_at = Some(now);
+        let third = session(&scope, alice.id);
+        let mut of_bob = session(&scope, bob.id);
+        of_bob.last_seen_at = Some(now - Duration::minutes(1));
+
+        let mut users = MockUserRepository::new();
+        let known = [alice.clone(), bob.clone()];
+        users.expect_get_by_id().times(2).returning(move |id| {
+            let found = known.iter().find(|u| u.id == id).cloned();
+            Box::pin(async move { found.map(Unscoped::new).ok_or(CoreError::NotFound) })
+        });
+        let mut port = resumption();
+        port.expect_resumable_session()
+            .times(2)
+            .returning(|scope, session, _, _| {
+                let mut user = user_in(scope.id());
+                user.id = session.get().user_id;
+                Box::pin(async move { Ok((session, user)) })
+            });
+        let service = service(
+            devices_resolving(device(&scope)),
+            sessions_of(
+                MockUserSessionRepository::new(),
+                vec![first, second.clone(), third, of_bob.clone()],
+            ),
+            users,
+            realms(&scope, true, false),
+            port,
+        );
+
+        let entries = list(&service, &scope, Some(TOKEN)).await;
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].session_id, second.id);
+        assert_eq!(entries[1].session_id, of_bob.id);
+    }
+
+    #[tokio::test]
+    async fn list_bounds_the_adapter_read_by_device_realm_active_hash_and_cap() {
+        let scope = scope();
+        let known = device(&scope);
+        let realm_id = Uuid::from(scope.id());
+        let mut sessions = MockUserSessionRepository::new();
+        sessions
+            .expect_find_resumable_by_device()
+            .times(1)
+            .withf(move |device_id, realm, active, limit| {
+                *device_id == DEVICE_ID
+                    && *realm == realm_id
+                    && *active == Some("h:active-secret")
+                    && *limit == MAX_ACCOUNTS_PER_DEVICE
+            })
+            .returning(|_, _, _, _| Box::pin(async { Ok(Vec::new()) }));
+        sessions.expect_find_by_id().never();
+        let service = service(
+            devices_resolving(known),
+            sessions,
+            MockUserRepository::new(),
+            realms(&scope, true, false),
+            resumption(),
+        );
+
+        let entries = service
+            .list_entries(
+                Some(TOKEN),
+                &scope,
+                Some("active-secret"),
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
+            .await
+            .expect("listing must not fail");
+
+        assert!(entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn select_and_detach_read_one_session_and_never_list_the_device() {
+        let scope = scope();
+        let target = session(&scope, Uuid::new_v4());
+        let target_id = target.id;
+        let mut sessions = MockUserSessionRepository::new();
+        sessions.expect_find_resumable_by_device().never();
+        sessions.expect_find_by_id().times(2).returning(move |_| {
+            let found = Unscoped::new(target.clone());
+            Box::pin(async move { Ok(Some(found)) })
+        });
+        sessions
+            .expect_detach_from_device()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        sessions
+            .expect_rotate_sso_token_hash()
+            .times(1)
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
+        let service = service(
+            devices_resolving(device(&scope)),
+            sessions,
+            MockUserRepository::new(),
+            MockRealmRepository::new(),
+            resumption_passing(),
+        );
+
+        service
+            .select_entry(
+                Some(TOKEN),
+                &scope,
+                target_id,
+                ResumeRequirements::default(),
+                Uuid::new_v4(),
+            )
+            .await
+            .expect("select must succeed");
+        service
+            .detach_entry(Some(TOKEN), &scope, target_id)
+            .await
+            .expect("detach must succeed");
+    }
+
+    #[tokio::test]
+    async fn select_and_detach_refuse_a_session_of_another_device_or_of_none() {
+        let scope = scope();
+        for attached_to in [Some(Uuid::new_v4()), None] {
+            let mut target = session(&scope, Uuid::new_v4());
+            target.device_session_id = attached_to;
+            let target_id = target.id;
+            let mut sessions = MockUserSessionRepository::new();
+            sessions.expect_rotate_sso_token_hash().never();
+            sessions.expect_detach_from_device().never();
+            let service = service(
+                devices_resolving(device(&scope)),
+                sessions_holding(sessions, target),
+                MockUserRepository::new(),
+                MockRealmRepository::new(),
+                resumption(),
+            );
+
+            let selected = service
+                .select_entry(
+                    Some(TOKEN),
+                    &scope,
+                    target_id,
+                    ResumeRequirements::default(),
+                    Uuid::new_v4(),
+                )
+                .await;
+            let detached = service.detach_entry(Some(TOKEN), &scope, target_id).await;
+
+            assert!(matches!(selected, Err(CoreError::DeviceSessionNotFound)));
+            assert!(matches!(detached, Err(CoreError::DeviceSessionNotFound)));
+        }
+    }
+
+    #[tokio::test]
+    async fn select_and_detach_refuse_a_session_of_another_realm() {
+        let scope = scope();
+        let mut target = session(&scope, Uuid::new_v4());
+        target.realm_id = Uuid::new_v4();
+        let target_id = target.id;
+        let service = service(
+            devices_resolving(device(&scope)),
+            sessions_holding(MockUserSessionRepository::new(), target),
+            MockUserRepository::new(),
+            MockRealmRepository::new(),
+            resumption(),
+        );
+
+        let detached = service.detach_entry(Some(TOKEN), &scope, target_id).await;
+
+        assert!(matches!(detached, Err(CoreError::DeviceSessionNotFound)));
     }
 
     fn sessions_finding(target: UserSession) -> MockUserSessionRepository {
@@ -1453,10 +1661,6 @@ mod tests {
                 device.device_token_hash == "h:fresh-secret" && device.expires_at == target_expiry
             })
             .returning(|_| Box::pin(async { Ok(()) }));
-        devices
-            .expect_delete_expired()
-            .times(1)
-            .returning(|_, _| Box::pin(async { Ok(0) }));
 
         let mut sessions = sessions_finding(target);
         sessions
@@ -1506,9 +1710,6 @@ mod tests {
             })
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
         devices.expect_create().never();
-        devices
-            .expect_delete_expired()
-            .returning(|_, _| Box::pin(async { Ok(0) }));
 
         let mut sessions = sessions_finding(target);
         sessions
@@ -1550,9 +1751,6 @@ mod tests {
             .expect_rotate_token()
             .times(1)
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
-        devices
-            .expect_delete_expired()
-            .returning(|_, _| Box::pin(async { Ok(0) }));
         let mut sessions = sessions_finding(target);
         sessions
             .expect_attach_device()
@@ -1594,9 +1792,6 @@ mod tests {
             .times(1)
             .withf(|device| device.device_token_hash == "h:fresh-secret")
             .returning(|_| Box::pin(async { Ok(()) }));
-        devices
-            .expect_delete_expired()
-            .returning(|_, _| Box::pin(async { Ok(0) }));
         let mut sessions = sessions_finding(target);
         sessions
             .expect_attach_device()
@@ -1632,9 +1827,6 @@ mod tests {
             .expect_create()
             .times(1)
             .returning(|_| Box::pin(async { Ok(()) }));
-        devices
-            .expect_delete_expired()
-            .returning(|_, _| Box::pin(async { Ok(0) }));
         let mut sessions = sessions_finding(target);
         sessions
             .expect_attach_device()
