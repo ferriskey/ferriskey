@@ -102,7 +102,7 @@ use crate::{
         saml::services::SamlServiceImpl,
         seawatch::services::SecurityEventServiceImpl,
         session::services::UserSessionManagementServiceImpl,
-        trident::services::TridentServiceImpl,
+        trident::{login_mail::LoginMailer, services::TridentServiceImpl},
         user::services::UserServiceImpl,
         webhook::services::WebhookServiceImpl,
     },
@@ -141,6 +141,7 @@ use crate::{
             PostgresIdentityProviderMapperRepository, PostgresIdentityProviderRepository,
             ReqwestOAuthClient,
         },
+        login_mail::spawn_login_mail_queue,
         maintenance::repositories::{
             maintenance_whitelist_repository::PostgresMaintenanceWhitelistRepository,
             realm_maintenance_whitelist_repository::PostgresRealmMaintenanceWhitelistRepository,
@@ -722,7 +723,17 @@ pub async fn create_service_with_secrets(
         device_sessions: crate::infrastructure::repositories::device_session_repository::PostgresDeviceSessionRepository::new(
             postgres.get_db(),
         ),
+        magic_links: PostgresMagicLinkRepository::new(postgres.get_db()),
+        password_reset_tokens: PostgresPasswordResetTokenRepository::new(postgres.get_db()),
     }));
+
+    let login_mail_queue = Arc::new(spawn_login_mail_queue(LoginMailer::new(
+        email_port.clone(),
+        smtp_config.clone(),
+        security_event.clone(),
+        email_template.clone(),
+        mjml_renderer.clone(),
+    )));
 
     let app = ApplicationService {
         maintenance_service: MaintenanceServiceImpl::new(
@@ -879,13 +890,10 @@ pub async fn create_service_with_secrets(
             magic_link.clone(),
             Arc::clone(&user_store),
             realm.clone(),
-            email_port.clone(),
-            smtp_config.clone(),
+            login_mail_queue,
             password_reset_token.clone(),
             security_event.clone(),
             webhook.clone(),
-            email_template.clone(),
-            mjml_renderer.clone(),
             password_policy.clone(),
             otp_enrollment.clone(),
             user_role.clone(),
