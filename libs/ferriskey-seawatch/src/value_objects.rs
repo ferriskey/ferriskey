@@ -1,8 +1,20 @@
-use super::entities::{EventStatus, SecurityEventType};
+use super::entities::{EventStatus, SecurityEvent, SecurityEventType};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainCursor {
+    pub created_at: DateTime<Utc>,
+    pub id: Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChainPage {
+    pub events: Vec<SecurityEvent>,
+    pub next: Option<ChainCursor>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SecurityEventFilter {

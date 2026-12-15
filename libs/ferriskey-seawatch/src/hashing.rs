@@ -66,31 +66,50 @@ pub fn verify_chain(events: &[SecurityEvent]) -> VerifyResult {
 /// Like [`verify_chain`] but allows supplying a custom genesis hash (useful for
 /// verifying sub-chains that start after a known anchor).
 pub fn verify_chain_from(events: &[SecurityEvent], genesis: &[u8; 32]) -> VerifyResult {
-    let mut expected_prev = *genesis;
+    ChainVerifier::from_anchor(*genesis).verify(events)
+}
 
-    for (i, event) in events.iter().enumerate() {
-        let stored_prev = match event.prev_hash {
-            Some(h) => h,
-            None => return VerifyResult::Tampered { index: i },
-        };
-        let stored_hash = match event.event_hash {
-            Some(h) => h,
-            None => return VerifyResult::Tampered { index: i },
-        };
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainVerifier {
+    expected_prev: [u8; 32],
+    verified: usize,
+}
 
-        if stored_prev != expected_prev {
-            return VerifyResult::BrokenLink { index: i };
+impl Default for ChainVerifier {
+    fn default() -> Self {
+        Self::from_anchor(GENESIS_PREV_HASH)
+    }
+}
+
+impl ChainVerifier {
+    pub fn from_anchor(prev_hash: [u8; 32]) -> Self {
+        Self {
+            expected_prev: prev_hash,
+            verified: 0,
         }
-
-        let recomputed = compute_event_hash(event, &stored_prev);
-        if recomputed != stored_hash {
-            return VerifyResult::Tampered { index: i };
-        }
-
-        expected_prev = stored_hash;
     }
 
-    VerifyResult::Ok
+    pub fn verify(&mut self, events: &[SecurityEvent]) -> VerifyResult {
+        for event in events {
+            let index = self.verified;
+            let (Some(stored_prev), Some(stored_hash)) = (event.prev_hash, event.event_hash) else {
+                return VerifyResult::Tampered { index };
+            };
+
+            if stored_prev != self.expected_prev {
+                return VerifyResult::BrokenLink { index };
+            }
+
+            if compute_event_hash(event, &stored_prev) != stored_hash {
+                return VerifyResult::Tampered { index };
+            }
+
+            self.expected_prev = stored_hash;
+            self.verified += 1;
+        }
+
+        VerifyResult::Ok
+    }
 }
 
 /// Export a chain as JSONL (one JSON object per line).
@@ -289,6 +308,43 @@ mod tests {
         let mut events = chain_events(3);
         events[1].event_hash = None;
         assert_eq!(verify_chain(&events), VerifyResult::Tampered { index: 1 });
+    }
+
+    #[test]
+    fn a_chain_fed_in_pages_verifies_ok() {
+        let events = chain_events(5);
+        let mut verifier = ChainVerifier::default();
+        for page in events.chunks(2) {
+            assert_eq!(verifier.verify(page), VerifyResult::Ok);
+        }
+    }
+
+    #[test]
+    fn a_tampered_event_is_reported_at_its_global_index() {
+        let mut events = chain_events(5);
+        events[3].event_type = SecurityEventType::LoginFailure;
+        let mut verifier = ChainVerifier::default();
+        let results: Vec<_> = events.chunks(2).map(|p| verifier.verify(p)).collect();
+        assert_eq!(results[0], VerifyResult::Ok);
+        assert_eq!(results[1], VerifyResult::Tampered { index: 3 });
+    }
+
+    #[test]
+    fn an_event_removed_at_a_page_boundary_breaks_the_link_at_its_global_index() {
+        let mut events = chain_events(6);
+        events.remove(2);
+        let mut verifier = ChainVerifier::default();
+        let results: Vec<_> = events.chunks(2).map(|p| verifier.verify(p)).collect();
+        assert_eq!(results[0], VerifyResult::Ok);
+        assert_eq!(results[1], VerifyResult::BrokenLink { index: 2 });
+    }
+
+    #[test]
+    fn an_anchored_verifier_continues_from_the_given_hash() {
+        let events = chain_events(4);
+        let anchor = events[1].event_hash.unwrap();
+        let mut verifier = ChainVerifier::from_anchor(anchor);
+        assert_eq!(verifier.verify(&events[2..]), VerifyResult::Ok);
     }
 
     #[test]
