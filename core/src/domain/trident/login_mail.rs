@@ -1,17 +1,17 @@
 use std::{collections::HashMap, fmt, sync::Arc};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::domain::{
-    common::{email::EmailPort, entities::app_errors::CoreError},
+    common::{email::EmailPort, entities::app_errors::CoreError, generate_uuid_v7},
     email_template::{
         entities::{insert_request_variables, interpolate_variables},
         ports::{EmailTemplateRepository, TemplateRenderer},
     },
     realm::{
-        entities::{RealmScope, SmtpConfig, UnscopedOption},
+        entities::{RealmId, RealmScope, SmtpConfig, UnscopedOption},
         ports::SmtpConfigRepository,
     },
     seawatch::{
@@ -28,6 +28,8 @@ pub enum LoginMailKind {
 }
 
 impl LoginMailKind {
+    pub(crate) const ALL: [Self; 2] = [Self::MagicLink, Self::PasswordReset];
+
     pub(crate) fn subject(self) -> &'static str {
         match self {
             Self::MagicLink => "Your magic link",
@@ -39,6 +41,14 @@ impl LoginMailKind {
         match self {
             Self::MagicLink => "magic_link",
             Self::PasswordReset => "reset_password",
+        }
+    }
+
+    pub(crate) fn from_email_type(email_type: &str) -> Option<Self> {
+        match email_type {
+            "magic_link" => Some(Self::MagicLink),
+            "reset_password" => Some(Self::PasswordReset),
+            _ => None,
         }
     }
 
@@ -150,9 +160,118 @@ impl fmt::Debug for LoginMail {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("the login mail queue refused the mail")]
-pub struct LoginMailRejected;
+const PENDING_TOKEN_HASH_PREFIX: &str = "pending:";
+
+pub(crate) fn pending_token_hash(token_id: Uuid) -> String {
+    format!("{PENDING_TOKEN_HASH_PREFIX}{token_id}")
+}
+
+pub(crate) fn is_pending_token_hash(hash: &str) -> bool {
+    hash.starts_with(PENDING_TOKEN_HASH_PREFIX)
+}
+
+pub(crate) fn pending_token_hash_pattern() -> String {
+    format!("{PENDING_TOKEN_HASH_PREFIX}%")
+}
+
+const RETRY_BASE_SECONDS: i64 = 15;
+const RETRY_CAP_SECONDS: i64 = 300;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedLoginMail {
+    pub id: Uuid,
+    pub kind: LoginMailKind,
+    pub realm_id: RealmId,
+    pub user_id: Uuid,
+    pub email: String,
+    pub token_id: Uuid,
+    pub base_url: String,
+    pub user_agent: Option<String>,
+    pub requested_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub attempt_count: u32,
+    pub leased_until: Option<DateTime<Utc>>,
+}
+
+impl QueuedLoginMail {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        kind: LoginMailKind,
+        realm_id: RealmId,
+        user_id: Uuid,
+        email: String,
+        token_id: Uuid,
+        base_url: String,
+        user_agent: Option<String>,
+        requested_at: DateTime<Utc>,
+        expires_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            id: generate_uuid_v7(),
+            kind,
+            realm_id,
+            user_id,
+            email,
+            token_id,
+            base_url,
+            user_agent,
+            requested_at,
+            expires_at,
+            attempt_count: 0,
+            leased_until: None,
+        }
+    }
+
+    pub fn retry_delay(&self) -> Duration {
+        let doublings = self.attempt_count.saturating_sub(1).min(16);
+        let seconds = RETRY_BASE_SECONDS
+            .saturating_mul(1_i64 << doublings)
+            .min(RETRY_CAP_SECONDS);
+
+        Duration::seconds(seconds)
+    }
+
+    pub(crate) fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at <= now
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Sent,
+    Dropped,
+    Discarded,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attempted {
+    pub delivery: Delivery,
+    pub event: Option<SecurityEvent>,
+}
+
+impl Attempted {
+    pub(crate) fn dropped() -> Self {
+        Self {
+            delivery: Delivery::Dropped,
+            event: None,
+        }
+    }
+
+    pub(crate) fn discarded() -> Self {
+        Self {
+            delivery: Delivery::Discarded,
+            event: None,
+        }
+    }
+
+    pub(crate) fn failed() -> Self {
+        Self {
+            delivery: Delivery::Failed,
+            event: None,
+        }
+    }
+}
 
 pub struct LoginMailer<ES, SC, SE, ETR, TR>
 where
@@ -193,7 +312,15 @@ where
         }
     }
 
-    pub async fn deliver(&self, mail: LoginMail) {
+    pub async fn record(&self, event: SecurityEvent) {
+        let _ = self
+            .security_event_repository
+            .store_event(event)
+            .await
+            .inspect_err(|e| warn!("Failed to log a login mail event: {}", e));
+    }
+
+    pub async fn deliver(&self, mail: LoginMail) -> Attempted {
         let kind = mail.kind;
         let realm = mail.scope.realm();
 
@@ -203,14 +330,13 @@ where
                 email_type = kind.email_type(),
                 "The link expired before its mail could be sent"
             );
-            self.record_not_sent(
+            return not_sent(
+                Delivery::Dropped,
                 &mail,
                 "LINK_EXPIRED",
                 "The link expired before its mail could be sent".to_string(),
                 None,
-            )
-            .await;
-            return;
+            );
         };
 
         match (
@@ -219,7 +345,7 @@ where
         ) {
             (Some(template_id), Ok(Some(smtp_config))) => {
                 self.send(&mail, minutes_left, template_id, &smtp_config)
-                    .await;
+                    .await
             }
             (None, _) => {
                 warn!(
@@ -227,7 +353,8 @@ where
                     kind.template_label(),
                     realm.name
                 );
-                self.record_not_sent(
+                not_sent(
+                    Delivery::Dropped,
                     &mail,
                     "TEMPLATE_NOT_CONFIGURED",
                     format!(
@@ -237,21 +364,28 @@ where
                     ),
                     None,
                 )
-                .await;
             }
-            (_, _) => {
+            (_, Err(e)) => {
+                warn!(
+                    error = ?e,
+                    "Failed to read the SMTP configuration of realm {}, the mail will be retried",
+                    realm.name
+                );
+                Attempted::failed()
+            }
+            (_, Ok(None)) => {
                 warn!(
                     "SMTP not configured for realm, logging {} instead",
                     kind.fallback_label()
                 );
                 debug!("{}: {}", kind.fallback_debug_label(), mail.link);
-                self.record_not_sent(
+                not_sent(
+                    Delivery::Dropped,
                     &mail,
                     "SMTP_NOT_CONFIGURED",
                     format!("SMTP not configured for realm {}", realm.name),
                     None,
                 )
-                .await;
             }
         }
     }
@@ -262,7 +396,7 @@ where
         minutes_left: i64,
         template_id: Uuid,
         smtp_config: &SmtpConfig,
-    ) {
+    ) -> Attempted {
         let kind = mail.kind;
         let realm = mail.scope.realm();
         let body = kind.text_body(&mail.link, minutes_left);
@@ -287,71 +421,33 @@ where
             )
             .await
         {
-            Ok(()) => {
-                let _ = self
-                    .security_event_repository
-                    .store_event(
-                        SecurityEvent::new(
-                            realm.id,
-                            SecurityEventType::EmailSent,
-                            EventStatus::Success,
-                            mail.user.id,
-                        )
-                        .with_details(serde_json::json!({
-                            "template_id": template_id.to_string(),
-                            "email_type": kind.email_type(),
-                            "user_id": mail.user.id.to_string(),
-                        })),
+            Ok(()) => Attempted {
+                delivery: Delivery::Sent,
+                event: Some(
+                    SecurityEvent::new(
+                        realm.id,
+                        SecurityEventType::EmailSent,
+                        EventStatus::Success,
+                        mail.user.id,
                     )
-                    .await
-                    .inspect_err(|e| warn!("Failed to log email sent event: {}", e));
-            }
+                    .with_details(serde_json::json!({
+                        "template_id": template_id.to_string(),
+                        "email_type": kind.email_type(),
+                        "user_id": mail.user.id.to_string(),
+                    })),
+                ),
+            },
             Err(e) => {
                 warn!("Failed to send {} email: {}", kind.send_label(), e);
-                self.record_not_sent(
+                not_sent(
+                    Delivery::Failed,
                     mail,
                     "SMTP_SEND_FAILED",
                     format!("Failed to send {} email: {}", kind.send_label(), e),
                     Some(template_id),
                 )
-                .await;
             }
         }
-    }
-
-    async fn record_not_sent(
-        &self,
-        mail: &LoginMail,
-        error_code: &str,
-        reason: String,
-        template_id: Option<Uuid>,
-    ) {
-        let mut details = serde_json::json!({
-            "reason": reason,
-            "email_type": mail.kind.email_type(),
-            "error_code": error_code,
-            "user_id": mail.user.id.to_string(),
-        });
-        if let (Some(template_id), Some(map)) = (template_id, details.as_object_mut()) {
-            map.insert(
-                "template_id".to_string(),
-                serde_json::Value::String(template_id.to_string()),
-            );
-        }
-
-        let _ = self
-            .security_event_repository
-            .store_event(
-                SecurityEvent::new(
-                    mail.scope.id(),
-                    SecurityEventType::EmailNotSent,
-                    EventStatus::Failure,
-                    mail.user.id,
-                )
-                .with_details(details),
-            )
-            .await
-            .inspect_err(|e| warn!("Failed to log email not sent event: {}", e));
     }
 
     async fn render_email_template(
@@ -374,6 +470,40 @@ where
         let html = self.template_renderer.render_to_html(&mjml)?;
 
         Ok(interpolate_variables(&html, variables))
+    }
+}
+
+fn not_sent(
+    delivery: Delivery,
+    mail: &LoginMail,
+    error_code: &str,
+    reason: String,
+    template_id: Option<Uuid>,
+) -> Attempted {
+    let mut details = serde_json::json!({
+        "reason": reason,
+        "email_type": mail.kind.email_type(),
+        "error_code": error_code,
+        "user_id": mail.user.id.to_string(),
+    });
+    if let (Some(template_id), Some(map)) = (template_id, details.as_object_mut()) {
+        map.insert(
+            "template_id".to_string(),
+            serde_json::Value::String(template_id.to_string()),
+        );
+    }
+
+    Attempted {
+        delivery,
+        event: Some(
+            SecurityEvent::new(
+                mail.scope.id(),
+                SecurityEventType::EmailNotSent,
+                EventStatus::Failure,
+                mail.user.id,
+            )
+            .with_details(details),
+        ),
     }
 }
 
@@ -437,6 +567,14 @@ mod tests {
     type Sent = Arc<Mutex<Vec<(String, String, String)>>>;
     type Events = Arc<Mutex<Vec<SecurityEvent>>>;
 
+    async fn deliver(mailer: &TestMailer, mail: LoginMail) -> Delivery {
+        let attempted = mailer.deliver(mail).await;
+        if let Some(event) = attempted.event {
+            mailer.record(event).await;
+        }
+        attempted.delivery
+    }
+
     struct Harness {
         email_port: MockEmailPort,
         smtp: MockSmtpConfigRepository,
@@ -495,6 +633,13 @@ mod tests {
             self.smtp
                 .expect_get_by_realm_id()
                 .returning(|_| Box::pin(async { Ok(None) }));
+            self
+        }
+
+        fn with_failing_smtp_lookup(mut self) -> Self {
+            self.smtp
+                .expect_get_by_realm_id()
+                .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
             self
         }
 
@@ -576,7 +721,7 @@ mod tests {
             let mail = mail(kind, Some(template));
             let body = kind.text_body(&mail.link, 15);
 
-            mailer.deliver(mail).await;
+            deliver(&mailer, mail).await;
 
             let sent = sent.lock().map(|g| g.clone()).unwrap_or_default();
             assert_eq!(
@@ -601,7 +746,7 @@ mod tests {
                 .sending(|| Err(CoreError::InternalServerError))
                 .mailer();
 
-            mailer.deliver(mail(kind, Some(template))).await;
+            deliver(&mailer, mail(kind, Some(template))).await;
 
             assert_eq!(sent.lock().map(|g| g.len()).unwrap_or_default(), 1);
             let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
@@ -622,7 +767,7 @@ mod tests {
         for (kind, email_type, _) in KINDS {
             let (mailer, sent, stored) = Harness::new().with_smtp().mailer();
 
-            mailer.deliver(mail(kind, None)).await;
+            deliver(&mailer, mail(kind, None)).await;
 
             assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
             let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
@@ -638,11 +783,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_smtp_lookup_is_a_failure_that_sends_and_records_nothing() {
+        for (kind, _, _) in KINDS {
+            let (mailer, sent, stored) = Harness::new().with_failing_smtp_lookup().mailer();
+
+            let outcome = deliver(&mailer, mail(kind, Some(Uuid::new_v4()))).await;
+
+            assert_eq!(outcome, Delivery::Failed);
+            assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
+            assert!(stored.lock().map(|g| g.is_empty()).unwrap_or(false));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_realm_without_a_template_stays_dropped_when_the_smtp_lookup_fails() {
+        for (kind, _, _) in KINDS {
+            let (mailer, _, stored) = Harness::new().with_failing_smtp_lookup().mailer();
+
+            let outcome = deliver(&mailer, mail(kind, None)).await;
+
+            assert_eq!(outcome, Delivery::Dropped);
+            let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
+            assert_eq!(stored.len(), 1);
+            assert_eq!(details(&stored[0])["error_code"], "TEMPLATE_NOT_CONFIGURED");
+        }
+    }
+
+    #[tokio::test]
     async fn a_realm_without_smtp_sends_nothing() {
         for (kind, email_type, _) in KINDS {
             let (mailer, sent, stored) = Harness::new().without_smtp().mailer();
 
-            mailer.deliver(mail(kind, Some(Uuid::new_v4()))).await;
+            deliver(&mailer, mail(kind, Some(Uuid::new_v4()))).await;
 
             assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
             let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
@@ -669,7 +841,7 @@ mod tests {
         for (kind, _, _) in KINDS {
             let (mailer, sent, _) = Harness::new().with_smtp().sending(|| Ok(())).mailer();
 
-            mailer.deliver(queued_for(kind, 20, 10)).await;
+            deliver(&mailer, queued_for(kind, 20, 10)).await;
 
             let sent = sent.lock().map(|g| g.clone()).unwrap_or_default();
             assert_eq!(sent.len(), 1);
@@ -682,7 +854,7 @@ mod tests {
         for (kind, email_type, _) in KINDS {
             let (mailer, sent, stored) = Harness::new().with_smtp().sending(|| Ok(())).mailer();
 
-            mailer.deliver(queued_for(kind, 31, -1)).await;
+            deliver(&mailer, queued_for(kind, 31, -1)).await;
 
             assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
             let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();

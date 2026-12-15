@@ -9,7 +9,6 @@ use uuid::Uuid;
 use crate::{
     domain::{
         common::{entities::app_errors::CoreError, generate_uuid_v7},
-        crypto::HashResult,
         trident::{entities::MagicLink, ports::MagicLinkRepository},
     },
     entity::magic_links::{
@@ -53,12 +52,10 @@ impl MagicLinkRepository for PostgresMagicLinkRepository {
         user_id: Uuid,
         realm_id: Uuid,
         token_id: Uuid,
-        magic_token_hash: &HashResult,
+        magic_token_hash: &str,
         expires_at: DateTime<Utc>,
         auth_session_code: Option<Uuid>,
     ) -> Result<(), CoreError> {
-        // Extract token
-        let magic_token_hash = &magic_token_hash.hash;
         if magic_token_hash.is_empty() {
             return Err(CoreError::InvalidMagicLink);
         }
@@ -220,12 +217,7 @@ mod tests {
         expires_at: DateTime<Utc>,
     ) -> Uuid {
         let token_id = Uuid::new_v4();
-        let hash = HashResult::new(
-            format!("hash-{}", Uuid::new_v4().simple()),
-            "salt".to_string(),
-            1,
-            "argon2".to_string(),
-        );
+        let hash = format!("hash-{}", Uuid::new_v4().simple());
         repository
             .create_magic_link(user_id, realm_id, token_id, &hash, expires_at, None)
             .await

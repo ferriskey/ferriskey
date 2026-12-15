@@ -711,12 +711,7 @@ mod db_tests {
 
     async fn magic_link(fixture: &Fixture, expires_at: chrono::DateTime<Utc>) -> Uuid {
         let token_id = Uuid::new_v4();
-        let hash = crate::domain::crypto::HashResult::new(
-            format!("hash-{}", Uuid::new_v4().simple()),
-            "salt".to_string(),
-            1,
-            "argon2".to_string(),
-        );
+        let hash = format!("hash-{}", Uuid::new_v4().simple());
         fixture
             .rows
             .magic_links

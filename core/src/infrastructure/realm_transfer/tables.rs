@@ -301,6 +301,7 @@ pub(super) const NOT_EXPORTED: &[&str] = &[
     "device_auth_sessions",
     "magic_links",
     "password_reset_tokens",
+    "login_mail_outbox",
     "email_verification_tokens",
     "login_action_tokens",
     "account_elevations",

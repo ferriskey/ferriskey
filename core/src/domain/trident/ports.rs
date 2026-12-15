@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ferriskey_trident::entities::{MagicLink, PasswordResetToken};
 use uuid::Uuid;
 
@@ -6,9 +6,10 @@ use crate::domain::{
     authentication::{ports::OpenedSsoSession, value_objects::Identity},
     common::entities::app_errors::CoreError,
     crypto::HashResult,
+    realm::entities::RealmId,
     trident::{
         entities::{MfaRecoveryCode, TotpSecret},
-        login_mail::{LoginMail, LoginMailRejected},
+        login_mail::QueuedLoginMail,
     },
     user::entities::RequiredAction,
 };
@@ -428,7 +429,7 @@ pub trait MagicLinkRepository: Send + Sync {
         user_id: Uuid,
         realm_id: Uuid,
         magic_token_id: Uuid,
-        magic_token_hash: &HashResult,
+        magic_token_hash: &str,
         expires_at: DateTime<Utc>,
         auth_session_code: Option<Uuid>,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
@@ -490,6 +491,34 @@ pub trait PasswordResetTokenRepository: Send + Sync {
 }
 
 #[cfg_attr(test, mockall::automock)]
-pub trait LoginMailQueue: Send + Sync {
-    fn enqueue(&self, mail: LoginMail) -> Result<(), LoginMailRejected>;
+pub trait LoginMailOutbox: Send + Sync {
+    fn enqueue(&self, mail: &QueuedLoginMail)
+    -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn claim_next(
+        &self,
+        lease: Duration,
+        busy_realms: &[RealmId],
+    ) -> impl Future<Output = Result<Option<QueuedLoginMail>, CoreError>> + Send;
+
+    fn issue_token(
+        &self,
+        mail: &QueuedLoginMail,
+        token_id: Uuid,
+        token_hash: &str,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
+    fn complete(
+        &self,
+        mail: &QueuedLoginMail,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn discard(&self, mail: &QueuedLoginMail)
+    -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn retry_at(
+        &self,
+        mail: &QueuedLoginMail,
+        next_attempt_at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }

@@ -102,7 +102,10 @@ use crate::{
         saml::services::SamlServiceImpl,
         seawatch::services::SecurityEventServiceImpl,
         session::services::UserSessionManagementServiceImpl,
-        trident::{login_mail::LoginMailer, services::TridentServiceImpl},
+        trident::{
+            login_mail::LoginMailer, login_mail_delivery::LoginMailDelivery,
+            services::TridentServiceImpl,
+        },
         user::services::UserServiceImpl,
         webhook::services::WebhookServiceImpl,
     },
@@ -141,7 +144,7 @@ use crate::{
             PostgresIdentityProviderMapperRepository, PostgresIdentityProviderRepository,
             ReqwestOAuthClient,
         },
-        login_mail::spawn_login_mail_queue,
+        login_mail::{PostgresLoginMailOutbox, login_mail_worker_task},
         maintenance::repositories::{
             maintenance_whitelist_repository::PostgresMaintenanceWhitelistRepository,
             realm_maintenance_whitelist_repository::PostgresRealmMaintenanceWhitelistRepository,
@@ -727,13 +730,27 @@ pub async fn create_service_with_secrets(
         password_reset_tokens: PostgresPasswordResetTokenRepository::new(postgres.get_db()),
     }));
 
-    let login_mail_queue = Arc::new(spawn_login_mail_queue(LoginMailer::new(
-        email_port.clone(),
-        smtp_config.clone(),
-        security_event.clone(),
-        email_template.clone(),
-        mjml_renderer.clone(),
-    )));
+    let login_mail_wake = Arc::new(tokio::sync::Notify::new());
+    let login_mail_outbox = Arc::new(PostgresLoginMailOutbox::new(
+        postgres.get_db(),
+        Arc::clone(&login_mail_wake),
+    ));
+    tokio::spawn(login_mail_worker_task(
+        LoginMailDelivery::new(
+            Arc::clone(&login_mail_outbox),
+            realm.clone(),
+            Arc::clone(&user_store),
+            hasher.clone(),
+            LoginMailer::new(
+                email_port.clone(),
+                smtp_config.clone(),
+                security_event.clone(),
+                email_template.clone(),
+                mjml_renderer.clone(),
+            ),
+        ),
+        login_mail_wake,
+    ));
 
     let app = ApplicationService {
         maintenance_service: MaintenanceServiceImpl::new(
@@ -890,7 +907,7 @@ pub async fn create_service_with_secrets(
             magic_link.clone(),
             Arc::clone(&user_store),
             realm.clone(),
-            login_mail_queue,
+            login_mail_outbox,
             password_reset_token.clone(),
             security_event.clone(),
             webhook.clone(),
