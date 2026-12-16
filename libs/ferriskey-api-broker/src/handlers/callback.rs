@@ -16,7 +16,7 @@ use ferriskey_core::domain::common::entities::app_errors::CoreError;
 use ferriskey_api_core::device_cookie::{attach_login, device_token};
 use ferriskey_api_core::request_context::RequestContext;
 use ferriskey_api_core::sso_cookie;
-use ferriskey_api_core::url::{FullUrl, WebappUrl};
+use ferriskey_api_core::url::{RequestOrigin, WebappUrl};
 use ferriskey_api_core::{
     api_entities::api_error::{ApiError, ApiErrorResponse},
     app_state::AppState,
@@ -51,7 +51,7 @@ use crate::browser_binding;
 pub async fn broker_callback(
     Path((realm_name, alias)): Path<(String, String)>,
     State(state): State<AppState>,
-    FullUrl(_, base_url): FullUrl,
+    RequestOrigin(base_url): RequestOrigin,
     WebappUrl(webapp_url): WebappUrl,
     context: RequestContext,
     cookie: CookieManager,
