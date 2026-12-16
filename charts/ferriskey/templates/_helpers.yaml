@@ -177,7 +177,7 @@ default
 {{- fail "api.server.clientCertificate.trustedProxies is required when api.server.clientCertificate.header is set" -}}
 {{- end -}}
 {{- range .trustedProxies -}}
-{{- if regexMatch "/0+$" (toString .) -}}
+{{- if or (regexMatch "/0+$" (toString .)) (regexMatch "(?i)^[0:]*:ffff:[0:.]*/0*96$" (toString .)) -}}
 {{- fail (printf "api.server.clientCertificate.trustedProxies: %s matches every address, list the proxy instead" .) -}}
 {{- end -}}
 {{- end -}}
