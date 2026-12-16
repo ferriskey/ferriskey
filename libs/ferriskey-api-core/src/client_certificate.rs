@@ -1,3 +1,4 @@
+use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
@@ -27,9 +28,16 @@ pub struct TrustedNetwork {
     prefix_length: u8,
 }
 
+const WIDE_IPV4_PREFIX: u8 = 16;
+const WIDE_IPV6_PREFIX: u8 = 48;
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("`{0}` is not an IP address or a CIDR network")]
-pub struct InvalidTrustedNetwork(String);
+pub enum InvalidTrustedNetwork {
+    #[error("`{0}` is not an IP address or a CIDR network")]
+    NotANetwork(String),
+    #[error("`{0}` matches every address: a trusted proxy network cannot have a zero prefix")]
+    CatchAll(String),
+}
 
 fn address_bits(address: IpAddr) -> (u128, u8) {
     match address {
@@ -43,6 +51,15 @@ fn network_part(bits: u128, host_bits: u8) -> u128 {
 }
 
 impl TrustedNetwork {
+    pub fn is_wide(&self) -> bool {
+        let limit = match self.network {
+            IpAddr::V4(_) => WIDE_IPV4_PREFIX,
+            IpAddr::V6(_) => WIDE_IPV6_PREFIX,
+        };
+
+        self.prefix_length < limit
+    }
+
     pub fn contains(&self, address: IpAddr) -> bool {
         let (network, width) = address_bits(self.network);
         let (address, address_width) = address_bits(address.to_canonical());
@@ -53,11 +70,17 @@ impl TrustedNetwork {
     }
 }
 
+impl fmt::Display for TrustedNetwork {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.network, self.prefix_length)
+    }
+}
+
 impl FromStr for TrustedNetwork {
     type Err = InvalidTrustedNetwork;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let invalid = || InvalidTrustedNetwork(value.to_string());
+        let invalid = || InvalidTrustedNetwork::NotANetwork(value.to_string());
         let (address, prefix_length) = match value.split_once('/') {
             Some((address, prefix_length)) => (address, Some(prefix_length)),
             None => (value, None),
@@ -88,6 +111,10 @@ impl FromStr for TrustedNetwork {
         let prefix_length = prefix_length
             .checked_sub(width - canonical_width)
             .ok_or_else(invalid)?;
+
+        if prefix_length == 0 {
+            return Err(InvalidTrustedNetwork::CatchAll(value.to_string()));
+        }
 
         Ok(Self {
             network,
@@ -233,8 +260,25 @@ fn check_tls_client_auth(server: &ServerArgs) -> Result<(), String> {
     }
 }
 
+fn warn_about_wide_trusted_proxies(client_certificate: &ClientCertificateArgs) {
+    for network in client_certificate
+        .trusted_proxies
+        .iter()
+        .filter(|network| network.is_wide())
+    {
+        tracing::warn!(
+            network = %network,
+            "SERVER_CLIENT_CERT_TRUSTED_PROXIES holds a very wide network: any host in it can put a certificate in the header"
+        );
+    }
+}
+
 pub fn check_client_certificate_settings(args: &Args) -> Result<(), String> {
     check_tls_client_auth(&args.server)?;
+
+    if let Some(client_certificate) = &args.server.client_certificate {
+        warn_about_wide_trusted_proxies(client_certificate);
+    }
 
     let Some(mtls_public_url) = args.server.mtls_public_url.as_deref().map(str::trim) else {
         return Ok(());
@@ -443,7 +487,13 @@ AEXbKGdk6NaU/6gUaA==
 
     #[test]
     fn addresses_and_networks_are_read() {
-        for value in ["10.0.0.0/8", "192.168.1.7", "fd00::/8", "::1", "0.0.0.0/0"] {
+        for value in [
+            "10.0.0.0/8",
+            "192.168.1.7",
+            "fd00::/8",
+            "::1",
+            "128.0.0.0/1",
+        ] {
             assert!(value.parse::<TrustedNetwork>().is_ok(), "{value}");
         }
     }
@@ -464,9 +514,41 @@ AEXbKGdk6NaU/6gUaA==
         ] {
             assert_eq!(
                 value.parse::<TrustedNetwork>(),
-                Err(InvalidTrustedNetwork(value.to_string())),
+                Err(InvalidTrustedNetwork::NotANetwork(value.to_string())),
                 "{value}"
             );
+        }
+    }
+
+    #[test]
+    fn a_catch_all_network_is_refused() {
+        for value in ["0.0.0.0/0", "::/0", "::ffff:0.0.0.0/96", "0.0.0.0/00"] {
+            assert_eq!(
+                value.parse::<TrustedNetwork>(),
+                Err(InvalidTrustedNetwork::CatchAll(value.to_string())),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_network_wider_than_a_sixteen_or_a_forty_eight_is_wide() {
+        let cases = [
+            ("10.0.0.0/8", true),
+            ("10.0.0.0/15", true),
+            ("10.1.0.0/16", false),
+            ("10.1.2.0/24", false),
+            ("192.168.1.7", false),
+            ("fd00::/8", true),
+            ("fd00::/47", true),
+            ("fd00:1:2::/48", false),
+            ("::1", false),
+            ("::ffff:10.0.0.0/104", true),
+            ("::ffff:10.1.0.0/112", false),
+        ];
+
+        for (value, wide) in cases {
+            assert_eq!(network(value).is_wide(), wide, "{value}");
         }
     }
 
@@ -479,16 +561,12 @@ AEXbKGdk6NaU/6gUaA==
             ("192.168.1.7", "192.168.1.8", false),
             ("fd00::/8", "fd12:3456::1", true),
             ("fd00::/8", "fe80::1", false),
-            ("0.0.0.0/0", "203.0.113.9", true),
-            ("0.0.0.0/0", "2001:db8::1", false),
             ("10.0.0.0/8", "::ffff:10.1.2.3", true),
             ("::ffff:10.0.0.7", "10.0.0.7", true),
             ("::ffff:10.0.0.7/128", "10.0.0.7", true),
             ("::ffff:10.0.0.7/128", "10.0.0.8", false),
             ("::ffff:10.0.0.0/104", "10.200.3.4", true),
             ("::ffff:10.0.0.0/104", "11.0.0.1", false),
-            ("::ffff:0.0.0.0/96", "203.0.113.9", true),
-            ("::ffff:0.0.0.0/96", "2001:db8::1", false),
         ];
 
         for (trusted, address, expected) in cases {
