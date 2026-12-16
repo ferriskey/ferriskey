@@ -39,6 +39,26 @@ impl FromRequestParts<AppState> for FullUrl {
     }
 }
 
+/// The `scheme://host` the browser reached, whatever `SERVER_PUBLIC_URL` says.
+/// Broker callbacks need it: the binding cookie is host-only, so the IdP must
+/// send the user back to the host that set it.
+#[derive(Debug, Clone)]
+pub struct RequestOrigin(pub String);
+
+impl<S> FromRequestParts<S> for RequestOrigin
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self(request_base_url(&parts.headers, &parts.uri)))
+    }
+}
+
 fn request_scheme(headers: &HeaderMap) -> &'static str {
     let forwarded_https = headers
         .get("x-forwarded-proto")
@@ -259,8 +279,8 @@ pub fn root_scoped_base_url(base_url: &str, root_path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_webapp_url_settings, issuer_base_url, public_base_url, request_base_url,
-        root_scoped_base_url, webapp_base_url,
+        RequestOrigin, check_webapp_url_settings, issuer_base_url, public_base_url,
+        request_base_url, root_scoped_base_url, webapp_base_url,
     };
     use crate::{api_entities::api_error::ApiError, args::Args};
     use axum::http::{HeaderMap, HeaderValue, Uri};
@@ -603,5 +623,24 @@ mod tests {
             issuer_base_url(Some("  "), &request, &uri),
             "https://acme.example.com"
         );
+    }
+
+    #[tokio::test]
+    async fn the_request_origin_ignores_the_configured_public_url() {
+        use axum::extract::FromRequestParts;
+
+        let request = axum::http::Request::builder()
+            .uri("/realms/acme/broker/idp/login")
+            .header("host", "tenant.example.com")
+            .header("x-forwarded-proto", "https")
+            .body(())
+            .unwrap();
+        let (mut parts, ()) = request.into_parts();
+
+        let RequestOrigin(origin) = RequestOrigin::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+
+        assert_eq!(origin, "https://tenant.example.com");
     }
 }

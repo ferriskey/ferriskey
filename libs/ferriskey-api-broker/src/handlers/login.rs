@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use ferriskey_core::domain::abyss::identity_provider::broker::{BrokerLoginInput, BrokerService};
 
-use ferriskey_api_core::url::FullUrl;
+use ferriskey_api_core::url::RequestOrigin;
 use ferriskey_api_core::{
     api_entities::api_error::{ApiError, ApiErrorResponse},
     app_state::AppState,
@@ -46,7 +46,7 @@ use crate::browser_binding;
 pub async fn broker_login(
     Path((realm_name, alias)): Path<(String, String)>,
     State(state): State<AppState>,
-    FullUrl(_, base_url): FullUrl,
+    RequestOrigin(base_url): RequestOrigin,
     cookie: CookieManager,
     Query(params): Query<BrokerLoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
