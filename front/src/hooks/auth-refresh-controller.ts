@@ -68,14 +68,15 @@ export const authRefreshController = createRefreshController()
 /**
  * Whether a failed refresh means the session is over. Only failures known to
  * pass keep it: no HTTP answer (network failure, or a refresh skipped during
- * the backoff), a server error, a rate limit, or `temporarily_unavailable`.
+ * the backoff), a server error, a timeout (408), a rate limit (429), or
+ * `temporarily_unavailable`.
  * Any other refusal (`invalid_grant`, `invalid_client`, an unknown realm) will
  * not fix itself by retrying, so the user is sent back to sign in.
  */
 export function refreshEndsSession(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
   const status = 'status' in error ? error.status : undefined
-  if (typeof status !== 'number' || status >= 500 || status === 429) return false
+  if (typeof status !== 'number' || status >= 500 || status === 408 || status === 429) return false
   const data = 'data' in error ? error.data : undefined
   const code = typeof data === 'object' && data !== null && 'error' in data ? data.error : undefined
   return code !== 'temporarily_unavailable'

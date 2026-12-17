@@ -82,6 +82,10 @@ test('a rate-limited refresh keeps the session', () => {
   assert.equal(refreshEndsSession(failedRefresh(429)), false)
 })
 
+test('a refresh that times out with 408 keeps the session', () => {
+  assert.equal(refreshEndsSession(failedRefresh(408)), false)
+})
+
 test('a network failure during refresh keeps the session', () => {
   assert.equal(refreshEndsSession(new TypeError('Failed to fetch')), false)
 })
