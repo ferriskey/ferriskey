@@ -2,7 +2,6 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
-use axum::extract::connect_info::MockConnectInfo;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::{Extensions, HeaderMap};
 use base64::alphabet;
@@ -21,6 +20,7 @@ const IPV4_BITS: u8 = 32;
 const IPV6_BITS: u8 = 128;
 const PEM_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
 const PEM_END: &str = "-----END CERTIFICATE-----";
+const MAX_CERTIFICATE_HEADER_LENGTH: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrustedNetwork {
@@ -156,11 +156,6 @@ pub fn peer_address(extensions: &Extensions) -> Option<SocketAddr> {
     extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(address)| *address)
-        .or_else(|| {
-            extensions
-                .get::<MockConnectInfo<SocketAddr>>()
-                .map(|MockConnectInfo(address)| *address)
-        })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -208,6 +203,11 @@ fn forwarded_certificate(
     let value = values.next()?;
     if values.next().is_some() {
         tracing::warn!(header = %settings.header, "repeated client certificate header ignored");
+        return None;
+    }
+
+    if value.len() > MAX_CERTIFICATE_HEADER_LENGTH {
+        tracing::debug!(header = %settings.header, "oversized client certificate header ignored");
         return None;
     }
 
@@ -496,6 +496,17 @@ AEXbKGdk6NaU/6gUaA==
         ] {
             assert!(value.parse::<TrustedNetwork>().is_ok(), "{value}");
         }
+    }
+
+    #[test]
+    fn a_certificate_header_over_the_cap_is_not_read() {
+        let padded = |length: usize| format!("{}{}", " ".repeat(length), escaped_pem());
+        let read = |value: &str| {
+            presented_certificate(&headers(&[value]), &reached_from(PROXY), &behind_a_proxy())
+        };
+
+        assert!(read(&padded(1024)).is_some());
+        assert!(read(&padded(MAX_CERTIFICATE_HEADER_LENGTH)).is_none());
     }
 
     #[test]
