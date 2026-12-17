@@ -99,10 +99,29 @@ test('a refresh skipped during the backoff window keeps the session', async () =
   assert.equal(refreshEndsSession(blocked), false)
 })
 
-test('an OAuth error other than invalid_grant keeps the session', () => {
+test('a refresh refused with invalid_client ends the session', () => {
   const error = failedRefresh(401, {
     error: 'invalid_client',
     error_description: 'Client authentication failed.',
+  })
+
+  assert.equal(refreshEndsSession(error), true)
+})
+
+test('a refresh refused with a plain FerrisKey error ends the session', () => {
+  const error = failedRefresh(404, {
+    code: 'E_NOT_FOUND',
+    status: 404,
+    message: 'Realm not found',
+  })
+
+  assert.equal(refreshEndsSession(error), true)
+})
+
+test('a refresh answered with temporarily_unavailable keeps the session', () => {
+  const error = failedRefresh(400, {
+    error: 'temporarily_unavailable',
+    error_description: 'The server is temporarily unable to handle the request.',
   })
 
   assert.equal(refreshEndsSession(error), false)

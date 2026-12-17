@@ -52,7 +52,10 @@ async function refreshSession(
     credentials: 'include',
   })
   if (!response.ok) {
-    const error: Error & { data?: unknown } = new Error(`refresh failed: HTTP ${response.status}`)
+    const error: Error & { status?: number; data?: unknown } = new Error(
+      `refresh failed: HTTP ${response.status}`
+    )
+    error.status = response.status
     error.data = await response.json().catch(() => undefined)
     throw error
   }
@@ -132,10 +135,10 @@ export const fetcher: Fetcher['fetch'] = async (input) => {
         )
         response = await execute(refreshed.access_token)
       } catch (refreshError) {
-        // Refresh token refused: clear local tokens so the auth-guard
+        // Refresh refused for good: clear local tokens so the auth-guard
         // redirects the next render to /login, and surface a toast in case
         // the user is mid-flow and would otherwise see the underlying 401
-        // silently. Any other failure keeps the tokens for the next attempt.
+        // silently. A transient failure keeps the tokens for the next attempt.
         // The original 401 still throws below to abort the in-flight call.
         if (refreshEndsSession(refreshError)) {
           authStore.getState().setTokens(null, null, null)
