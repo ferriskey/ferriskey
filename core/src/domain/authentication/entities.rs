@@ -74,6 +74,9 @@ pub struct AuthSession {
     pub acr_essential: bool,
     /// The factors answered so far in this login.
     pub verified_factors: Vec<VerifiedFactor>,
+    /// The user whose password this login replaced. Lets the step be sent
+    /// again after it succeeded without leaving the user stuck.
+    pub password_updated_by: Option<Uuid>,
 }
 
 impl AuthSession {
@@ -166,6 +169,7 @@ impl AuthSession {
             acr_values: params.acr_values,
             acr_essential: params.acr_essential,
             verified_factors: Vec::new(),
+            password_updated_by: None,
         }
     }
 }

@@ -150,6 +150,14 @@ pub struct UpdatePasswordInput {
     pub value: String,
 }
 
+#[derive(Debug)]
+pub struct UpdatePasswordOutput {
+    pub progress: LoginProgress,
+    /// The password was already replaced earlier in this login: nothing was
+    /// written, the login only moves on.
+    pub already_updated: bool,
+}
+
 /// Deliberately carries no secret. The secret is read back from the pending
 /// `OtpEnrollment` the server itself issued; taking it from the request body made the
 /// verification a tautology and let a caller enrol a secret of their choosing (FK-003).
@@ -381,7 +389,7 @@ pub trait TridentService: Send + Sync {
         &self,
         identity: Identity,
         input: UpdatePasswordInput,
-    ) -> impl Future<Output = Result<LoginProgress, CoreError>> + Send;
+    ) -> impl Future<Output = Result<UpdatePasswordOutput, CoreError>> + Send;
     fn verify_otp(
         &self,
         identity: Identity,

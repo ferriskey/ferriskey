@@ -138,6 +138,13 @@ pub trait AuthSessionRepository: Send + Sync {
         factor: VerifiedFactor,
     ) -> impl Future<Output = Result<(), AuthenticationError>> + Send;
 
+    /// Record that `user_id` replaced their password during this login.
+    fn record_password_update(
+        &self,
+        session_code: Uuid,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<(), AuthenticationError>> + Send;
+
     /// Record the "remember me" choice made at the first step of a login.
     fn set_remember_me(
         &self,

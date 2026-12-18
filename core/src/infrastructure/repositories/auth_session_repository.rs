@@ -78,6 +78,7 @@ impl TryFrom<crate::entity::auth_sessions::Model> for AuthSession {
                 error!(auth_session_id = %model.id, error = %e, "Ignoring unreadable verified factors");
                 Vec::new()
             }),
+            password_updated_by: model.password_updated_by,
         })
     }
 }
@@ -159,6 +160,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
                     AuthenticationError::InternalServerError
                 },
             )?),
+            password_updated_by: Set(session.password_updated_by),
         };
 
         let t = model
@@ -546,6 +548,34 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             .map_err(|e| {
                 error!(
                     "Error recording a verified factor on an auth session: {:?}",
+                    e
+                );
+                AuthenticationError::Invalid
+            })?;
+
+        if result.rows_affected == 0 {
+            return Err(AuthenticationError::NotFound);
+        }
+
+        Ok(())
+    }
+
+    async fn record_password_update(
+        &self,
+        session_code: Uuid,
+        user_id: Uuid,
+    ) -> Result<(), AuthenticationError> {
+        let result = crate::entity::auth_sessions::Entity::update_many()
+            .col_expr(
+                crate::entity::auth_sessions::Column::PasswordUpdatedBy,
+                Expr::value(user_id),
+            )
+            .filter(crate::entity::auth_sessions::Column::Id.eq(session_code))
+            .exec(&self.db)
+            .await
+            .map_err(|e| {
+                error!(
+                    "Error recording a password update on an auth session: {:?}",
                     e
                 );
                 AuthenticationError::Invalid
