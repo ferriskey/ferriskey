@@ -27,7 +27,7 @@ const FIELD_BY_API_FIELD: Record<string, keyof UpdatePasswordSchema> = {
 export default function UpdatePasswordFeature() {
   const { realm_name } = useParams<RouterParams>()
   const { t } = useTranslation(AUTH_NAMESPACE)
-  const { mutate: updatePassword } = useUpdatePassword()
+  const { mutateAsync: updatePassword } = useUpdatePassword()
   const navigate = useNavigate()
 
   const { data: passwordPolicy } = usePublicPasswordPolicy(realm_name)
@@ -42,35 +42,38 @@ export default function UpdatePasswordFeature() {
     }
   })
 
-  const handleClick = form.handleSubmit((payload) => {
-    updatePassword(
-      {
+  // Awaited so the form stays submitting until the answer is in: a second
+  // submit would otherwise race the first one on the same step token.
+  const handleClick = form.handleSubmit(async (payload) => {
+    try {
+      const response = await updatePassword({
         realm: realm_name ?? 'master',
         data: {
           value: payload.password,
         },
-      },
-      {
-        onSuccess: (response) => continueLogin(response, navigate, realm_name),
-        onError: (error) => {
-          const fieldErrors = validationErrorsFrom(error)
-          const { byField, unattached } = partitionFieldErrors(
-            fieldErrors,
-            (field) => FIELD_BY_API_FIELD[field]
-          )
+      })
 
-          for (const [field, message] of byField) {
-            form.setError(field, { type: 'server', message })
-          }
-
-          if (fieldErrors.length === 0 || unattached.length > 0) {
-            toast.error(
-              unattached.join(' — ') || apiErrorMessage(error, t('update_password.failed'))
-            )
-          }
-        },
+      if (response.already_updated) {
+        toast.info(t('update_password.already_updated'))
       }
-    )
+      continueLogin(response, navigate, realm_name)
+    } catch (error) {
+      const fieldErrors = validationErrorsFrom(error)
+      const { byField, unattached } = partitionFieldErrors(
+        fieldErrors,
+        (field) => FIELD_BY_API_FIELD[field]
+      )
+
+      for (const [field, message] of byField) {
+        form.setError(field, { type: 'server', message })
+      }
+
+      if (fieldErrors.length === 0 || unattached.length > 0) {
+        toast.error(
+          unattached.join(' — ') || apiErrorMessage(error, t('update_password.failed'))
+        )
+      }
+    }
   })
 
   return (
