@@ -406,3 +406,49 @@ fn a_password_update_is_refused_on_a_login_that_never_owed_one() {
         assert_eq!(refused.status_code(), 403, "{}", refused.text());
     });
 }
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test required_action_flow_test -- --ignored"]
+fn a_password_update_sent_again_never_completes_the_login_twice() {
+    let app = app();
+    rt().block_on(async {
+        let server = app.server();
+        let user = app.user(&server, PASSWORD).await;
+        require(app, &user, "update_password").await;
+        let client = app.client(ClientSpec::public()).await;
+
+        let (login, _) = sign_in(&server, app, &client, &user).await;
+
+        // The state a first request leaves when it wrote the password and
+        // failed before answering: nothing is owed but the completion.
+        sqlx::query("DELETE FROM user_required_actions WHERE user_id = $1::uuid")
+            .bind(&user.id)
+            .execute(&app.pool)
+            .await
+            .expect("clear the action");
+        sqlx::query("UPDATE auth_sessions SET password_updated_by = $1::uuid WHERE id = $2::uuid")
+            .bind(&user.id)
+            .bind(&login.session_id)
+            .execute(&app.pool)
+            .await
+            .expect("record the update");
+
+        let replayed = post(
+            &server,
+            app,
+            &login,
+            "update-password",
+            json!({ "value": "An0ther!P@ssword#2025" }),
+        )
+        .await;
+        assert_eq!(replayed.status_code(), 409, "{}", replayed.text());
+
+        let code: Option<String> =
+            sqlx::query_scalar("SELECT code FROM auth_sessions WHERE id = $1::uuid")
+                .bind(&login.session_id)
+                .fetch_one(&app.pool)
+                .await
+                .expect("read the login");
+        assert!(code.is_none(), "no authorization code may be issued twice");
+    });
+}

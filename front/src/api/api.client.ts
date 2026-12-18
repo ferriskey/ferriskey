@@ -4275,6 +4275,7 @@ export type post_Update_password = {
       responses: {200: Schemas.UpdatePasswordResponse,
 400: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 

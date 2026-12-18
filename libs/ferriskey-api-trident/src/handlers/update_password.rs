@@ -51,6 +51,7 @@ pub struct UpdatePasswordResponse {
         (status = 200, description = "Password updated successfully", body = UpdatePasswordResponse),
         (status = 400, description = "Invalid request payload", body = ApiErrorResponse),
         (status = 403, description = "Identity not authorized", body = ApiErrorResponse),
+        (status = 409, description = "The login already moved past the password update", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
