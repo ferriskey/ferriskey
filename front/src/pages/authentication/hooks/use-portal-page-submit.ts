@@ -23,14 +23,17 @@ import {
 } from '../utils/consent-decision'
 import { useOAuthParams } from './use-oauth-params'
 import { POST_LOGIN_RETURN_KEY } from '../feature/page-device-verify-feature'
-import { AUTH_NAMESPACE, DEVICE_ACTION, type DeviceAction } from '../constants'
+import {
+  AUTH_NAMESPACE,
+  DEFAULT_AUTHENTICATOR_LABEL,
+  DEVICE_ACTION,
+  type DeviceAction,
+} from '../constants'
 import { followServerRedirect } from '@/lib/follow-server-redirect'
 import { continueLogin } from '../utils/continue-login'
 import { withAuthFlow } from '@/lib/auth-flow-query'
 
 export type DeviceVerifyResult = 'approved' | 'denied' | null
-
-const DEFAULT_AUTHENTICATOR_LABEL = 'Authenticator'
 
 /**
  * The magic link is verified by the route, above the portal wrapper. A custom
