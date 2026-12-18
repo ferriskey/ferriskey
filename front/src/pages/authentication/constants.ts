@@ -7,6 +7,8 @@ void preloadNamespaces(AUTH_NAMESPACE).catch(() => undefined)
 
 export const BRAND_NAME = 'FerrisKey'
 
+export const DEFAULT_AUTHENTICATOR_LABEL = 'Authenticator'
+
 export const PORTAL_PAGE_TYPE = {
   LOGIN: 'login',
   REGISTER: 'register',

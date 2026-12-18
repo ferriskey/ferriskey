@@ -326,7 +326,6 @@ validation:
   # TRANSLATOR NOTE: the English says "Pin" here and "Code" one line above for the same field.
   # Both are kept distinct so the inconsistency survives into the copy review.
   otp_pin_length: PIN 码长度至少为 6 个字符
-  device_name_required: 设备名称长度至少为 1 个字符
   # TRANSLATOR NOTE: "device code charset" is implementation vocabulary — an end user cannot act
   # on it. Translated literally; the English should name the allowed characters instead.
   device_code_format: 格式应为 XXXX-XXXX，使用设备代码字符集。
