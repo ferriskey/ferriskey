@@ -120,6 +120,7 @@ update_password:
   requirement_met: (met)
   requirement_unmet: (not met yet)
   failed: Failed to update your password
+  already_updated: Your password was already updated. Continuing your sign-in.
 
 otp:
   title: Verification code

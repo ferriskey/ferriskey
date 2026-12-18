@@ -136,6 +136,7 @@ update_password:
   requirement_met: （已满足）
   requirement_unmet: （尚未满足）
   failed: 更新密码失败
+  already_updated: 您的密码已更新，正在继续登录。
 
 otp:
   title: 验证码
