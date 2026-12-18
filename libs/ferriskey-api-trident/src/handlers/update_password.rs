@@ -32,6 +32,10 @@ pub struct UpdatePasswordResponse {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub required_actions: Vec<RequiredAction>,
+    /// The password was already replaced earlier in this login: this request
+    /// changed nothing and only moves the login on.
+    #[serde(default)]
+    pub already_updated: bool,
 }
 
 #[utoipa::path(
@@ -47,6 +51,7 @@ pub struct UpdatePasswordResponse {
         (status = 200, description = "Password updated successfully", body = UpdatePasswordResponse),
         (status = 400, description = "Invalid request payload", body = ApiErrorResponse),
         (status = 403, description = "Identity not authorized", body = ApiErrorResponse),
+        (status = 409, description = "The login already moved past the password update", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
@@ -68,7 +73,7 @@ pub async fn update_password(
         .validate_password_policy(realm_name.clone(), &payload.value)
         .await?;
 
-    let progress = state
+    let output = state
         .service
         .update_password(
             identity,
@@ -83,7 +88,13 @@ pub async fn update_password(
         .await
         .map_err(ApiError::from)?;
 
-    let mut reply = LoginStepReply::new(progress, base_url.starts_with("https"))?;
+    let message = if output.already_updated {
+        "Password already updated for this login"
+    } else {
+        "Password updated successfully"
+    };
+
+    let mut reply = LoginStepReply::new(output.progress, base_url.starts_with("https"))?;
     reply
         .attach_device(&state, &realm_name, device, base_url.starts_with("https"))
         .await;
@@ -92,9 +103,10 @@ pub async fn update_password(
         reply.headers,
         reply.continues,
         Response::OK(UpdatePasswordResponse {
-            message: "Password updated successfully".to_string(),
+            message: message.to_string(),
             url: reply.url,
             required_actions: reply.required_actions,
+            already_updated: output.already_updated,
         }),
     ))
 }

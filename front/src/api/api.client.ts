@@ -1255,7 +1255,16 @@ export type UpdateOwnProfileResponse = { data: User }
 export type UpdateOwnProfileValidator = Partial<{ email: (string | null), firstname: (string | null), lastname: (string | null), username: (string | null) }>
 export type UpdatePasswordPolicyValidator = Partial<{ check_breached: (boolean | null), forbid_common: (boolean | null), max_age_days: (number | null), min_entropy_bits: (number | null), min_length: (number | null), require_lowercase: (boolean | null), require_number: (boolean | null), require_special: (boolean | null), require_uppercase: (boolean | null) }>
 export type UpdatePasswordRequest = Partial<{ value: string }>
-export type UpdatePasswordResponse = { message: string, required_actions?: Array<RequiredAction>, url?: (string | null) }
+export type UpdatePasswordResponse = {
+  /**
+   * The password was already replaced earlier in this login: this request
+   * changed nothing and only moves the login on.
+   */
+  already_updated?: boolean;
+  message: string;
+  required_actions?: Array<RequiredAction>;
+  url?: (string | null);
+}
 export type UpdatePortalLayoutResponse = { data: PortalLayout }
 export type UpdatePortalLayoutValidator = { name: string, tree: unknown }
 export type UpdatePostLogoutRedirectUriResponse = { data: RedirectUri }
@@ -4266,6 +4275,7 @@ export type post_Update_password = {
       responses: {200: Schemas.UpdatePasswordResponse,
 400: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 

@@ -320,3 +320,135 @@ fn a_password_update_hands_over_to_the_next_required_action() {
         );
     });
 }
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test required_action_flow_test -- --ignored"]
+fn a_password_update_sent_again_moves_the_login_on_without_writing() {
+    let app = app();
+    rt().block_on(async {
+        let server = app.server();
+        let user = app.user(&server, PASSWORD).await;
+        require(app, &user, "update_password").await;
+        require(app, &user, "configure_otp").await;
+        let client = app.client(ClientSpec::confidential()).await;
+
+        let (mut login, _) = sign_in(&server, app, &client, &user).await;
+
+        let updated = post(
+            &server,
+            app,
+            &login,
+            "update-password",
+            json!({ "value": "An0ther!P@ssword#2025" }),
+        )
+        .await;
+        assert_eq!(updated.status_code(), 200, "{}", updated.text());
+        login.follow(&updated);
+
+        let replayed = post(
+            &server,
+            app,
+            &login,
+            "update-password",
+            json!({ "value": "Th1rd!P@ssword#2026" }),
+        )
+        .await;
+        assert_eq!(
+            replayed.status_code(),
+            200,
+            "a step sent again after it succeeded must not strand the user: {}",
+            replayed.text()
+        );
+        let body: Value = replayed.json();
+        assert_eq!(body["already_updated"], json!(true), "{body}");
+        assert_eq!(body["required_actions"], json!(["configure_otp"]), "{body}");
+        login.follow(&replayed);
+
+        let setup = server
+            .get(&app.path("/login-actions/setup-otp"))
+            .add_header("Cookie", login.cookies())
+            .await;
+        assert_eq!(setup.status_code(), 200, "{}", setup.text());
+
+        let first = SeededUser {
+            id: user.id.clone(),
+            username: user.username.clone(),
+            password: "An0ther!P@ssword#2025".to_string(),
+        };
+        let (_, body) = sign_in(&server, app, &client, &first).await;
+        assert_eq!(
+            body["status"], "RequiresActions",
+            "the password set by the first request is the one in place: {body}"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test required_action_flow_test -- --ignored"]
+fn a_password_update_is_refused_on_a_login_that_never_owed_one() {
+    let app = app();
+    rt().block_on(async {
+        let server = app.server();
+        let user = app.user(&server, PASSWORD).await;
+        require(app, &user, "configure_otp").await;
+        let client = app.client(ClientSpec::public()).await;
+
+        let (login, _) = sign_in(&server, app, &client, &user).await;
+
+        let refused = post(
+            &server,
+            app,
+            &login,
+            "update-password",
+            json!({ "value": "An0ther!P@ssword#2025" }),
+        )
+        .await;
+        assert_eq!(refused.status_code(), 403, "{}", refused.text());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test required_action_flow_test -- --ignored"]
+fn a_password_update_sent_again_never_completes_the_login_twice() {
+    let app = app();
+    rt().block_on(async {
+        let server = app.server();
+        let user = app.user(&server, PASSWORD).await;
+        require(app, &user, "update_password").await;
+        let client = app.client(ClientSpec::public()).await;
+
+        let (login, _) = sign_in(&server, app, &client, &user).await;
+
+        // The state a first request leaves when it wrote the password and
+        // failed before answering: nothing is owed but the completion.
+        sqlx::query("DELETE FROM user_required_actions WHERE user_id = $1::uuid")
+            .bind(&user.id)
+            .execute(&app.pool)
+            .await
+            .expect("clear the action");
+        sqlx::query("UPDATE auth_sessions SET password_updated_by = $1::uuid WHERE id = $2::uuid")
+            .bind(&user.id)
+            .bind(&login.session_id)
+            .execute(&app.pool)
+            .await
+            .expect("record the update");
+
+        let replayed = post(
+            &server,
+            app,
+            &login,
+            "update-password",
+            json!({ "value": "An0ther!P@ssword#2025" }),
+        )
+        .await;
+        assert_eq!(replayed.status_code(), 409, "{}", replayed.text());
+
+        let code: Option<String> =
+            sqlx::query_scalar("SELECT code FROM auth_sessions WHERE id = $1::uuid")
+                .bind(&login.session_id)
+                .fetch_one(&app.pool)
+                .await
+                .expect("read the login");
+        assert!(code.is_none(), "no authorization code may be issued twice");
+    });
+}
