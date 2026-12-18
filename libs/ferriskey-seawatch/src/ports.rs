@@ -9,7 +9,7 @@ use ferriskey_domain::realm::{Realm, RealmId};
 
 use super::entities::SecurityEvent;
 use super::hashing::VerifyResult;
-use super::value_objects::{SecurityEventFilter, SecurityEventSortField};
+use super::value_objects::{ChainCursor, ChainPage, SecurityEventFilter, SecurityEventSortField};
 
 pub trait SecurityEventService: Send + Sync {
     fn list_events(
@@ -64,12 +64,12 @@ pub trait SecurityEventRepository: Send + Sync {
         id: Uuid,
     ) -> impl Future<Output = Result<Unscoped<SecurityEvent>, CoreError>> + Send;
 
-    /// Return all events for the realm ordered by insertion (created_at ASC) for
-    /// chain verification.
-    fn get_events_ordered_for_verification(
+    fn chain_page(
         &self,
         realm_id: RealmId,
-    ) -> impl Future<Output = Result<Vec<SecurityEvent>, CoreError>> + Send;
+        after: Option<ChainCursor>,
+        limit: u64,
+    ) -> impl Future<Output = Result<ChainPage, CoreError>> + Send;
 }
 
 pub trait SecurityEventPolicy: Send + Sync {

@@ -493,7 +493,7 @@ pub struct ServerArgs {
         long = "server-public-url",
         env = "SERVER_PUBLIC_URL",
         name = "SERVER_PUBLIC_URL",
-        long_help = "The origin browsers and service providers reach this deployment at, as scheme://host[:port]. Leave unset to derive it from each request's Host header, which is the historical behaviour. Setting it is required for SAML: an entity id is signed into every assertion, so it must not change when a request arrives through a different hostname."
+        long_help = "The origin browsers and service providers reach this deployment at, as scheme://host[:port]. Leave unset to derive it from each request's Host header, which is the historical behaviour. When set, the OIDC issuer, the discovery documents and the audience expected from client assertions use it, whatever Host and X-Forwarded-Proto a request carries. Setting it is required for SAML: an entity id is signed into every assertion, so it must not change when a request arrives through a different hostname."
     )]
     pub public_url: Option<String>,
     #[arg(

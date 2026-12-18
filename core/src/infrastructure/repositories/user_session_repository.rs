@@ -467,18 +467,42 @@ impl UserSessionRepository for PostgresUserSessionRepository {
         Ok(())
     }
 
-    async fn find_all_by_device(
+    async fn find_resumable_by_device(
         &self,
         device_session_id: Uuid,
         realm_id: Uuid,
+        active_sso_token_hash: Option<&str>,
+        limit: u64,
     ) -> Result<Vec<UserSession>, SessionError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let sessions = crate::entity::user_sessions::Entity::find()
-            .filter(crate::entity::user_sessions::Column::DeviceSessionId.eq(device_session_id))
-            .filter(crate::entity::user_sessions::Column::RealmId.eq(realm_id))
+            .from_raw_sql(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                r#"SELECT * FROM (
+  SELECT DISTINCT ON (user_id) *
+  FROM user_sessions
+  WHERE device_session_id = $1 AND realm_id = $2
+    AND sso_token_hash IS NOT NULL AND expires_at > NOW()
+    AND EXISTS (
+      SELECT 1 FROM users WHERE users.id = user_sessions.user_id AND users.enabled
+    )
+  ORDER BY user_id, (sso_token_hash = $3) DESC NULLS LAST, last_seen_at DESC NULLS LAST,
+    created_at DESC, id
+) AS best
+ORDER BY (sso_token_hash = $3) DESC NULLS LAST, last_seen_at DESC NULLS LAST,
+  created_at DESC, id
+LIMIT $4"#,
+                [
+                    device_session_id.into(),
+                    realm_id.into(),
+                    active_sso_token_hash.map(str::to_owned).into(),
+                    limit.into(),
+                ],
+            ))
             .all(&self.db)
             .await
             .map_err(|e| {
-                error!("Error listing the user sessions of a device: {:?}", e);
+                error!("Error listing the resumable sessions of a device: {:?}", e);
                 SessionError::NotFound
             })?;
 

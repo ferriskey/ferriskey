@@ -10,7 +10,7 @@ use std::{
 };
 
 use axum::Router;
-use axum::extract::connect_info::MockConnectInfo;
+use axum::extract::ConnectInfo;
 use axum_test::TestServer;
 use ferriskey_api::{
     application::http::server::{app_state::AppState, http_server::router},
@@ -439,7 +439,8 @@ impl TestApp {
     pub fn server_reached_from(&self, peer: &str) -> TestServer {
         let peer: SocketAddr = peer.parse().expect("peer address");
         let router = self.router.lock().expect("router mutex poisoned").clone();
-        TestServer::new(router.layer(MockConnectInfo(peer))).expect("create test server")
+        TestServer::new(router.layer(axum::Extension(ConnectInfo(peer))))
+            .expect("create test server")
     }
 
     pub fn path(&self, suffix: &str) -> String {

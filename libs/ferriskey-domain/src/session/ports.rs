@@ -166,9 +166,12 @@ pub trait UserSessionRepository: Send + Sync {
         expected_device_session_id: Uuid,
     ) -> impl Future<Output = Result<(), SessionError>> + Send;
 
-    fn find_all_by_device(
+    #[allow(clippy::needless_lifetimes)]
+    fn find_resumable_by_device<'a>(
         &self,
         device_session_id: Uuid,
         realm_id: Uuid,
+        active_sso_token_hash: Option<&'a str>,
+        limit: u64,
     ) -> impl Future<Output = Result<Vec<UserSession>, SessionError>> + Send;
 }

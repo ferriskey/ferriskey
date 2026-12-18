@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ferriskey_trident::entities::{MagicLink, PasswordResetToken};
 use uuid::Uuid;
 
@@ -6,7 +6,11 @@ use crate::domain::{
     authentication::{ports::OpenedSsoSession, value_objects::Identity},
     common::entities::app_errors::CoreError,
     crypto::HashResult,
-    trident::entities::{MfaRecoveryCode, TotpSecret},
+    realm::entities::RealmId,
+    trident::{
+        entities::{MfaRecoveryCode, TotpSecret},
+        login_mail::QueuedLoginMail,
+    },
     user::entities::RequiredAction,
 };
 
@@ -425,7 +429,7 @@ pub trait MagicLinkRepository: Send + Sync {
         user_id: Uuid,
         realm_id: Uuid,
         magic_token_id: Uuid,
-        magic_token_hash: &HashResult,
+        magic_token_hash: &str,
         expires_at: DateTime<Utc>,
         auth_session_code: Option<Uuid>,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
@@ -440,8 +444,16 @@ pub trait MagicLinkRepository: Send + Sync {
         magic_token_id: Uuid,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
-    fn cleanup_expired(&self, realm_id: Uuid)
-    -> impl Future<Output = Result<(), CoreError>> + Send;
+    fn count_active_by_user_id(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<i64, CoreError>> + Send;
+
+    fn delete_expired(
+        &self,
+        before: DateTime<Utc>,
+        limit: u64,
+    ) -> impl Future<Output = Result<u64, CoreError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]
@@ -471,5 +483,42 @@ pub trait PasswordResetTokenRepository: Send + Sync {
         user_id: Uuid,
     ) -> impl Future<Output = Result<i64, CoreError>> + Send;
 
-    fn cleanup_expired(&self) -> impl Future<Output = Result<u64, CoreError>> + Send;
+    fn delete_expired(
+        &self,
+        before: DateTime<Utc>,
+        limit: u64,
+    ) -> impl Future<Output = Result<u64, CoreError>> + Send;
+}
+
+#[cfg_attr(test, mockall::automock)]
+pub trait LoginMailOutbox: Send + Sync {
+    fn enqueue(&self, mail: &QueuedLoginMail)
+    -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn claim_next(
+        &self,
+        lease: Duration,
+        busy_realms: &[RealmId],
+    ) -> impl Future<Output = Result<Option<QueuedLoginMail>, CoreError>> + Send;
+
+    fn issue_token(
+        &self,
+        mail: &QueuedLoginMail,
+        token_id: Uuid,
+        token_hash: &str,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
+    fn complete(
+        &self,
+        mail: &QueuedLoginMail,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn discard(&self, mail: &QueuedLoginMail)
+    -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn retry_at(
+        &self,
+        mail: &QueuedLoginMail,
+        next_attempt_at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
