@@ -452,6 +452,9 @@ pub enum CoreError {
     #[error("User already has a password credential")]
     PasswordCredentialAlreadyExists,
 
+    #[error("This login already moved past the password update: sign in again")]
+    LoginAlreadyCompleted,
+
     #[error("Invalid authorization policy set")]
     InvalidAuthorizationPolicy(Vec<PolicyIssue>),
 
@@ -651,6 +654,7 @@ impl CoreError {
             CoreError::PasswordPolicyViolation(_) => "password_policy_violation",
             CoreError::InvalidPasswordHash(_) => "invalid_password_hash",
             CoreError::PasswordCredentialAlreadyExists => "password_credential_already_exists",
+            CoreError::LoginAlreadyCompleted => "login_already_completed",
             CoreError::InvalidAuthorizationPolicy(_) => "invalid_authorization_policy",
             CoreError::AuthorizationConflict => "authorization_conflict",
             CoreError::AuthorizationTemplateInUse => "authorization_template_in_use",
@@ -1033,6 +1037,7 @@ mod tests {
                 CoreError::PasswordCredentialAlreadyExists,
                 "password_credential_already_exists",
             ),
+            (CoreError::LoginAlreadyCompleted, "login_already_completed"),
             (
                 CoreError::InvalidAuthorizationPolicy(Vec::new()),
                 "invalid_authorization_policy",
@@ -1106,7 +1111,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 150);
+        assert_eq!(every_variant_with_expected_reason().len(), 151);
     }
 
     #[test]

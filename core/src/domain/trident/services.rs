@@ -1738,13 +1738,36 @@ where
                 ));
             }
 
+            // Only hand over the steps still owed. Ending the login here could
+            // race the request that did the update and replace the code it
+            // returned, so a login with nothing left to do starts over.
+            let Some(PendingAuthStep::RequiredActions(actions)) = self
+                .pending_auth_step_for(user.id, &scope, &[], Some(&auth_session))
+                .await?
+            else {
+                warn!(
+                    user_id = %user.id,
+                    "Refused a password update sent again: the login has nothing left but its completion"
+                );
+                return Err(CoreError::LoginAlreadyCompleted);
+            };
+
+            // The first request may have failed before it ended the user's
+            // other sessions; revoking again is harmless.
+            self.token_revocation
+                .revoke_all_user_access(user.id, scope.id().into())
+                .await
+                .map_err(|e| {
+                    error!(user_id = %user.id, error = ?e, "update_password: revoking the user's sessions failed");
+                    e
+                })?;
+
             info!(
                 user_id = %user.id,
-                "A password update was sent again after it succeeded in this login: moving the login on"
+                "A password update was sent again after it succeeded in this login: handing over the next step"
             );
-            let progress = self.progress_login(step, user.id, &scope, &[]).await?;
             return Ok(UpdatePasswordOutput {
-                progress,
+                progress: LoginProgress::ActionsPending(actions),
                 already_updated: true,
             });
         }
@@ -3539,13 +3562,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn update_password_sent_again_after_it_succeeded_moves_the_login_on() {
-        let realm = create_test_realm_with_name("test-realm");
-        let mut user = create_test_user_with_email(&realm, "user@example.com");
-        user.required_actions = vec![RequiredAction::ConfigureOtp];
+    /// A login whose password update already went through: no action row
+    /// and no temporary credential left, the update recorded on the login.
+    fn builder_after_a_password_update(realm: &Realm, user: &User) -> TridentTestBuilder {
         let user_id = user.id;
-        let mut builder = TridentTestBuilder::new().with_realm_and_user(&realm, &user);
+        let mut builder = TridentTestBuilder::new().with_realm_and_user(realm, user);
 
         let login_realm = realm.clone();
         Arc::get_mut(&mut builder.auth_session_repo)
@@ -3559,6 +3580,10 @@ mod tests {
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
             .expect_record_password_update()
+            .never();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_complete_login()
             .never();
         Arc::get_mut(&mut builder.credential_repo)
             .unwrap()
@@ -3580,8 +3605,14 @@ mod tests {
             .unwrap()
             .expect_get_realm_settings()
             .returning(|_| Box::pin(async { Ok(None) }));
+        builder
+    }
 
-        let result = builder
+    async fn send_password_update_again(
+        builder: TridentTestBuilder,
+        user: User,
+    ) -> Result<UpdatePasswordOutput, CoreError> {
+        builder
             .build()
             .update_password(
                 Identity::User(user),
@@ -3594,6 +3625,17 @@ mod tests {
                 },
             )
             .await
+    }
+
+    #[tokio::test]
+    async fn update_password_sent_again_hands_over_the_next_step_and_revokes_again() {
+        let realm = create_test_realm_with_name("test-realm");
+        let mut user = create_test_user_with_email(&realm, "user@example.com");
+        user.required_actions = vec![RequiredAction::ConfigureOtp];
+        let builder = builder_after_a_password_update(&realm, &user).with_user_access_revoked(1);
+
+        let result = send_password_update_again(builder, user)
+            .await
             .expect("a login that already replaced the password moves on");
 
         assert!(result.already_updated);
@@ -3603,6 +3645,20 @@ mod tests {
                 LoginProgress::ActionsPending(actions) if actions == &vec![RequiredAction::ConfigureOtp]
             ),
             "the next step is handed over: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_password_sent_again_never_completes_the_login_a_second_time() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let builder = builder_after_a_password_update(&realm, &user).with_user_access_revoked(0);
+
+        let result = send_password_update_again(builder, user).await;
+
+        assert!(
+            matches!(result, Err(CoreError::LoginAlreadyCompleted)),
+            "a login with nothing left but its completion starts over: {result:?}"
         );
     }
 
