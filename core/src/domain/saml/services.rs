@@ -779,6 +779,7 @@ pub(crate) mod tests {
             acr_values: None,
             acr_essential: false,
             verified_factors: Vec::new(),
+            password_updated_by: None,
         }
     }
 
