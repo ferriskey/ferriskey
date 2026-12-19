@@ -548,6 +548,7 @@ impl From<DeviceFlowError> for ApiError {
                     "user_code_generation_exhausted",
                 ))
             }
+            DeviceFlowError::IssuanceRefused(reason) => oauth("access_denied", &reason),
             DeviceFlowError::TokenIssuance(msg) => Self::InternalServerError(ApiErrorBody::new(
                 format!("Token issuance failed: {msg}"),
                 "token_issuance_failed",
@@ -842,6 +843,23 @@ mod tests {
             json!({
                 "error": "invalid_grant",
                 "error_description": "Refresh token is expired",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_device_token_issuance_is_an_oauth_access_denied() {
+        let response = ApiError::from(DeviceFlowError::IssuanceRefused(
+            "account is disabled".to_string(),
+        ))
+        .into_response();
+
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serialized_error(response).await,
+            json!({
+                "error": "access_denied",
+                "error_description": "account is disabled",
             })
         );
     }

@@ -15,6 +15,7 @@ use crate::domain::authentication::device_flow::value_objects::{
 };
 use crate::domain::authentication::entities::JwtToken;
 use crate::domain::authentication::value_objects::GenerateTokensForUserInput;
+use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::realm::entities::RealmId;
 use crate::domain::webhook::entities::webhook_payload::WebhookPayload;
 use crate::domain::webhook::entities::webhook_trigger::WebhookTrigger;
@@ -322,9 +323,13 @@ where
                         client_id: Some(session.client_id),
                         scope: session.scope.clone(),
                         confirmation: params.confirmation,
+                        browser_login_completed: true,
                     })
                     .await
-                    .map_err(|err| DeviceFlowError::TokenIssuance(err.to_string()))
+                    .map_err(|err| match err {
+                        CoreError::Forbidden(reason) => DeviceFlowError::IssuanceRefused(reason),
+                        other => DeviceFlowError::TokenIssuance(other.to_string()),
+                    })
             }
             DeviceAuthStatus::Consumed => Err(DeviceFlowError::InvalidDeviceCode),
             DeviceAuthStatus::Denied => Err(DeviceFlowError::AccessDenied),
@@ -678,7 +683,11 @@ mod tests {
             });
         issuer
             .expect_issue_tokens_for_user()
-            .withf(move |input| input.user_id == user_id && input.client_id == Some(client_id))
+            .withf(move |input| {
+                input.user_id == user_id
+                    && input.client_id == Some(client_id)
+                    && input.browser_login_completed
+            })
             .times(1)
             .return_once(|_| Box::pin(async move { Ok(dummy_token()) }));
 
@@ -1154,5 +1163,54 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(err, DeviceFlowError::TokenIssuance(_)));
+    }
+
+    #[tokio::test]
+    async fn poll_policy_refusal_is_not_an_internal_error() {
+        let user_id = Uuid::new_v4();
+        let client_id = Uuid::new_v4();
+        let mut session = pending_session(client_id);
+        session.status = DeviceAuthStatus::Approved;
+        session.user_id = Some(user_id);
+        let device_code = session.device_code;
+
+        let mut device_repo = MockDeviceAuthRepository::new();
+        let mut issuer = MockDeviceTokenIssuer::new();
+
+        device_repo
+            .expect_find_by_device_code()
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(Some(session)) }));
+        device_repo
+            .expect_update_status()
+            .times(1)
+            .return_once(move |_, _, _, _| {
+                let mut s = pending_session(client_id);
+                s.status = DeviceAuthStatus::Consumed;
+                Box::pin(async move { Ok(s) })
+            });
+        issuer
+            .expect_issue_tokens_for_user()
+            .times(1)
+            .return_once(|_| {
+                Box::pin(
+                    async move { Err(CoreError::Forbidden("account is disabled".to_string())) },
+                )
+            });
+
+        let service = build(device_repo, MockWebhookRepository::new(), issuer);
+        let err = service
+            .poll(PollDeviceTokenParams {
+                device_code,
+                client_id,
+                base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
+            })
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, DeviceFlowError::IssuanceRefused(reason) if reason == "account is disabled")
+        );
     }
 }

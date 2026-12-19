@@ -6442,6 +6442,7 @@ where
                 client_id: None,
                 scope: None,
                 confirmation: None,
+                browser_login_completed: false,
             })
             .await?;
 
@@ -6922,7 +6923,13 @@ where
             .resolve_pending_auth_step(&user, &realm_scope, None)
             .await?;
 
-        if let Err(error) = refuse_token_issuance_when_step_pending(pending_step.as_ref()) {
+        let refusal = if input.browser_login_completed {
+            refuse_token_issuance_when_actions_pending(pending_step.as_ref())
+        } else {
+            refuse_token_issuance_when_step_pending(pending_step.as_ref())
+        };
+
+        if let Err(error) = refusal {
             warn!(
                 user_id = %user.id,
                 step = ?pending_step,
