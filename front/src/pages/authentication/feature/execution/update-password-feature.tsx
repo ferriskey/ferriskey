@@ -15,9 +15,18 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { usePublicPasswordPolicy } from '@/api/password-policy.api'
 import { passwordPolicyRequirements } from '@/lib/password-policy'
-import { apiErrorMessage, partitionFieldErrors, validationErrorsFrom } from '@/lib/api-error'
+import {
+  apiErrorMessage,
+  apiErrorReason,
+  partitionFieldErrors,
+  validationErrorsFrom,
+} from '@/lib/api-error'
 import { AUTH_NAMESPACE } from '../../constants'
 import { continueLogin } from '../../utils/continue-login'
+import { followServerRedirect } from '@/lib/follow-server-redirect'
+import { useOAuthParams } from '../../hooks/use-oauth-params'
+
+const LOGIN_ALREADY_COMPLETED = 'login_already_completed'
 
 const FIELD_BY_API_FIELD: Record<string, keyof UpdatePasswordSchema> = {
   password: 'password',
@@ -29,6 +38,7 @@ export default function UpdatePasswordFeature() {
   const { t } = useTranslation(AUTH_NAMESPACE)
   const { mutateAsync: updatePassword } = useUpdatePassword()
   const navigate = useNavigate()
+  const { getOAuthParams } = useOAuthParams()
 
   const { data: passwordPolicy } = usePublicPasswordPolicy(realm_name)
   const schema = useMemo(() => buildUpdatePasswordSchema(passwordPolicy), [passwordPolicy])
@@ -58,6 +68,20 @@ export default function UpdatePasswordFeature() {
       }
       continueLogin(response, navigate, realm_name)
     } catch (error) {
+      // This login has nothing left to ask: the form can never pass, so start
+      // the login again instead of leaving the user on it.
+      if (apiErrorReason(error) === LOGIN_ALREADY_COMPLETED) {
+        try {
+          const { query, realm } = await getOAuthParams()
+          followServerRedirect(
+            `${window.apiUrl}/realms/${realm}/protocol/openid-connect/auth?${query}`,
+          )
+          return
+        } catch {
+          // Fall through to the message below.
+        }
+      }
+
       const fieldErrors = validationErrorsFrom(error)
       const { byField, unattached } = partitionFieldErrors(
         fieldErrors,

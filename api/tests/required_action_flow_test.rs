@@ -345,12 +345,28 @@ fn a_password_update_sent_again_moves_the_login_on_without_writing() {
         assert_eq!(updated.status_code(), 200, "{}", updated.text());
         login.follow(&updated);
 
-        let replayed = post(
+        let different = post(
             &server,
             app,
             &login,
             "update-password",
             json!({ "value": "Th1rd!P@ssword#2026" }),
+        )
+        .await;
+        assert_eq!(different.status_code(), 409, "{}", different.text());
+        let body: Value = different.json();
+        assert_eq!(
+            body["reason"],
+            json!("password_already_set_in_this_login"),
+            "{body}"
+        );
+
+        let replayed = post(
+            &server,
+            app,
+            &login,
+            "update-password",
+            json!({ "value": "An0ther!P@ssword#2025" }),
         )
         .await;
         assert_eq!(
@@ -438,10 +454,12 @@ fn a_password_update_sent_again_never_completes_the_login_twice() {
             app,
             &login,
             "update-password",
-            json!({ "value": "An0ther!P@ssword#2025" }),
+            json!({ "value": PASSWORD }),
         )
         .await;
         assert_eq!(replayed.status_code(), 409, "{}", replayed.text());
+        let body: Value = replayed.json();
+        assert_eq!(body["reason"], json!("login_already_completed"), "{body}");
 
         let code: Option<String> =
             sqlx::query_scalar("SELECT code FROM auth_sessions WHERE id = $1::uuid")

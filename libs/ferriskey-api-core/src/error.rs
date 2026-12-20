@@ -463,7 +463,7 @@ impl From<CoreError> for ApiError {
             CoreError::PasswordCredentialAlreadyExists => {
                 Self::Conflict("User already has a password credential".into())
             }
-            CoreError::LoginAlreadyCompleted => {
+            CoreError::LoginAlreadyCompleted | CoreError::PasswordAlreadySetInThisLogin => {
                 Self::Conflict(ApiErrorBody::new(error.to_string(), reason))
             }
             // PKCE errors (RFC 7636) → OAuth2 invalid_request / invalid_grant

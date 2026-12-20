@@ -13,6 +13,7 @@ use ferriskey_domain::elevation::entities::ElevationId;
 use ferriskey_domain::elevation::ports::ElevationRepository;
 use ferriskey_domain::elevation::{self, Claim};
 use ferriskey_domain::generate_uuid_v7;
+use ferriskey_security::crypto::password_check::verify_user_password;
 use futures::future::try_join_all;
 use hmac::{Hmac, KeyInit, Mac};
 use rand::RngExt;
@@ -1736,6 +1737,25 @@ where
                 return Err(CoreError::Forbidden(
                     "no password update is due for this login".to_string(),
                 ));
+            }
+
+            // The first answer may have been lost on the way back. Only a
+            // resend of the password already kept moves the login on: a
+            // different value must not be reported as updated.
+            let kept = verify_user_password(
+                self.credential_repository.as_ref(),
+                self.hasher_repository.as_ref(),
+                user.id,
+                &input.value,
+            )
+            .await?;
+
+            if !kept {
+                warn!(
+                    user_id = %user.id,
+                    "Refused a password update sent again with a different value"
+                );
+                return Err(CoreError::PasswordAlreadySetInThisLogin);
             }
 
             // Only hand over the steps still owed. Ending the login here could
@@ -3564,7 +3584,11 @@ mod tests {
 
     /// A login whose password update already went through: no action row
     /// and no temporary credential left, the update recorded on the login.
-    fn builder_after_a_password_update(realm: &Realm, user: &User) -> TridentTestBuilder {
+    fn builder_after_a_password_update(
+        realm: &Realm,
+        user: &User,
+        resent_value_matches: bool,
+    ) -> TridentTestBuilder {
         let user_id = user.id;
         let mut builder = TridentTestBuilder::new().with_realm_and_user(realm, user);
 
@@ -3593,6 +3617,21 @@ mod tests {
             .unwrap()
             .expect_set_password_credential()
             .never();
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_password_credential()
+            .returning(move |_| {
+                let credential = password_credential(user_id);
+                Box::pin(async move { Ok(credential) })
+            });
+        Arc::get_mut(&mut builder.hasher_repo)
+            .unwrap()
+            .expect_verify_password()
+            .returning(move |_, _, _, _, _| Box::pin(async move { Ok(resent_value_matches) }));
+        Arc::get_mut(&mut builder.hasher_repo)
+            .unwrap()
+            .expect_needs_rehash()
+            .returning(|_, _| false);
         Arc::get_mut(&mut builder.hasher_repo)
             .unwrap()
             .expect_hash_password()
@@ -3632,7 +3671,8 @@ mod tests {
         let realm = create_test_realm_with_name("test-realm");
         let mut user = create_test_user_with_email(&realm, "user@example.com");
         user.required_actions = vec![RequiredAction::ConfigureOtp];
-        let builder = builder_after_a_password_update(&realm, &user).with_user_access_revoked(1);
+        let builder =
+            builder_after_a_password_update(&realm, &user, true).with_user_access_revoked(1);
 
         let result = send_password_update_again(builder, user)
             .await
@@ -3652,13 +3692,30 @@ mod tests {
     async fn update_password_sent_again_never_completes_the_login_a_second_time() {
         let realm = create_test_realm_with_name("test-realm");
         let user = create_test_user_with_email(&realm, "user@example.com");
-        let builder = builder_after_a_password_update(&realm, &user).with_user_access_revoked(0);
+        let builder =
+            builder_after_a_password_update(&realm, &user, true).with_user_access_revoked(0);
 
         let result = send_password_update_again(builder, user).await;
 
         assert!(
             matches!(result, Err(CoreError::LoginAlreadyCompleted)),
             "a login with nothing left but its completion starts over: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_password_sent_again_with_another_value_is_refused_and_revokes_nothing() {
+        let realm = create_test_realm_with_name("test-realm");
+        let mut user = create_test_user_with_email(&realm, "user@example.com");
+        user.required_actions = vec![RequiredAction::ConfigureOtp];
+        let builder =
+            builder_after_a_password_update(&realm, &user, false).with_user_access_revoked(0);
+
+        let result = send_password_update_again(builder, user).await;
+
+        assert!(
+            matches!(result, Err(CoreError::PasswordAlreadySetInThisLogin)),
+            "a different value must not be reported as updated: {result:?}"
         );
     }
 
