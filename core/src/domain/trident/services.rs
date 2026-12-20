@@ -13,7 +13,7 @@ use ferriskey_domain::elevation::entities::ElevationId;
 use ferriskey_domain::elevation::ports::ElevationRepository;
 use ferriskey_domain::elevation::{self, Claim};
 use ferriskey_domain::generate_uuid_v7;
-use ferriskey_security::crypto::password_check::verify_user_password;
+use ferriskey_security::crypto::password_check::verify_password_hash;
 use futures::future::try_join_all;
 use hmac::{Hmac, KeyInit, Mac};
 use rand::RngExt;
@@ -1742,13 +1742,30 @@ where
             // The first answer may have been lost on the way back. Only a
             // resend of the password already kept moves the login on: a
             // different value must not be reported as updated.
-            let kept = verify_user_password(
-                self.credential_repository.as_ref(),
+            // Read-only on purpose: a resend writes nothing, so it must not
+            // go through the helper that rehashes a stale credential.
+            let credential = self
+                .credential_repository
+                .get_password_credential(user.id)
+                .await
+                .map_err(|_| CoreError::InternalServerError)?;
+            let CredentialData::Hash {
+                hash_iterations,
+                algorithm,
+            } = &credential.credential_data
+            else {
+                return Err(CoreError::InternalServerError);
+            };
+            let kept = verify_password_hash(
                 self.hasher_repository.as_ref(),
-                user.id,
+                &credential.secret_data,
+                credential.salt.as_deref(),
+                *hash_iterations,
+                algorithm,
                 &input.value,
             )
-            .await?;
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
 
             if !kept {
                 warn!(
@@ -1840,6 +1857,16 @@ where
                 CoreError::CreateCredentialError
             })?;
 
+        // Revoke before the action is cleared: a failed revocation leaves the
+        // update due, so the retry takes this full path and revokes again.
+        self.token_revocation
+            .revoke_all_user_access(user.id, scope.id().into())
+            .await
+            .map_err(|e| {
+                error!(user_id = %user.id, error = ?e, "update_password: revoking the user's sessions failed");
+                e
+            })?;
+
         match self
             .user_required_action_repository
             .remove_required_action(user.id, RequiredAction::UpdatePassword)
@@ -1851,14 +1878,6 @@ where
                 return Err(CoreError::InternalServerError);
             }
         }
-
-        self.token_revocation
-            .revoke_all_user_access(user.id, scope.id().into())
-            .await
-            .map_err(|e| {
-                error!(user_id = %user.id, error = ?e, "update_password: revoking the user's sessions failed");
-                e
-            })?;
 
         let progress = self
             .progress_login(step, user.id, &scope, &[RequiredAction::UpdatePassword])
@@ -3619,6 +3638,10 @@ mod tests {
             .never();
         Arc::get_mut(&mut builder.credential_repo)
             .unwrap()
+            .expect_update_password_credential()
+            .never();
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
             .expect_get_password_credential()
             .returning(move |_| {
                 let credential = password_credential(user_id);
@@ -3631,7 +3654,7 @@ mod tests {
         Arc::get_mut(&mut builder.hasher_repo)
             .unwrap()
             .expect_needs_rehash()
-            .returning(|_, _| false);
+            .never();
         Arc::get_mut(&mut builder.hasher_repo)
             .unwrap()
             .expect_hash_password()
@@ -3664,6 +3687,49 @@ mod tests {
                 },
             )
             .await
+    }
+
+    #[tokio::test]
+    async fn update_password_keeps_the_update_due_when_revoking_access_fails() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let mut builder = builder_owing_a_password_update(&realm, &user);
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_set_password_credential()
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_password_update()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.token_revocation)
+            .unwrap()
+            .expect_revoke_all_user_access()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Err(CoreError::InternalServerError) }));
+        Arc::get_mut(&mut builder.user_required_action_repo)
+            .unwrap()
+            .expect_remove_required_action()
+            .never();
+
+        let result = builder
+            .build()
+            .update_password(
+                Identity::User(user),
+                UpdatePasswordInput {
+                    realm_name: "test-realm".to_string(),
+                    session_code: TEST_SESSION_CODE.to_string(),
+                    webapp_base_url: "http://localhost:5555".to_string(),
+                    second_factor_verified: true,
+                    value: "Str0ng!P@ssword#2024".to_string(),
+                },
+            )
+            .await;
+
+        assert!(
+            result.is_err(),
+            "a failed revocation fails the request and leaves the action due: {result:?}"
+        );
     }
 
     #[tokio::test]
