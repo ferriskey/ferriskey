@@ -457,9 +457,13 @@ fn a_password_update_sent_again_never_completes_the_login_twice() {
             json!({ "value": PASSWORD }),
         )
         .await;
-        assert_eq!(replayed.status_code(), 409, "{}", replayed.text());
+        assert_eq!(replayed.status_code(), 200, "{}", replayed.text());
         let body: Value = replayed.json();
-        assert_eq!(body["reason"], json!("login_already_completed"), "{body}");
+        let url = body["url"].as_str().unwrap_or_default();
+        assert!(
+            url.contains("error=login_required"),
+            "the user goes back to the application to start again: {body}"
+        );
 
         let code: Option<String> =
             sqlx::query_scalar("SELECT code FROM auth_sessions WHERE id = $1::uuid")

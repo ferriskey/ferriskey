@@ -452,9 +452,6 @@ pub enum CoreError {
     #[error("User already has a password credential")]
     PasswordCredentialAlreadyExists,
 
-    #[error("This login already moved past this step: sign in again")]
-    LoginAlreadyCompleted,
-
     #[error("A password was already set earlier in this login, and that one is kept")]
     PasswordAlreadySetInThisLogin,
 
@@ -657,7 +654,6 @@ impl CoreError {
             CoreError::PasswordPolicyViolation(_) => "password_policy_violation",
             CoreError::InvalidPasswordHash(_) => "invalid_password_hash",
             CoreError::PasswordCredentialAlreadyExists => "password_credential_already_exists",
-            CoreError::LoginAlreadyCompleted => "login_already_completed",
             CoreError::PasswordAlreadySetInThisLogin => "password_already_set_in_this_login",
             CoreError::InvalidAuthorizationPolicy(_) => "invalid_authorization_policy",
             CoreError::AuthorizationConflict => "authorization_conflict",
@@ -1041,7 +1037,6 @@ mod tests {
                 CoreError::PasswordCredentialAlreadyExists,
                 "password_credential_already_exists",
             ),
-            (CoreError::LoginAlreadyCompleted, "login_already_completed"),
             (
                 CoreError::PasswordAlreadySetInThisLogin,
                 "password_already_set_in_this_login",
@@ -1119,7 +1114,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 152);
+        assert_eq!(every_variant_with_expected_reason().len(), 151);
     }
 
     #[test]

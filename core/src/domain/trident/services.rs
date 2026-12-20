@@ -31,7 +31,7 @@ use crate::{
                 AdmitLoginInput, AuthSessionRepository, LoginAdmission, LoginAdmissionPort,
                 OpenedSsoSession, SsoSessionPort,
             },
-            services::format_auth_completion,
+            services::{consent_error_redirect, format_auth_completion},
             value_objects::Identity,
         },
         common::{entities::app_errors::CoreError, generate_random_string},
@@ -1777,28 +1777,33 @@ where
 
             // Only hand over the steps still owed. Ending the login here could
             // race the request that did the update and replace the code it
-            // returned, so a login with nothing left to do starts over.
+            // returned, so a login with nothing left to do goes back to the
+            // application, which starts its own login again.
             let Some(PendingAuthStep::RequiredActions(actions)) = self
                 .pending_auth_step_for(user.id, &scope, &[], Some(&auth_session))
                 .await?
             else {
                 warn!(
                     user_id = %user.id,
-                    "Refused a password update sent again: the login has nothing left but its completion"
+                    "Sent a password update back to the application: the login has nothing left but its completion"
                 );
-                return Err(CoreError::LoginAlreadyCompleted);
+                return Ok(UpdatePasswordOutput {
+                    progress: LoginProgress::Completed {
+                        login_url: consent_error_redirect(
+                            &auth_session.redirect_uri,
+                            "login_required",
+                            auth_session.state.as_deref(),
+                            auth_session.issuer.as_deref(),
+                        ),
+                        sso_session: None,
+                    },
+                    already_updated: true,
+                });
             };
 
-            // The first request may have failed before it ended the user's
-            // other sessions; revoking again is harmless.
-            self.token_revocation
-                .revoke_all_user_access(user.id, scope.id().into())
-                .await
-                .map_err(|e| {
-                    error!(user_id = %user.id, error = ?e, "update_password: revoking the user's sessions failed");
-                    e
-                })?;
-
+            // Nothing is written or revoked here. The update only stops being
+            // due once its revocation went through (see the full path below),
+            // so a resend that gets this far has nothing left to clean up.
             info!(
                 user_id = %user.id,
                 "A password update was sent again after it succeeded in this login: handing over the next step"
@@ -1849,16 +1854,18 @@ where
                 CoreError::InternalServerError
             })?;
 
+        // The new password goes in still flagged temporary. That flag is what
+        // keeps the update due until the old access is gone: a failure before
+        // the last write below leaves the step owed, so the retry takes this
+        // full path and revokes again.
         self.credential_repository
-            .set_password_credential(user.id, hash_result, false)
+            .set_password_credential(user.id, hash_result.clone(), true)
             .await
             .map_err(|e| {
                 error!(user_id = %user.id, error = ?e, "update_password: storing the password credential failed");
                 CoreError::CreateCredentialError
             })?;
 
-        // Revoke before the action is cleared: a failed revocation leaves the
-        // update due, so the retry takes this full path and revokes again.
         self.token_revocation
             .revoke_all_user_access(user.id, scope.id().into())
             .await
@@ -1878,6 +1885,14 @@ where
                 return Err(CoreError::InternalServerError);
             }
         }
+
+        self.credential_repository
+            .set_password_credential(user.id, hash_result, false)
+            .await
+            .map_err(|e| {
+                error!(user_id = %user.id, error = ?e, "update_password: settling the password credential failed");
+                CoreError::CreateCredentialError
+            })?;
 
         let progress = self
             .progress_login(step, user.id, &scope, &[RequiredAction::UpdatePassword])
@@ -3697,6 +3712,8 @@ mod tests {
         Arc::get_mut(&mut builder.credential_repo)
             .unwrap()
             .expect_set_password_credential()
+            .once()
+            .withf(|_, _, temporary| *temporary)
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
@@ -3728,17 +3745,17 @@ mod tests {
 
         assert!(
             result.is_err(),
-            "a failed revocation fails the request and leaves the action due: {result:?}"
+            "a failed revocation fails the request and leaves the credential temporary, so the update stays due: {result:?}"
         );
     }
 
     #[tokio::test]
-    async fn update_password_sent_again_hands_over_the_next_step_and_revokes_again() {
+    async fn update_password_sent_again_hands_over_the_next_step_without_writing() {
         let realm = create_test_realm_with_name("test-realm");
         let mut user = create_test_user_with_email(&realm, "user@example.com");
         user.required_actions = vec![RequiredAction::ConfigureOtp];
         let builder =
-            builder_after_a_password_update(&realm, &user, true).with_user_access_revoked(1);
+            builder_after_a_password_update(&realm, &user, true).with_user_access_revoked(0);
 
         let result = send_password_update_again(builder, user)
             .await
@@ -3764,8 +3781,14 @@ mod tests {
         let result = send_password_update_again(builder, user).await;
 
         assert!(
-            matches!(result, Err(CoreError::LoginAlreadyCompleted)),
-            "a login with nothing left but its completion starts over: {result:?}"
+            matches!(
+                &result,
+                Ok(UpdatePasswordOutput {
+                    progress: LoginProgress::Completed { login_url, sso_session: None },
+                    already_updated: true,
+                }) if login_url.contains("error=login_required")
+            ),
+            "a login with nothing left but its completion goes back to the application: {result:?}"
         );
     }
 
@@ -3833,16 +3856,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_password_replaces_the_credential_in_one_write_and_clears_the_action() {
+    async fn update_password_settles_the_credential_after_the_access_is_revoked() {
         let realm = create_test_realm_with_name("test-realm");
         let user = create_test_user_with_email(&realm, "user@example.com");
         let mut builder =
             builder_owing_a_password_update(&realm, &user).with_user_access_revoked(1);
+        let mut writes = mockall::Sequence::new();
         Arc::get_mut(&mut builder.credential_repo)
             .unwrap()
             .expect_set_password_credential()
-            .times(1)
-            .withf(|_, hash, temporary| hash.hash.ends_with("$new") && !temporary)
+            .once()
+            .in_sequence(&mut writes)
+            .withf(|_, hash, temporary| hash.hash.ends_with("$new") && *temporary)
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_set_password_credential()
+            .once()
+            .in_sequence(&mut writes)
+            .withf(|_, hash, temporary| hash.hash.ends_with("$new") && !*temporary)
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
         Arc::get_mut(&mut builder.user_required_action_repo)
             .unwrap()

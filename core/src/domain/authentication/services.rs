@@ -147,7 +147,7 @@ fn with_issuer(mut url: String, issuer: Option<&str>) -> String {
     url
 }
 
-fn consent_error_redirect(
+pub(crate) fn consent_error_redirect(
     redirect_uri: &str,
     error: &str,
     state: Option<&str>,
