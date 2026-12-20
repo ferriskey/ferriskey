@@ -1886,11 +1886,14 @@ where
             }
         }
 
+        // Settle only the credential this request wrote: a password set since
+        // (an administrator reset) must not be overwritten by this one.
+        let written = hash_result.hash.clone();
         self.credential_repository
-            .set_password_credential(user.id, hash_result, false)
+            .update_password_credential(user.id, &written, hash_result, false)
             .await
             .map_err(|e| {
-                error!(user_id = %user.id, error = ?e, "update_password: settling the password credential failed");
+                error!(user_id = %user.id, error = ?e, "update_password: settling the password credential failed, or it changed since this request wrote it");
                 CoreError::CreateCredentialError
             })?;
 
@@ -3705,6 +3708,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_password_stops_when_the_credential_changed_before_it_settled() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let mut builder =
+            builder_owing_a_password_update(&realm, &user).with_user_access_revoked(1);
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_set_password_credential()
+            .once()
+            .withf(|_, _, temporary| *temporary)
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_update_password_credential()
+            .once()
+            .returning(|_, _, _, _| {
+                Box::pin(async { Err(CredentialError::UpdateCredentialError) })
+            });
+        Arc::get_mut(&mut builder.user_required_action_repo)
+            .unwrap()
+            .expect_remove_required_action()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_password_update()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_complete_login()
+            .never();
+
+        let result = builder
+            .build()
+            .update_password(
+                Identity::User(user),
+                UpdatePasswordInput {
+                    realm_name: "test-realm".to_string(),
+                    session_code: TEST_SESSION_CODE.to_string(),
+                    webapp_base_url: "http://localhost:5555".to_string(),
+                    second_factor_verified: true,
+                    value: "Str0ng!P@ssword#2024".to_string(),
+                },
+            )
+            .await;
+
+        assert!(
+            result.is_err(),
+            "a password set since this request wrote its own is kept, and the login does not move on: {result:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn update_password_keeps_the_update_due_when_revoking_access_fails() {
         let realm = create_test_realm_with_name("test-realm");
         let user = create_test_user_with_email(&realm, "user@example.com");
@@ -3871,11 +3926,13 @@ mod tests {
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
         Arc::get_mut(&mut builder.credential_repo)
             .unwrap()
-            .expect_set_password_credential()
+            .expect_update_password_credential()
             .once()
             .in_sequence(&mut writes)
-            .withf(|_, hash, temporary| hash.hash.ends_with("$new") && !*temporary)
-            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+            .withf(|_, expected, hash, temporary| {
+                expected.ends_with("$new") && hash.hash == expected && !*temporary
+            })
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
         Arc::get_mut(&mut builder.user_required_action_repo)
             .unwrap()
             .expect_remove_required_action()
@@ -3949,6 +4006,10 @@ mod tests {
             .unwrap()
             .expect_set_password_credential()
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_update_password_credential()
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
         Arc::get_mut(&mut builder.user_required_action_repo)
             .unwrap()
             .expect_remove_required_action()
@@ -4099,6 +4160,10 @@ mod tests {
             .unwrap()
             .expect_set_password_credential()
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_update_password_credential()
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
 
         Arc::get_mut(&mut builder.hasher_repo)
             .unwrap()
@@ -4207,6 +4272,10 @@ mod tests {
             .unwrap()
             .expect_set_password_credential()
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_update_password_credential()
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
 
         Arc::get_mut(&mut builder.hasher_repo)
             .unwrap()
