@@ -13,9 +13,14 @@ use axum::Router;
 use axum::extract::ConnectInfo;
 use axum_test::TestServer;
 use ferriskey_api::{
-    application::http::server::{app_state::AppState, http_server::router},
+    application::http::server::{
+        app_state::AppState,
+        http_server::router,
+        tls::{Listener, listeners},
+    },
     args::{Args, ClientCertificateArgs, ServerArgs, TlsClientAuth},
 };
+use ferriskey_api_core::client_certificate::CertificateSource;
 use ferriskey_core::{
     application::create_service_with_secrets,
     domain::common::{
@@ -58,6 +63,7 @@ static DIRECT_TLS_APP: OnceLock<TestApp> = OnceLock::new();
 pub const PUBLIC_URL: &str = "https://auth.test";
 pub const MTLS_PUBLIC_URL: &str = "https://mtls.auth.test";
 pub const CLIENT_CERT_HEADER: &str = "client-cert";
+pub const CLIENT_CERT_PORT: u16 = 3334;
 pub const TRUSTED_PROXY: &str = "10.0.0.7:41000";
 pub const UNTRUSTED_PEER: &str = "203.0.113.9:41000";
 
@@ -127,9 +133,14 @@ fn reading_client_certificates() -> ServerArgs {
         client_certificate: Some(ClientCertificateArgs {
             header: CLIENT_CERT_HEADER.parse().expect("header name"),
             trusted_proxies: vec!["10.0.0.0/8".parse().expect("trusted network")],
+            port: CLIENT_CERT_PORT,
         }),
         ..ServerArgs::default()
     }
+}
+
+pub fn certificate_header_listeners() -> Vec<Listener> {
+    listeners(&reading_client_certificates())
 }
 
 pub fn mtls_app() -> &'static TestApp {
@@ -436,11 +447,22 @@ impl TestApp {
         self.router.lock().expect("router mutex poisoned").clone()
     }
 
-    pub fn server_reached_from(&self, peer: &str) -> TestServer {
+    pub fn router_reached_from(&self, peer: &str) -> Router {
         let peer: SocketAddr = peer.parse().expect("peer address");
-        let router = self.router.lock().expect("router mutex poisoned").clone();
-        TestServer::new(router.layer(axum::Extension(ConnectInfo(peer))))
-            .expect("create test server")
+
+        self.router().layer(axum::Extension(ConnectInfo(peer)))
+    }
+
+    pub fn server_reached_from(&self, peer: &str) -> TestServer {
+        let router = self
+            .router_reached_from(peer)
+            .layer(axum::Extension(CertificateSource::ForwardedHeader));
+
+        TestServer::new(router).expect("create test server")
+    }
+
+    pub fn main_port_reached_from(&self, peer: &str) -> TestServer {
+        TestServer::new(self.router_reached_from(peer)).expect("create test server")
     }
 
     pub fn path(&self, suffix: &str) -> String {

@@ -26,7 +26,7 @@ spec:
               service:
                 name: {{ include "ferriskey.api.name" . }}
                 port:
-                  name: http
+                  name: client-cert
   {{- with .Values.ingress.mtls.tls }}
   tls:
     {{- toYaml . | nindent 4 }}

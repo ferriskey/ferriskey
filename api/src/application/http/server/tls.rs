@@ -4,11 +4,11 @@ use std::net::{SocketAddr, TcpListener};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Extension, Router};
 use axum_server::accept::Accept;
 use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use ferriskey_api_core::args::{ServerArgs, ServerTlsArgs, TlsClientAuth};
-use ferriskey_api_core::client_certificate::TlsPeerCertificate;
+use ferriskey_api_core::client_certificate::{CertificateSource, TlsPeerCertificate};
 use rustls::client::danger::HandshakeSignatureValid;
 use rustls::crypto::{
     WebPkiSupportedAlgorithms, aws_lc_rs, verify_tls12_signature, verify_tls13_signature,
@@ -24,25 +24,49 @@ use tower_http::add_extension::AddExtension;
 pub struct Listener {
     pub port: u16,
     pub client_auth: TlsClientAuth,
+    pub certificate_source: CertificateSource,
+}
+
+impl Listener {
+    fn reading_the_handshake(port: u16, client_auth: TlsClientAuth) -> Self {
+        Self {
+            port,
+            client_auth,
+            certificate_source: CertificateSource::Handshake,
+        }
+    }
+
+    fn reading_the_forwarded_header(port: u16) -> Self {
+        Self {
+            port,
+            client_auth: TlsClientAuth::None,
+            certificate_source: CertificateSource::ForwardedHeader,
+        }
+    }
+
+    pub fn route(&self, router: Router) -> Router {
+        router.layer(Extension(self.certificate_source))
+    }
 }
 
 pub fn listeners(server: &ServerArgs) -> Vec<Listener> {
-    match server.mtls_port {
-        Some(mtls_port) => vec![
-            Listener {
-                port: server.port,
-                client_auth: TlsClientAuth::None,
-            },
-            Listener {
-                port: mtls_port,
-                client_auth: server.tls_client_auth,
-            },
-        ],
-        None => vec![Listener {
-            port: server.port,
-            client_auth: server.tls_client_auth,
-        }],
-    }
+    let main_client_auth = match server.mtls_port {
+        Some(_) => TlsClientAuth::None,
+        None => server.tls_client_auth,
+    };
+    let main = Listener::reading_the_handshake(server.port, main_client_auth);
+    let mtls = server
+        .mtls_port
+        .map(|port| Listener::reading_the_handshake(port, server.tls_client_auth));
+    let forwarded = server
+        .client_certificate
+        .as_ref()
+        .map(|settings| Listener::reading_the_forwarded_header(settings.port));
+
+    [Some(main), mtls, forwarded]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 #[derive(Debug)]
@@ -174,9 +198,23 @@ pub async fn serve(listener: TcpListener, config: RustlsConfig, router: Router) 
         .await
 }
 
+pub async fn serve_plain(listener: TcpListener, router: Router) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+
+    axum_server::from_tcp(listener)?
+        .serve(router.into_make_service_with_connect_info::<SocketAddr>())
+        .await
+}
+
 #[cfg(test)]
 mod tests {
+    use axum::routing::get;
+    use axum_test::TestServer;
+    use ferriskey_api_core::args::ClientCertificateArgs;
+
     use super::*;
+
+    const CLIENT_CERT_PORT: u16 = 3334;
 
     fn server(client_auth: TlsClientAuth, mtls_port: Option<u16>) -> ServerArgs {
         ServerArgs {
@@ -184,6 +222,33 @@ mod tests {
             tls_client_auth: client_auth,
             mtls_port,
             ..ServerArgs::default()
+        }
+    }
+
+    fn reading_the_header(server: ServerArgs) -> ServerArgs {
+        ServerArgs {
+            client_certificate: Some(ClientCertificateArgs {
+                header: "client-cert".parse().expect("header name"),
+                trusted_proxies: vec!["10.0.0.7".parse().expect("trusted network")],
+                port: CLIENT_CERT_PORT,
+            }),
+            ..server
+        }
+    }
+
+    fn handshake(port: u16, client_auth: TlsClientAuth) -> Listener {
+        Listener {
+            port,
+            client_auth,
+            certificate_source: CertificateSource::Handshake,
+        }
+    }
+
+    fn forwarded_header(port: u16) -> Listener {
+        Listener {
+            port,
+            client_auth: TlsClientAuth::None,
+            certificate_source: CertificateSource::ForwardedHeader,
         }
     }
 
@@ -196,10 +261,7 @@ mod tests {
         ] {
             assert_eq!(
                 listeners(&server(client_auth, None)),
-                vec![Listener {
-                    port: 3333,
-                    client_auth
-                }]
+                vec![handshake(3333, client_auth)]
             );
         }
     }
@@ -210,15 +272,66 @@ mod tests {
             assert_eq!(
                 listeners(&server(client_auth, Some(8443))),
                 vec![
-                    Listener {
-                        port: 3333,
-                        client_auth: TlsClientAuth::None
-                    },
-                    Listener {
-                        port: 8443,
-                        client_auth
-                    },
+                    handshake(3333, TlsClientAuth::None),
+                    handshake(8443, client_auth),
                 ]
+            );
+        }
+    }
+
+    #[test]
+    fn spec_2190_4_the_header_is_read_on_a_port_of_its_own_that_asks_for_no_certificate() {
+        assert_eq!(
+            listeners(&reading_the_header(server(TlsClientAuth::None, None))),
+            vec![
+                handshake(3333, TlsClientAuth::None),
+                forwarded_header(CLIENT_CERT_PORT),
+            ]
+        );
+        assert_eq!(
+            listeners(&reading_the_header(server(TlsClientAuth::Request, None))),
+            vec![
+                handshake(3333, TlsClientAuth::Request),
+                forwarded_header(CLIENT_CERT_PORT),
+            ]
+        );
+        assert_eq!(
+            listeners(&reading_the_header(server(
+                TlsClientAuth::Required,
+                Some(8443)
+            ))),
+            vec![
+                handshake(3333, TlsClientAuth::None),
+                handshake(8443, TlsClientAuth::Required),
+                forwarded_header(CLIENT_CERT_PORT),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_2190_4_a_listener_stamps_its_requests_with_its_certificate_source() {
+        let router =
+            Router::new().route(
+                "/",
+                get(
+                    |Extension(source): Extension<CertificateSource>| async move {
+                        format!("{source:?}")
+                    },
+                ),
+            );
+
+        for listener in [
+            handshake(3333, TlsClientAuth::None),
+            forwarded_header(CLIENT_CERT_PORT),
+        ] {
+            let response = TestServer::new(listener.route(router.clone()))
+                .expect("test server")
+                .get("/")
+                .await;
+
+            assert_eq!(
+                response.text(),
+                format!("{:?}", listener.certificate_source)
             );
         }
     }

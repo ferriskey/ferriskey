@@ -186,6 +186,7 @@ mod tests {
             client_certificate: Some(ClientCertificateArgs {
                 header: HeaderName::from_static("client-cert"),
                 trusted_proxies: Vec::new(),
+                port: 3334,
             }),
             ..ServerArgs::default()
         }

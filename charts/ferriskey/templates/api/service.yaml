@@ -68,6 +68,14 @@ spec:
       port: {{ .Values.api.server.port }}
       protocol: TCP
       targetPort: http
+    {{- with .Values.api.server.clientCertificate }}
+    {{- if .header }}
+    - name: client-cert
+      port: {{ .port }}
+      protocol: TCP
+      targetPort: client-cert
+    {{- end }}
+    {{- end }}
   {{- if ne $publishNotReadyAddresses "" }}
   publishNotReadyAddresses: {{ $publishNotReadyAddresses }}
   {{- end }}
