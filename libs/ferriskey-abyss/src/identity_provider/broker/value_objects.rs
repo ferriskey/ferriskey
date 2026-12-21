@@ -211,6 +211,11 @@ pub struct BrokerCallbackOutput {
 
     #[serde(skip)]
     pub sso_session: Option<OpenedSsoSession>,
+
+    /// The step token of a login that still owes a step, for the
+    /// login-action cookie.
+    #[serde(skip)]
+    pub login_action_token: Option<String>,
 }
 
 /// User info extracted from IdP tokens

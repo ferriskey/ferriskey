@@ -1605,6 +1605,9 @@ mod tests {
     const PASSWORD_ONLY: &str = "UPDATE user_sessions \
          SET authentication_factors = '[{\"factor\":\"password\",\"at\":\"2026-01-01T00:00:00Z\"}]' \
          WHERE id = (SELECT user_session_id FROM auth_sessions WHERE code = $1)";
+    const HARDWARE_KEY_ONLY: &str = "UPDATE user_sessions \
+         SET authentication_factors = '[{\"factor\":\"hardware_key\",\"at\":\"2026-01-01T00:00:00Z\"}]' \
+         WHERE id = (SELECT user_session_id FROM auth_sessions WHERE code = $1)";
 
     #[test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test sso_session_test -- --ignored"]
@@ -1632,8 +1635,11 @@ mod tests {
     fn a_voluntary_acr_the_session_no_longer_meets_is_asserted_as_reached() {
         let _serial = serial();
         rt().block_on(async {
+            set_admin_enabled(true).await;
             let server = make_server();
-            let sso = sign_in_with_otp(&server).await;
+            let sso = sign_in(&server).await;
+            let first = start_survey_authorization(&server, Some(&sso)).await;
+            bound_session_query(HARDWARE_KEY_ONLY, &code_of(&location_of(&first))).await;
             let survey = survey_authorize_with(&server, Some(&sso), &[("acr_values", "2")]).await;
             let code = code_of(&location_of(&survey));
 

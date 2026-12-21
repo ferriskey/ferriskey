@@ -22,6 +22,7 @@ use crate::domain::{
     },
     common::entities::app_errors::CoreError,
     jwt::entities::{JwkKey, JwtClaim},
+    trident::mfa_policy::PendingAuthStep,
     user::entities::User,
 };
 
@@ -427,10 +428,29 @@ pub enum LoginAdmission {
     ConsentRequired { redirect_url: String },
 }
 
+/// A step a login owes before it gets its code, with the step token the
+/// browser answers it with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwedLoginStep {
+    pub step: PendingAuthStep,
+    pub step_token: String,
+}
+
 #[cfg_attr(test, mockall::automock)]
 pub trait LoginAdmissionPort: Send + Sync {
     fn admit(
         &self,
         input: AdmitLoginInput,
     ) -> impl Future<Output = Result<LoginAdmission, CoreError>> + Send;
+
+    /// The step `user_id` still owes `auth_session` after the factors that
+    /// login holds, for a login whose first factor was not the password.
+    /// `base_url` is the issuer base of the step token.
+    fn owed_step(
+        &self,
+        user_id: Uuid,
+        auth_session: &AuthSession,
+        scope: &RealmScope,
+        base_url: &str,
+    ) -> impl Future<Output = Result<Option<OwedLoginStep>, CoreError>> + Send;
 }

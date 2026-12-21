@@ -14,6 +14,7 @@ use ferriskey_core::domain::abyss::identity_provider::broker::{
 use ferriskey_core::domain::common::entities::app_errors::CoreError;
 
 use ferriskey_api_core::device_cookie::{attach_login, device_token};
+use ferriskey_api_core::login_step::login_action_cookie;
 use ferriskey_api_core::request_context::RequestContext;
 use ferriskey_api_core::sso_cookie;
 use ferriskey_api_core::url::{RequestOrigin, WebappUrl};
@@ -113,6 +114,13 @@ pub async fn broker_callback(
         headers.append(
             SET_COOKIE,
             sso_cookie::set(session.cookie, session.max_age_secs, is_secure)?,
+        );
+    }
+
+    if let Some(token) = result.login_action_token {
+        headers.append(
+            SET_COOKIE,
+            login_action_cookie(token, &state.args.server.root_path, &realm_name, is_secure)?,
         );
     }
 

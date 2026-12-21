@@ -69,6 +69,32 @@ pub fn pending_auth_step(
     None
 }
 
+/// The step a login still owes once its factors reach `reached`. An OTP holder
+/// answers the challenge before anything else, and stops owing it when the
+/// login is multi-factor.
+pub fn step_owed_at(
+    pending: Option<PendingAuthStep>,
+    has_otp_credential: bool,
+    reached: Option<LevelOfAssurance>,
+) -> Option<PendingAuthStep> {
+    let multi_factor = reached == Some(LevelOfAssurance::MultiFactor);
+
+    match pending {
+        _ if has_otp_credential && !multi_factor => Some(PendingAuthStep::OtpChallenge),
+        Some(PendingAuthStep::OtpChallenge) => None,
+        other => other,
+    }
+}
+
+/// Whether a session that recorded its factors holds none an OTP holder owes.
+/// A session opened before factors were recorded has no level and passes.
+pub fn session_lacks_second_factor(
+    has_otp_credential: bool,
+    session_level: Option<LevelOfAssurance>,
+) -> bool {
+    has_otp_credential && session_level == Some(LevelOfAssurance::SingleFactor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,5 +346,108 @@ mod tests {
                 RequiredAction::UpdatePassword
             ]))
         );
+    }
+
+    #[test]
+    fn an_otp_holder_owes_the_challenge_after_a_single_factor() {
+        assert_eq!(
+            step_owed_at(
+                Some(PendingAuthStep::OtpChallenge),
+                true,
+                Some(LevelOfAssurance::SingleFactor)
+            ),
+            Some(PendingAuthStep::OtpChallenge)
+        );
+    }
+
+    #[test]
+    fn an_otp_holder_answers_the_challenge_before_a_required_action() {
+        assert_eq!(
+            step_owed_at(
+                Some(PendingAuthStep::RequiredActions(vec![
+                    RequiredAction::UpdatePassword
+                ])),
+                true,
+                Some(LevelOfAssurance::SingleFactor)
+            ),
+            Some(PendingAuthStep::OtpChallenge)
+        );
+    }
+
+    #[test]
+    fn an_otp_holder_owes_the_challenge_when_no_factor_was_recorded() {
+        assert_eq!(
+            step_owed_at(Some(PendingAuthStep::OtpChallenge), true, None),
+            Some(PendingAuthStep::OtpChallenge)
+        );
+    }
+
+    #[test]
+    fn a_multi_factor_login_no_longer_owes_the_challenge() {
+        assert_eq!(
+            step_owed_at(
+                Some(PendingAuthStep::OtpChallenge),
+                true,
+                Some(LevelOfAssurance::MultiFactor)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_multi_factor_login_still_owes_its_required_actions() {
+        let actions = PendingAuthStep::RequiredActions(vec![RequiredAction::VerifyEmail]);
+
+        assert_eq!(
+            step_owed_at(
+                Some(actions.clone()),
+                true,
+                Some(LevelOfAssurance::MultiFactor)
+            ),
+            Some(actions)
+        );
+    }
+
+    #[test]
+    fn an_account_without_otp_owes_only_what_the_policy_asks() {
+        let enrolment = PendingAuthStep::RequiredActions(vec![RequiredAction::ConfigureOtp]);
+
+        assert_eq!(
+            step_owed_at(
+                Some(enrolment.clone()),
+                false,
+                Some(LevelOfAssurance::SingleFactor)
+            ),
+            Some(enrolment)
+        );
+        assert_eq!(
+            step_owed_at(None, false, Some(LevelOfAssurance::SingleFactor)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_single_factor_session_lacks_the_second_factor_of_an_otp_holder() {
+        assert!(session_lacks_second_factor(
+            true,
+            Some(LevelOfAssurance::SingleFactor)
+        ));
+    }
+
+    #[test]
+    fn a_session_is_enough_when_it_is_multi_factor_or_the_account_has_no_otp() {
+        assert!(!session_lacks_second_factor(
+            true,
+            Some(LevelOfAssurance::MultiFactor)
+        ));
+        assert!(!session_lacks_second_factor(
+            false,
+            Some(LevelOfAssurance::SingleFactor)
+        ));
+    }
+
+    #[test]
+    fn a_session_that_recorded_no_factor_is_not_judged() {
+        assert!(!session_lacks_second_factor(true, None));
     }
 }

@@ -32,7 +32,7 @@ use crate::domain::authentication::entities::{
 };
 use crate::domain::authentication::ports::{
     AdmitLoginInput, AuthSessionRepository, LoginAdmission, LoginAdmissionPort, OpenedSsoSession,
-    SsoSessionPort,
+    OwedLoginStep, SsoSessionPort,
 };
 use crate::domain::authentication::value_objects::CodeChallengeMethod;
 use crate::domain::client::ports::{ClientRepository, RedirectUriRepository};
@@ -43,6 +43,7 @@ use crate::domain::realm::ports::RealmRepository;
 use crate::domain::seawatch::{
     ActorType, EventStatus, SecurityEvent, SecurityEventRepository, SecurityEventType,
 };
+use crate::domain::trident::mfa_policy::PendingAuthStep;
 use crate::domain::user::entities::User;
 use crate::domain::user::ports::UserRepository;
 use crate::domain::user::value_objects::{CreateUserRequest, EmailReconciliation};
@@ -679,6 +680,52 @@ enum CodeIssue {
         redirect_url: String,
         browser_session_id: Option<Uuid>,
     },
+    StepOwed {
+        owed: OwedLoginStep,
+        browser_session_id: Option<Uuid>,
+    },
+}
+
+struct LoginUrls<'a> {
+    issuer_base: &'a str,
+    webapp_base: &'a str,
+}
+
+/// The sign-in page that takes `step`. The OTP page carries the application's
+/// sign-in query, so leaving it returns to that application's sign-in.
+fn login_step_url(
+    webapp_base_url: &str,
+    realm_name: &str,
+    step: &PendingAuthStep,
+    client_id: &str,
+    redirect_uri: &str,
+    state: Option<&str>,
+) -> String {
+    let pages = format!(
+        "{}/realms/{}/authentication",
+        webapp_base_url.trim_end_matches('/'),
+        realm_name
+    );
+
+    match step {
+        PendingAuthStep::OtpChallenge => {
+            let state = state
+                .map(|state| format!("&state={}", urlencoding::encode(state)))
+                .unwrap_or_default();
+            format!(
+                "{pages}/otp?client_id={}&redirect_uri={}{state}",
+                urlencoding::encode(client_id),
+                urlencoding::encode(redirect_uri),
+            )
+        }
+        PendingAuthStep::RequiredActions(actions) => {
+            let execution = actions
+                .first()
+                .map(|action| action.to_string().to_uppercase())
+                .unwrap_or_default();
+            format!("{pages}/required-action?execution={execution}")
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -689,7 +736,7 @@ async fn issue_login_code<ASR, ADM, SSO>(
     scope: &RealmScope,
     user_id: Uuid,
     target: CodeTarget,
-    webapp_base_url: &str,
+    urls: LoginUrls<'_>,
     authorization_code: &str,
     compass_flow_id: Option<Uuid>,
 ) -> Result<CodeIssue, CoreError>
@@ -724,6 +771,24 @@ where
     };
 
     let auth_session_id = auth_session.id;
+    let resumed_flow = compass_flow_id.filter(|_| !opened_here);
+
+    if let Some(owed) = admission
+        .owed_step(user_id, &auth_session, scope, urls.issuer_base)
+        .await?
+    {
+        if let Some(flow_id) = resumed_flow {
+            sessions
+                .update_compass_flow_id(auth_session_id, flow_id)
+                .await?;
+        }
+
+        return Ok(CodeIssue::StepOwed {
+            owed,
+            browser_session_id: opened_here.then_some(auth_session_id),
+        });
+    }
+
     let client_id = auth_session.client_id;
     let remember_me = auth_session.remember_me;
     let reauth_session_id = auth_session.reauth_session_id;
@@ -733,7 +798,7 @@ where
             user_id,
             auth_session,
             scope: scope.clone(),
-            webapp_base_url: webapp_base_url.to_string(),
+            webapp_base_url: urls.webapp_base.to_string(),
         })
         .await?;
 
@@ -763,7 +828,7 @@ where
             sso_session.session_id,
         )
         .await?;
-    if let Some(flow_id) = compass_flow_id.filter(|_| !opened_here) {
+    if let Some(flow_id) = resumed_flow {
         sessions
             .update_compass_flow_id(auth_session_id, flow_id)
             .await?;
@@ -1173,7 +1238,10 @@ where
             &scope,
             user.id,
             target,
-            &input.webapp_base_url,
+            LoginUrls {
+                issuer_base: &input.base_url,
+                webapp_base: &input.webapp_base_url,
+            },
             &authorization_code,
             flow_id.as_ref().map(|id| id.0),
         )
@@ -1198,6 +1266,29 @@ where
                     client_id: client.client_id,
                     browser_session_id,
                     sso_session: None,
+                    login_action_token: None,
+                });
+            }
+            CodeIssue::StepOwed {
+                owed,
+                browser_session_id,
+            } => {
+                return Ok(BrokerCallbackOutput {
+                    redirect_url: login_step_url(
+                        &input.webapp_base_url,
+                        scope.name(),
+                        &owed.step,
+                        &client.client_id,
+                        &session.redirect_uri,
+                        session.state.as_deref(),
+                    ),
+                    authorization_code: None,
+                    user_id: user.id,
+                    is_new_user,
+                    client_id: client.client_id,
+                    browser_session_id,
+                    sso_session: None,
+                    login_action_token: Some(owed.step_token),
                 });
             }
         };
@@ -1220,6 +1311,7 @@ where
             client_id: client.client_id,
             browser_session_id: None,
             sso_session: Some(sso_session),
+            login_action_token: None,
         })
     }
 
@@ -1812,6 +1904,7 @@ mod tests {
         MockAuthSessionRepository, MockLoginAdmissionPort, MockSsoSessionPort,
     };
     use crate::domain::realm::entities::Unscoped;
+    use crate::domain::user::entities::RequiredAction;
 
     fn scope_and_session() -> (RealmScope, AuthSession) {
         let realm = crate::domain::common::services::tests::create_test_realm_with_name("realm");
@@ -1844,6 +1937,7 @@ mod tests {
 
     fn consenting() -> MockLoginAdmissionPort {
         let mut admission = MockLoginAdmissionPort::new();
+        owing_nothing(&mut admission);
         admission.expect_admit().times(1).returning(|_| {
             Box::pin(async {
                 Ok(LoginAdmission::ConsentRequired {
@@ -1854,12 +1948,44 @@ mod tests {
         admission
     }
 
+    fn urls() -> LoginUrls<'static> {
+        LoginUrls {
+            issuer_base: "https://auth.example",
+            webapp_base: "https://app.example",
+        }
+    }
+
+    fn owing_nothing(admission: &mut MockLoginAdmissionPort) {
+        admission
+            .expect_owed_step()
+            .returning(|_, _, _, _| Box::pin(async { Ok(None) }));
+    }
+
     fn admitting() -> MockLoginAdmissionPort {
         let mut admission = MockLoginAdmissionPort::new();
+        owing_nothing(&mut admission);
         admission
             .expect_admit()
             .times(1)
             .returning(|_| Box::pin(async { Ok(LoginAdmission::Proceed) }));
+        admission
+    }
+
+    fn owing(step: PendingAuthStep) -> MockLoginAdmissionPort {
+        let mut admission = MockLoginAdmissionPort::new();
+        admission
+            .expect_owed_step()
+            .times(1)
+            .returning(move |_, _, _, _| {
+                let step = step.clone();
+                Box::pin(async move {
+                    Ok(Some(OwedLoginStep {
+                        step,
+                        step_token: "step-token".to_string(),
+                    }))
+                })
+            });
+        admission.expect_admit().never();
         admission
     }
 
@@ -1935,7 +2061,7 @@ mod tests {
             &scope,
             Uuid::new_v4(),
             CodeTarget::Existing(session_id),
-            "https://app.example",
+            urls(),
             "the-code",
             None,
         )
@@ -1981,7 +2107,7 @@ mod tests {
             &scope,
             user_id,
             CodeTarget::Existing(session_id),
-            "https://app.example",
+            urls(),
             "the-code",
             None,
         )
@@ -2022,7 +2148,7 @@ mod tests {
             &scope,
             Uuid::new_v4(),
             CodeTarget::New(Box::new(session)),
-            "https://app.example",
+            urls(),
             "the-code",
             None,
         )
@@ -2063,7 +2189,7 @@ mod tests {
             &scope,
             user_id,
             CodeTarget::New(Box::new(session)),
-            "https://app.example",
+            urls(),
             "the-code",
             None,
         )
@@ -2075,6 +2201,232 @@ mod tests {
             CodeIssue::Issued {
                 sso_session: opened(sso_session_id)
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn ghsa_8rr8_cchv_m6vv_a_brokered_login_owing_the_otp_gets_a_step_token_and_no_code() {
+        let (scope, session) = scope_and_session();
+        let session_id = session.id;
+        let user_id = Uuid::new_v4();
+        let mut sessions = MockAuthSessionRepository::new();
+        let found = session.clone();
+        sessions.expect_get_by_session_code().returning(move |_| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Unscoped::new(found)) })
+        });
+        sessions
+            .expect_record_verified_factor()
+            .withf(move |id, verified| {
+                *id == session_id
+                    && verified.user_id == user_id
+                    && verified.factor.factor == AuthenticationFactor::IdentityProvider
+            })
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        sessions.expect_complete_login().never();
+
+        let issue = issue_login_code(
+            &sessions,
+            &owing(PendingAuthStep::OtpChallenge),
+            &opening_nothing(),
+            &scope,
+            user_id,
+            CodeTarget::Existing(session_id),
+            urls(),
+            "the-code",
+            None,
+        )
+        .await
+        .expect("an owed step is not an error");
+
+        assert_eq!(
+            issue,
+            CodeIssue::StepOwed {
+                owed: OwedLoginStep {
+                    step: PendingAuthStep::OtpChallenge,
+                    step_token: "step-token".to_string(),
+                },
+                browser_session_id: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn ghsa_8rr8_cchv_m6vv_the_step_is_judged_on_the_factors_the_login_holds() {
+        let (scope, session) = scope_and_session();
+        let session_id = session.id;
+        let user_id = Uuid::new_v4();
+        let mut sessions = MockAuthSessionRepository::new();
+        let found = session.clone();
+        sessions.expect_get_by_session_code().returning(move |_| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Unscoped::new(found)) })
+        });
+        sessions
+            .expect_record_verified_factor()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        let mut admission = MockLoginAdmissionPort::new();
+        admission
+            .expect_owed_step()
+            .withf(move |user, login, _, issuer_base| {
+                *user == user_id
+                    && login.id == session_id
+                    && login
+                        .factors_of(user_id)
+                        .iter()
+                        .any(|used| used.factor == AuthenticationFactor::IdentityProvider)
+                    && issuer_base == "https://auth.example"
+            })
+            .times(1)
+            .returning(|_, _, _, _| {
+                Box::pin(async {
+                    Ok(Some(OwedLoginStep {
+                        step: PendingAuthStep::OtpChallenge,
+                        step_token: "step-token".to_string(),
+                    }))
+                })
+            });
+
+        let issue = issue_login_code(
+            &sessions,
+            &admission,
+            &opening_nothing(),
+            &scope,
+            user_id,
+            CodeTarget::Existing(session_id),
+            urls(),
+            "the-code",
+            None,
+        )
+        .await
+        .expect("an owed step is not an error");
+
+        assert!(matches!(issue, CodeIssue::StepOwed { .. }));
+    }
+
+    #[tokio::test]
+    async fn ghsa_8rr8_cchv_m6vv_a_step_owed_on_a_session_the_callback_opened_names_it() {
+        let (scope, session) = scope_and_session();
+        let stored = session.clone();
+        let session_id = session.id;
+        let mut sessions = MockAuthSessionRepository::new();
+        sessions.expect_create().times(1).returning({
+            let stored = stored.clone();
+            move |_| {
+                let stored = stored.clone();
+                Box::pin(async move { Ok(stored) })
+            }
+        });
+        sessions.expect_complete_login().never();
+        let enrolment = PendingAuthStep::RequiredActions(vec![RequiredAction::ConfigureOtp]);
+
+        let issue = issue_login_code(
+            &sessions,
+            &owing(enrolment.clone()),
+            &opening_nothing(),
+            &scope,
+            Uuid::new_v4(),
+            CodeTarget::New(Box::new(session)),
+            urls(),
+            "the-code",
+            None,
+        )
+        .await
+        .expect("an owed step is not an error");
+
+        assert_eq!(
+            issue,
+            CodeIssue::StepOwed {
+                owed: OwedLoginStep {
+                    step: enrolment,
+                    step_token: "step-token".to_string(),
+                },
+                browser_session_id: Some(session_id),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_step_owed_on_a_resumed_login_is_recorded_on_the_broker_flow() {
+        let (scope, session) = scope_and_session();
+        let session_id = session.id;
+        let flow_id = Uuid::new_v4();
+        let mut sessions = MockAuthSessionRepository::new();
+        let found = session.clone();
+        sessions.expect_get_by_session_code().returning(move |_| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Unscoped::new(found)) })
+        });
+        sessions
+            .expect_record_verified_factor()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        sessions
+            .expect_update_compass_flow_id()
+            .withf(move |id, flow| *id == session_id && *flow == flow_id)
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        issue_login_code(
+            &sessions,
+            &owing(PendingAuthStep::OtpChallenge),
+            &opening_nothing(),
+            &scope,
+            Uuid::new_v4(),
+            CodeTarget::Existing(session_id),
+            urls(),
+            "the-code",
+            Some(flow_id),
+        )
+        .await
+        .expect("an owed step is not an error");
+    }
+
+    #[test]
+    fn the_otp_page_keeps_the_sign_in_query_of_the_application() {
+        assert_eq!(
+            login_step_url(
+                "https://app.example/",
+                "realm",
+                &PendingAuthStep::OtpChallenge,
+                "my spa",
+                "https://client.example/cb?x=1",
+                Some("s&t"),
+            ),
+            "https://app.example/realms/realm/authentication/otp?client_id=my%20spa&redirect_uri=https%3A%2F%2Fclient.example%2Fcb%3Fx%3D1&state=s%26t"
+        );
+    }
+
+    #[test]
+    fn the_otp_page_url_leaves_out_a_state_the_application_did_not_send() {
+        assert_eq!(
+            login_step_url(
+                "https://app.example",
+                "realm",
+                &PendingAuthStep::OtpChallenge,
+                "spa",
+                "https://client.example/cb",
+                None,
+            ),
+            "https://app.example/realms/realm/authentication/otp?client_id=spa&redirect_uri=https%3A%2F%2Fclient.example%2Fcb"
+        );
+    }
+
+    #[test]
+    fn required_actions_open_on_the_first_one() {
+        assert_eq!(
+            login_step_url(
+                "https://app.example",
+                "realm",
+                &PendingAuthStep::RequiredActions(vec![
+                    RequiredAction::ConfigureOtp,
+                    RequiredAction::VerifyEmail,
+                ]),
+                "spa",
+                "https://client.example/cb",
+                None,
+            ),
+            "https://app.example/realms/realm/authentication/required-action?execution=CONFIGURE_OTP"
         );
     }
 
@@ -2092,6 +2444,7 @@ mod tests {
         });
         sessions.expect_complete_login().never();
         let mut admission = MockLoginAdmissionPort::new();
+        owing_nothing(&mut admission);
         admission
             .expect_admit()
             .returning(|_| Box::pin(async { Err(CoreError::Forbidden("maintenance".into())) }));
@@ -2103,7 +2456,7 @@ mod tests {
             &scope,
             Uuid::new_v4(),
             CodeTarget::New(Box::new(session)),
-            "https://app.example",
+            urls(),
             "the-code",
             None,
         )
@@ -2342,7 +2695,7 @@ mod tests {
             &scope,
             Uuid::new_v4(),
             CodeTarget::Existing(session_id),
-            "https://app.example",
+            urls(),
             "the-code",
             None,
         )

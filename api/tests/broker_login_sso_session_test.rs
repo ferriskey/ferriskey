@@ -114,7 +114,22 @@ mod tests {
         client: &SeededClient,
         state: &str,
     ) -> ProviderLogin {
-        let authorized = authorize(server, app, &client.client_id, &[("state", state)]).await;
+        start_provider_login_asking(app, server, alias, client, state, &[]).await
+    }
+
+    async fn start_provider_login_asking(
+        app: &TestApp,
+        server: &TestServer,
+        alias: &str,
+        client: &SeededClient,
+        state: &str,
+        asked: &[(&str, &str)],
+    ) -> ProviderLogin {
+        let request: Vec<(&str, &str)> = [("state", state)]
+            .into_iter()
+            .chain(asked.iter().copied())
+            .collect();
+        let authorized = authorize(server, app, &client.client_id, &request).await;
         assert_eq!(
             authorized.status_code(),
             302,
@@ -382,6 +397,272 @@ mod tests {
             let own =
                 provider_callback(&app, &server, &alias, &login.broker_state, &login.cookies).await;
             assert_eq!(own.status_code(), 302, "{}", own.text());
+        });
+    }
+
+    const OTP_SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+
+    fn totp_code_for(secret_base32: &str) -> String {
+        use hmac::{Hmac, KeyInit, Mac};
+        use sha1::Sha1;
+
+        let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, secret_base32)
+            .expect("the enrolled secret decodes as base32");
+        let counter = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time after the unix epoch")
+            .as_secs()
+            / 30;
+
+        let mut mac = Hmac::<Sha1>::new_from_slice(&secret).expect("hmac accepts any key length");
+        mac.update(&counter.to_be_bytes());
+        let digest = mac.finalize().into_bytes();
+
+        let offset = (digest[19] & 0x0f) as usize;
+        let truncated = ((digest[offset] as u32 & 0x7f) << 24)
+            | ((digest[offset + 1] as u32) << 16)
+            | ((digest[offset + 2] as u32) << 8)
+            | (digest[offset + 3] as u32);
+
+        format!("{:06}", truncated % 1_000_000)
+    }
+
+    async fn grant_otp_to_the_user_of(app: &TestApp, code: &str) {
+        let (user_id,): (Uuid,) =
+            sqlx::query_as("SELECT user_id FROM auth_sessions WHERE code = $1")
+                .bind(code)
+                .fetch_one(&app.pool)
+                .await
+                .expect("the user the code was issued to");
+
+        sqlx::query(
+            "INSERT INTO credentials (id, credential_type, user_id, secret_data, credential_data, user_label)
+             VALUES ($1, 'otp', $2, $3, '{}'::jsonb, 'test-authenticator')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user_id)
+        .bind(OTP_SECRET)
+        .execute(&app.pool)
+        .await
+        .expect("insert the OTP credential");
+    }
+
+    async fn enrol_otp_for_the_provider_user(
+        app: &TestApp,
+        server: &TestServer,
+        alias: &str,
+        client: &SeededClient,
+    ) {
+        let first = sign_in_through_provider(app, server, alias, client, "state-enrol").await;
+        let code = query_param(&location_of(&first), "code").expect("authorization code");
+        grant_otp_to_the_user_of(app, &code).await;
+    }
+
+    fn cookie_named(cookies: &[Cookie<'static>], name: &str) -> Cookie<'static> {
+        cookies
+            .iter()
+            .find(|cookie| cookie.name() == name)
+            .unwrap_or_else(|| panic!("the browser holds a {name} cookie"))
+            .clone()
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test broker_login_sso_session_test -- --ignored"]
+    fn ghsa_8rr8_cchv_m6vv_a_brokered_login_of_an_otp_holder_stops_at_the_otp_challenge() {
+        rt().block_on(async {
+            let app = app().sibling_reaching_private_endpoints().await;
+            let server = app.server();
+            let alias = identity_provider(&app, &server).await;
+            let client = app.client(ClientSpec::public()).await;
+            enrol_otp_for_the_provider_user(&app, &server, &alias, &client).await;
+
+            let login = start_provider_login(&app, &server, &alias, &client, "state-1").await;
+            let callback =
+                provider_callback(&app, &server, &alias, &login.broker_state, &login.cookies).await;
+
+            assert_eq!(callback.status_code(), 302, "{}", callback.text());
+            let location = location_of(&callback);
+            assert!(
+                location.contains(&format!("/realms/{}/authentication/otp?", app.realm)),
+                "the browser is sent to the OTP challenge: {location}"
+            );
+            assert_eq!(
+                query_param(&location, "code"),
+                None,
+                "no authorization code before the OTP is answered: {location}"
+            );
+            assert_eq!(
+                query_param(&location, "client_id").as_deref(),
+                Some(client.client_id.as_str())
+            );
+            assert!(
+                callback.maybe_cookie("FERRISKEY_SSO").is_none(),
+                "no session opens before the OTP is answered"
+            );
+            assert!(
+                callback.maybe_cookie("FERRISKEY_LOGIN_ACTION").is_some(),
+                "the browser gets the step token of the challenge"
+            );
+            let session: Uuid = cookie_named(&login.cookies, "FERRISKEY_SESSION")
+                .value()
+                .parse()
+                .expect("the session cookie names the login");
+            let (code, opened): (Option<String>, Option<Uuid>) =
+                sqlx::query_as("SELECT code, user_session_id FROM auth_sessions WHERE id = $1")
+                    .bind(session)
+                    .fetch_one(&app.pool)
+                    .await
+                    .expect("the login the callback resumed");
+            assert_eq!((code, opened), (None, None));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test broker_login_sso_session_test -- --ignored"]
+    fn ghsa_8rr8_cchv_m6vv_answering_the_otp_finishes_the_brokered_login_with_two_factors() {
+        rt().block_on(async {
+            let app = app().sibling_reaching_private_endpoints().await;
+            let server = app.server();
+            let alias = identity_provider(&app, &server).await;
+            let client = app.client(ClientSpec::public()).await;
+            enrol_otp_for_the_provider_user(&app, &server, &alias, &client).await;
+            let login = start_provider_login(&app, &server, &alias, &client, "state-1").await;
+            let callback =
+                provider_callback(&app, &server, &alias, &login.broker_state, &login.cookies).await;
+
+            let challenge = server
+                .post(&app.path("/login-actions/challenge-otp"))
+                .add_header(
+                    "Cookie",
+                    format!(
+                        "FERRISKEY_SESSION={}; FERRISKEY_LOGIN_ACTION={}",
+                        cookie_named(&login.cookies, "FERRISKEY_SESSION").value(),
+                        callback.cookie("FERRISKEY_LOGIN_ACTION").value()
+                    ),
+                )
+                .json(&json!({ "code": totp_code_for(OTP_SECRET) }))
+                .await;
+
+            assert_eq!(challenge.status_code(), 200, "{}", challenge.text());
+            assert!(challenge.maybe_cookie("FERRISKEY_SSO").is_some());
+            let url = challenge.json::<Value>()["url"]
+                .as_str()
+                .expect("the redirect back to the client")
+                .to_string();
+            assert!(url.starts_with(CALLBACK), "{url}");
+            assert_eq!(query_param(&url, "state").as_deref(), Some("state-1"));
+            let code = query_param(&url, "code").expect("authorization code");
+            let tokens = exchange_code(&server, &app, &client, &code, &[]).await;
+            assert_eq!(tokens.status_code(), 200, "{}", tokens.text());
+            let claims = decode_unverified(
+                tokens.json::<Value>()["id_token"]
+                    .as_str()
+                    .expect("id_token"),
+            );
+            assert_eq!(claims["acr"].as_str(), Some("2"), "{claims}");
+            assert!(
+                claims["amr"]
+                    .as_array()
+                    .is_some_and(|amr| amr.iter().any(|value| value == "otp")),
+                "{claims}"
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test broker_login_sso_session_test -- --ignored"]
+    fn ghsa_8rr8_cchv_m6vv_a_brokered_login_asked_for_two_factors_is_sent_to_enrol() {
+        rt().block_on(async {
+            let app = app().sibling_reaching_private_endpoints().await;
+            let server = app.server();
+            let alias = identity_provider(&app, &server).await;
+            let client = app.client(ClientSpec::public()).await;
+
+            let login = start_provider_login_asking(
+                &app,
+                &server,
+                &alias,
+                &client,
+                "state-1",
+                &[("acr_values", "2")],
+            )
+            .await;
+            let callback =
+                provider_callback(&app, &server, &alias, &login.broker_state, &login.cookies).await;
+
+            assert_eq!(callback.status_code(), 302, "{}", callback.text());
+            let location = location_of(&callback);
+            assert!(
+                location.ends_with(&format!(
+                    "/realms/{}/authentication/required-action?execution=CONFIGURE_OTP",
+                    app.realm
+                )),
+                "the browser is sent to enrol a second factor: {location}"
+            );
+            assert!(callback.maybe_cookie("FERRISKEY_SSO").is_none());
+            assert!(callback.maybe_cookie("FERRISKEY_LOGIN_ACTION").is_some());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test broker_login_sso_session_test -- --ignored"]
+    fn ghsa_8rr8_cchv_m6vv_a_single_factor_session_no_longer_answers_for_an_otp_holder() {
+        rt().block_on(async {
+            let app = app().sibling_reaching_private_endpoints().await;
+            let server = app.server();
+            let alias = identity_provider(&app, &server).await;
+            let client = app.client(ClientSpec::public()).await;
+            let callback =
+                sign_in_through_provider(&app, &server, &alias, &client, "state-1").await;
+            let code = query_param(&location_of(&callback), "code").expect("authorization code");
+            grant_otp_to_the_user_of(&app, &code).await;
+
+            let again = server
+                .get(&app.oidc("auth"))
+                .add_query_param("response_type", "code")
+                .add_query_param("client_id", &client.client_id)
+                .add_query_param("redirect_uri", CALLBACK)
+                .add_query_param("scope", "openid")
+                .add_query_param("state", "state-2")
+                .add_cookie(sso_cookie_of(&callback))
+                .await;
+
+            assert_eq!(again.status_code(), 302, "{}", again.text());
+            let location = location_of(&again);
+            assert!(
+                !location.starts_with(CALLBACK),
+                "a session without a second factor sends the OTP holder to sign in again: {location}"
+            );
+            assert_eq!(query_param(&location, "code"), None, "{location}");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test broker_login_sso_session_test -- --ignored"]
+    fn ghsa_8rr8_cchv_m6vv_a_single_factor_code_is_refused_once_the_account_has_an_otp() {
+        rt().block_on(async {
+            let app = app().sibling_reaching_private_endpoints().await;
+            let server = app.server();
+            let alias = identity_provider(&app, &server).await;
+            let client = app.client(ClientSpec::public()).await;
+            let callback =
+                sign_in_through_provider(&app, &server, &alias, &client, "state-1").await;
+            let code = query_param(&location_of(&callback), "code").expect("authorization code");
+            grant_otp_to_the_user_of(&app, &code).await;
+
+            let tokens = exchange_code(&server, &app, &client, &code, &[]).await;
+
+            assert_eq!(
+                tokens.status_code(),
+                400,
+                "a login without a second factor gets no tokens for an OTP holder"
+            );
+            assert_eq!(
+                tokens.json::<Value>()["error"].as_str(),
+                Some("invalid_grant"),
+                "{}",
+                tokens.text()
+            );
         });
     }
 }

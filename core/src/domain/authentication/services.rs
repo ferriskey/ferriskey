@@ -71,7 +71,7 @@ use crate::domain::{
         ports::{
             AdmitLoginInput, AuthService, AuthSessionRepository, ConsentRedirect, LoginActionGrant,
             LoginActionToken, LoginActionTokenRepository, LoginAdmission, LoginAdmissionPort,
-            SessionOrigin,
+            OwedLoginStep, SessionOrigin,
         },
         value_objects::{
             AuthenticationResult, CodeChallengeMethod, EndSessionInput, EndSessionOutput,
@@ -770,6 +770,13 @@ fn resolve_refresh_required_actions(
     }
 
     actions
+}
+
+/// What an account owes a login, with the facts that decided it.
+struct LoginStanding {
+    pending_step: Option<PendingAuthStep>,
+    roles: Vec<Role>,
+    has_otp_credential: bool,
 }
 
 fn pending_step_message(step: &mfa_policy::PendingAuthStep) -> String {
@@ -2825,7 +2832,7 @@ where
         user: &User,
         scope: &RealmScope,
         login: Option<&AuthSession>,
-    ) -> Result<(Option<PendingAuthStep>, Vec<Role>), CoreError> {
+    ) -> Result<LoginStanding, CoreError> {
         let credentials = self
             .credential_repository
             .get_credentials_by_user_id(user.id)
@@ -2847,18 +2854,24 @@ where
             login.level_still_owed(user.id, map)
         });
 
+        let has_otp_credential = credentials
+            .iter()
+            .any(|credential| matches!(credential.credential_type, CredentialType::Otp));
+
         let pending_step = mfa_policy::pending_auth_step(
             &user.required_actions,
             realm_settings.as_deref(),
             &user_roles,
-            credentials
-                .iter()
-                .any(|credential| matches!(credential.credential_type, CredentialType::Otp)),
+            has_otp_credential,
             credentials.iter().any(|credential| credential.temporary),
             requested_level,
         );
 
-        Ok((pending_step, user_roles))
+        Ok(LoginStanding {
+            pending_step,
+            roles: user_roles,
+            has_otp_credential,
+        })
     }
 
     async fn verify_refresh_token(
@@ -3092,7 +3105,11 @@ where
             return Err(CoreError::UserDisabled);
         }
 
-        let (pending_step, user_roles) = self
+        let LoginStanding {
+            pending_step,
+            roles: user_roles,
+            has_otp_credential,
+        } = self
             .resolve_pending_auth_step(&user, &params.realm, None)
             .await?;
 
@@ -3125,6 +3142,19 @@ where
             .bound_session_for_exchange(auth_session, &params.realm)
             .await?;
         let is_bound = bound_session.is_some();
+
+        let login_level = match &bound_session {
+            Some(session) => LevelOfAssurance::of(&session.authentication_factors),
+            None => LevelOfAssurance::of(&auth_session.factors_of(user.id)),
+        };
+        if mfa_policy::session_lacks_second_factor(has_otp_credential, login_level) {
+            warn!(
+                user_id = %user_id,
+                client_id = %params.client_id,
+                "Refused a code exchange: the login holds no second factor of an account that has one"
+            );
+            return Err(CoreError::InvalidAuthorizationCode);
+        }
         let user_session = match bound_session {
             Some(session) => session,
             None => {
@@ -3638,13 +3668,13 @@ where
     async fn issue_step_token(
         &self,
         scope: &RealmScope,
-        context: &LoginContext<'_>,
+        user: &User,
+        client: &Client,
         auth_session: &AuthSession,
         base_url: &str,
     ) -> Result<String, CoreError> {
         let settings = self.realm_settings_of(scope).await.ok();
         let temporary_lifetime = temporary_token_lifetime(settings.as_deref());
-        let user = &context.user;
         let iss = format!("{}/realms/{}", base_url, scope.name());
 
         let mut jwt_claim = JwtClaim::new(
@@ -3653,7 +3683,7 @@ where
             iss,
             vec![format!("{}-realm", scope.name()), "account".to_string()],
             ClaimsTyp::Temporary,
-            context.client.client_id.clone(),
+            client.client_id.clone(),
             user.email.clone(),
             auth_session.scope.clone(),
             temporary_lifetime,
@@ -4770,7 +4800,13 @@ where
         match login.pending_step {
             Some(PendingAuthStep::RequiredActions(required_actions)) => {
                 let token = self
-                    .issue_step_token(scope, &login.context, auth_session, base_url)
+                    .issue_step_token(
+                        scope,
+                        &login.context.user,
+                        login.context.client,
+                        auth_session,
+                        base_url,
+                    )
                     .await?;
 
                 Ok(AuthenticationResult {
@@ -4783,7 +4819,13 @@ where
             }
             Some(PendingAuthStep::OtpChallenge) => {
                 let token = self
-                    .issue_step_token(scope, &login.context, auth_session, base_url)
+                    .issue_step_token(
+                        scope,
+                        &login.context.user,
+                        login.context.client,
+                        auth_session,
+                        base_url,
+                    )
                     .await?;
 
                 Ok(AuthenticationResult {
@@ -4916,6 +4958,14 @@ where
             .map_err(|_| CoreError::GetUserCredentialsError)?
             .iter()
             .any(|cred| cred.credential_type == CredentialType::Otp);
+
+        if mfa_policy::session_lacks_second_factor(has_otp_credential, session_level) {
+            info!(
+                session_id = %session.get().id,
+                "The SSO session holds no second factor of an account that has one: the login must step up"
+            );
+            return Err(CoreError::ReauthenticationRequired);
+        }
 
         let required_actions = resolve_refresh_required_actions(
             &user.required_actions,
@@ -5469,6 +5519,48 @@ where
             }),
             None => Ok(LoginAdmission::Proceed),
         }
+    }
+
+    async fn owed_step(
+        &self,
+        user_id: Uuid,
+        auth_session: &AuthSession,
+        scope: &RealmScope,
+        base_url: &str,
+    ) -> Result<Option<OwedLoginStep>, CoreError> {
+        let user = self
+            .user_repository
+            .get_by_id(user_id)
+            .await?
+            .in_realm(scope)?
+            .into_inner();
+
+        let standing = self
+            .resolve_pending_auth_step(&user, scope, Some(auth_session))
+            .await?;
+
+        let Some(step) = mfa_policy::step_owed_at(
+            standing.pending_step,
+            standing.has_otp_credential,
+            LevelOfAssurance::of(&auth_session.factors_of(user_id)),
+        ) else {
+            return Ok(None);
+        };
+
+        let client = self
+            .client_repository
+            .get_by_id(scope.id(), auth_session.client_id)
+            .await
+            .map_err(|_| CoreError::InvalidClient)?
+            .in_realm(scope)
+            .map_err(|_| CoreError::InvalidClient)?
+            .into_inner();
+
+        let step_token = self
+            .issue_step_token(scope, &user, &client, auth_session, base_url)
+            .await?;
+
+        Ok(Some(OwedLoginStep { step, step_token }))
     }
 }
 
@@ -6279,7 +6371,7 @@ where
                 resumable.as_ref().map(|(auth_session, _)| auth_session),
             )
             .await?
-            .0;
+            .pending_step;
 
         // If the registration happened inside an active OIDC authorization flow
         // (a FERRISKEY_SESSION cookie was present), resume that flow by
@@ -6822,7 +6914,11 @@ where
             return Err(CoreError::Forbidden("account is disabled".to_string()));
         }
 
-        let (pending_step, user_roles) = self
+        let LoginStanding {
+            pending_step,
+            roles: user_roles,
+            ..
+        } = self
             .resolve_pending_auth_step(&user, &realm_scope, None)
             .await?;
 
