@@ -66,6 +66,7 @@ use crate::domain::{
 use ferriskey_aegis::ports::{ClientScopeMappingRepository, ClientScopeRepository};
 use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use ferriskey_domain::client::commands::{validate_supplied_client_secret, validate_supplied_uuid};
+use ferriskey_domain::client::value_objects::refuse_bound_browser_client;
 use tracing::warn;
 
 #[derive(Clone, Debug)]
@@ -285,28 +286,6 @@ fn ensure_update_allowed_for_source(
     Ok(())
 }
 
-const BROWSER_SYSTEM_CLIENTS: [&str; 2] = ["security-admin-console", "ferriskey-account"];
-
-fn ensure_browser_client_stays_unbound(
-    client: &Client,
-    payload: &UpdateClientRequest,
-) -> Result<(), CoreError> {
-    let client_id = payload.client_id.as_deref().unwrap_or(&client.client_id);
-    let bound = payload
-        .tls_client_certificate_bound_access_tokens
-        .unwrap_or(client.tls_client_certificate_bound_access_tokens);
-    let becomes_bound = bound
-        && (!client.tls_client_certificate_bound_access_tokens || client_id != client.client_id);
-
-    if becomes_bound && BROWSER_SYSTEM_CLIENTS.contains(&client_id) {
-        return Err(CoreError::InvalidClientAuthentication(format!(
-            "{client_id} signs in from a browser, which presents no client certificate, so its access tokens cannot be bound to one"
-        )));
-    }
-
-    Ok(())
-}
-
 impl<R, U, C, UR, W, RU, PLRU, WO, SA, RO, SE, CS, CSM> ClientService
     for ClientServiceImpl<R, U, C, UR, W, RU, PLRU, WO, SA, RO, SE, CS, CSM>
 where
@@ -352,6 +331,10 @@ where
             certificate_subject: input.certificate_subject,
         };
         auth.validate(input.public_client)?;
+        refuse_bound_browser_client(
+            &input.client_id,
+            input.tls_client_certificate_bound_access_tokens,
+        )?;
         CertificateRules::from(&scope)
             .named_at_creation(input.token_endpoint_auth_method)
             .check(CertificateUse {
@@ -1389,7 +1372,7 @@ where
             .in_realm(&scope)?;
 
         ensure_update_allowed_for_source(target.get(), &input.payload)?;
-        ensure_browser_client_stays_unbound(target.get(), &input.payload)?;
+        input.payload.keeps_browser_client_unbound(target.get())?;
 
         if realm.name == MASTER_REALM
             && changes_realm_management_client(target.get(), &input.payload)
@@ -1572,6 +1555,7 @@ mod tests {
     mod browser_system_clients {
         use super::source_restrictions::payload;
         use super::*;
+        use ferriskey_domain::client::value_objects::BROWSER_SYSTEM_CLIENTS;
 
         fn system_client(client_id: &str, bound: bool) -> Client {
             let realm = create_test_realm_with_name("master");
@@ -1590,10 +1574,8 @@ mod tests {
         #[test]
         fn the_console_and_account_clients_cannot_turn_bound_tokens_on() {
             for client_id in BROWSER_SYSTEM_CLIENTS {
-                let refused = ensure_browser_client_stays_unbound(
-                    &system_client(client_id, false),
-                    &binding(Some(true), None),
-                );
+                let refused = binding(Some(true), None)
+                    .keeps_browser_client_unbound(&system_client(client_id, false));
 
                 assert!(
                     matches!(refused, Err(CoreError::InvalidClientAuthentication(_))),
@@ -1604,10 +1586,8 @@ mod tests {
 
         #[test]
         fn a_bound_client_cannot_be_renamed_into_a_browser_system_client() {
-            let refused = ensure_browser_client_stays_unbound(
-                &system_client("app", true),
-                &binding(None, Some("security-admin-console")),
-            );
+            let refused = binding(None, Some("security-admin-console"))
+                .keeps_browser_client_unbound(&system_client("app", true));
 
             assert!(matches!(
                 refused,
@@ -1619,20 +1599,36 @@ mod tests {
         fn a_console_bound_before_the_rule_can_still_be_edited_and_unbound() {
             let stored = system_client("security-admin-console", true);
 
-            assert!(ensure_browser_client_stays_unbound(&stored, &binding(None, None)).is_ok());
             assert!(
-                ensure_browser_client_stays_unbound(&stored, &binding(Some(false), None)).is_ok()
+                binding(None, None)
+                    .keeps_browser_client_unbound(&stored)
+                    .is_ok()
             );
+            assert!(
+                binding(Some(false), None)
+                    .keeps_browser_client_unbound(&stored)
+                    .is_ok()
+            );
+        }
+
+        #[test]
+        fn the_console_and_account_clients_cannot_be_created_bound() {
+            for client_id in BROWSER_SYSTEM_CLIENTS {
+                assert!(matches!(
+                    refuse_bound_browser_client(client_id, true),
+                    Err(CoreError::InvalidClientAuthentication(_))
+                ));
+                assert!(refuse_bound_browser_client(client_id, false).is_ok());
+            }
+            assert!(refuse_bound_browser_client("app", true).is_ok());
         }
 
         #[test]
         fn other_clients_may_turn_bound_tokens_on() {
             assert!(
-                ensure_browser_client_stays_unbound(
-                    &system_client("app", false),
-                    &binding(Some(true), None),
-                )
-                .is_ok()
+                binding(Some(true), None)
+                    .keeps_browser_client_unbound(&system_client("app", false))
+                    .is_ok()
             );
         }
     }

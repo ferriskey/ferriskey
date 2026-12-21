@@ -777,6 +777,33 @@ fn the_browser_system_clients_refuse_bound_tokens() {
             .await
             .expect("read the client");
             assert!(!stored, "{client_id} must stay unbound");
+
+            let renamed = server
+                .patch(&app.path(&format!("/clients/{id}")))
+                .add_header("Authorization", format!("Bearer {token}"))
+                .json(&json!({ "client_id": format!("{client_id}-old") }))
+                .await;
+            assert_eq!(renamed.status_code(), 200, "{}", renamed.text());
+
+            let (_, created_bound) = create_client_response(
+                &server,
+                app,
+                json!({
+                    "client_id": client_id,
+                    "public_client": true,
+                    "client_type": "public",
+                    "service_account_enabled": false,
+                    "oauth_device_code_grant_enabled": false,
+                    BOUND: true,
+                }),
+            )
+            .await;
+            assert_eq!(
+                created_bound.status_code(),
+                400,
+                "{client_id}: {}",
+                created_bound.text()
+            );
         }
     });
 }
