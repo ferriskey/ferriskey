@@ -360,10 +360,87 @@ mod tests {
 
     const S256_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
-    /// Sign in as admin through the browser login and return the
-    /// `FERRISKEY_SSO` cookie the verification page authenticates with.
-    async fn sign_in(server: &TestServer) -> String {
-        let authorize = server
+    const OTP_SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+
+    async fn seed_user() -> (Uuid, String) {
+        let user_id = Uuid::new_v4();
+        let username = format!("device-user-{}", user_id.simple());
+        let mut tx = shared_ctx()
+            .pool
+            .begin()
+            .await
+            .expect("begin seeding a user");
+
+        for statement in [
+            "CREATE TEMP TABLE seeded_user ON COMMIT DROP AS \
+             SELECT * FROM users WHERE username = 'admin'",
+            "UPDATE seeded_user SET id = $1, username = $2, email = $2 || '@test.local'",
+            "INSERT INTO users SELECT * FROM seeded_user",
+            "CREATE TEMP TABLE seeded_password ON COMMIT DROP AS \
+             SELECT c.* FROM credentials c JOIN users u ON u.id = c.user_id \
+             WHERE u.username = 'admin' AND c.credential_type = 'password'",
+            "UPDATE seeded_password SET id = gen_random_uuid(), user_id = $1",
+            "INSERT INTO credentials SELECT * FROM seeded_password",
+        ] {
+            let mut query = sqlx::query(statement);
+            if statement.contains("$1") {
+                query = query.bind(user_id);
+            }
+            if statement.contains("$2") {
+                query = query.bind(&username);
+            }
+            query
+                .execute(&mut *tx)
+                .await
+                .unwrap_or_else(|e| panic!("seed a user ({statement}): {e}"));
+        }
+
+        tx.commit().await.expect("commit the seeded user");
+
+        (user_id, username)
+    }
+
+    async fn enrol_otp(user_id: Uuid) {
+        sqlx::query(
+            "INSERT INTO credentials (id, credential_type, user_id, secret_data, \
+             credential_data, user_label) \
+             VALUES ($1, 'otp', $2, $3, '{}'::jsonb, 'test-authenticator')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user_id)
+        .bind(OTP_SECRET)
+        .execute(&shared_ctx().pool)
+        .await
+        .expect("enrol an authenticator");
+    }
+
+    fn totp_code_for(secret_base32: &str) -> String {
+        use hmac::{Hmac, KeyInit, Mac};
+        use sha1::Sha1;
+
+        let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, secret_base32)
+            .expect("the enrolled secret decodes as base32");
+        let counter = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time after the unix epoch")
+            .as_secs()
+            / 30;
+
+        let mut mac = Hmac::<Sha1>::new_from_slice(&secret).expect("hmac accepts any key length");
+        mac.update(&counter.to_be_bytes());
+        let digest = mac.finalize().into_bytes();
+
+        let offset = (digest[19] & 0x0f) as usize;
+        let truncated = ((digest[offset] as u32 & 0x7f) << 24)
+            | ((digest[offset + 1] as u32) << 16)
+            | ((digest[offset + 2] as u32) << 8)
+            | (digest[offset + 3] as u32);
+
+        format!("{:06}", truncated % 1_000_000)
+    }
+
+    async fn start_browser_login(server: &TestServer) -> TestResponse {
+        server
             .get(&format!("/realms/{}/protocol/openid-connect/auth", realm()))
             .add_query_param("response_type", "code")
             .add_query_param("client_id", "ferriskey-admin")
@@ -379,23 +456,68 @@ mod tests {
             .add_query_param("state", "st")
             .add_query_param("code_challenge", S256_CHALLENGE)
             .add_query_param("code_challenge_method", "S256")
-            .await;
+            .await
+    }
 
+    async fn password_step(
+        server: &TestServer,
+        authorize: &TestResponse,
+        username: &str,
+    ) -> TestResponse {
         let login = server
             .post(&format!("/realms/{}/login-actions/authenticate", realm()))
             .add_cookie(authorize.cookie("FERRISKEY_SESSION"))
             .add_query_param("client_id", "ferriskey-admin")
-            .json(&json!({ "username": "admin", "password": "admin" }))
+            .json(&json!({ "username": username, "password": "admin" }))
             .await;
 
         assert_eq!(
             login.status_code(),
             200,
-            "admin login failed: {}",
+            "login of {username} failed: {}",
             login.text()
         );
 
-        login.cookie("FERRISKEY_SSO").value().to_string()
+        login
+    }
+
+    async fn sign_in_as(server: &TestServer, username: &str) -> String {
+        let authorize = start_browser_login(server).await;
+
+        password_step(server, &authorize, username)
+            .await
+            .cookie("FERRISKEY_SSO")
+            .value()
+            .to_string()
+    }
+
+    async fn sign_in(server: &TestServer) -> String {
+        sign_in_as(server, "admin").await
+    }
+
+    async fn sign_in_with_otp(server: &TestServer, username: &str) -> String {
+        let authorize = start_browser_login(server).await;
+        let session_code = authorize.cookie("FERRISKEY_SESSION").value().to_string();
+        let step_token = password_step(server, &authorize, username)
+            .await
+            .cookie("FERRISKEY_LOGIN_ACTION")
+            .value()
+            .to_string();
+
+        let otp_step = server
+            .post(&format!("/realms/{}/login-actions/challenge-otp", realm()))
+            .add_header(
+                "Cookie",
+                HeaderValue::from_str(&format!(
+                    "FERRISKEY_SESSION={session_code}; FERRISKEY_LOGIN_ACTION={step_token}"
+                ))
+                .expect("cookie header"),
+            )
+            .json(&json!({ "code": totp_code_for(OTP_SECRET) }))
+            .await;
+        assert_eq!(otp_step.status_code(), 200, "{}", otp_step.text());
+
+        otp_step.cookie("FERRISKEY_SSO").value().to_string()
     }
 
     fn sso_cookie_header(sso: &str) -> HeaderValue {
@@ -473,6 +595,32 @@ mod tests {
                 .as_str()
                 .expect("access_token in poll response");
             assert!(!access_token.is_empty(), "access_token must not be empty");
+        });
+    }
+
+    #[test]
+    #[ignore]
+    fn an_account_with_an_otp_gets_its_tokens_after_a_two_factor_login() {
+        let server = make_server();
+        rt().block_on(async {
+            let admin_token = get_admin_token(&server).await;
+            let client_id = create_device_client(&server, &admin_token).await;
+            let (user_id, username) = seed_user().await;
+            enrol_otp(user_id).await;
+
+            let init_body = initiate(&server, &client_id, Some("openid")).await;
+            let device_code = init_body["device_code"].as_str().expect("device_code");
+            let user_code = init_body["user_code"].as_str().expect("user_code");
+
+            let sso = sign_in_with_otp(&server, &username).await;
+            let approval = verify(&server, &sso, user_code, "approve").await;
+            assert_eq!(approval.status_code(), 200, "{}", approval.text());
+
+            let poll_resp = poll(&server, &client_id, device_code).await;
+            assert_eq!(poll_resp.status_code(), 200, "{}", poll_resp.text());
+            let body: Value = poll_resp.json();
+            let claims = decode_jwt_payload(body["access_token"].as_str().expect("access_token"));
+            assert_eq!(claims["sub"], user_id.to_string(), "{claims:?}");
         });
     }
 
