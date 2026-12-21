@@ -795,10 +795,17 @@ fn pending_step_message(step: &mfa_policy::PendingAuthStep) -> String {
     }
 }
 
+fn owed_step_sentence(step: &mfa_policy::PendingAuthStep) -> String {
+    format!(
+        "Tokens cannot be issued for this account because {}.",
+        pending_step_message(step)
+    )
+}
+
 fn pending_step_refusal(step: &mfa_policy::PendingAuthStep) -> CoreError {
     CoreError::Forbidden(format!(
-        "Tokens cannot be issued for this account because {}. Sign in through the browser-based authorization_code flow to complete the remaining step.",
-        pending_step_message(step)
+        "{} Sign in through the browser-based authorization_code flow to complete the remaining step.",
+        owed_step_sentence(step)
     ))
 }
 
@@ -817,6 +824,17 @@ fn refuse_token_issuance_when_actions_pending(
     match step {
         Some(step @ mfa_policy::PendingAuthStep::RequiredActions(_)) => {
             Err(pending_step_refusal(step))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn refuse_token_issuance_after_browser_login(
+    step: Option<&mfa_policy::PendingAuthStep>,
+) -> Result<(), CoreError> {
+    match step {
+        Some(step @ mfa_policy::PendingAuthStep::RequiredActions(_)) => {
+            Err(CoreError::Forbidden(owed_step_sentence(step)))
         }
         _ => Ok(()),
     }
@@ -6924,7 +6942,7 @@ where
             .await?;
 
         let refusal = if input.browser_login_completed {
-            refuse_token_issuance_when_actions_pending(pending_step.as_ref())
+            refuse_token_issuance_after_browser_login(pending_step.as_ref())
         } else {
             refuse_token_issuance_when_step_pending(pending_step.as_ref())
         };
@@ -8393,7 +8411,8 @@ mod tests {
     }
 
     use super::{
-        refuse_token_issuance_when_actions_pending, refuse_token_issuance_when_step_pending,
+        refuse_token_issuance_after_browser_login, refuse_token_issuance_when_actions_pending,
+        refuse_token_issuance_when_step_pending,
     };
     use crate::domain::trident::mfa_policy::{PendingAuthStep, pending_auth_step};
 
@@ -8412,6 +8431,22 @@ mod tests {
             has_temporary_password,
             None,
         )
+    }
+
+    #[test]
+    fn a_refusal_after_a_browser_login_names_no_other_flow() {
+        let owed = step(&[], true, false, false);
+
+        assert!(matches!(
+            refuse_token_issuance_after_browser_login(owed.as_ref()),
+            Err(CoreError::Forbidden(reason))
+                if reason == "Tokens cannot be issued for this account because the required action(s) configure_otp are still owed."
+        ));
+        assert!(
+            refuse_token_issuance_after_browser_login(step(&[], false, true, false).as_ref())
+                .is_ok()
+        );
+        assert!(refuse_token_issuance_after_browser_login(None).is_ok());
     }
 
     #[test]

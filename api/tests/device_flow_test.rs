@@ -414,6 +414,32 @@ mod tests {
         .expect("enrol an authenticator");
     }
 
+    async fn hold_to_mfa(user_id: Uuid) {
+        let role_id = Uuid::new_v4();
+
+        sqlx::query(
+            "INSERT INTO roles (id, name, description, permissions, realm_id, require_mfa, \
+             created_at, updated_at) \
+             SELECT $1, $2, NULL, 0, realm_id, true, NOW(), NOW() FROM users WHERE id = $3",
+        )
+        .bind(role_id)
+        .bind(format!("mfa-{}", role_id.simple()))
+        .bind(user_id)
+        .execute(&shared_ctx().pool)
+        .await
+        .expect("create a role that requires mfa");
+
+        sqlx::query(
+            "INSERT INTO user_role (user_id, role_id, created_at, updated_at) \
+             VALUES ($1, $2, NOW(), NOW())",
+        )
+        .bind(user_id)
+        .bind(role_id)
+        .execute(&shared_ctx().pool)
+        .await
+        .expect("assign the role");
+    }
+
     async fn put_under_maintenance(client_id: &str, reason: &str) {
         sqlx::query(
             "UPDATE clients SET maintenance_enabled = true, maintenance_reason = $1 \
@@ -633,6 +659,36 @@ mod tests {
             let body: Value = poll_resp.json();
             let claims = decode_jwt_payload(body["access_token"].as_str().expect("access_token"));
             assert_eq!(claims["sub"], user_id.to_string(), "{claims:?}");
+        });
+    }
+
+    #[test]
+    #[ignore]
+    fn an_account_held_to_mfa_without_an_otp_is_still_refused() {
+        let server = make_server();
+        rt().block_on(async {
+            let admin_token = get_admin_token(&server).await;
+            let client_id = create_device_client(&server, &admin_token).await;
+            let (user_id, username) = seed_user().await;
+            let sso = sign_in_as(&server, &username).await;
+            hold_to_mfa(user_id).await;
+
+            let init_body = initiate(&server, &client_id, Some("openid")).await;
+            let device_code = init_body["device_code"].as_str().expect("device_code");
+            let user_code = init_body["user_code"].as_str().expect("user_code");
+
+            let approval = verify(&server, &sso, user_code, "approve").await;
+            assert_eq!(approval.status_code(), 200, "{}", approval.text());
+
+            let poll_resp = poll(&server, &client_id, device_code).await;
+            assert_eq!(poll_resp.status_code(), 400, "{}", poll_resp.text());
+            let body: Value = poll_resp.json();
+            assert_eq!(body["error"], "access_denied", "{body:?}");
+            assert_eq!(
+                body["error_description"],
+                "Tokens cannot be issued for this account because the required action(s) configure_otp are still owed.",
+                "{body:?}"
+            );
         });
     }
 
