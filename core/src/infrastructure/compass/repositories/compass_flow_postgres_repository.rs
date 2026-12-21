@@ -45,6 +45,12 @@ impl SortColumn<compass_flows::Entity> for FlowSortField {
     }
 }
 
+const ERROR_CODE_MAX_CHARS: usize = 100;
+
+fn fit_error_code(code: &str) -> String {
+    code.chars().take(ERROR_CODE_MAX_CHARS).collect()
+}
+
 fn listing_select(realm_id: Uuid, filter: &FlowFilter) -> Select<compass_flows::Entity> {
     use compass_flows::Column;
 
@@ -139,8 +145,10 @@ impl CompassFlowRepository for PostgresCompassFlowRepository {
             .collect();
         let step_statuses: Vec<String> = steps.iter().map(|step| step.status.to_string()).collect();
         let step_durations: Vec<Option<i64>> = steps.iter().map(|step| step.duration_ms).collect();
-        let step_error_codes: Vec<Option<String>> =
-            steps.iter().map(|step| step.error_code.clone()).collect();
+        let step_error_codes: Vec<Option<String>> = steps
+            .iter()
+            .map(|step| step.error_code.as_deref().map(fit_error_code))
+            .collect();
         let step_error_messages: Vec<Option<String>> = steps
             .iter()
             .map(|step| step.error_message.clone())
@@ -659,7 +667,7 @@ mod db_tests {
     use sqlx::Executor as _;
     use uuid::Uuid;
 
-    use super::PostgresCompassFlowRepository;
+    use super::{ERROR_CODE_MAX_CHARS, PostgresCompassFlowRepository};
     use crate::infrastructure::compass::repositories::PostgresCompassFlowStepRepository;
 
     struct Fixture {
@@ -903,6 +911,55 @@ mod db_tests {
                 .expect("read the orphan steps")
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn an_error_code_longer_than_its_column_does_not_lose_the_batch() {
+        let fixture = setup().await;
+        let flow_id = started_flow(&fixture).await;
+        let other_flow_id = started_flow(&fixture).await;
+        let long_code = "é".repeat(ERROR_CODE_MAX_CHARS + 5);
+
+        fixture
+            .flows
+            .write_batch(
+                vec![
+                    step(
+                        &flow_id,
+                        FlowStepName::TokenExchange,
+                        StepOutcome::failure(long_code.clone()),
+                    ),
+                    step(
+                        &other_flow_id,
+                        FlowStepName::Authorize,
+                        StepOutcome::success(),
+                    ),
+                ],
+                vec![completion(other_flow_id.0, FlowStatus::Success, None)],
+            )
+            .await
+            .expect("a long error code must not fail the batch");
+
+        let stored_steps = fixture
+            .steps
+            .get_steps_for_flow(flow_id.0)
+            .await
+            .expect("read the steps");
+        assert_eq!(stored_steps.len(), 1);
+        assert_eq!(
+            stored_steps[0].error_code.as_deref(),
+            Some("é".repeat(ERROR_CODE_MAX_CHARS).as_str())
+        );
+        let other = fixture
+            .flows
+            .get_flow_by_id(other_flow_id.0)
+            .await
+            .expect("read the other flow")
+            .expect("the other flow exists")
+            .across_realms();
+        assert_eq!(other.status, FlowStatus::Success);
+        assert_eq!(other.steps.len(), 1);
     }
 
     #[tokio::test]

@@ -355,10 +355,6 @@ fn elapsed_since(started_at: DateTime<Utc>) -> i64 {
     (Utc::now() - started_at).num_milliseconds()
 }
 
-fn error_code(error: &CoreError) -> String {
-    format!("{error:?}")
-}
-
 pub fn format_login_url(client_id: &str, redirect_uri: &str, relay_state: Option<&str>) -> String {
     format!(
         "?client_id={}&redirect_uri={}&state={}",
@@ -399,7 +395,7 @@ where
                 self.flow_recorder.record_step(
                     flow_id.clone(),
                     FlowStepName::SamlAuthnRequest,
-                    StepOutcome::failure(error_code(&rejection.error))
+                    StepOutcome::refused(&rejection.error)
                         .with_duration(duration)
                         .with_message(Some(rejection.reason)),
                 );
@@ -464,7 +460,7 @@ where
                 self.flow_recorder.record_step(
                     flow_id.clone(),
                     FlowStepName::SamlAuthnRequest,
-                    StepOutcome::failure(error_code(&error))
+                    StepOutcome::refused(&error)
                         .with_duration(duration)
                         .with_message(Some(reason.to_string())),
                 );
@@ -568,7 +564,7 @@ where
                 self.flow_recorder.record_step(
                     flow_id.clone(),
                     FlowStepName::SamlAssertion,
-                    StepOutcome::failure(error_code(error))
+                    StepOutcome::refused(error)
                         .with_duration(duration)
                         .with_message(Some(error.to_string())),
                 );
@@ -1298,7 +1294,7 @@ pub(crate) mod tests {
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].step_name, FlowStepName::SamlAuthnRequest);
         assert_eq!(steps[0].status, StepStatus::Failure);
-        assert_eq!(steps[0].error_code.as_deref(), Some("InvalidRedirectUri"));
+        assert_eq!(steps[0].error_code.as_deref(), Some("invalid_redirect_uri"));
         assert!(
             steps[0]
                 .error_message
@@ -1721,7 +1717,7 @@ pub(crate) mod tests {
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].step_name, FlowStepName::SamlAssertion);
         assert_eq!(steps[0].status, StepStatus::Failure);
-        assert_eq!(steps[0].error_code.as_deref(), Some("UserDisabled"));
+        assert_eq!(steps[0].error_code.as_deref(), Some("user_disabled"));
 
         let (status, _) = completion(&recorded).expect("a dead login must not stay pending");
         assert_eq!(status, &FlowStatus::Failure);
