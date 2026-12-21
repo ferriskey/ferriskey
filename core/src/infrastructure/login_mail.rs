@@ -172,7 +172,7 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
             i32::try_from(mail.attempt_count).map_err(|_| CoreError::InternalServerError)?;
 
         self.db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 INSERT_SQL,
                 [
@@ -241,7 +241,7 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
 
         let issued = self
             .db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 sql,
                 [
@@ -262,7 +262,7 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
 
     async fn complete(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
         self.db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 COMPLETE_SQL,
                 [mail.id.into(), mail.leased_until.into()],
@@ -280,7 +280,7 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
         };
 
         self.db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 sql,
                 [
@@ -303,7 +303,7 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
         next_attempt_at: DateTime<Utc>,
     ) -> Result<(), CoreError> {
         self.db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 RETRY_SQL,
                 [
@@ -829,7 +829,10 @@ mod tests {
             .await
             .expect("connect admin pool");
         admin_pool
-            .execute(sqlx::query(&format!(r#"CREATE SCHEMA "{}""#, schema)))
+            .execute(sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"CREATE SCHEMA "{}""#,
+                schema
+            ))))
             .await
             .expect("create test schema");
 

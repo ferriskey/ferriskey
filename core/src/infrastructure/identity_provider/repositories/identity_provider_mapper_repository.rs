@@ -99,7 +99,7 @@ async fn exists(
     sql: &str,
     values: Vec<Value>,
 ) -> Result<bool, CoreError> {
-    txn.query_one(statement(sql, values))
+    txn.query_one_raw(statement(sql, values))
         .await
         .map(|row| row.is_some())
         .map_err(storage_error("lookup"))
@@ -110,7 +110,7 @@ async fn affected(
     sql: &str,
     values: Vec<Value>,
 ) -> Result<u64, CoreError> {
-    txn.execute(statement(sql, values))
+    txn.execute_raw(statement(sql, values))
         .await
         .map(|result| result.rows_affected())
         .map_err(storage_error("write"))
@@ -153,7 +153,7 @@ async fn release_grant(
     key: &str,
 ) -> Result<Option<String>, CoreError> {
     let released = txn
-        .query_one(statement(
+        .query_one_raw(statement(
             "DELETE FROM identity_provider_mapper_grants \
              WHERE mapper_id = $1 AND user_id = $2 AND target_kind = $3 AND target_key = $4 \
              RETURNING assignment_id",
@@ -185,7 +185,7 @@ async fn grant_role(
     }
 
     let inserted = txn
-        .query_one(statement(
+        .query_one_raw(statement(
             "INSERT INTO user_role (user_id, role_id) VALUES ($1, $2) \
              ON CONFLICT (user_id, role_id) DO NOTHING \
              RETURNING (EXTRACT(EPOCH FROM created_at) * 1000000)::BIGINT AS assigned_at",
@@ -284,7 +284,7 @@ async fn set_attribute(
         return Ok(EffectOutcome::Skipped(MapperSkip::ClaimShape));
     }
     let written = txn
-        .query_one(statement(
+        .query_one_raw(statement(
             "INSERT INTO user_attributes (id, user_id, realm_id, key, value) \
              VALUES ($1, $2, $3, $4, $5) \
              ON CONFLICT (user_id, key) DO UPDATE \
@@ -428,7 +428,7 @@ async fn revoke_all_grants_but(
         .filter_map(target_columns)
         .map(|(kind, key)| serde_json::json!([kind, key]))
         .collect();
-    txn.execute(statement(
+    txn.execute_raw(statement(
         "WITH released AS ( \
              DELETE FROM identity_provider_mapper_grants AS g \
              USING identity_provider_mappers AS updated, identity_provider_mappers AS owner \
@@ -759,7 +759,7 @@ mod tests {
     }
 
     async fn run(pool: &PgPool, sql: &str, ids: &[Uuid]) {
-        let mut query = sqlx::query(sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for id in ids {
             query = query.bind(*id);
         }
@@ -770,7 +770,7 @@ mod tests {
     }
 
     async fn count(pool: &PgPool, sql: &str, ids: &[Uuid]) -> i64 {
-        let mut query = sqlx::query_scalar(sql);
+        let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql));
         for id in ids {
             query = query.bind(*id);
         }
@@ -2043,11 +2043,13 @@ mod tests {
     }
 
     async fn dump(pool: &PgPool, sql: &str, realm_id: Uuid) -> Vec<Value> {
-        sqlx::query_scalar(&format!("SELECT to_jsonb(t) FROM ({sql}) t"))
-            .bind(realm_id)
-            .fetch_all(pool)
-            .await
-            .expect("dump")
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT to_jsonb(t) FROM ({sql}) t"
+        )))
+        .bind(realm_id)
+        .fetch_all(pool)
+        .await
+        .expect("dump")
     }
 
     async fn make_exportable(world: &World) -> SecretCipher {
