@@ -72,6 +72,13 @@ impl CertificateRules {
         }
     }
 
+    pub fn on_authentication(self) -> Self {
+        Self {
+            bound_access_tokens: false,
+            ..self
+        }
+    }
+
     pub fn named_at_creation(self, method: Option<TokenEndpointAuthMethod>) -> Self {
         Self {
             certificate_authentication: self.certificate_authentication && method.is_some(),
@@ -168,6 +175,23 @@ mod tests {
             Err(CertificateRuleViolation::UnboundAccessTokens)
         );
         assert_eq!(rule.check(confidential(secret, true)), Ok(()));
+    }
+
+    #[test]
+    fn only_the_first_rule_is_read_where_no_token_is_asked_for() {
+        let rules = BOTH.on_authentication();
+
+        assert_eq!(
+            rules.check(confidential(TokenEndpointAuthMethod::TlsClientAuth, false)),
+            Ok(())
+        );
+        assert_eq!(
+            rules.check(confidential(
+                TokenEndpointAuthMethod::ClientSecretBasic,
+                true
+            )),
+            Err(CertificateRuleViolation::AuthenticationMethod)
+        );
     }
 
     #[test]

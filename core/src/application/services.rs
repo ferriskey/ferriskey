@@ -1023,6 +1023,9 @@ impl ApplicationService {
             )
             .await
             .map_err(device_flow_client_error)?;
+        CertificateRules::from(&realm_scope)
+            .check(CertificateUse::from(&client))
+            .map_err(|_| DeviceFlowError::UnauthorizedClient)?;
 
         let scope = self
             .auth_service
@@ -1187,6 +1190,9 @@ impl ApplicationService {
                 ClientGrant::PushedAuthorization,
             )
             .await?;
+        CertificateRules::from(&scope)
+            .check(CertificateUse::from(&client))
+            .map_err(|violation| CoreError::UnauthorizedClient(violation.to_string()))?;
 
         let auth_input = AuthInput {
             client_id: client.client_id.clone(),

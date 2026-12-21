@@ -9,11 +9,14 @@ use common::mtls::{
 };
 use common::{TRUSTED_PROXY, TestApp, app, decode_unverified, mtls_app, rt};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 const AUTHENTICATION: &str = "require_client_certificate_authentication";
 const BOUND_TOKENS: &str = "require_certificate_bound_access_tokens";
 const BOUND: &str = "tls_client_certificate_bound_access_tokens";
 const PASSWORD: &str = "Realm-Rules-Passw0rd!";
+const CALLBACK: &str = "https://app.example/callback";
+const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
 static REALM_SETTINGS: Mutex<()> = Mutex::new(());
 
@@ -500,5 +503,110 @@ fn the_rules_reach_dynamic_registration_and_every_grant() {
             exchanged_before.text()
         );
         assert_eq!(error_of(&exchanged), "unauthorized_client");
+    });
+}
+
+async fn answers_outside_the_token_endpoint(
+    app: &TestApp,
+    server: &TestServer,
+    client: &CreatedClient,
+    token: &str,
+) -> [(&'static str, u16, Value); 4] {
+    let credentials = [
+        ("client_id", client.client_id.as_str()),
+        (
+            "client_secret",
+            client.secret.as_deref().expect("client secret"),
+        ),
+    ];
+    let send = |path: &str, parameters: &[(&str, &str)]| {
+        let form: Vec<(&str, &str)> = credentials.iter().chain(parameters).copied().collect();
+        server.post(&app.oidc(path)).form(&form)
+    };
+
+    let introspected = send("token/introspect", &[("token", token)]).await;
+    let pushed = send(
+        "ext/par/request",
+        &[
+            ("redirect_uri", CALLBACK),
+            ("response_type", "code"),
+            ("scope", "openid"),
+            ("state", "pushed-state"),
+            ("code_challenge", PKCE_CHALLENGE),
+            ("code_challenge_method", "S256"),
+        ],
+    )
+    .await;
+    let device_started = send("auth/device", &[]).await;
+    let revoked = send("revoke", &[("token", token)]).await;
+
+    [
+        ("introspection", introspected),
+        ("pushed authorization", pushed),
+        ("device authorization", device_started),
+        ("revocation", revoked),
+    ]
+    .map(|(name, response)| (name, response.status_code().as_u16(), error_of(&response)))
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn spec_2133_4_the_rules_reach_every_endpoint_a_client_authenticates_at_but_revocation() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = app.server_reached_from(TRUSTED_PROXY);
+        let client = create_client(&server, app, json!({})).await;
+        sqlx::query(
+            "INSERT INTO redirect_uris (id, client_id, value, enabled) VALUES ($1,$2,$3,true)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(client.id)
+        .bind(CALLBACK)
+        .execute(&app.pool)
+        .await
+        .expect("insert redirect uri");
+        let signed_in = secret_credentials(&server, app, &client).await;
+        assert_eq!(signed_in.status_code(), 200, "{}", signed_in.text());
+        let token = signed_in.json::<Value>()["access_token"]
+            .as_str()
+            .expect("access token")
+            .to_string();
+
+        with_rules(app, &server, json!({ AUTHENTICATION: true })).await;
+        let by_secret = answers_outside_the_token_endpoint(app, &server, &client, &token).await;
+        with_rules(app, &server, json!({ BOUND_TOKENS: true })).await;
+        let unbound = answers_outside_the_token_endpoint(app, &server, &client, &token).await;
+        with_rules(app, &server, json!({})).await;
+        let once_lifted = answers_outside_the_token_endpoint(app, &server, &client, &token).await;
+
+        let refused = json!("unauthorized_client");
+        assert_eq!(
+            by_secret,
+            [
+                ("introspection", 400, refused.clone()),
+                ("pushed authorization", 400, refused.clone()),
+                ("device authorization", 400, refused.clone()),
+                ("revocation", 200, Value::Null),
+            ]
+        );
+        assert_eq!(
+            unbound,
+            [
+                ("introspection", 200, Value::Null),
+                ("pushed authorization", 400, refused.clone()),
+                ("device authorization", 400, refused),
+                ("revocation", 200, Value::Null),
+            ]
+        );
+        assert_eq!(
+            once_lifted,
+            [
+                ("introspection", 200, Value::Null),
+                ("pushed authorization", 201, Value::Null),
+                ("device authorization", 200, Value::Null),
+                ("revocation", 200, Value::Null),
+            ]
+        );
     });
 }

@@ -6528,6 +6528,10 @@ where
             ClientGrant::Introspection,
         )
         .await?;
+        CertificateRules::from(&scope)
+            .on_authentication()
+            .check(CertificateUse::from(&client))
+            .map_err(|violation| CoreError::UnauthorizedClient(violation.to_string()))?;
 
         let token = input.token;
 
