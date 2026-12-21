@@ -91,6 +91,8 @@ spec:
               value: {{ .header | quote }}
             - name: SERVER_CLIENT_CERT_TRUSTED_PROXIES
               value: {{ .trustedProxies | join "," | quote }}
+            - name: SERVER_CLIENT_CERT_PORT
+              value: {{ .port | quote }}
             {{- if .host }}
             {{- $apiUrl := urlParse ($.Values.webapp.api.url | default "") }}
             - name: SERVER_PUBLIC_URL
@@ -125,6 +127,13 @@ spec:
             - name: http
               containerPort: {{ .Values.api.server.port }}
               protocol: TCP
+            {{- with .Values.api.server.clientCertificate }}
+            {{- if .header }}
+            - name: client-cert
+              containerPort: {{ .port }}
+              protocol: TCP
+            {{- end }}
+            {{- end }}
           {{- with .Values.api.readinessProbe }}
           readinessProbe:
             {{- toYaml . | nindent 12 }}

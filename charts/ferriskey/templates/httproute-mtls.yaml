@@ -28,5 +28,5 @@ spec:
             hostname: {{ .Values.publicHost | quote }}
       backendRefs:
         - name: {{ include "ferriskey.api.name" . }}
-          port: {{ .Values.api.server.port }}
+          port: {{ .Values.api.server.clientCertificate.port }}
 {{- end }}

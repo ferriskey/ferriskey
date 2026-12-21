@@ -593,13 +593,17 @@ impl ServerArgs {
 }
 
 #[derive(clap::Args, Debug, Clone)]
-#[group(requires_all = ["SERVER_CLIENT_CERT_HEADER", "SERVER_CLIENT_CERT_TRUSTED_PROXIES"])]
+#[group(requires_all = [
+    "SERVER_CLIENT_CERT_HEADER",
+    "SERVER_CLIENT_CERT_TRUSTED_PROXIES",
+    "SERVER_CLIENT_CERT_PORT",
+])]
 pub struct ClientCertificateArgs {
     #[arg(
         long = "server-client-cert-header",
         env = "SERVER_CLIENT_CERT_HEADER",
         name = "SERVER_CLIENT_CERT_HEADER",
-        long_help = "The request header in which the TLS-terminating proxy forwards the client certificate, as an RFC 9440 byte sequence (Client-Cert) or as percent-encoded PEM (nginx $ssl_client_escaped_cert). Setting it turns client certificate handling on. The proxy must overwrite this header on every request it forwards: a value sent by a client would otherwise be taken for a certificate the proxy saw.",
+        long_help = "The request header in which the TLS-terminating proxy forwards the client certificate, as an RFC 9440 byte sequence (Client-Cert) or as percent-encoded PEM (nginx $ssl_client_escaped_cert). Setting it turns client certificate handling on. It is read on SERVER_CLIENT_CERT_PORT only. The proxy must overwrite this header on every request it forwards to that port: a value sent by a client would otherwise be taken for a certificate the proxy saw.",
         required = false
     )]
     pub header: HeaderName,
@@ -609,10 +613,18 @@ pub struct ClientCertificateArgs {
         name = "SERVER_CLIENT_CERT_TRUSTED_PROXIES",
         num_args = 1..,
         value_delimiter = ',',
-        long_help = "The proxies allowed to set SERVER_CLIENT_CERT_HEADER, comma-separated, each an IP address or a CIDR network. The header is read only when the TCP peer is one of them and ignored from anyone else.",
+        long_help = "The proxies allowed to set SERVER_CLIENT_CERT_HEADER, comma-separated, each an IP address or a CIDR network. The header is read only on SERVER_CLIENT_CERT_PORT and only when the TCP peer is one of them, and ignored from anyone else.",
         required = false
     )]
     pub trusted_proxies: Vec<TrustedNetwork>,
+    #[arg(
+        long = "server-client-cert-port",
+        env = "SERVER_CLIENT_CERT_PORT",
+        name = "SERVER_CLIENT_CERT_PORT",
+        long_help = "The port on which SERVER_CLIENT_CERT_HEADER is read. Route the host where clients present their certificate to this port, and every other route to SERVER_PORT: the header is never read on SERVER_PORT or SERVER_MTLS_PORT, whoever sends it. This port never asks for a certificate in the TLS handshake. Must differ from SERVER_PORT and SERVER_MTLS_PORT.",
+        required = false
+    )]
+    pub port: u16,
 }
 
 impl ClientCertificateArgs {
@@ -798,19 +810,22 @@ mod test {
         }
 
         #[test]
-        fn the_header_and_its_proxies_turn_it_on() {
+        fn the_header_its_proxies_and_its_port_turn_it_on() {
             let server = parse([
                 "ferriskey",
                 "--server-client-cert-header",
                 "Client-Cert",
                 "--server-client-cert-trusted-proxies",
                 "10.0.0.0/8,192.168.1.7",
+                "--server-client-cert-port",
+                "3334",
             ])
             .expect("parse");
             let settings = server.client_certificate.as_ref().expect("settings");
 
             assert!(server.client_certificates_enabled());
             assert_eq!(settings.header.as_str(), "client-cert");
+            assert_eq!(settings.port, 3334);
             assert_eq!(settings.trusted_proxies.len(), 2);
             assert!(settings.trusts("10.9.9.9".parse().expect("address")));
             assert!(settings.trusts("192.168.1.7".parse().expect("address")));
@@ -819,39 +834,64 @@ mod test {
 
         #[test]
         fn spec_2127_3_the_header_without_its_proxies_is_refused() {
-            assert!(parse(["ferriskey", "--server-client-cert-header", "Client-Cert"]).is_err());
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-client-cert-header",
+                    "Client-Cert",
+                    "--server-client-cert-port",
+                    "3334",
+                ])
+                .is_err()
+            );
             assert!(
                 parse([
                     "ferriskey",
                     "--server-client-cert-trusted-proxies",
-                    "10.0.0.0/8"
+                    "10.0.0.0/8",
+                    "--server-client-cert-port",
+                    "3334",
                 ])
                 .is_err()
             );
         }
 
         #[test]
-        fn an_unusable_header_name_or_proxy_is_refused() {
-            assert!(
-                parse([
-                    "ferriskey",
-                    "--server-client-cert-header",
-                    "client cert",
-                    "--server-client-cert-trusted-proxies",
-                    "10.0.0.0/8",
-                ])
-                .is_err()
-            );
+        fn spec_2190_1_the_header_without_its_port_is_refused() {
             assert!(
                 parse([
                     "ferriskey",
                     "--server-client-cert-header",
                     "Client-Cert",
                     "--server-client-cert-trusted-proxies",
-                    "proxy.internal",
+                    "10.0.0.0/8",
                 ])
                 .is_err()
             );
+            assert!(parse(["ferriskey", "--server-client-cert-port", "3334"]).is_err());
+        }
+
+        #[test]
+        fn an_unusable_header_name_proxy_or_port_is_refused() {
+            for [header, proxies, port] in [
+                ["client cert", "10.0.0.0/8", "3334"],
+                ["Client-Cert", "proxy.internal", "3334"],
+                ["Client-Cert", "10.0.0.0/8", "70000"],
+            ] {
+                assert!(
+                    parse([
+                        "ferriskey",
+                        "--server-client-cert-header",
+                        header,
+                        "--server-client-cert-trusted-proxies",
+                        proxies,
+                        "--server-client-cert-port",
+                        port,
+                    ])
+                    .is_err(),
+                    "{header} {proxies} {port}"
+                );
+            }
         }
     }
 

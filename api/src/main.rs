@@ -20,7 +20,7 @@ use opentelemetry_sdk::logs::SdkLoggerProvider;
 
 use crate::application::http::server::http_server::{router, state};
 use crate::application::http::server::openapi::ApiDoc;
-use crate::application::http::server::tls::{listeners, serve, server_config};
+use crate::application::http::server::tls::{listeners, serve, serve_plain, server_config};
 use crate::args::{Args, Command, LogArgs, ObservabilityArgs};
 use ferriskey_core::domain::common::entities::StartupConfig;
 use ferriskey_core::domain::common::ports::CoreService;
@@ -215,28 +215,36 @@ async fn main() -> Result<(), anyhow::Error> {
         }
     };
 
-    if let Some(tls) = &args.server.tls {
+    if args.server.tls.is_some() {
         debug!("initializing crypto provider");
         rustls::crypto::aws_lc_rs::default_provider()
             .install_default()
             .expect("failed to install crypto provider");
         debug!("loading tls config");
-        let mut servers = JoinSet::new();
-        for listener in listeners(&args.server) {
-            let addr = SocketAddr::new(addr.ip(), listener.port);
-            let config = server_config(tls, listener.client_auth)?;
-            let socket = TcpListener::bind(addr)?;
-            info!(client_auth = ?listener.client_auth, "listening on {addr}");
-            servers.spawn(serve(socket, config, router.clone()));
+    }
+
+    let mut servers = JoinSet::new();
+    for listener in listeners(&args.server) {
+        let addr = SocketAddr::new(addr.ip(), listener.port);
+        let socket = TcpListener::bind(addr)?;
+        let router = listener.route(router.clone());
+        info!(
+            client_auth = ?listener.client_auth,
+            certificate_source = ?listener.certificate_source,
+            "listening on {addr}"
+        );
+        match &args.server.tls {
+            Some(tls) => {
+                let config = server_config(tls, listener.client_auth)?;
+                servers.spawn(serve(socket, config, router));
+            }
+            None => {
+                servers.spawn(serve_plain(socket, router));
+            }
         }
-        while let Some(stopped) = servers.join_next().await {
-            stopped??;
-        }
-    } else {
-        info!("listening on {addr}");
-        axum_server::bind(addr)
-            .serve(router.into_make_service_with_connect_info::<SocketAddr>())
-            .await?;
+    }
+    while let Some(stopped) = servers.join_next().await {
+        stopped??;
     }
     Ok(())
 }

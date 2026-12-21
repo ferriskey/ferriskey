@@ -181,6 +181,12 @@ default
 {{- fail (printf "api.server.clientCertificate.trustedProxies: %s matches every address, list the proxy instead" .) -}}
 {{- end -}}
 {{- end -}}
+{{- if and .header (or (lt (int .port) 1) (gt (int .port) 65535)) -}}
+{{- fail "api.server.clientCertificate.port must be a port number when api.server.clientCertificate.header is set: the header is read on that port only" -}}
+{{- end -}}
+{{- if and .header (eq (int .port) (int $.Values.api.server.port)) -}}
+{{- fail "api.server.clientCertificate.port must differ from api.server.port: the header would be read on the port every route reaches" -}}
+{{- end -}}
 {{- if and (not .header) (or (gt (len .trustedProxies) 0) .host .revocationAllowPrivateEndpoints) -}}
 {{- fail "api.server.clientCertificate.header is required to use client certificates" -}}
 {{- end -}}

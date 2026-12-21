@@ -1,11 +1,18 @@
 mod common;
 
+use std::net::TcpListener;
+
 use axum_test::TestServer;
 use common::mtls::{
     CreatedClient, TestCertificate, client_credentials, create_client, create_client_response,
     presenting, self_signed_client,
 };
-use common::{CALLBACK, TRUSTED_PROXY, TestApp, UNTRUSTED_PEER, app, mtls_app, rt};
+use common::{
+    CALLBACK, CLIENT_CERT_HEADER, TRUSTED_PROXY, TestApp, UNTRUSTED_PEER, app,
+    certificate_header_listeners, mtls_app, rt,
+};
+use ferriskey_api::application::http::server::tls::serve_plain;
+use ferriskey_api_core::client_certificate::CertificateSource;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -87,6 +94,78 @@ fn spec_2128_1_a_registered_self_signed_certificate_gets_a_token() {
         let token = access_token(&server, app, &client, &certificate).await;
 
         assert_eq!(common::decode_unverified(&token)["azp"], client.client_id);
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_self_signed_test -- --ignored"]
+fn spec_2190_2_a_header_sent_through_the_main_port_is_not_read() {
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = through_the_proxy(app);
+        let certificate = TestCertificate::self_signed();
+        let client = self_signed_client(&server, app, &certificate).await;
+
+        let through_the_main_port = presenting(
+            client_credentials(
+                &app.main_port_reached_from(TRUSTED_PROXY),
+                app,
+                &client.client_id,
+            ),
+            &certificate,
+        )
+        .await;
+
+        assert!(
+            refused_as_invalid_client(&through_the_main_port),
+            "{} {}",
+            through_the_main_port.status_code(),
+            through_the_main_port.text()
+        );
+        access_token(&server, app, &client, &certificate).await;
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_self_signed_test -- --ignored"]
+fn spec_2190_4_each_port_reads_its_own_certificate_source() {
+    rt().block_on(async {
+        let app = mtls_app();
+        let certificate = TestCertificate::self_signed();
+        let client = self_signed_client(&through_the_proxy(app), app, &certificate).await;
+        let header = certificate.header();
+        let token_endpoint = app.oidc("token");
+        let mut answers = Vec::new();
+
+        for listener in certificate_header_listeners() {
+            let socket = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let address = socket.local_addr().expect("local address");
+            rt().spawn(serve_plain(
+                socket,
+                listener.route(app.router_reached_from(TRUSTED_PROXY)),
+            ));
+
+            let response = reqwest::Client::new()
+                .post(format!("http://{address}{token_endpoint}"))
+                .header(CLIENT_CERT_HEADER, header.as_bytes())
+                .form(&[
+                    ("grant_type", "client_credentials"),
+                    ("client_id", client.client_id.as_str()),
+                ])
+                .send()
+                .await
+                .expect("answer");
+
+            answers.push((listener.certificate_source, response.status().as_u16()));
+        }
+
+        assert_eq!(
+            answers,
+            vec![
+                (CertificateSource::Handshake, 401),
+                (CertificateSource::ForwardedHeader, 200),
+            ]
+        );
     });
 }
 

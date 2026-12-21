@@ -23,7 +23,7 @@ spec:
             type: PathPrefix
             value: {{ .Values.api.server.rootPath }}
       {{- with .Values.api.server.clientCertificate }}
-      {{- if and .header .host }}
+      {{- if .header }}
       filters:
         - type: RequestHeaderModifier
           requestHeaderModifier:

@@ -161,21 +161,41 @@ pub fn peer_address(extensions: &Extensions) -> Option<SocketAddr> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TlsPeerCertificate(pub Option<Vec<u8>>);
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CertificateSource {
+    #[default]
+    Handshake,
+    ForwardedHeader,
+}
+
 pub fn presented_certificate(
     headers: &HeaderMap,
     extensions: &Extensions,
     server: &ServerArgs,
 ) -> Option<ClientCertificate> {
-    let peer = peer_address(extensions);
-    let trusted_proxy = server
+    let source = extensions
+        .get::<CertificateSource>()
+        .copied()
+        .unwrap_or_default();
+
+    match source {
+        CertificateSource::ForwardedHeader => {
+            forwarded_certificate(headers, trusted_proxy(extensions, server)?)
+        }
+        CertificateSource::Handshake => handshake_certificate(extensions, server.tls_client_auth),
+    }
+}
+
+fn trusted_proxy<'a>(
+    extensions: &Extensions,
+    server: &'a ServerArgs,
+) -> Option<&'a ClientCertificateArgs> {
+    let peer = peer_address(extensions)?;
+
+    server
         .client_certificate
         .as_ref()
-        .filter(|proxy| peer.is_some_and(|peer| proxy.trusts(peer.ip())));
-
-    match trusted_proxy {
-        Some(proxy) => forwarded_certificate(headers, proxy),
-        None => handshake_certificate(extensions, server.tls_client_auth),
-    }
+        .filter(|proxy| proxy.trusts(peer.ip()))
 }
 
 fn handshake_certificate(
@@ -260,6 +280,20 @@ fn check_tls_client_auth(server: &ServerArgs) -> Result<(), String> {
     }
 }
 
+fn check_client_certificate_port(server: &ServerArgs) -> Result<(), String> {
+    let Some(settings) = &server.client_certificate else {
+        return Ok(());
+    };
+
+    if settings.port == server.port {
+        Err("SERVER_CLIENT_CERT_PORT must differ from SERVER_PORT".to_string())
+    } else if server.mtls_port == Some(settings.port) {
+        Err("SERVER_CLIENT_CERT_PORT must differ from SERVER_MTLS_PORT".to_string())
+    } else {
+        Ok(())
+    }
+}
+
 fn warn_about_wide_trusted_proxies(client_certificate: &ClientCertificateArgs) {
     for network in client_certificate
         .trusted_proxies
@@ -275,6 +309,7 @@ fn warn_about_wide_trusted_proxies(client_certificate: &ClientCertificateArgs) {
 
 pub fn check_client_certificate_settings(args: &Args) -> Result<(), String> {
     check_tls_client_auth(&args.server)?;
+    check_client_certificate_port(&args.server)?;
 
     if let Some(client_certificate) = &args.server.client_certificate {
         warn_about_wide_trusted_proxies(client_certificate);
@@ -412,6 +447,7 @@ AEXbKGdk6NaU/6gUaA==
     const LEAF_THUMBPRINT: &str = "t33NY0JSMaWdES7r4fsInanS0D8kc7VOzS27H3IJXAg";
     const PROXY: &str = "10.0.0.7:41000";
     const STRANGER: &str = "203.0.113.9:41000";
+    const CLIENT_CERT_PORT: u16 = 3334;
 
     fn network(value: &str) -> TrustedNetwork {
         value.parse().expect("trusted network")
@@ -421,6 +457,7 @@ AEXbKGdk6NaU/6gUaA==
         ClientCertificateArgs {
             header: HeaderName::from_static("client-cert"),
             trusted_proxies: vec![network("10.0.0.0/8")],
+            port: CLIENT_CERT_PORT,
         }
     }
 
@@ -463,6 +500,15 @@ AEXbKGdk6NaU/6gUaA==
         extensions
     }
 
+    fn on_the_forwarded_certificate_port(mut extensions: Extensions) -> Extensions {
+        extensions.insert(CertificateSource::ForwardedHeader);
+        extensions
+    }
+
+    fn forwarded_from(address: &str) -> Extensions {
+        on_the_forwarded_certificate_port(reached_from(address))
+    }
+
     fn behind_a_proxy() -> ServerArgs {
         ServerArgs {
             client_certificate: Some(settings()),
@@ -502,7 +548,11 @@ AEXbKGdk6NaU/6gUaA==
     fn a_certificate_header_over_the_cap_is_not_read() {
         let padded = |length: usize| format!("{}{}", " ".repeat(length), escaped_pem());
         let read = |value: &str| {
-            presented_certificate(&headers(&[value]), &reached_from(PROXY), &behind_a_proxy())
+            presented_certificate(
+                &headers(&[value]),
+                &forwarded_from(PROXY),
+                &behind_a_proxy(),
+            )
         };
 
         assert!(read(&padded(1024)).is_some());
@@ -593,8 +643,11 @@ AEXbKGdk6NaU/6gUaA==
     #[test]
     fn spec_2127_4_a_trusted_proxy_forwards_the_certificate_in_either_encoding() {
         for value in [rfc9440(), escaped_pem()] {
-            let certificate =
-                presented_certificate(&headers(&[&value]), &reached_from(PROXY), &behind_a_proxy());
+            let certificate = presented_certificate(
+                &headers(&[&value]),
+                &forwarded_from(PROXY),
+                &behind_a_proxy(),
+            );
 
             assert_eq!(
                 thumbprint_of(certificate).as_deref(),
@@ -611,8 +664,11 @@ AEXbKGdk6NaU/6gUaA==
         assert_ne!(padded, unpadded);
         let value = format!(":{unpadded}:");
 
-        let certificate =
-            presented_certificate(&headers(&[&value]), &reached_from(PROXY), &behind_a_proxy());
+        let certificate = presented_certificate(
+            &headers(&[&value]),
+            &forwarded_from(PROXY),
+            &behind_a_proxy(),
+        );
 
         assert_eq!(thumbprint_of(certificate).as_deref(), Some(LEAF_THUMBPRINT));
     }
@@ -622,12 +678,42 @@ AEXbKGdk6NaU/6gUaA==
         let headers = headers(&[&rfc9440()]);
 
         assert_eq!(
-            presented_certificate(&headers, &reached_from(STRANGER), &behind_a_proxy()),
+            presented_certificate(&headers, &forwarded_from(STRANGER), &behind_a_proxy()),
             None
         );
         assert_eq!(
-            presented_certificate(&headers, &Extensions::new(), &behind_a_proxy()),
+            presented_certificate(
+                &headers,
+                &on_the_forwarded_certificate_port(Extensions::new()),
+                &behind_a_proxy()
+            ),
             None
+        );
+    }
+
+    #[test]
+    fn spec_2190_2_the_header_is_read_on_the_forwarded_certificate_port_only() {
+        let headers = headers(&[&rfc9440()]);
+        let server = behind_a_proxy();
+        let mut on_a_handshake_port = reached_from(PROXY);
+        on_a_handshake_port.insert(CertificateSource::Handshake);
+
+        assert_eq!(
+            presented_certificate(&headers, &reached_from(PROXY), &server),
+            None
+        );
+        assert_eq!(
+            presented_certificate(&headers, &on_a_handshake_port, &server),
+            None
+        );
+        assert_eq!(
+            thumbprint_of(presented_certificate(
+                &headers,
+                &forwarded_from(PROXY),
+                &server
+            ))
+            .as_deref(),
+            Some(LEAF_THUMBPRINT)
         );
     }
 
@@ -686,7 +772,7 @@ AEXbKGdk6NaU/6gUaA==
     }
 
     #[test]
-    fn a_trusted_proxy_is_read_through_its_header_and_never_its_own_handshake() {
+    fn the_forwarded_certificate_port_reads_the_header_and_never_a_handshake_certificate() {
         let server = ServerArgs {
             client_certificate: Some(settings()),
             ..terminating_tls(TlsClientAuth::Request)
@@ -695,7 +781,7 @@ AEXbKGdk6NaU/6gUaA==
         assert_eq!(
             presented_certificate(
                 &HeaderMap::new(),
-                &over_tls(PROXY, Some(leaf_der())),
+                &on_the_forwarded_certificate_port(over_tls(PROXY, Some(leaf_der()))),
                 &server
             ),
             None
@@ -703,11 +789,33 @@ AEXbKGdk6NaU/6gUaA==
         assert_eq!(
             thumbprint_of(presented_certificate(
                 &headers(&[&rfc9440()]),
-                &over_tls(PROXY, None),
+                &on_the_forwarded_certificate_port(over_tls(PROXY, None)),
                 &server
             ))
             .as_deref(),
             Some(LEAF_THUMBPRINT)
+        );
+    }
+
+    #[test]
+    fn spec_2190_3_a_peer_in_the_trusted_range_is_read_through_its_handshake_on_another_port() {
+        let server = ServerArgs {
+            client_certificate: Some(settings()),
+            ..terminating_tls(TlsClientAuth::Request)
+        };
+
+        assert_eq!(
+            thumbprint_of(presented_certificate(
+                &HeaderMap::new(),
+                &over_tls(PROXY, Some(leaf_der())),
+                &server
+            ))
+            .as_deref(),
+            Some(LEAF_THUMBPRINT)
+        );
+        assert_eq!(
+            presented_certificate(&headers(&[&rfc9440()]), &over_tls(PROXY, None), &server),
+            None
         );
     }
 
@@ -726,7 +834,7 @@ AEXbKGdk6NaU/6gUaA==
 
         for values in cases {
             assert_eq!(
-                presented_certificate(&headers(&values), &reached_from(PROXY), &behind_a_proxy()),
+                presented_certificate(&headers(&values), &forwarded_from(PROXY), &behind_a_proxy()),
                 None,
                 "{values:?}"
             );
@@ -789,6 +897,24 @@ AEXbKGdk6NaU/6gUaA==
 
         args.server.mtls_port = Some(args.server.port);
         assert!(check_client_certificate_settings(&args).is_err());
+    }
+
+    #[test]
+    fn spec_2190_1_the_forwarded_certificate_port_needs_its_own_number() {
+        let mut args = args(None, None, true);
+        assert!(check_client_certificate_settings(&args).is_ok());
+
+        args.server.port = CLIENT_CERT_PORT;
+        assert!(check_client_certificate_settings(&args).is_err());
+
+        args.server.port = 3333;
+        args.server.tls = Some(tls_files());
+        args.server.tls_client_auth = TlsClientAuth::Request;
+        args.server.mtls_port = Some(CLIENT_CERT_PORT);
+        assert!(check_client_certificate_settings(&args).is_err());
+
+        args.server.mtls_port = Some(8443);
+        assert!(check_client_certificate_settings(&args).is_ok());
     }
 
     #[test]
@@ -890,13 +1016,11 @@ AEXbKGdk6NaU/6gUaA==
 
     #[test]
     fn without_the_setting_the_header_is_never_read() {
-        assert_eq!(
-            presented_certificate(
-                &headers(&[&rfc9440()]),
-                &reached_from(PROXY),
-                &ServerArgs::default()
-            ),
-            None
-        );
+        for extensions in [reached_from(PROXY), forwarded_from(PROXY)] {
+            assert_eq!(
+                presented_certificate(&headers(&[&rfc9440()]), &extensions, &ServerArgs::default()),
+                None
+            );
+        }
     }
 }
