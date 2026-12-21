@@ -65,7 +65,7 @@ pub enum DeviceFlowError {
     TokenIssuance(String),
 
     /// Policy refused to mint tokens for an approved session (disabled
-    /// account, pending required action).
+    /// account, pending required action, client under maintenance).
     #[error("token issuance refused: {0}")]
     IssuanceRefused(String),
 

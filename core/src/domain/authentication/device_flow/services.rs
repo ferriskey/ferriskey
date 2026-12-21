@@ -327,7 +327,10 @@ where
                     })
                     .await
                     .map_err(|err| match err {
-                        CoreError::Forbidden(reason) => DeviceFlowError::IssuanceRefused(reason),
+                        CoreError::Forbidden(reason)
+                        | CoreError::ClientUnderMaintenance(reason) => {
+                            DeviceFlowError::IssuanceRefused(reason)
+                        }
                         other => DeviceFlowError::TokenIssuance(other.to_string()),
                     })
             }
@@ -1165,8 +1168,7 @@ mod tests {
         assert!(matches!(err, DeviceFlowError::TokenIssuance(_)));
     }
 
-    #[tokio::test]
-    async fn poll_policy_refusal_is_not_an_internal_error() {
+    async fn poll_error_when_issuance_fails_with(error: CoreError) -> DeviceFlowError {
         let user_id = Uuid::new_v4();
         let client_id = Uuid::new_v4();
         let mut session = pending_session(client_id);
@@ -1192,14 +1194,9 @@ mod tests {
         issuer
             .expect_issue_tokens_for_user()
             .times(1)
-            .return_once(|_| {
-                Box::pin(
-                    async move { Err(CoreError::Forbidden("account is disabled".to_string())) },
-                )
-            });
+            .return_once(|_| Box::pin(async move { Err(error) }));
 
-        let service = build(device_repo, MockWebhookRepository::new(), issuer);
-        let err = service
+        build(device_repo, MockWebhookRepository::new(), issuer)
             .poll(PollDeviceTokenParams {
                 device_code,
                 client_id,
@@ -1207,10 +1204,29 @@ mod tests {
                 confirmation: None,
             })
             .await
-            .unwrap_err();
+            .unwrap_err()
+    }
 
-        assert!(
-            matches!(err, DeviceFlowError::IssuanceRefused(reason) if reason == "account is disabled")
-        );
+    #[tokio::test]
+    async fn poll_policy_refusal_is_not_an_internal_error() {
+        let refusals = [
+            (
+                CoreError::Forbidden("account is disabled".to_string()),
+                "account is disabled",
+            ),
+            (
+                CoreError::ClientUnderMaintenance("Scheduled maintenance".to_string()),
+                "Scheduled maintenance",
+            ),
+        ];
+
+        for (error, expected) in refusals {
+            let err = poll_error_when_issuance_fails_with(error).await;
+
+            assert!(
+                matches!(&err, DeviceFlowError::IssuanceRefused(reason) if reason == expected),
+                "{err:?}"
+            );
+        }
     }
 }
