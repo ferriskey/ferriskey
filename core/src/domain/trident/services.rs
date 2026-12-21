@@ -13,11 +13,12 @@ use ferriskey_domain::elevation::entities::ElevationId;
 use ferriskey_domain::elevation::ports::ElevationRepository;
 use ferriskey_domain::elevation::{self, Claim};
 use ferriskey_domain::generate_uuid_v7;
+use ferriskey_security::crypto::password_check::verify_password_hash;
 use futures::future::try_join_all;
 use hmac::{Hmac, KeyInit, Mac};
 use rand::RngExt;
 use sha1::Sha1;
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 use webauthn_rs::prelude::*;
 
@@ -30,7 +31,7 @@ use crate::{
                 AdmitLoginInput, AuthSessionRepository, LoginAdmission, LoginAdmissionPort,
                 OpenedSsoSession, SsoSessionPort,
             },
-            services::format_auth_completion,
+            services::{consent_error_redirect, format_auth_completion},
             value_objects::Identity,
         },
         common::{entities::app_errors::CoreError, generate_random_string},
@@ -66,12 +67,12 @@ use crate::{
                 PasskeyAuthenticateInput, PasskeyAuthenticateOutput, PasskeyRequestOptionsInput,
                 PasswordResetTokenRepository, RecoveryCodeFormatter, RecoveryCodeRepository,
                 RequestPasswordResetInput, SetupOtpInput, SetupOtpOutput, TridentService,
-                UpdatePasswordInput, VerifyMagicLinkInput, VerifyMagicLinkOutput, VerifyOtpInput,
-                VerifyOtpOutput, VerifyResetTokenInput, WebAuthnPublicKeyAuthenticateInput,
-                WebAuthnPublicKeyAuthenticateOutput, WebAuthnPublicKeyCreateOptionsInput,
-                WebAuthnPublicKeyCreateOptionsOutput, WebAuthnPublicKeyRequestOptionsInput,
-                WebAuthnPublicKeyRequestOptionsOutput, WebAuthnRpInfo,
-                WebAuthnValidatePublicKeyInput, WebAuthnValidatePublicKeyOutput,
+                UpdatePasswordInput, UpdatePasswordOutput, VerifyMagicLinkInput,
+                VerifyMagicLinkOutput, VerifyOtpInput, VerifyOtpOutput, VerifyResetTokenInput,
+                WebAuthnPublicKeyAuthenticateInput, WebAuthnPublicKeyAuthenticateOutput,
+                WebAuthnPublicKeyCreateOptionsInput, WebAuthnPublicKeyCreateOptionsOutput,
+                WebAuthnPublicKeyRequestOptionsInput, WebAuthnPublicKeyRequestOptionsOutput,
+                WebAuthnRpInfo, WebAuthnValidatePublicKeyInput, WebAuthnValidatePublicKeyOutput,
             },
         },
         user::{
@@ -1704,7 +1705,7 @@ where
         &self,
         identity: Identity,
         input: UpdatePasswordInput,
-    ) -> Result<LoginProgress, CoreError> {
+    ) -> Result<UpdatePasswordOutput, CoreError> {
         if !matches!(identity, Identity::User(_)) {
             return Err(CoreError::Forbidden("is not user".to_string()));
         }
@@ -1717,15 +1718,100 @@ where
             .await?
             .in_realm(&scope)?;
         let user = scoped_user.get();
+        let session_code =
+            Uuid::parse_str(&input.session_code).map_err(|_| CoreError::SessionCreateError)?;
+        let step = LoginStep {
+            session_code: &input.session_code,
+            webapp_base_url: &input.webapp_base_url,
+            second_factor_verified: input.second_factor_verified,
+        };
 
         if !self
             .step_requires(user.id, &scope, RequiredAction::UpdatePassword, None)
             .await?
         {
-            warn!(user_id = %user.id, "Refused a password update: no password update is due");
-            return Err(CoreError::Forbidden(
-                "no password update is due for this login".to_string(),
-            ));
+            let auth_session = self.login_of(session_code, &scope).await?;
+
+            if auth_session.password_updated_by != Some(user.id) {
+                warn!(user_id = %user.id, "Refused a password update: no password update is due");
+                return Err(CoreError::Forbidden(
+                    "no password update is due for this login".to_string(),
+                ));
+            }
+
+            // The first answer may have been lost on the way back. Only a
+            // resend of the password already kept moves the login on: a
+            // different value must not be reported as updated.
+            // Read-only on purpose: a resend writes nothing, so it must not
+            // go through the helper that rehashes a stale credential.
+            let credential = self
+                .credential_repository
+                .get_password_credential(user.id)
+                .await
+                .map_err(|_| CoreError::InternalServerError)?;
+            let CredentialData::Hash {
+                hash_iterations,
+                algorithm,
+            } = &credential.credential_data
+            else {
+                return Err(CoreError::InternalServerError);
+            };
+            let kept = verify_password_hash(
+                self.hasher_repository.as_ref(),
+                &credential.secret_data,
+                credential.salt.as_deref(),
+                *hash_iterations,
+                algorithm,
+                &input.value,
+            )
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+
+            if !kept {
+                warn!(
+                    user_id = %user.id,
+                    "Refused a password update sent again with a different value"
+                );
+                return Err(CoreError::PasswordAlreadySetInThisLogin);
+            }
+
+            // Only hand over the steps still owed. Ending the login here could
+            // race the request that did the update and replace the code it
+            // returned, so a login with nothing left to do goes back to the
+            // application, which starts its own login again.
+            let Some(PendingAuthStep::RequiredActions(actions)) = self
+                .pending_auth_step_for(user.id, &scope, &[], Some(&auth_session))
+                .await?
+            else {
+                warn!(
+                    user_id = %user.id,
+                    "Sent a password update back to the application: the login has nothing left but its completion"
+                );
+                return Ok(UpdatePasswordOutput {
+                    progress: LoginProgress::Completed {
+                        login_url: consent_error_redirect(
+                            &auth_session.redirect_uri,
+                            "login_required",
+                            auth_session.state.as_deref(),
+                            auth_session.issuer.as_deref(),
+                        ),
+                        sso_session: None,
+                    },
+                    already_updated: true,
+                });
+            };
+
+            // Nothing is written or revoked here. The update only stops being
+            // due once its revocation went through (see the full path below),
+            // so a resend that gets this far has nothing left to clean up.
+            info!(
+                user_id = %user.id,
+                "A password update was sent again after it succeeded in this login: handing over the next step"
+            );
+            return Ok(UpdatePasswordOutput {
+                progress: LoginProgress::ActionsPending(actions),
+                already_updated: true,
+            });
         }
 
         let policy = self
@@ -1757,12 +1843,35 @@ where
                 CoreError::HashPasswordError(e.to_string())
             })?;
 
+        // Recorded before the write: a step sent again finds it and moves the
+        // login on from the real state, which still asks for the update if
+        // the write below never happened.
+        self.auth_session_repository
+            .record_password_update(session_code, user.id)
+            .await
+            .map_err(|e| {
+                error!(user_id = %user.id, error = ?e, "update_password: recording the update on the login failed");
+                CoreError::InternalServerError
+            })?;
+
+        // The new password goes in still flagged temporary. That flag is what
+        // keeps the update due until the old access is gone: a failure before
+        // the last write below leaves the step owed, so the retry takes this
+        // full path and revokes again.
         self.credential_repository
-            .set_password_credential(user.id, hash_result, false)
+            .set_password_credential(user.id, hash_result.clone(), true)
             .await
             .map_err(|e| {
                 error!(user_id = %user.id, error = ?e, "update_password: storing the password credential failed");
                 CoreError::CreateCredentialError
+            })?;
+
+        self.token_revocation
+            .revoke_all_user_access(user.id, scope.id().into())
+            .await
+            .map_err(|e| {
+                error!(user_id = %user.id, error = ?e, "update_password: revoking the user's sessions failed");
+                e
             })?;
 
         match self
@@ -1777,25 +1886,31 @@ where
             }
         }
 
-        self.token_revocation
-            .revoke_all_user_access(user.id, scope.id().into())
+        // Settle only the credential this request wrote: a password set since
+        // (an administrator reset) must not be overwritten by this one.
+        let written = hash_result.hash.clone();
+        self.credential_repository
+            .update_password_credential(user.id, &written, hash_result, false)
             .await
             .map_err(|e| {
-                error!(user_id = %user.id, error = ?e, "update_password: revoking the user's sessions failed");
+                error!(user_id = %user.id, error = ?e, "update_password: settling the password credential failed, or it changed since this request wrote it");
+                CoreError::CreateCredentialError
+            })?;
+
+        let progress = self
+            .progress_login(step, user.id, &scope, &[RequiredAction::UpdatePassword])
+            .await
+            .map_err(|e| {
+                error!(user_id = %user.id, error = %e, "update_password: the password was replaced but the login could not move on");
                 e
             })?;
 
-        self.progress_login(
-            LoginStep {
-                session_code: &input.session_code,
-                webapp_base_url: &input.webapp_base_url,
-                second_factor_verified: input.second_factor_verified,
-            },
-            user.id,
-            &scope,
-            &[RequiredAction::UpdatePassword],
-        )
-        .await
+        info!(user_id = %user.id, "update_password: password replaced");
+
+        Ok(UpdatePasswordOutput {
+            progress,
+            already_updated: false,
+        })
     }
 
     async fn verify_otp(
@@ -1916,10 +2031,13 @@ where
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
+        // `NotFound` is the usual case: the realm or a role asked for MFA and
+        // no action row was ever stored.
         if let Err(e) = self
             .user_required_action_repository
             .remove_required_action(user.get().id, RequiredAction::ConfigureOtp)
             .await
+            && !matches!(e, RequiredActionError::NotFound)
         {
             warn!(
                 user_id = %user.get().id,
@@ -2692,6 +2810,8 @@ mod tests {
                 });
             }
             repo.expect_record_verified_factor()
+                .returning(|_, _| Box::pin(async { Ok(()) }));
+            repo.expect_record_password_update()
                 .returning(|_, _| Box::pin(async { Ok(()) }));
             self
         }
@@ -3499,6 +3619,250 @@ mod tests {
         );
     }
 
+    /// A login whose password update already went through: no action row
+    /// and no temporary credential left, the update recorded on the login.
+    fn builder_after_a_password_update(
+        realm: &Realm,
+        user: &User,
+        resent_value_matches: bool,
+    ) -> TridentTestBuilder {
+        let user_id = user.id;
+        let mut builder = TridentTestBuilder::new().with_realm_and_user(realm, user);
+
+        let login_realm = realm.clone();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |code| {
+                let mut session = auth_session_without_state(&login_realm, code);
+                session.password_updated_by = Some(user_id);
+                Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_password_update()
+            .never();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_complete_login()
+            .never();
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_set_password_credential()
+            .never();
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_update_password_credential()
+            .never();
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_password_credential()
+            .returning(move |_| {
+                let credential = password_credential(user_id);
+                Box::pin(async move { Ok(credential) })
+            });
+        Arc::get_mut(&mut builder.hasher_repo)
+            .unwrap()
+            .expect_verify_password()
+            .returning(move |_, _, _, _, _| Box::pin(async move { Ok(resent_value_matches) }));
+        Arc::get_mut(&mut builder.hasher_repo)
+            .unwrap()
+            .expect_needs_rehash()
+            .never();
+        Arc::get_mut(&mut builder.hasher_repo)
+            .unwrap()
+            .expect_hash_password()
+            .never();
+        Arc::get_mut(&mut builder.user_role_repo)
+            .unwrap()
+            .expect_get_user_roles()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(|_| Box::pin(async { Ok(None) }));
+        builder
+    }
+
+    async fn send_password_update_again(
+        builder: TridentTestBuilder,
+        user: User,
+    ) -> Result<UpdatePasswordOutput, CoreError> {
+        builder
+            .build()
+            .update_password(
+                Identity::User(user),
+                UpdatePasswordInput {
+                    realm_name: "test-realm".to_string(),
+                    session_code: TEST_SESSION_CODE.to_string(),
+                    webapp_base_url: "http://localhost:5555".to_string(),
+                    second_factor_verified: true,
+                    value: "An0ther!P@ssword#2025".to_string(),
+                },
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn update_password_stops_when_the_credential_changed_before_it_settled() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let mut builder =
+            builder_owing_a_password_update(&realm, &user).with_user_access_revoked(1);
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_set_password_credential()
+            .once()
+            .withf(|_, _, temporary| *temporary)
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_update_password_credential()
+            .once()
+            .returning(|_, _, _, _| {
+                Box::pin(async { Err(CredentialError::UpdateCredentialError) })
+            });
+        Arc::get_mut(&mut builder.user_required_action_repo)
+            .unwrap()
+            .expect_remove_required_action()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_password_update()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_complete_login()
+            .never();
+
+        let result = builder
+            .build()
+            .update_password(
+                Identity::User(user),
+                UpdatePasswordInput {
+                    realm_name: "test-realm".to_string(),
+                    session_code: TEST_SESSION_CODE.to_string(),
+                    webapp_base_url: "http://localhost:5555".to_string(),
+                    second_factor_verified: true,
+                    value: "Str0ng!P@ssword#2024".to_string(),
+                },
+            )
+            .await;
+
+        assert!(
+            result.is_err(),
+            "a password set since this request wrote its own is kept, and the login does not move on: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_password_keeps_the_update_due_when_revoking_access_fails() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let mut builder = builder_owing_a_password_update(&realm, &user);
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_set_password_credential()
+            .once()
+            .withf(|_, _, temporary| *temporary)
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_password_update()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.token_revocation)
+            .unwrap()
+            .expect_revoke_all_user_access()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Err(CoreError::InternalServerError) }));
+        Arc::get_mut(&mut builder.user_required_action_repo)
+            .unwrap()
+            .expect_remove_required_action()
+            .never();
+
+        let result = builder
+            .build()
+            .update_password(
+                Identity::User(user),
+                UpdatePasswordInput {
+                    realm_name: "test-realm".to_string(),
+                    session_code: TEST_SESSION_CODE.to_string(),
+                    webapp_base_url: "http://localhost:5555".to_string(),
+                    second_factor_verified: true,
+                    value: "Str0ng!P@ssword#2024".to_string(),
+                },
+            )
+            .await;
+
+        assert!(
+            result.is_err(),
+            "a failed revocation fails the request and leaves the credential temporary, so the update stays due: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_password_sent_again_hands_over_the_next_step_without_writing() {
+        let realm = create_test_realm_with_name("test-realm");
+        let mut user = create_test_user_with_email(&realm, "user@example.com");
+        user.required_actions = vec![RequiredAction::ConfigureOtp];
+        let builder =
+            builder_after_a_password_update(&realm, &user, true).with_user_access_revoked(0);
+
+        let result = send_password_update_again(builder, user)
+            .await
+            .expect("a login that already replaced the password moves on");
+
+        assert!(result.already_updated);
+        assert!(
+            matches!(
+                &result.progress,
+                LoginProgress::ActionsPending(actions) if actions == &vec![RequiredAction::ConfigureOtp]
+            ),
+            "the next step is handed over: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_password_sent_again_never_completes_the_login_a_second_time() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let builder =
+            builder_after_a_password_update(&realm, &user, true).with_user_access_revoked(0);
+
+        let result = send_password_update_again(builder, user).await;
+
+        assert!(
+            matches!(
+                &result,
+                Ok(UpdatePasswordOutput {
+                    progress: LoginProgress::Completed { login_url, sso_session: None },
+                    already_updated: true,
+                }) if login_url.contains("error=login_required")
+            ),
+            "a login with nothing left but its completion goes back to the application: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_password_sent_again_with_another_value_is_refused_and_revokes_nothing() {
+        let realm = create_test_realm_with_name("test-realm");
+        let mut user = create_test_user_with_email(&realm, "user@example.com");
+        user.required_actions = vec![RequiredAction::ConfigureOtp];
+        let builder =
+            builder_after_a_password_update(&realm, &user, false).with_user_access_revoked(0);
+
+        let result = send_password_update_again(builder, user).await;
+
+        assert!(
+            matches!(result, Err(CoreError::PasswordAlreadySetInThisLogin)),
+            "a different value must not be reported as updated: {result:?}"
+        );
+    }
+
     fn builder_owing_a_password_update(realm: &Realm, user: &User) -> TridentTestBuilder {
         let mut builder = TridentTestBuilder::new().with_realm_and_user(realm, user);
         let user_id = user.id;
@@ -3547,22 +3911,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_password_replaces_the_credential_in_one_write_and_clears_the_action() {
+    async fn update_password_settles_the_credential_after_the_access_is_revoked() {
         let realm = create_test_realm_with_name("test-realm");
         let user = create_test_user_with_email(&realm, "user@example.com");
         let mut builder =
             builder_owing_a_password_update(&realm, &user).with_user_access_revoked(1);
+        let mut writes = mockall::Sequence::new();
         Arc::get_mut(&mut builder.credential_repo)
             .unwrap()
             .expect_set_password_credential()
-            .times(1)
-            .withf(|_, hash, temporary| hash.hash.ends_with("$new") && !temporary)
+            .once()
+            .in_sequence(&mut writes)
+            .withf(|_, hash, temporary| hash.hash.ends_with("$new") && *temporary)
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_update_password_credential()
+            .once()
+            .in_sequence(&mut writes)
+            .withf(|_, expected, hash, temporary| {
+                expected.ends_with("$new") && hash.hash == expected && !*temporary
+            })
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
         Arc::get_mut(&mut builder.user_required_action_repo)
             .unwrap()
             .expect_remove_required_action()
             .times(1)
             .returning(|_, _| Box::pin(async { Err(RequiredActionError::NotFound) }));
+        let user_id = user.id;
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_password_update()
+            .times(1)
+            .withf(move |code, recorded| {
+                code.to_string() == TEST_SESSION_CODE && *recorded == user_id
+            })
+            .returning(|_, _| Box::pin(async { Ok(()) }));
 
         let result = builder
             .build()
@@ -3622,6 +4006,10 @@ mod tests {
             .unwrap()
             .expect_set_password_credential()
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_update_password_credential()
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
         Arc::get_mut(&mut builder.user_required_action_repo)
             .unwrap()
             .expect_remove_required_action()
@@ -3772,6 +4160,10 @@ mod tests {
             .unwrap()
             .expect_set_password_credential()
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_update_password_credential()
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
 
         Arc::get_mut(&mut builder.hasher_repo)
             .unwrap()
@@ -3880,6 +4272,10 @@ mod tests {
             .unwrap()
             .expect_set_password_credential()
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_update_password_credential()
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
 
         Arc::get_mut(&mut builder.hasher_repo)
             .unwrap()
@@ -5115,6 +5511,7 @@ mod tests {
             acr_values: None,
             acr_essential: false,
             verified_factors: Vec::new(),
+            password_updated_by: None,
         }
     }
 

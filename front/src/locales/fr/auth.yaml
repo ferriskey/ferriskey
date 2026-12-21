@@ -123,6 +123,7 @@ update_password:
   requirement_met: (respectée)
   requirement_unmet: (pas encore respectée)
   failed: Échec de la mise à jour de votre mot de passe
+  already_updated: Votre mot de passe a déjà été mis à jour. La connexion continue.
 
 otp:
   title: Code de vérification

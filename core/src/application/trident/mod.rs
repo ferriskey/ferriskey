@@ -6,11 +6,11 @@ use crate::{
         trident::ports::{
             BurnRecoveryCodeInput, BurnRecoveryCodeOutput, ChallengeOtpInput, ChallengeOtpOutput,
             CompletePasswordResetInput, CompletePasswordResetOutput, GenerateRecoveryCodeInput,
-            GenerateRecoveryCodeOutput, LoginProgress, MagicLinkInput, PasskeyAuthenticateInput,
+            GenerateRecoveryCodeOutput, MagicLinkInput, PasskeyAuthenticateInput,
             PasskeyAuthenticateOutput, PasskeyRequestOptionsInput, RequestPasswordResetInput,
             SetupOtpInput, SetupOtpOutput, TridentService, UpdatePasswordInput,
-            VerifyMagicLinkInput, VerifyMagicLinkOutput, VerifyOtpInput, VerifyOtpOutput,
-            VerifyResetTokenInput, WebAuthnPublicKeyAuthenticateInput,
+            UpdatePasswordOutput, VerifyMagicLinkInput, VerifyMagicLinkOutput, VerifyOtpInput,
+            VerifyOtpOutput, VerifyResetTokenInput, WebAuthnPublicKeyAuthenticateInput,
             WebAuthnPublicKeyAuthenticateOutput, WebAuthnPublicKeyCreateOptionsInput,
             WebAuthnPublicKeyCreateOptionsOutput, WebAuthnPublicKeyRequestOptionsInput,
             WebAuthnPublicKeyRequestOptionsOutput, WebAuthnValidatePublicKeyInput,
@@ -60,7 +60,7 @@ impl TridentService for ApplicationService {
         &self,
         identity: Identity,
         input: UpdatePasswordInput,
-    ) -> Result<LoginProgress, CoreError> {
+    ) -> Result<UpdatePasswordOutput, CoreError> {
         self.trident_service.update_password(identity, input).await
     }
 
