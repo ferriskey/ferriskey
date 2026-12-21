@@ -694,6 +694,33 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn a_single_factor_session_cannot_approve_once_its_account_has_an_otp() {
+        let server = make_server();
+        rt().block_on(async {
+            let admin_token = get_admin_token(&server).await;
+            let client_id = create_device_client(&server, &admin_token).await;
+            let (user_id, username) = seed_user().await;
+            let sso = sign_in_as(&server, &username).await;
+            enrol_otp(user_id).await;
+
+            let init_body = initiate(&server, &client_id, Some("openid")).await;
+            let device_code = init_body["device_code"].as_str().expect("device_code");
+            let user_code = init_body["user_code"].as_str().expect("user_code");
+
+            let approval = verify(&server, &sso, user_code, "approve").await;
+            assert_eq!(approval.status_code(), 401, "{}", approval.text());
+            let refusal: Value = approval.json();
+            assert_eq!(refusal["error"], "login_required", "{refusal:?}");
+
+            let poll_resp = poll(&server, &client_id, device_code).await;
+            assert_eq!(poll_resp.status_code(), 400, "{}", poll_resp.text());
+            let body: Value = poll_resp.json();
+            assert_eq!(body["error"], "authorization_pending", "{body:?}");
+        });
+    }
+
+    #[test]
+    #[ignore]
     fn a_client_under_maintenance_refuses_the_poll_with_an_oauth_error() {
         let server = make_server();
         rt().block_on(async {

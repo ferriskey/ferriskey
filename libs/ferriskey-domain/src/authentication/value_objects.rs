@@ -169,7 +169,8 @@ pub struct GenerateTokensForUserInput {
     pub confirmation: Option<Confirmation>,
     /// The user already finished an interactive browser login, second factor
     /// included. Only a server-side caller may set it: the device flow does so
-    /// because approving a device requires a live SSO session.
+    /// because a device is approved from a live SSO session that holds the
+    /// second factor of its account.
     pub browser_login_completed: bool,
 }
 

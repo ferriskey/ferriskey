@@ -6887,7 +6887,24 @@ where
         cookie: String,
     ) -> Result<User, CoreError> {
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
-        let (_, user) = self.load_sso_session_user(&cookie, &scope).await?;
+        let (session, user) = self.load_sso_session_user(&cookie, &scope).await?;
+
+        let has_otp_credential = self
+            .credential_repository
+            .get_credentials_by_user_id(user.id)
+            .await
+            .map_err(|_| CoreError::GetUserCredentialsError)?
+            .iter()
+            .any(|credential| credential.credential_type == CredentialType::Otp);
+        let session_level = LevelOfAssurance::of(&session.get().authentication_factors);
+
+        if mfa_policy::session_lacks_second_factor(has_otp_credential, session_level) {
+            info!(
+                session_id = %session.get().id,
+                "The SSO session holds no second factor of an account that has one: it cannot act for the user"
+            );
+            return Err(CoreError::ReauthenticationRequired);
+        }
 
         Ok(user)
     }
