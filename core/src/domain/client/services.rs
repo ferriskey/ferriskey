@@ -285,6 +285,28 @@ fn ensure_update_allowed_for_source(
     Ok(())
 }
 
+const BROWSER_SYSTEM_CLIENTS: [&str; 2] = ["security-admin-console", "ferriskey-account"];
+
+fn ensure_browser_client_stays_unbound(
+    client: &Client,
+    payload: &UpdateClientRequest,
+) -> Result<(), CoreError> {
+    let client_id = payload.client_id.as_deref().unwrap_or(&client.client_id);
+    let bound = payload
+        .tls_client_certificate_bound_access_tokens
+        .unwrap_or(client.tls_client_certificate_bound_access_tokens);
+    let becomes_bound = bound
+        && (!client.tls_client_certificate_bound_access_tokens || client_id != client.client_id);
+
+    if becomes_bound && BROWSER_SYSTEM_CLIENTS.contains(&client_id) {
+        return Err(CoreError::InvalidClientAuthentication(format!(
+            "{client_id} signs in from a browser, which presents no client certificate, so its access tokens cannot be bound to one"
+        )));
+    }
+
+    Ok(())
+}
+
 impl<R, U, C, UR, W, RU, PLRU, WO, SA, RO, SE, CS, CSM> ClientService
     for ClientServiceImpl<R, U, C, UR, W, RU, PLRU, WO, SA, RO, SE, CS, CSM>
 where
@@ -1367,6 +1389,7 @@ where
             .in_realm(&scope)?;
 
         ensure_update_allowed_for_source(target.get(), &input.payload)?;
+        ensure_browser_client_stays_unbound(target.get(), &input.payload)?;
 
         if realm.name == MASTER_REALM
             && changes_realm_management_client(target.get(), &input.payload)
@@ -1546,10 +1569,81 @@ where
 #[cfg(test)]
 mod tests {
 
+    mod browser_system_clients {
+        use super::source_restrictions::payload;
+        use super::*;
+
+        fn system_client(client_id: &str, bound: bool) -> Client {
+            let realm = create_test_realm_with_name("master");
+            let mut client = Client::from_realm_and_client_id(realm.id, client_id.to_string());
+            client.tls_client_certificate_bound_access_tokens = bound;
+            client
+        }
+
+        fn binding(bound: Option<bool>, client_id: Option<&str>) -> UpdateClientRequest {
+            UpdateClientRequest {
+                tls_client_certificate_bound_access_tokens: bound,
+                ..payload(None, client_id)
+            }
+        }
+
+        #[test]
+        fn the_console_and_account_clients_cannot_turn_bound_tokens_on() {
+            for client_id in BROWSER_SYSTEM_CLIENTS {
+                let refused = ensure_browser_client_stays_unbound(
+                    &system_client(client_id, false),
+                    &binding(Some(true), None),
+                );
+
+                assert!(
+                    matches!(refused, Err(CoreError::InvalidClientAuthentication(_))),
+                    "{client_id}: {refused:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_bound_client_cannot_be_renamed_into_a_browser_system_client() {
+            let refused = ensure_browser_client_stays_unbound(
+                &system_client("app", true),
+                &binding(None, Some("security-admin-console")),
+            );
+
+            assert!(matches!(
+                refused,
+                Err(CoreError::InvalidClientAuthentication(_))
+            ));
+        }
+
+        #[test]
+        fn a_console_bound_before_the_rule_can_still_be_edited_and_unbound() {
+            let stored = system_client("security-admin-console", true);
+
+            assert!(ensure_browser_client_stays_unbound(&stored, &binding(None, None)).is_ok());
+            assert!(
+                ensure_browser_client_stays_unbound(&stored, &binding(Some(false), None)).is_ok()
+            );
+        }
+
+        #[test]
+        fn other_clients_may_turn_bound_tokens_on() {
+            assert!(
+                ensure_browser_client_stays_unbound(
+                    &system_client("app", false),
+                    &binding(Some(true), None),
+                )
+                .is_ok()
+            );
+        }
+    }
+
     mod source_restrictions {
         use super::*;
 
-        fn payload(token_exchange: Option<bool>, client_id: Option<&str>) -> UpdateClientRequest {
+        pub(super) fn payload(
+            token_exchange: Option<bool>,
+            client_id: Option<&str>,
+        ) -> UpdateClientRequest {
             UpdateClientRequest {
                 name: None,
                 client_id: client_id.map(str::to_string),
