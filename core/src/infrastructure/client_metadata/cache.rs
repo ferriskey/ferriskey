@@ -140,6 +140,7 @@ mod tests {
                 token_endpoint_auth_method: None,
                 jwks: None,
                 jwks_uri: None,
+                tls_client_certificate_bound_access_tokens: false,
             },
             max_age,
         })

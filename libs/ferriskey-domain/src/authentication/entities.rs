@@ -1,3 +1,4 @@
+use crate::certificate::Confirmation;
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -96,6 +97,9 @@ pub struct TokenIntrospectionResponse {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_type: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnf: Option<Confirmation>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exp: Option<i64>,
@@ -312,6 +316,7 @@ pub struct ExchangeTokenInput {
     pub realm_name: String,
     pub client_id: String,
     pub client_credential: crate::authentication::client_credential::ClientCredential,
+    pub client_certificate: Option<crate::certificate::ClientCertificate>,
     pub code: Option<String>,
     pub username: Option<String>,
     pub password: Option<String>,

@@ -10,7 +10,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { Form } from '@/components/ui/form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { AUTH_NAMESPACE } from '../../constants'
+import { AUTH_NAMESPACE, DEFAULT_AUTHENTICATOR_LABEL } from '../../constants'
 import { continueLogin } from '../../utils/continue-login'
 
 export default function ConfigureOtpFeature() {
@@ -49,7 +49,7 @@ export default function ConfigureOtpFeature() {
     verifyOtp({
       data: {
         code: values.pin,
-        label: values.deviceName,
+        label: values.deviceName.trim() || DEFAULT_AUTHENTICATOR_LABEL,
       },
       realm: realm_name,
     })

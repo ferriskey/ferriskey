@@ -172,6 +172,7 @@ async fn boot_async(config_cache_ttl_seconds: u64, replicas: usize) -> Deploymen
             FerriskeyConfig {
                 webhook_allow_private_endpoints: false,
                 client_metadata_allow_private_endpoints: false,
+                revocation_allow_private_endpoints: false,
                 config_cache_ttl_seconds,
                 password_hashing: PasswordHashingCost::default(),
                 refresh_token_format: Default::default(),

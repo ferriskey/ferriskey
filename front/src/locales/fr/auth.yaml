@@ -302,7 +302,6 @@ validation:
   password_must_match: Le mot de passe doit correspondre
   otp_code_length: Le code doit comporter au moins 6 caractères
   otp_pin_length: Le code PIN doit comporter au moins 6 caractères
-  device_name_required: Le nom de l'appareil doit comporter au moins 1 caractère
   device_code_format: Format attendu XXXX-XXXX avec les caractères du code d'appareil.
 
 document_title:

@@ -14,6 +14,7 @@ pub struct CreateEmailVerificationTokenInput {
     pub user_id: Uuid,
     pub realm_id: Uuid,
     pub token_hash: String,
+    pub email: String,
     pub expires_at: DateTime<Utc>,
 }
 

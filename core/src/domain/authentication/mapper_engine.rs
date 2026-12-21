@@ -258,6 +258,7 @@ const RESERVED_CLAIMS: &[&str] = &[
     "scope",
     "exp",
     "client_id",
+    "cnf",
 ];
 
 /// Resolve the claim name from config, checking `claim.name` first then `token.claim.name`
@@ -527,6 +528,53 @@ mod tests {
             .unwrap();
         assert!(result.claims.is_empty());
         assert!(result.additional_audiences.is_empty());
+    }
+
+    #[test]
+    fn a_mapper_cannot_write_the_certificate_confirmation() {
+        use ferriskey_aegis::entities::ProtocolMapper;
+
+        let engine = MapperEngine::new();
+        let context = MapperContext {
+            user_id: Uuid::new_v4(),
+            username: "test".to_string(),
+            email: "test@test.com".to_string(),
+            email_verified: true,
+            firstname: "Test".to_string(),
+            lastname: "User".to_string(),
+            realm_roles: vec![],
+            client_roles: HashMap::new(),
+            client_id: "my-client".to_string(),
+            client_uuid: Uuid::new_v4(),
+            realm_name: "test-realm".to_string(),
+            realm_id: RealmId::new(Uuid::new_v4()),
+            user_attributes: HashMap::new(),
+            organizations: vec![],
+            groups: vec![],
+        };
+        let hardcoded = |claim: &str| ProtocolMapper {
+            id: Uuid::new_v4(),
+            client_scope_id: Uuid::new_v4(),
+            name: format!("hardcoded-{claim}"),
+            mapper_type: "oidc-hardcoded-claim-mapper".to_string(),
+            config: json!({
+                "claim.name": claim,
+                "claim.value": "forged",
+                "access.token.claim": "true",
+            }),
+            created_at: chrono::Utc::now(),
+        };
+
+        let result = engine
+            .apply_mappers(
+                &[hardcoded("cnf"), hardcoded("tenant")],
+                &context,
+                TokenType::AccessToken,
+            )
+            .unwrap();
+
+        assert_eq!(result.claims.get("cnf"), None);
+        assert_eq!(result.claims.get("tenant"), Some(&json!("forged")));
     }
 
     #[test]

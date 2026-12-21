@@ -8,6 +8,9 @@ use ferriskey_api_core::api_entities::{
     response::Response,
 };
 use ferriskey_api_core::app_state::AppState;
+use ferriskey_api_core::client_certificate::{
+    check_certificate_bound_tokens, check_certificate_method,
+};
 use ferriskey_core::domain::authentication::value_objects::Identity;
 use ferriskey_core::domain::client::entities::Client;
 use ferriskey_core::domain::client::{entities::CreateClientInput, ports::ClientService};
@@ -45,6 +48,12 @@ pub async fn create_client(
     Extension(identity): Extension<Identity>,
     ValidateJson(payload): ValidateJson<CreateClientValidator>,
 ) -> Result<Response<CreatedClientResponse>, ApiError> {
+    check_certificate_method(&state.args.server, payload.token_endpoint_auth_method)?;
+    check_certificate_bound_tokens(
+        &state.args.server,
+        Some(payload.tls_client_certificate_bound_access_tokens),
+    )?;
+
     let client = state
         .service
         .create_client(
@@ -66,6 +75,9 @@ pub async fn create_client(
                 token_endpoint_auth_method: payload.token_endpoint_auth_method,
                 jwks: payload.jwks,
                 jwks_uri: payload.jwks_uri,
+                certificate_subject: payload.certificate_subject,
+                tls_client_certificate_bound_access_tokens: payload
+                    .tls_client_certificate_bound_access_tokens,
             },
         )
         .await?;

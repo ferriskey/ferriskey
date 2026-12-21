@@ -13,6 +13,7 @@ use ferriskey_webhook::endpoint::{PrivateEndpoints, allows_cleartext, is_forbidd
 use crate::domain::abyss::identity_provider::broker::{
     BrokeredUserInfo, OAuthClient, OAuthTokenResponse,
 };
+use crate::domain::abyss::identity_provider::mapper::UpstreamClaims;
 use crate::domain::common::entities::app_errors::CoreError;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -370,7 +371,12 @@ impl OAuthClient for ReqwestOAuthClient {
                 .as_str()
                 .or_else(|| json["avatar_url"].as_str())
                 .map(|s| s.to_string()),
+            claims: UpstreamClaims::default(),
         };
+
+        if let serde_json::Value::Object(map) = json {
+            user_info.claims = UpstreamClaims::new(map);
+        }
 
         if user_info.email_verified.is_none()
             && let Some(emails_url) = github_emails_url(userinfo_url, provider_id)
@@ -388,6 +394,7 @@ impl OAuthClient for ReqwestOAuthClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::abyss::identity_provider::mapper::ClaimPath;
 
     #[test]
     fn test_reqwest_oauth_client_new() {
@@ -667,6 +674,11 @@ mod tests {
         assert_eq!(user_info.preferred_username.as_deref(), Some("octocat"));
         assert_eq!(user_info.email.as_deref(), Some("octocat@github.com"));
         assert_eq!(user_info.email_verified, Some(true));
+        let login = ClaimPath::try_from("login").unwrap();
+        assert_eq!(
+            user_info.claims.get(&login),
+            Some(&serde_json::json!("octocat"))
+        );
     }
 
     #[tokio::test]

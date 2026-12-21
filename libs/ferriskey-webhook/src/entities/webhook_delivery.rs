@@ -1,5 +1,4 @@
 use std::fmt;
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -284,10 +283,6 @@ impl WebhookDelivery {
         self.leased_until = None;
         self.updated_at = now;
     }
-
-    pub fn elapsed_since_created(&self, now: DateTime<Utc>) -> Duration {
-        (now - self.created_at).to_std().unwrap_or(Duration::ZERO)
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -556,27 +551,6 @@ mod tests {
         assert_eq!(delivery.attempt_count, 0);
         assert_eq!(delivery.next_attempt_at, Some(replay_at));
         assert!(delivery.leased_until.is_none());
-    }
-
-    #[test]
-    fn the_elapsed_budget_is_measured_from_creation() {
-        let delivery = sample();
-
-        assert_eq!(
-            delivery.elapsed_since_created(now() + chrono::Duration::seconds(90)),
-            Duration::from_secs(90)
-        );
-        assert_eq!(delivery.elapsed_since_created(now()), Duration::ZERO);
-    }
-
-    #[test]
-    fn a_clock_running_backwards_yields_no_elapsed_budget_rather_than_panicking() {
-        let delivery = sample();
-
-        assert_eq!(
-            delivery.elapsed_since_created(now() - chrono::Duration::hours(1)),
-            Duration::ZERO
-        );
     }
 
     #[test]

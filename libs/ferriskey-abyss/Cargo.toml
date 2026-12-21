@@ -16,6 +16,11 @@ tracing = { version = "0.1.41", features = ["attributes"] }
 utoipa = { version = "6.0.0", features = ["chrono", "uuid"] }
 uuid = { version = "1.16.0", features = ["serde", "v4", "v7"] }
 mockall = { version = "0.15.0", optional = true }
+regex = "1.11"
+thiserror = "2.0.12"
 
 [features]
 mock = ["mockall"]
+
+[dev-dependencies]
+mockall = "0.15.0"

@@ -1,14 +1,18 @@
 use chrono::{DateTime, Utc};
 
-use crate::domain::authentication::client_assertion::ports::ClientAssertionVerifier;
+use crate::domain::authentication::client_assertion::ports::{
+    ClientAssertionVerifier, ClientCertificateVerifier,
+};
 use crate::domain::authentication::entities::GrantType;
 use crate::domain::authentication::services::client_secret_matches;
+use crate::domain::certificate::{ClientCertificate, Confirmation};
 use crate::domain::client::entities::Client;
 use crate::domain::client::entities::auth_method::TokenEndpointAuthMethod;
 use crate::domain::common::entities::app_errors::CoreError;
+use crate::domain::jwt::ports::RefreshBinding;
 
 pub use ferriskey_domain::authentication::client_credential::{
-    ClientAssertion, ClientCredential, ClientProof, JWT_BEARER_ASSERTION_TYPE,
+    ClientAssertion, ClientCredential, ClientPresentation, ClientProof, JWT_BEARER_ASSERTION_TYPE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,16 +46,25 @@ impl ClientGrant {
 /// must present the credential of its registered method: a secret for
 /// `client_secret_basic` and `client_secret_post`, an assertion for the two
 /// JWT methods.
-pub async fn prove_client<V: ClientAssertionVerifier>(
+pub async fn prove_client<V: ClientAssertionVerifier + ClientCertificateVerifier>(
     verifier: &V,
     client: &Client,
-    credential: &ClientCredential,
+    presented: ClientPresentation<'_>,
 ) -> Result<ClientProof, CoreError> {
     if client.public_client {
         return Ok(ClientProof::None);
     }
 
-    match credential {
+    if client.token_endpoint_auth_method.requires_certificate() {
+        return match (presented.credential, presented.certificate) {
+            (ClientCredential::None, Some(certificate)) => {
+                verifier.verify_certificate(client, certificate).await
+            }
+            _ => Err(CoreError::ClientAuthenticationFailed),
+        };
+    }
+
+    match presented.credential {
         ClientCredential::None => Err(CoreError::ClientAuthenticationFailed),
         ClientCredential::Secret(presented) => prove_secret(client, presented.expose(), Utc::now()),
         ClientCredential::Assertion(assertion) => verifier.verify(client, assertion).await,
@@ -136,19 +149,57 @@ pub fn authorize_client(
     }
 }
 
-pub async fn authenticate_client<V: ClientAssertionVerifier>(
+pub async fn authenticate_client<V: ClientAssertionVerifier + ClientCertificateVerifier>(
     verifier: &V,
     client: &Client,
-    credential: &ClientCredential,
+    presented: ClientPresentation<'_>,
     grant: ClientGrant,
 ) -> Result<ClientProof, CoreError> {
     if !client.enabled {
         return Err(CoreError::ClientAuthenticationFailed);
     }
 
-    let proof = prove_client(verifier, client, credential).await?;
+    let proof = prove_client(verifier, client, presented).await?;
     authorize_client(client, proof, grant)?;
     Ok(proof)
+}
+
+pub fn token_binding(
+    client: &Client,
+    certificate: Option<&ClientCertificate>,
+) -> Result<Option<Confirmation>, CoreError> {
+    if !client.tls_client_certificate_bound_access_tokens {
+        return Ok(None);
+    }
+
+    certificate
+        .map(|certificate| Some(Confirmation::of_certificate(certificate)))
+        .ok_or(CoreError::InvalidRequest)
+}
+
+pub fn bound_thumbprint(confirmation: Option<&Confirmation>) -> Option<String> {
+    confirmation
+        .and_then(|confirmation| confirmation.certificate_thumbprint.as_ref())
+        .map(|thumbprint| thumbprint.as_str().to_string())
+}
+
+pub fn refresh_binding(client: &Client, presented: Option<&Confirmation>) -> RefreshBinding {
+    match client.public_client {
+        true => RefreshBinding::Presented(bound_thumbprint(presented)),
+        false => RefreshBinding::Unchecked,
+    }
+}
+
+pub fn ensure_refresh_binding(
+    bound: Option<&str>,
+    binding: &RefreshBinding,
+) -> Result<(), CoreError> {
+    match binding.allows(bound) {
+        true => Ok(()),
+        false => Err(CoreError::InvalidGrant(
+            "This refresh token is bound to another certificate.".to_string(),
+        )),
+    }
 }
 
 fn proof_fits(method: TokenEndpointAuthMethod, proof: ClientProof) -> bool {
@@ -163,6 +214,12 @@ fn proof_fits(method: TokenEndpointAuthMethod, proof: ClientProof) -> bool {
         ) | (
             TokenEndpointAuthMethod::PrivateKeyJwt,
             ClientProof::PrivateKeyJwt
+        ) | (
+            TokenEndpointAuthMethod::SelfSignedTlsClientAuth,
+            ClientProof::SelfSignedCertificate
+        ) | (
+            TokenEndpointAuthMethod::TlsClientAuth,
+            ClientProof::CaIssuedCertificate
         )
     )
 }
@@ -173,11 +230,18 @@ pub(crate) mod tests {
     use uuid::Uuid;
 
     use super::{
-        ClientAssertion, ClientCredential, ClientGrant, ClientProof, authenticate_client,
-        authorize_client, prove_secret,
+        ClientAssertion, ClientCredential, ClientGrant, ClientPresentation, ClientProof,
+        Confirmation, authenticate_client, authorize_client, ensure_refresh_binding, prove_secret,
+        refresh_binding, token_binding,
     };
-    use crate::domain::authentication::client_assertion::ports::ClientAssertionVerifier;
+    use crate::domain::authentication::client_assertion::ports::{
+        ClientAssertionVerifier, ClientCertificateVerifier,
+    };
     use crate::domain::authentication::entities::AuthProtocol;
+    use crate::domain::certificate::{
+        CertificateIdentity, CertificatePublicKey, CertificateThumbprint, ClientCertificate,
+        DistinguishedName, SubjectAlternativeNames,
+    };
     use crate::domain::client::entities::auth_method::TokenEndpointAuthMethod;
     use crate::domain::client::entities::{
         Client, ClientRegistrationSource, ClientType, MaintenanceSessionStrategy,
@@ -238,10 +302,31 @@ pub(crate) mod tests {
             token_endpoint_auth_method: TokenEndpointAuthMethod::default_for(public),
             jwks: None,
             jwks_uri: None,
+            certificate_subject: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 
-    struct FixedVerifier(Result<ClientProof, CoreError>);
+    struct FixedVerifier {
+        assertion: Result<ClientProof, CoreError>,
+        certificate: Result<ClientProof, CoreError>,
+    }
+
+    impl FixedVerifier {
+        const fn of_assertions(assertion: Result<ClientProof, CoreError>) -> Self {
+            Self {
+                assertion,
+                certificate: Err(CoreError::ClientAuthenticationFailed),
+            }
+        }
+
+        const fn of_certificates(certificate: Result<ClientProof, CoreError>) -> Self {
+            Self {
+                assertion: Err(CoreError::ClientAuthenticationFailed),
+                certificate,
+            }
+        }
+    }
 
     impl ClientAssertionVerifier for FixedVerifier {
         async fn verify(
@@ -249,11 +334,46 @@ pub(crate) mod tests {
             _client: &Client,
             _assertion: &ClientAssertion,
         ) -> Result<ClientProof, CoreError> {
-            self.0.clone()
+            self.assertion.clone()
         }
     }
 
-    const NO_ASSERTIONS: FixedVerifier = FixedVerifier(Err(CoreError::ClientAuthenticationFailed));
+    impl ClientCertificateVerifier for FixedVerifier {
+        async fn verify_certificate(
+            &self,
+            _client: &Client,
+            _certificate: &ClientCertificate,
+        ) -> Result<ClientProof, CoreError> {
+            self.certificate.clone()
+        }
+    }
+
+    const NO_ASSERTIONS: FixedVerifier =
+        FixedVerifier::of_assertions(Err(CoreError::ClientAuthenticationFailed));
+    const HELD_CERTIFICATE: FixedVerifier =
+        FixedVerifier::of_certificates(Ok(ClientProof::SelfSignedCertificate));
+
+    fn only(credential: &ClientCredential) -> ClientPresentation<'_> {
+        ClientPresentation {
+            credential,
+            certificate: None,
+        }
+    }
+
+    fn a_certificate() -> ClientCertificate {
+        ClientCertificate::new(
+            vec![0x30],
+            CertificateThumbprint::try_from(
+                "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU".to_string(),
+            )
+            .expect("thumbprint"),
+            CertificateIdentity {
+                subject: DistinguishedName::default(),
+                alternative_names: SubjectAlternativeNames::default(),
+                public_key: CertificatePublicKey::Unsupported,
+            },
+        )
+    }
 
     fn credential(secret: Option<&str>) -> ClientCredential {
         ClientCredential::from_secret(secret.map(str::to_string))
@@ -268,7 +388,7 @@ pub(crate) mod tests {
         secret: Option<&str>,
         grant: ClientGrant,
     ) -> Result<(), CoreError> {
-        authenticate_client(&NO_ASSERTIONS, client, &credential(secret), grant)
+        authenticate_client(&NO_ASSERTIONS, client, only(&credential(secret)), grant)
             .await
             .map(|_| ())
     }
@@ -365,14 +485,14 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn an_assertion_is_left_to_the_verifier() {
-        let accepting = FixedVerifier(Ok(ClientProof::PrivateKeyJwt));
+        let accepting = FixedVerifier::of_assertions(Ok(ClientProof::PrivateKeyJwt));
         let client = with_method(TokenEndpointAuthMethod::PrivateKeyJwt);
 
         assert!(matches!(
             authenticate_client(
                 &accepting,
                 &client,
-                &assertion(),
+                only(&assertion()),
                 ClientGrant::ClientCredentials
             )
             .await,
@@ -382,12 +502,211 @@ pub(crate) mod tests {
             authenticate_client(
                 &NO_ASSERTIONS,
                 &client,
-                &assertion(),
+                only(&assertion()),
                 ClientGrant::ClientCredentials
             )
             .await,
             Err(CoreError::ClientAuthenticationFailed)
         ));
+    }
+
+    fn self_signed_client() -> Client {
+        with_method(TokenEndpointAuthMethod::SelfSignedTlsClientAuth)
+    }
+
+    #[tokio::test]
+    async fn spec_2128_6_a_held_certificate_is_accepted_on_every_grant() {
+        let client = self_signed_client();
+        let certificate = a_certificate();
+
+        for grant in ALL_GRANTS {
+            let presented = ClientPresentation {
+                credential: &ClientCredential::None,
+                certificate: Some(&certificate),
+            };
+
+            assert!(
+                matches!(
+                    authenticate_client(&HELD_CERTIFICATE, &client, presented, grant).await,
+                    Ok(ClientProof::SelfSignedCertificate)
+                ),
+                "{grant:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_2128_2_a_certificate_client_without_a_held_certificate_is_refused() {
+        let client = self_signed_client();
+        let certificate = a_certificate();
+        let unknown = ClientPresentation {
+            credential: &ClientCredential::None,
+            certificate: Some(&certificate),
+        };
+
+        assert!(matches!(
+            authenticate_client(
+                &HELD_CERTIFICATE,
+                &client,
+                only(&ClientCredential::None),
+                ClientGrant::ClientCredentials
+            )
+            .await,
+            Err(CoreError::ClientAuthenticationFailed)
+        ));
+        assert!(matches!(
+            authenticate_client(
+                &NO_ASSERTIONS,
+                &client,
+                unknown,
+                ClientGrant::ClientCredentials
+            )
+            .await,
+            Err(CoreError::ClientAuthenticationFailed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn spec_2128_3_a_certificate_client_presenting_a_secret_or_an_assertion_is_refused() {
+        let client = self_signed_client();
+        let certificate = a_certificate();
+        let accepting_everything = FixedVerifier {
+            assertion: Ok(ClientProof::PrivateKeyJwt),
+            certificate: Ok(ClientProof::SelfSignedCertificate),
+        };
+
+        for credential in [credential(Some(SECRET)), assertion()] {
+            for certificate in [None, Some(&certificate)] {
+                let presented = ClientPresentation {
+                    credential: &credential,
+                    certificate,
+                };
+
+                assert!(matches!(
+                    authenticate_client(
+                        &accepting_everything,
+                        &client,
+                        presented,
+                        ClientGrant::ClientCredentials
+                    )
+                    .await,
+                    Err(CoreError::ClientAuthenticationFailed)
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_certificate_proves_nothing_for_a_client_of_another_method() {
+        let certificate = a_certificate();
+
+        for method in [
+            TokenEndpointAuthMethod::ClientSecretBasic,
+            TokenEndpointAuthMethod::ClientSecretPost,
+            TokenEndpointAuthMethod::ClientSecretJwt,
+            TokenEndpointAuthMethod::PrivateKeyJwt,
+        ] {
+            let presented = ClientPresentation {
+                credential: &ClientCredential::None,
+                certificate: Some(&certificate),
+            };
+
+            assert!(
+                matches!(
+                    authenticate_client(
+                        &HELD_CERTIFICATE,
+                        &with_method(method),
+                        presented,
+                        ClientGrant::ClientCredentials
+                    )
+                    .await,
+                    Err(CoreError::ClientAuthenticationFailed)
+                ),
+                "{method}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_secret_client_keeps_its_secret_when_it_also_presents_a_certificate() {
+        let certificate = a_certificate();
+        let secret = credential(Some(SECRET));
+        let presented = ClientPresentation {
+            credential: &secret,
+            certificate: Some(&certificate),
+        };
+
+        assert!(matches!(
+            authenticate_client(
+                &HELD_CERTIFICATE,
+                &client(false),
+                presented,
+                ClientGrant::ClientCredentials
+            )
+            .await,
+            Ok(ClientProof::Secret)
+        ));
+    }
+
+    #[test]
+    fn spec_2132_1_a_bound_token_client_binds_its_tokens_to_the_certificate_it_presents() {
+        let certificate = a_certificate();
+        let mut bound = client(false);
+        bound.tls_client_certificate_bound_access_tokens = true;
+
+        assert_eq!(
+            token_binding(&bound, Some(&certificate)).ok(),
+            Some(Some(Confirmation::of_certificate(&certificate)))
+        );
+        for public in [false, true] {
+            assert_eq!(
+                token_binding(&client(public), Some(&certificate)).ok(),
+                Some(None)
+            );
+            assert_eq!(token_binding(&client(public), None).ok(), Some(None));
+        }
+    }
+
+    #[test]
+    fn spec_2132_2_a_bound_token_client_without_a_certificate_is_refused() {
+        for public in [false, true] {
+            let mut bound = client(public);
+            bound.tls_client_certificate_bound_access_tokens = true;
+
+            assert!(matches!(
+                token_binding(&bound, None),
+                Err(CoreError::InvalidRequest)
+            ));
+        }
+    }
+
+    #[test]
+    fn spec_2132_5_a_bound_refresh_token_needs_the_certificate_it_names() {
+        let certificate = a_certificate();
+        let presented = Confirmation::of_certificate(&certificate);
+        let bound = certificate.thumbprint().as_str();
+
+        let public = client(true);
+        let with_it = refresh_binding(&public, Some(&presented));
+        let without = refresh_binding(&public, None);
+
+        assert!(ensure_refresh_binding(Some(bound), &with_it).is_ok());
+        assert!(ensure_refresh_binding(None, &with_it).is_ok());
+        assert!(ensure_refresh_binding(None, &without).is_ok());
+        assert!(matches!(
+            ensure_refresh_binding(Some(bound), &without),
+            Err(CoreError::InvalidGrant(_))
+        ));
+        assert!(matches!(
+            ensure_refresh_binding(
+                Some("LCa0a2j_xo_5m0U8HTBBNBNCLXBkg7-g-YpeiGJm564"),
+                &with_it
+            ),
+            Err(CoreError::InvalidGrant(_))
+        ));
+        assert!(
+            ensure_refresh_binding(Some(bound), &refresh_binding(&client(false), None)).is_ok()
+        );
     }
 
     #[test]
@@ -431,6 +750,36 @@ pub(crate) mod tests {
             (
                 TokenEndpointAuthMethod::ClientSecretJwt,
                 ClientProof::None,
+                false,
+            ),
+            (
+                TokenEndpointAuthMethod::SelfSignedTlsClientAuth,
+                ClientProof::SelfSignedCertificate,
+                true,
+            ),
+            (
+                TokenEndpointAuthMethod::SelfSignedTlsClientAuth,
+                ClientProof::Secret,
+                false,
+            ),
+            (
+                TokenEndpointAuthMethod::PrivateKeyJwt,
+                ClientProof::SelfSignedCertificate,
+                false,
+            ),
+            (
+                TokenEndpointAuthMethod::TlsClientAuth,
+                ClientProof::CaIssuedCertificate,
+                true,
+            ),
+            (
+                TokenEndpointAuthMethod::TlsClientAuth,
+                ClientProof::SelfSignedCertificate,
+                false,
+            ),
+            (
+                TokenEndpointAuthMethod::SelfSignedTlsClientAuth,
+                ClientProof::CaIssuedCertificate,
                 false,
             ),
         ];

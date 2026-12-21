@@ -34,8 +34,4 @@ where
     async fn readness(&self) -> Result<DatabaseHealthStatus, CoreError> {
         self.health_check_repository.readness().await
     }
-
-    async fn health(&self) -> Result<u64, CoreError> {
-        self.health_check_repository.health().await
-    }
 }

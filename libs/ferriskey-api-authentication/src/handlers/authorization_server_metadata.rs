@@ -3,6 +3,7 @@ use axum::extract::{Path, State};
 use ferriskey_api_core::api_entities::api_error::{ApiError, ApiErrorResponse};
 use ferriskey_api_core::api_entities::response::Response;
 use ferriskey_api_core::app_state::AppState;
+use ferriskey_api_core::args::ServerArgs;
 use ferriskey_api_core::url::{FullUrl, root_scoped_base_url};
 use ferriskey_core::domain::authentication::client_assertion::entities::assertion_signing_algorithms;
 use ferriskey_core::domain::client::entities::auth_method::TokenEndpointAuthMethod;
@@ -30,10 +31,56 @@ pub fn supported_grant_types() -> Vec<String> {
     .to_vec()
 }
 
-pub fn supported_token_endpoint_auth_methods() -> Vec<String> {
+pub fn supported_token_endpoint_auth_methods(server: &ServerArgs) -> Vec<String> {
     TokenEndpointAuthMethod::ALL
+        .into_iter()
+        .filter(|method| !method.requires_certificate() || server.client_certificates_enabled())
         .map(|method| method.as_str().to_string())
-        .to_vec()
+        .collect()
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+pub struct MtlsEndpointAliases {
+    pub token_endpoint: String,
+    pub revocation_endpoint: String,
+    pub introspection_endpoint: String,
+    pub device_authorization_endpoint: String,
+    pub pushed_authorization_request_endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub userinfo_endpoint: Option<String>,
+}
+
+impl MtlsEndpointAliases {
+    pub fn under(mtls_issuer: &str) -> Self {
+        Self {
+            token_endpoint: format!("{mtls_issuer}/protocol/openid-connect/token"),
+            revocation_endpoint: format!("{mtls_issuer}/protocol/openid-connect/revoke"),
+            introspection_endpoint: format!(
+                "{mtls_issuer}/protocol/openid-connect/token/introspect"
+            ),
+            device_authorization_endpoint: format!(
+                "{mtls_issuer}/protocol/openid-connect/auth/device"
+            ),
+            pushed_authorization_request_endpoint: format!(
+                "{mtls_issuer}{PUSHED_AUTHORIZATION_REQUEST_PATH}"
+            ),
+            userinfo_endpoint: None,
+        }
+    }
+}
+
+pub fn mtls_issuer(server: &ServerArgs, realm_name: &str) -> Option<String> {
+    if !server.client_certificates_enabled() {
+        return None;
+    }
+
+    let mtls_public_url = server
+        .mtls_public_url
+        .as_deref()?
+        .trim()
+        .trim_end_matches('/');
+
+    Some(realm_issuer(mtls_public_url, &server.root_path, realm_name))
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
@@ -60,6 +107,10 @@ pub struct AuthorizationServerMetadata {
     /// RFC 9126 §5.
     pub pushed_authorization_request_endpoint: String,
     pub require_pushed_authorization_requests: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtls_endpoint_aliases: Option<MtlsEndpointAliases>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_client_certificate_bound_access_tokens: Option<bool>,
 }
 
 #[utoipa::path(
@@ -98,7 +149,9 @@ pub async fn get_authorization_server_metadata(
         response_types_supported: vec!["code".to_string()],
         grant_types_supported: supported_grant_types(),
         code_challenge_methods_supported: vec!["S256".to_string()],
-        token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(),
+        token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(
+            &state.args.server,
+        ),
         token_endpoint_auth_signing_alg_values_supported: assertion_signing_algorithms(),
         authorization_response_iss_parameter_supported: true,
         acr_values_supported: settings.acr_values_supported,
@@ -110,6 +163,45 @@ pub async fn get_authorization_server_metadata(
             "{issuer}{PUSHED_AUTHORIZATION_REQUEST_PATH}"
         ),
         require_pushed_authorization_requests: settings.require_pushed_authorization_requests,
+        mtls_endpoint_aliases: mtls_issuer(&state.args.server, &realm_name)
+            .map(|mtls_issuer| MtlsEndpointAliases::under(&mtls_issuer)),
+        tls_client_certificate_bound_access_tokens: state
+            .args
+            .server
+            .client_certificates_enabled()
+            .then_some(true),
         issuer,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderName;
+    use ferriskey_api_core::args::ClientCertificateArgs;
+
+    fn server_publishing(mtls_public_url: &str) -> ServerArgs {
+        ServerArgs {
+            mtls_public_url: Some(mtls_public_url.to_string()),
+            client_certificate: Some(ClientCertificateArgs {
+                header: HeaderName::from_static("client-cert"),
+                trusted_proxies: Vec::new(),
+            }),
+            ..ServerArgs::default()
+        }
+    }
+
+    #[test]
+    fn spaces_around_the_mtls_host_are_not_published() {
+        let server = server_publishing(" https://mtls.auth.example/ ");
+
+        assert_eq!(
+            mtls_issuer(&server, "acme"),
+            Some(realm_issuer(
+                "https://mtls.auth.example",
+                &server.root_path,
+                "acme"
+            ))
+        );
+    }
 }

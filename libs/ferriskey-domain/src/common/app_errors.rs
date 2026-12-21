@@ -64,6 +64,9 @@ pub enum CoreError {
     #[error("Invalid client authentication settings: {0}")]
     InvalidClientAuthentication(String),
 
+    #[error("Invalid certificate: {0}")]
+    InvalidCertificate(String),
+
     #[error("No SAML attribute mapper is registered under this identifier")]
     SamlAttributeMapperNotFound,
 
@@ -520,6 +523,7 @@ impl CoreError {
             CoreError::SamlConfigNotFound => "saml_config_not_found",
             CoreError::InvalidSamlConfig(_) => "invalid_saml_config",
             CoreError::InvalidClientAuthentication(_) => "invalid_client_authentication",
+            CoreError::InvalidCertificate(_) => "invalid_certificate",
             CoreError::SamlAttributeMapperNotFound => "saml_attribute_mapper_not_found",
             CoreError::InvalidSamlAttributeMapper(_) => "invalid_saml_attribute_mapper",
             CoreError::InvalidClient => "invalid_client",
@@ -732,6 +736,10 @@ mod tests {
             (
                 CoreError::InvalidClientAuthentication(payload.clone()),
                 "invalid_client_authentication",
+            ),
+            (
+                CoreError::InvalidCertificate(payload.clone()),
+                "invalid_certificate",
             ),
             (
                 CoreError::SamlAttributeMapperNotFound,
@@ -1098,7 +1106,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 149);
+        assert_eq!(every_variant_with_expected_reason().len(), 150);
     }
 
     #[test]

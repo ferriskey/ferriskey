@@ -1,6 +1,7 @@
 use super::auth::PROMPT_VALUES;
 use super::authorization_server_metadata::{
-    realm_issuer, supported_grant_types, supported_token_endpoint_auth_methods,
+    MtlsEndpointAliases, mtls_issuer, realm_issuer, supported_grant_types,
+    supported_token_endpoint_auth_methods,
 };
 use super::pushed_authorization::PUSHED_AUTHORIZATION_REQUEST_PATH;
 use axum::extract::{Path, State};
@@ -52,6 +53,10 @@ pub struct GetOpenIdConfigurationResponse {
     /// RFC 9126 §5.
     pub pushed_authorization_request_endpoint: String,
     pub require_pushed_authorization_requests: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtls_endpoint_aliases: Option<MtlsEndpointAliases>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_client_certificate_bound_access_tokens: Option<bool>,
 }
 
 #[utoipa::path(
@@ -101,7 +106,9 @@ pub async fn get_openid_configuration(
         ],
         subject_types_supported: vec!["public".to_string()],
         id_token_signing_alg_values_supported: vec!["RS256".to_string()],
-        token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(),
+        token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(
+            &state.args.server,
+        ),
         token_endpoint_auth_signing_alg_values_supported: assertion_signing_algorithms(),
         code_challenge_methods_supported: vec!["S256".to_string()],
         prompt_values_supported: PROMPT_VALUES.map(String::from).to_vec(),
@@ -119,6 +126,17 @@ pub async fn get_openid_configuration(
             "{issuer}{PUSHED_AUTHORIZATION_REQUEST_PATH}"
         ),
         require_pushed_authorization_requests: settings.require_pushed_authorization_requests,
+        mtls_endpoint_aliases: mtls_issuer(&state.args.server, &realm_name).map(|mtls_issuer| {
+            MtlsEndpointAliases {
+                userinfo_endpoint: Some(format!("{mtls_issuer}/protocol/openid-connect/userinfo")),
+                ..MtlsEndpointAliases::under(&mtls_issuer)
+            }
+        }),
+        tls_client_certificate_bound_access_tokens: state
+            .args
+            .server
+            .client_certificates_enabled()
+            .then_some(true),
         issuer,
     }))
 }

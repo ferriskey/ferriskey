@@ -92,6 +92,9 @@ impl From<CoreError> for ApiError {
                     .to_string()
                     .into(),
             ),
+            CoreError::InvalidCertificate(detail) => {
+                Self::BadRequest(CoreError::InvalidCertificate(detail).to_string().into())
+            }
             CoreError::SamlAttributeMapperNotFound => Self::NotFound(
                 "No SAML attribute mapper is registered under this identifier".into(),
             ),
@@ -520,6 +523,10 @@ impl From<DeviceFlowError> for ApiError {
             DeviceFlowError::InvalidClient => {
                 oauth("invalid_client", "Client authentication failed.")
             }
+            DeviceFlowError::CertificateRequired => oauth(
+                "invalid_request",
+                "This client receives certificate-bound tokens and presented no certificate.",
+            ),
             DeviceFlowError::UnauthorizedClient => oauth(
                 "unauthorized_client",
                 "The client is not authorized to use the device authorization grant.",

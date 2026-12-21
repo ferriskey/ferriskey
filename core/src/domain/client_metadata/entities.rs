@@ -29,6 +29,8 @@ pub struct ClientMetadataDocument {
     pub jwks: Option<ClientJwks>,
     #[serde(default)]
     pub jwks_uri: Option<String>,
+    #[serde(default)]
+    pub tls_client_certificate_bound_access_tokens: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

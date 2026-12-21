@@ -111,6 +111,8 @@ mod tests {
             token_endpoint_auth_method: crate::domain::client::entities::auth_method::TokenEndpointAuthMethod::ClientSecretBasic,
             jwks: None,
             jwks_uri: None,
+            certificate_subject: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 

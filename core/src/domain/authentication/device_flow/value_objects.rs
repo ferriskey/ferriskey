@@ -27,6 +27,7 @@ pub struct PollDeviceTokenParams {
     pub client_id: Uuid,
     /// Issuer base URL used to mint tokens once the session is approved.
     pub base_url: String,
+    pub confirmation: Option<crate::domain::certificate::Confirmation>,
 }
 
 /// Input for the device authorization endpoint (RFC 8628 §3.1).
@@ -34,6 +35,7 @@ pub struct InitiateDeviceFlowInput {
     pub realm_name: String,
     pub client_id: String,
     pub client_credential: crate::domain::authentication::client_authentication::ClientCredential,
+    pub client_certificate: Option<crate::domain::certificate::ClientCertificate>,
     pub scope: Option<String>,
 }
 

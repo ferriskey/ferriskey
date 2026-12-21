@@ -1,12 +1,15 @@
 #![allow(deprecated)]
 
-use std::{fmt::Display, num::NonZeroUsize, path::PathBuf, time::Duration};
+use std::{fmt::Display, net::IpAddr, num::NonZeroUsize, path::PathBuf, time::Duration};
 
+use axum::http::HeaderName;
 use clap::{Parser, Subcommand, ValueEnum};
 use ferriskey_core::domain::common::{
     DatabaseConfig, FerriskeyConfig, PasswordHashingCost, RefreshTokenCommit, RefreshTokenFormat,
 };
 use url::Url;
+
+use crate::client_certificate::TrustedNetwork;
 
 #[derive(Debug, Clone, Copy, ValueEnum, Default, PartialEq, Eq)]
 pub enum RefreshTokenFormatArg {
@@ -138,6 +141,13 @@ pub struct Args {
     )]
     pub client_metadata_allow_private_endpoints: bool,
     #[arg(
+        long,
+        env = "REVOCATION_ALLOW_PRIVATE_ENDPOINTS",
+        default_value_t = false,
+        long_help = "Allow the CRL and OCSP sources of a trust anchor to resolve to loopback or private addresses. Turn it on when the certificate authority publishes revocation on an internal network. Leave it off when realm administrators are not trusted with the network FerrisKey runs in: they choose these addresses. Link-local addresses stay refused regardless."
+    )]
+    pub revocation_allow_private_endpoints: bool,
+    #[arg(
         long = "config-cache-ttl-seconds",
         env = "CONFIG_CACHE_TTL_SECONDS",
         default_value_t = 5,
@@ -219,6 +229,7 @@ impl Default for Args {
             server: ServerArgs::default(),
             webhook_allow_private_endpoints: false,
             client_metadata_allow_private_endpoints: false,
+            revocation_allow_private_endpoints: false,
             config_cache_ttl_seconds: 5,
             refresh_token_format: RefreshTokenFormatArg::Jwt,
             refresh_token_commit: RefreshTokenCommitArg::Durable,
@@ -482,7 +493,7 @@ pub struct ServerArgs {
         long = "server-public-url",
         env = "SERVER_PUBLIC_URL",
         name = "SERVER_PUBLIC_URL",
-        long_help = "The origin browsers and service providers reach this deployment at, as scheme://host[:port]. Leave unset to derive it from each request's Host header, which is the historical behaviour. Setting it is required for SAML: an entity id is signed into every assertion, so it must not change when a request arrives through a different hostname."
+        long_help = "The origin browsers and service providers reach this deployment at, as scheme://host[:port]. Leave unset to derive it from each request's Host header, which is the historical behaviour. When set, the OIDC issuer, the discovery documents and the audience expected from client assertions use it, whatever Host and X-Forwarded-Proto a request carries. Setting it is required for SAML: an entity id is signed into every assertion, so it must not change when a request arrives through a different hostname."
     )]
     pub public_url: Option<String>,
     #[arg(
@@ -510,6 +521,45 @@ pub struct ServerArgs {
     pub request_timeout_seconds: u64,
     #[command(flatten)]
     pub tls: Option<ServerTlsArgs>,
+    #[command(flatten)]
+    pub client_certificate: Option<ClientCertificateArgs>,
+    #[arg(
+        long = "server-mtls-public-url",
+        env = "SERVER_MTLS_PUBLIC_URL",
+        name = "SERVER_MTLS_PUBLIC_URL",
+        long_help = "The origin clients reach to present a certificate, as https://host[:port]: a certificate is only presented over TLS. It is published as mtls_endpoint_aliases (RFC 8705), so that only this host asks for a certificate and browsers on the public host are never prompted. Requires SERVER_PUBLIC_URL, and either SERVER_CLIENT_CERT_HEADER or SERVER_TLS_CLIENT_AUTH."
+    )]
+    pub mtls_public_url: Option<String>,
+    #[arg(
+        long = "server-tls-client-auth",
+        env = "SERVER_TLS_CLIENT_AUTH",
+        name = "SERVER_TLS_CLIENT_AUTH",
+        value_enum,
+        default_value_t = TlsClientAuth::None,
+        long_help = "Whether this server asks for a client certificate when it terminates TLS itself: `none` never asks, `request` asks and still accepts a connection without one, `required` refuses the handshake without one. Any certificate is accepted at the handshake once the client proves it holds the key; whether it is trusted is decided per realm, from its trust anchors or from the keys registered on the client. Setting it turns client certificate handling on. Without SERVER_MTLS_PORT the setting applies to SERVER_PORT, the only port: `required` then also refuses health probes and browsers, which present no certificate. Requires SERVER_TLS_CERT."
+    )]
+    pub tls_client_auth: TlsClientAuth,
+    #[arg(
+        long = "server-mtls-port",
+        env = "SERVER_MTLS_PORT",
+        name = "SERVER_MTLS_PORT",
+        long_help = "A second port that asks for the client certificate, so that SERVER_PORT never does and browsers are never prompted. Publish it with SERVER_MTLS_PUBLIC_URL. Requires SERVER_TLS_CLIENT_AUTH."
+    )]
+    pub mtls_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum TlsClientAuth {
+    #[default]
+    None,
+    Request,
+    Required,
+}
+
+impl TlsClientAuth {
+    pub fn asks_for_a_certificate(self) -> bool {
+        self != Self::None
+    }
 }
 
 impl Default for ServerArgs {
@@ -524,6 +574,10 @@ impl Default for ServerArgs {
             token_max_in_flight: None,
             request_timeout_seconds: DEFAULT_SERVER_REQUEST_TIMEOUT_SECONDS,
             tls: None,
+            client_certificate: None,
+            mtls_public_url: None,
+            tls_client_auth: TlsClientAuth::None,
+            mtls_port: None,
         }
     }
 }
@@ -531,6 +585,41 @@ impl Default for ServerArgs {
 impl ServerArgs {
     pub fn request_timeout(&self) -> Option<Duration> {
         bounded(self.request_timeout_seconds)
+    }
+
+    pub fn client_certificates_enabled(&self) -> bool {
+        self.client_certificate.is_some() || self.tls_client_auth.asks_for_a_certificate()
+    }
+}
+
+#[derive(clap::Args, Debug, Clone)]
+#[group(requires_all = ["SERVER_CLIENT_CERT_HEADER", "SERVER_CLIENT_CERT_TRUSTED_PROXIES"])]
+pub struct ClientCertificateArgs {
+    #[arg(
+        long = "server-client-cert-header",
+        env = "SERVER_CLIENT_CERT_HEADER",
+        name = "SERVER_CLIENT_CERT_HEADER",
+        long_help = "The request header in which the TLS-terminating proxy forwards the client certificate, as an RFC 9440 byte sequence (Client-Cert) or as percent-encoded PEM (nginx $ssl_client_escaped_cert). Setting it turns client certificate handling on. The proxy must overwrite this header on every request it forwards: a value sent by a client would otherwise be taken for a certificate the proxy saw.",
+        required = false
+    )]
+    pub header: HeaderName,
+    #[arg(
+        long = "server-client-cert-trusted-proxies",
+        env = "SERVER_CLIENT_CERT_TRUSTED_PROXIES",
+        name = "SERVER_CLIENT_CERT_TRUSTED_PROXIES",
+        num_args = 1..,
+        value_delimiter = ',',
+        long_help = "The proxies allowed to set SERVER_CLIENT_CERT_HEADER, comma-separated, each an IP address or a CIDR network. The header is read only when the TCP peer is one of them and ignored from anyone else.",
+        required = false
+    )]
+    pub trusted_proxies: Vec<TrustedNetwork>,
+}
+
+impl ClientCertificateArgs {
+    pub fn trusts(&self, peer: IpAddr) -> bool {
+        self.trusted_proxies
+            .iter()
+            .any(|network| network.contains(peer))
     }
 }
 
@@ -625,6 +714,7 @@ impl From<Args> for FerriskeyConfig {
             webapp_url: value.webapp_url,
             webhook_allow_private_endpoints: value.webhook_allow_private_endpoints,
             client_metadata_allow_private_endpoints: value.client_metadata_allow_private_endpoints,
+            revocation_allow_private_endpoints: value.revocation_allow_private_endpoints,
             config_cache_ttl_seconds: value.config_cache_ttl_seconds,
             refresh_token_format: value.refresh_token_format.into(),
             refresh_token_commit: value.refresh_token_commit.into(),
@@ -647,6 +737,122 @@ mod test {
     struct DatabaseOnly {
         #[command(flatten)]
         db: DatabaseArgs,
+    }
+
+    #[derive(Parser)]
+    struct ServerOnly {
+        #[command(flatten)]
+        server: ServerArgs,
+    }
+
+    mod client_certificate {
+        use super::*;
+        use clap::{CommandFactory, FromArgMatches};
+
+        fn parse<const N: usize>(arguments: [&'static str; N]) -> Result<ServerArgs, clap::Error> {
+            let command = ServerOnly::command().mut_args(|argument| argument.env(None::<&str>));
+            let matches = command.try_get_matches_from(arguments)?;
+
+            ServerOnly::from_arg_matches(&matches).map(|parsed| parsed.server)
+        }
+
+        #[test]
+        fn certificate_handling_is_off_by_default() {
+            let server = parse(["ferriskey"]).expect("parse");
+
+            assert!(server.client_certificate.is_none());
+            assert!(!server.client_certificates_enabled());
+            assert!(!ServerArgs::default().client_certificates_enabled());
+        }
+
+        #[test]
+        fn tls_client_auth_turns_it_on_without_a_proxy() {
+            for (value, expected) in [
+                ("request", TlsClientAuth::Request),
+                ("required", TlsClientAuth::Required),
+            ] {
+                let server =
+                    parse(["ferriskey", "--server-tls-client-auth", value]).expect("parse");
+
+                assert_eq!(server.tls_client_auth, expected);
+                assert!(server.client_certificate.is_none());
+                assert!(server.client_certificates_enabled());
+            }
+
+            let off = parse(["ferriskey", "--server-tls-client-auth", "none"]).expect("parse");
+            assert_eq!(off.tls_client_auth, TlsClientAuth::None);
+            assert!(!off.client_certificates_enabled());
+            assert_eq!(
+                parse(["ferriskey"]).expect("parse").tls_client_auth,
+                TlsClientAuth::None
+            );
+            assert!(parse(["ferriskey", "--server-tls-client-auth", "optional"]).is_err());
+        }
+
+        #[test]
+        fn the_mtls_port_is_read() {
+            let server = parse(["ferriskey", "--server-mtls-port", "8443"]).expect("parse");
+
+            assert_eq!(server.mtls_port, Some(8443));
+            assert_eq!(parse(["ferriskey"]).expect("parse").mtls_port, None);
+        }
+
+        #[test]
+        fn the_header_and_its_proxies_turn_it_on() {
+            let server = parse([
+                "ferriskey",
+                "--server-client-cert-header",
+                "Client-Cert",
+                "--server-client-cert-trusted-proxies",
+                "10.0.0.0/8,192.168.1.7",
+            ])
+            .expect("parse");
+            let settings = server.client_certificate.as_ref().expect("settings");
+
+            assert!(server.client_certificates_enabled());
+            assert_eq!(settings.header.as_str(), "client-cert");
+            assert_eq!(settings.trusted_proxies.len(), 2);
+            assert!(settings.trusts("10.9.9.9".parse().expect("address")));
+            assert!(settings.trusts("192.168.1.7".parse().expect("address")));
+            assert!(!settings.trusts("192.168.1.8".parse().expect("address")));
+        }
+
+        #[test]
+        fn spec_2127_3_the_header_without_its_proxies_is_refused() {
+            assert!(parse(["ferriskey", "--server-client-cert-header", "Client-Cert"]).is_err());
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-client-cert-trusted-proxies",
+                    "10.0.0.0/8"
+                ])
+                .is_err()
+            );
+        }
+
+        #[test]
+        fn an_unusable_header_name_or_proxy_is_refused() {
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-client-cert-header",
+                    "client cert",
+                    "--server-client-cert-trusted-proxies",
+                    "10.0.0.0/8",
+                ])
+                .is_err()
+            );
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-client-cert-header",
+                    "Client-Cert",
+                    "--server-client-cert-trusted-proxies",
+                    "proxy.internal",
+                ])
+                .is_err()
+            );
+        }
     }
 
     mod database_pool {

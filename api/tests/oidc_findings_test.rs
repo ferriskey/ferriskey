@@ -5,7 +5,8 @@ mod tests {
     use serde_json::Value;
 
     use crate::common::{
-        ClientSpec, SeededClient, TestApp, app, exchange_code, refresh, rt, sign_in_for_code,
+        ClientSpec, PUBLIC_URL, SeededClient, TestApp, app, exchange_code, mtls_app, refresh, rt,
+        sign_in_for_code,
     };
 
     const PASSWORD: &str = "Findings-Passw0rd!";
@@ -66,10 +67,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "SSO-11 open: the issuer is derived from the Host header"]
     fn sso_11_host_header_does_not_change_the_issuer() {
         rt().block_on(async {
-            let app = app();
+            let app = mtls_app();
             let doc: Value = app
                 .server()
                 .get(&app.path("/.well-known/openid-configuration"))
@@ -78,6 +78,7 @@ mod tests {
                 .json();
             let issuer = doc["issuer"].as_str().expect("issuer");
             assert!(!issuer.contains("evil.example"), "issuer = {issuer}");
+            assert!(issuer.starts_with(PUBLIC_URL), "issuer = {issuer}");
         });
     }
 }

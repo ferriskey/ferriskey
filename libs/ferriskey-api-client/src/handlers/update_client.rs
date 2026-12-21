@@ -8,6 +8,9 @@ use ferriskey_api_core::api_entities::{
     response::Response,
 };
 use ferriskey_api_core::app_state::AppState;
+use ferriskey_api_core::client_certificate::{
+    check_certificate_bound_tokens, check_certificate_method,
+};
 use ferriskey_core::domain::client::entities::Client;
 use ferriskey_core::domain::client::ports::ClientService;
 use ferriskey_core::domain::client::value_objects::UpdateClientRequest;
@@ -49,6 +52,12 @@ pub async fn update_client(
     Extension(identity): Extension<Identity>,
     ValidateJson(payload): ValidateJson<UpdateClientValidator>,
 ) -> Result<Response<UpdateClientResponse>, ApiError> {
+    check_certificate_method(&state.args.server, payload.token_endpoint_auth_method)?;
+    check_certificate_bound_tokens(
+        &state.args.server,
+        payload.tls_client_certificate_bound_access_tokens,
+    )?;
+
     // Structure only: whether the host may be private is decided when a
     // logout token is sent, against the address it resolves to then.
     if let Some(Some(uri)) = &payload.backchannel_logout_uri {
@@ -88,6 +97,9 @@ pub async fn update_client(
                     token_endpoint_auth_method: payload.token_endpoint_auth_method,
                     jwks: payload.jwks,
                     jwks_uri: payload.jwks_uri,
+                    certificate_subject: payload.certificate_subject,
+                    tls_client_certificate_bound_access_tokens: payload
+                        .tls_client_certificate_bound_access_tokens,
                 },
             },
         )

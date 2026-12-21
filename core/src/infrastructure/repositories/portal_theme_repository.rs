@@ -411,6 +411,10 @@ impl PortalThemeRepository for PostgresPortalThemeRepository {
         Ok(())
     }
 
+    async fn deactivate(&self, scope: &RealmScope) -> Result<(), CoreError> {
+        set_realm_active_theme(&self.db, scope.id().into(), None).await
+    }
+
     async fn delete(&self, theme: &Scoped<PortalTheme>) -> Result<(), CoreError> {
         let result = Entity::delete_many()
             .filter(Column::Id.eq(theme.get().id))

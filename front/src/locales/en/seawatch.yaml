@@ -39,12 +39,17 @@ event:
   client_maintenance_disabled: Client maintenance disabled
   signing_key_rotated: Signing key rotated
   signing_key_revoked: Signing key revoked
+  trust_anchor_created: Trust anchor added
+  trust_anchor_updated: Trust anchor changed
+  trust_anchor_deleted: Trust anchor removed
   realm_exported: Realm exported
   realm_imported: Realm imported
   session_created: Session opened
   session_revoked: Session revoked
   webhook_delivery_exhausted: Webhook delivery gave up
   identity_provider_link_removed: Identity provider link removed
+  identity_provider_mapper_applied: Identity provider mappers applied
+  identity_provider_mapper_failed: Identity provider mapper failed
   token_exchanged: Token exchanged
   account_selected: Account selected
   account_selection_denied: Account selection refused

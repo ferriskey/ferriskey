@@ -191,6 +191,7 @@ where
                 consent_required: true,
                 registration_source: ClientRegistrationSource::MetadataDocument,
                 auth,
+                tls_client_certificate_bound_access_tokens: false,
             })
             .await?;
 
@@ -359,6 +360,8 @@ fn refresh(name: String, auth: ClientAuthSettings) -> UpdateClientRequest {
         token_endpoint_auth_method: None,
         jwks: Some(auth.jwks),
         jwks_uri: Some(auth.jwks_uri),
+        certificate_subject: Some(auth.certificate_subject),
+        tls_client_certificate_bound_access_tokens: None,
     }
 }
 
@@ -457,6 +460,7 @@ mod tests {
                 token_endpoint_auth_method: Some("none".to_string()),
                 jwks: None,
                 jwks_uri: None,
+                tls_client_certificate_bound_access_tokens: false,
             },
             max_age: Duration::from_secs(60),
         }

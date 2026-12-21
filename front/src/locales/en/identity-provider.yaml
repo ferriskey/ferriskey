@@ -234,6 +234,9 @@ setup:
 
 detail:
   back: Identity Providers
+  tabs:
+    settings: Settings
+    mappers: Mappers
   internal_id: Internal identifier
   not_found:
     title: Provider not found
@@ -313,6 +316,120 @@ detail:
   update_error: Failed to update provider
   delete_success: Provider deleted successfully
   delete_error: Failed to delete provider
+
+mappers:
+  title: Mappers
+  description: Turn the claims of a brokered login into roles, group memberships and user data.
+  add: Add a mapper
+  edit_mapper: Edit the mapper {{name}}
+  delete_mapper: Delete the mapper {{name}}
+  empty:
+    title: No mapper yet
+    hint: Without a mapper, a brokered login creates the user but grants nothing from the claims of the provider.
+  load_error:
+    title: Could not load the mappers
+    hint: The mapper list or the mapper types could not be loaded.
+    retry: Retry
+  delete:
+    title: Delete mapper
+    description: The mapper "{{name}}" stops applying from the next login. Roles, groups and attributes it already granted stay on the users.
+  types:
+    claim-to-role: Claim to role
+    hardcoded-role: Hardcoded role
+    claim-to-attribute: Claim to user attribute
+    claim-to-group: Claim to group
+    claim-to-property: Claim to user property
+  match:
+    equals: Equals
+    contains: Contains
+    regex: Matches regex
+  properties:
+    firstname: First name
+    lastname: Last name
+  sync:
+    import:
+      label: Import
+      description: Applies at the first login only; later logins never change what it granted.
+    force:
+      label: Force
+      description: Applies at every login. Removes the roles, groups and attributes the mapper granted when the claim no longer matches. A user property it set stays unchanged.
+  force_warning:
+    title: Force mode removes grants
+    removal: A role or group granted by this mapper is removed at the next login where the claim no longer matches.
+    manual_grant: This includes a role or group an administrator granted again by hand afterwards, because the mapper still owns it.
+    preexisting: Roles granted by hand before the mapper ever ran are never removed.
+  form:
+    create_title: Add a mapper
+    edit_title: Edit the mapper
+    description: Choose what the mapper does, then describe where it reads the claim and what it grants.
+    cancel: Cancel
+    submit_create: Add the mapper
+    submit_save: Save the mapper
+    name:
+      label: Name
+      description: Unique among the mappers of this provider.
+      placeholder: Admins from the directory
+    type:
+      label: Type
+      description: What the mapper does with the claims.
+      placeholder: Pick a type
+    sync:
+      label: Sync mode
+    claim:
+      label: Claim
+      hint: Dot-separated path in the claims, for example realm_access.roles. Write \. for a literal dot inside a key.
+      placeholder: address.country
+    attribute:
+      label: User attribute
+      description: Key of the attribute that receives the claim value.
+      placeholder: department
+    conditions:
+      label: Conditions
+      description: The mapper applies only when all of these conditions match.
+      claim: Claim
+      match: Match
+      value: Value
+      add: Add a condition
+      remove: Remove the condition
+      regex_hint: A regex must match the whole value, not a part of it.
+    role:
+      label: Role
+      description: The role granted to the user. Realm and client roles are listed.
+      placeholder: Pick a role
+    organization:
+      label: Organization
+      description: The organization that owns the group.
+      placeholder: Pick an organization
+    group:
+      label: Group
+      description: The group the user joins, inside the organization above.
+      placeholder: Pick a group
+      pick_organization: Pick an organization first.
+    property:
+      label: User property
+      description: The profile field that receives the claim value.
+      placeholder: Pick a property
+  validation:
+    name_required: A name is required
+    type_required: Pick a type
+    role_required: Pick a role
+    organization_required: Pick an organization
+    group_required: Pick a group
+    property_required: Pick a property
+    claim_required: A claim is required
+    claim_invalid: The claim path is invalid. Segments cannot be empty and a backslash must be followed by a character.
+    attribute_required: An attribute name is required
+    attribute_too_long: The attribute name is limited to 255 characters
+    conditions_required: Add at least one condition
+    condition_incomplete: Every condition needs a claim, and a regex needs a pattern
+    regex_too_long: A regex is limited to 1024 UTF-8 bytes
+  toast:
+    create_success: Mapper added
+    create_error: Failed to add the mapper
+    update_success: Mapper saved
+    update_error: Failed to save the mapper
+    delete_success: Mapper deleted
+    delete_error: Failed to delete the mapper
 
 validation:
   alias_required: Alias is required

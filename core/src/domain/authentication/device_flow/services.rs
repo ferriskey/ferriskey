@@ -321,6 +321,7 @@ where
                         base_url: params.base_url,
                         client_id: Some(session.client_id),
                         scope: session.scope.clone(),
+                        confirmation: params.confirmation,
                     })
                     .await
                     .map_err(|err| DeviceFlowError::TokenIssuance(err.to_string()))
@@ -687,6 +688,7 @@ mod tests {
                 device_code,
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .expect("poll should issue a token");
@@ -720,6 +722,7 @@ mod tests {
                 device_code,
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();
@@ -752,6 +755,7 @@ mod tests {
                 device_code,
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();
@@ -787,6 +791,7 @@ mod tests {
                 device_code,
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();
@@ -834,6 +839,7 @@ mod tests {
                 device_code,
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();
@@ -864,6 +870,7 @@ mod tests {
                 device_code,
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();
@@ -889,6 +896,7 @@ mod tests {
                 device_code: Uuid::new_v4(),
                 client_id: Uuid::new_v4(),
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();
@@ -917,6 +925,7 @@ mod tests {
                 device_code,
                 client_id: Uuid::new_v4(), // different client
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();
@@ -994,6 +1003,7 @@ mod tests {
                 device_code,
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();
@@ -1030,6 +1040,7 @@ mod tests {
                 device_code,
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();
@@ -1063,6 +1074,7 @@ mod tests {
                 device_code,
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();
@@ -1136,6 +1148,7 @@ mod tests {
                 device_code,
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
+                confirmation: None,
             })
             .await
             .unwrap_err();

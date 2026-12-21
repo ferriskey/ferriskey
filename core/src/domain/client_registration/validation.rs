@@ -70,6 +70,7 @@ pub fn validate_registration(
         method,
         jwks: request.jwks,
         jwks_uri: request.jwks_uri,
+        certificate_subject: request.tls_client_auth.certificate_subject()?,
     };
     auth.validate(public_client)
         .map_err(|error| RegistrationError::InvalidClientMetadata(describe(error)))?;
@@ -134,6 +135,9 @@ pub fn validate_registration(
         grant_types,
         response_types,
         scopes,
+        certificate_bound_access_tokens: request
+            .tls_client_certificate_bound_access_tokens
+            .unwrap_or(false),
     })
 }
 
@@ -141,10 +145,16 @@ fn describe(error: InvalidClientAuth) -> &'static str {
     match error {
         InvalidClientAuth::MethodMismatch => "unsupported token_endpoint_auth_method",
         InvalidClientAuth::BothKeySources => "jwks and jwks_uri cannot both be set",
-        InvalidClientAuth::MissingKeys => "private_key_jwt needs jwks or jwks_uri",
+        InvalidClientAuth::MissingKeys => "this authentication method needs jwks or jwks_uri",
         InvalidClientAuth::MalformedKeySet(_) => "jwks is not a valid JWK set",
         InvalidClientAuth::SecretKeyMaterial => "jwks must only hold public keys",
         InvalidClientAuth::InvalidJwksUri => "jwks_uri is not a valid url",
+        InvalidClientAuth::MissingCertificateSubject => {
+            "tls_client_auth needs one tls_client_auth subject"
+        }
+        InvalidClientAuth::UnexpectedCertificateSubject => {
+            "only tls_client_auth takes a tls_client_auth subject"
+        }
     }
 }
 

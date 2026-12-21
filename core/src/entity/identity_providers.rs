@@ -65,6 +65,7 @@ impl PrimaryKeyTrait for PrimaryKey {
 pub enum Relation {
     BrokerAuthSessions,
     IdentityProviderLinks,
+    IdentityProviderMappers,
     Realms,
 }
 
@@ -102,6 +103,9 @@ impl RelationTrait for Relation {
             Self::IdentityProviderLinks => {
                 Entity::has_many(super::identity_provider_links::Entity).into()
             }
+            Self::IdentityProviderMappers => {
+                Entity::has_many(super::identity_provider_mappers::Entity).into()
+            }
             Self::Realms => Entity::belongs_to(super::realms::Entity)
                 .from(Column::RealmId)
                 .to(super::realms::Column::Id)
@@ -119,6 +123,12 @@ impl Related<super::broker_auth_sessions::Entity> for Entity {
 impl Related<super::identity_provider_links::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::IdentityProviderLinks.def()
+    }
+}
+
+impl Related<super::identity_provider_mappers::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::IdentityProviderMappers.def()
     }
 }
 

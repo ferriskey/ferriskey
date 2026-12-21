@@ -10,6 +10,7 @@ use super::authorization_server_metadata::realm_issuer;
 use super::token::{record_failure, reserve_client_auth};
 use crate::client_credentials::{ClientAuthParams, assertion_audiences, presented_client};
 use crate::validators::RevokeTokenRequestValidator;
+use ferriskey_api_core::client_certificate::PresentedCertificate;
 use ferriskey_api_core::request_context::RequestContext;
 use ferriskey_api_core::url::FullUrl;
 use ferriskey_api_core::{
@@ -37,6 +38,7 @@ pub async fn revoke_token(
     State(state): State<AppState>,
     FullUrl(_, base_url): FullUrl,
     context: RequestContext,
+    PresentedCertificate(certificate): PresentedCertificate,
     headers: HeaderMap,
     Form(payload): Form<RevokeTokenRequestValidator>,
 ) -> Result<Response<()>, ApiError> {
@@ -67,6 +69,7 @@ pub async fn revoke_token(
             realm_name: realm_name.clone(),
             client_id: presented.client_id.clone(),
             client_credential: presented.credential,
+            client_certificate: certificate,
             token: payload.token,
             token_type_hint: payload.token_type_hint,
         })

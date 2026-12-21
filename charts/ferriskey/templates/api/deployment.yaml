@@ -85,6 +85,25 @@ spec:
               value: {{ .Values.api.server.rootPath }}
             - name: WEBAPP_URL
               value: {{ (.Values.api.webapp.url | default (and .Values.publicHost (printf "%s://%s" .Values.api.webapp.protocol .Values.publicHost)) | default "") | quote }}
+            {{- with .Values.api.server.clientCertificate }}
+            {{- if .header }}
+            - name: SERVER_CLIENT_CERT_HEADER
+              value: {{ .header | quote }}
+            - name: SERVER_CLIENT_CERT_TRUSTED_PROXIES
+              value: {{ .trustedProxies | join "," | quote }}
+            {{- if .host }}
+            {{- $apiUrl := urlParse ($.Values.webapp.api.url | default "") }}
+            - name: SERVER_PUBLIC_URL
+              value: {{ (and $.Values.webapp.api.url (printf "%s://%s" $apiUrl.scheme $apiUrl.host)) | default (printf "%s://%s" $.Values.webapp.api.protocol $.Values.publicHost) | quote }}
+            - name: SERVER_MTLS_PUBLIC_URL
+              value: {{ printf "https://%s" .host | quote }}
+            {{- end }}
+            {{- if .revocationAllowPrivateEndpoints }}
+            - name: REVOCATION_ALLOW_PRIVATE_ENDPOINTS
+              value: "true"
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- with $env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

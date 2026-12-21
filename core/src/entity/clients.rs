@@ -46,6 +46,9 @@ pub struct Model {
     pub require_pushed_authorization_requests: bool,
     pub previous_secret: Option<String>,
     pub previous_secret_expires_at: Option<DateTime>,
+    pub certificate_subject_kind: Option<String>,
+    pub certificate_subject_value: Option<String>,
+    pub tls_client_certificate_bound_access_tokens: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -83,6 +86,9 @@ pub enum Column {
     RequirePushedAuthorizationRequests,
     PreviousSecret,
     PreviousSecretExpiresAt,
+    CertificateSubjectKind,
+    CertificateSubjectValue,
+    TlsClientCertificateBoundAccessTokens,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -153,6 +159,9 @@ impl ColumnTrait for Column {
             Self::RequirePushedAuthorizationRequests => ColumnType::Boolean.def(),
             Self::PreviousSecret => ColumnType::Text.def().null(),
             Self::PreviousSecretExpiresAt => ColumnType::DateTime.def().null(),
+            Self::CertificateSubjectKind => ColumnType::Text.def().null(),
+            Self::CertificateSubjectValue => ColumnType::Text.def().null(),
+            Self::TlsClientCertificateBoundAccessTokens => ColumnType::Boolean.def(),
         }
     }
 }

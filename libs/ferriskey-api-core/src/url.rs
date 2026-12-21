@@ -9,15 +9,12 @@ use crate::{api_entities::api_error::ApiError, app_state::AppState, args::Args};
 #[derive(Debug, Clone)]
 pub struct FullUrl(pub String, pub String);
 
-impl<S> FromRequestParts<S> for FullUrl
-where
-    S: Send + Sync,
-{
+impl FromRequestParts<AppState> for FullUrl {
     type Rejection = axum::response::Response;
 
     async fn from_request_parts(
         parts: &mut axum::http::request::Parts,
-        _state: &S,
+        state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let uri = match parts.extract::<Uri>().await {
             Ok(uri) => uri,
@@ -30,11 +27,35 @@ where
             }
         };
 
-        let base_url = request_base_url(&parts.headers, &uri);
+        let base_url = issuer_base_url(
+            state.args.server.public_url.as_deref(),
+            &parts.headers,
+            &uri,
+        );
 
         let full_url = uri.to_string();
 
         Ok(FullUrl(full_url, base_url))
+    }
+}
+
+/// The `scheme://host` the browser reached, whatever `SERVER_PUBLIC_URL` says.
+/// Broker callbacks need it: the binding cookie is host-only, so the IdP must
+/// send the user back to the host that set it.
+#[derive(Debug, Clone)]
+pub struct RequestOrigin(pub String);
+
+impl<S> FromRequestParts<S> for RequestOrigin
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self(request_base_url(&parts.headers, &parts.uri)))
     }
 }
 
@@ -65,6 +86,10 @@ pub fn request_base_url(headers: &HeaderMap, uri: &Uri) -> String {
         request_scheme(headers),
         request_host(headers, uri)
     )
+}
+
+pub fn issuer_base_url(configured: Option<&str>, headers: &HeaderMap, uri: &Uri) -> String {
+    public_base_url(configured, &request_base_url(headers, uri))
 }
 
 /// Origin of the webapp (login and consent pages, emailed links, WebAuthn
@@ -254,8 +279,8 @@ pub fn root_scoped_base_url(base_url: &str, root_path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_webapp_url_settings, public_base_url, request_base_url, root_scoped_base_url,
-        webapp_base_url,
+        RequestOrigin, check_webapp_url_settings, issuer_base_url, public_base_url,
+        request_base_url, root_scoped_base_url, webapp_base_url,
     };
     use crate::{api_entities::api_error::ApiError, args::Args};
     use axum::http::{HeaderMap, HeaderValue, Uri};
@@ -564,5 +589,58 @@ mod tests {
             public_base_url(Some("   "), "https://node-7.internal"),
             "https://node-7.internal"
         );
+    }
+
+    #[test]
+    fn the_configured_public_url_wins_over_the_request_headers() {
+        let uri = Uri::from_static("/realms/acme/.well-known/openid-configuration");
+        let hostile = headers("evil.example", Some("https"));
+
+        assert_eq!(
+            issuer_base_url(Some("https://auth.example.com/"), &hostile, &uri),
+            "https://auth.example.com"
+        );
+        assert_eq!(
+            issuer_base_url(
+                Some("https://auth.example.com"),
+                &headers("localhost:3444", None),
+                &uri
+            ),
+            "https://auth.example.com"
+        );
+    }
+
+    #[test]
+    fn without_a_public_url_the_issuer_follows_the_request() {
+        let uri = Uri::from_static("/realms/acme/.well-known/openid-configuration");
+        let request = headers("acme.example.com", Some("https"));
+
+        assert_eq!(
+            issuer_base_url(None, &request, &uri),
+            "https://acme.example.com"
+        );
+        assert_eq!(
+            issuer_base_url(Some("  "), &request, &uri),
+            "https://acme.example.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_request_origin_ignores_the_configured_public_url() {
+        use axum::extract::FromRequestParts;
+
+        let request = axum::http::Request::builder()
+            .uri("/realms/acme/broker/idp/login")
+            .header("host", "tenant.example.com")
+            .header("x-forwarded-proto", "https")
+            .body(())
+            .unwrap();
+        let (mut parts, ()) = request.into_parts();
+
+        let RequestOrigin(origin) = RequestOrigin::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+
+        assert_eq!(origin, "https://tenant.example.com");
     }
 }

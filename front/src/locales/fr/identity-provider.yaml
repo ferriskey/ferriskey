@@ -243,6 +243,9 @@ setup:
 
 detail:
   back: Fournisseurs d'identité
+  tabs:
+    settings: Paramètres
+    mappers: Mappers
   internal_id: Identifiant interne
   not_found:
     title: Fournisseur introuvable
@@ -323,6 +326,120 @@ detail:
   update_error: Échec de la mise à jour du fournisseur
   delete_success: Fournisseur supprimé avec succès
   delete_error: Échec de la suppression du fournisseur
+
+mappers:
+  title: Mappers
+  description: Transforme les claims d'une connexion fédérée en rôles, appartenances à des groupes et données utilisateur.
+  add: Ajouter un mapper
+  edit_mapper: Modifier le mapper {{name}}
+  delete_mapper: Supprimer le mapper {{name}}
+  empty:
+    title: Aucun mapper pour l'instant
+    hint: Sans mapper, une connexion fédérée crée l'utilisateur mais n'accorde rien à partir des claims du fournisseur.
+  load_error:
+    title: Impossible de charger les mappers
+    hint: La liste des mappers ou les types de mapper n'ont pas pu être chargés.
+    retry: Réessayer
+  delete:
+    title: Supprimer le mapper
+    description: Le mapper « {{name}} » cesse de s'appliquer dès la prochaine connexion. Les rôles, groupes et attributs qu'il a déjà accordés restent sur les utilisateurs.
+  types:
+    claim-to-role: Claim vers rôle
+    hardcoded-role: Rôle fixe
+    claim-to-attribute: Claim vers attribut utilisateur
+    claim-to-group: Claim vers groupe
+    claim-to-property: Claim vers propriété utilisateur
+  match:
+    equals: Est égal à
+    contains: Contient
+    regex: Correspond à l'expression
+  properties:
+    firstname: Prénom
+    lastname: Nom
+  sync:
+    import:
+      label: Import
+      description: S'applique à la première connexion seulement ; les connexions suivantes ne modifient jamais ce qu'il a accordé.
+    force:
+      label: Force
+      description: S'applique à chaque connexion. Retire les rôles, groupes et attributs accordés par le mapper quand le claim ne correspond plus. Une propriété utilisateur qu'il a définie reste inchangée.
+  force_warning:
+    title: Le mode Force retire des droits
+    removal: Un rôle ou un groupe accordé par ce mapper est retiré à la prochaine connexion où le claim ne correspond plus.
+    manual_grant: Cela inclut un rôle ou un groupe qu'un administrateur a de nouveau accordé à la main ensuite, car le mapper continue d'en être propriétaire.
+    preexisting: Les rôles accordés à la main avant le premier passage du mapper ne sont jamais retirés.
+  form:
+    create_title: Ajouter un mapper
+    edit_title: Modifier le mapper
+    description: Choisissez ce que fait le mapper, puis indiquez où il lit le claim et ce qu'il accorde.
+    cancel: Annuler
+    submit_create: Ajouter le mapper
+    submit_save: Enregistrer le mapper
+    name:
+      label: Nom
+      description: Unique parmi les mappers de ce fournisseur.
+      placeholder: Administrateurs de l'annuaire
+    type:
+      label: Type
+      description: Ce que le mapper fait des claims.
+      placeholder: Choisir un type
+    sync:
+      label: Mode de synchronisation
+    claim:
+      label: Claim
+      hint: Chemin séparé par des points dans les claims, par exemple realm_access.roles. Écrivez \. pour un point littéral dans une clé.
+      placeholder: address.country
+    attribute:
+      label: Attribut utilisateur
+      description: Clé de l'attribut qui reçoit la valeur du claim.
+      placeholder: department
+    conditions:
+      label: Conditions
+      description: Le mapper s'applique uniquement quand toutes ces conditions correspondent.
+      claim: Claim
+      match: Comparaison
+      value: Valeur
+      add: Ajouter une condition
+      remove: Retirer la condition
+      regex_hint: Une expression régulière doit correspondre à la valeur entière, pas à une partie.
+    role:
+      label: Rôle
+      description: Le rôle accordé à l'utilisateur. Les rôles du realm et des clients sont listés.
+      placeholder: Choisir un rôle
+    organization:
+      label: Organisation
+      description: L'organisation qui possède le groupe.
+      placeholder: Choisir une organisation
+    group:
+      label: Groupe
+      description: Le groupe que l'utilisateur rejoint, dans l'organisation ci-dessus.
+      placeholder: Choisir un groupe
+      pick_organization: Choisissez d'abord une organisation.
+    property:
+      label: Propriété utilisateur
+      description: Le champ du profil qui reçoit la valeur du claim.
+      placeholder: Choisir une propriété
+  validation:
+    name_required: Un nom est requis
+    type_required: Choisissez un type
+    role_required: Choisissez un rôle
+    organization_required: Choisissez une organisation
+    group_required: Choisissez un groupe
+    property_required: Choisissez une propriété
+    claim_required: Un claim est requis
+    claim_invalid: Le chemin du claim est invalide. Les segments ne peuvent pas être vides et un antislash doit être suivi d'un caractère.
+    attribute_required: Un nom d'attribut est requis
+    attribute_too_long: Le nom de l'attribut est limité à 255 caractères
+    conditions_required: Ajoutez au moins une condition
+    condition_incomplete: Chaque condition a besoin d'un claim, et une expression régulière d'un motif
+    regex_too_long: Une expression régulière est limitée à 1024 octets UTF-8
+  toast:
+    create_success: Mapper ajouté
+    create_error: Échec de l'ajout du mapper
+    update_success: Mapper enregistré
+    update_error: Échec de l'enregistrement du mapper
+    delete_success: Mapper supprimé
+    delete_error: Échec de la suppression du mapper
 
 validation:
   alias_required: L'alias est obligatoire

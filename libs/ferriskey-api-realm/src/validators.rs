@@ -108,6 +108,8 @@ pub struct UpdateRealmSettingValidator {
     pub account_chooser_show_email: Option<bool>,
     /// Refuse `/auth` requests that were not pushed first (RFC 9126 §5).
     pub require_pushed_authorization_requests: Option<bool>,
+    pub require_client_certificate_authentication: Option<bool>,
+    pub require_certificate_bound_access_tokens: Option<bool>,
     /// The realm's own `acr` values, each mapped to a level of assurance
     /// (1: one factor, 2: multi-factor). Replaces the whole map.
     #[schema(value_type = Option<std::collections::BTreeMap<String, u8>>)]
@@ -387,16 +389,56 @@ mod mcp_settings_validator_tests {
             "dcr_enabled": false,
             "allowed_resources": ["https://mcp.example.com"],
             "cimd_allowed_hosts": ["example.com"],
-            "require_pushed_authorization_requests": true
+            "require_pushed_authorization_requests": true,
+            "require_client_certificate_authentication": true,
+            "require_certificate_bound_access_tokens": false
         }))
         .expect("deserializes");
         assert!(ok.validate().is_ok());
         assert_eq!(ok.cimd_enabled, Some(true));
         assert_eq!(ok.require_pushed_authorization_requests, Some(true));
+        assert_eq!(ok.require_client_certificate_authentication, Some(true));
+        assert_eq!(ok.require_certificate_bound_access_tokens, Some(false));
 
         let empty: UpdateRealmSettingValidator =
             serde_json::from_value(json!({})).expect("deserializes");
+        assert_eq!(empty.require_client_certificate_authentication, None);
+        assert_eq!(empty.require_certificate_bound_access_tokens, None);
         assert!(empty.validate().is_ok());
         assert!(empty.allowed_resources.is_none());
     }
+}
+
+#[derive(Debug, Serialize, Deserialize, Validate, ToSchema)]
+pub struct CreateTrustAnchorValidator {
+    #[validate(length(min = 1, max = 255, message = "name must be 1 to 255 characters"))]
+    pub name: String,
+    #[validate(length(
+        min = 1,
+        max = 16384,
+        message = "certificate_pem must be 1 to 16384 characters"
+    ))]
+    pub certificate_pem: String,
+    #[validate(length(max = 2048, message = "crl_url must be at most 2048 characters"))]
+    #[serde(default)]
+    pub crl_url: Option<String>,
+    #[validate(length(max = 2048, message = "ocsp_url must be at most 2048 characters"))]
+    #[serde(default)]
+    pub ocsp_url: Option<String>,
+    #[serde(default)]
+    pub accept_unknown_revocation_status: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Validate, ToSchema)]
+pub struct UpdateTrustAnchorValidator {
+    #[validate(length(min = 1, max = 255, message = "name must be 1 to 255 characters"))]
+    pub name: String,
+    #[validate(length(max = 2048, message = "crl_url must be at most 2048 characters"))]
+    #[serde(default)]
+    pub crl_url: Option<String>,
+    #[validate(length(max = 2048, message = "ocsp_url must be at most 2048 characters"))]
+    #[serde(default)]
+    pub ocsp_url: Option<String>,
+    #[serde(default)]
+    pub accept_unknown_revocation_status: bool,
 }

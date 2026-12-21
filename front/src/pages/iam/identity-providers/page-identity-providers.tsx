@@ -8,7 +8,7 @@ export default function PageIdentityProviders() {
     <Routes>
       <Route index element={<PageProvidersOverviewFeature />} />
       <Route path='create' element={<PageCreateProviderFeature />} />
-      <Route path=':alias' element={<PageProviderDetailFeature />} />
+      <Route path=':alias/*' element={<PageProviderDetailFeature />} />
     </Routes>
   )
 }

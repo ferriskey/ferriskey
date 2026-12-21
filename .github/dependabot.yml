@@ -17,6 +17,11 @@ updates:
         update-types:
           - minor
           - patch
+      cargo-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
   - package-ecosystem: npm
     directory: /front
     schedule:
@@ -31,6 +36,13 @@ updates:
         update-types:
           - minor
           - patch
+      front-major:
+        update-types:
+          - major
+      front-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
     ignore:
       - dependency-name: eslint-plugin-react-hooks
         versions: [">=7.1"]
@@ -66,3 +78,7 @@ updates:
       day: monday
     commit-message:
       prefix: build
+    groups:
+      docker:
+        patterns:
+          - "*"

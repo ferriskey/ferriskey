@@ -51,14 +51,14 @@ use crate::infrastructure::token_state::{
     CachedUserAttributeRepository, CachedUserRepository, CachedUserRoleRepository,
     CachedUserSessionRepository, InvalidatingClientRepository, InvalidatingGroupMemberRepository,
     InvalidatingGroupRepository, InvalidatingGroupRoleRepository,
-    InvalidatingOrganizationMemberRoleRepository, InvalidatingRealmRepository,
-    InvalidatingRoleRepository, InvalidatingUserRequiredActionRepository, TokenState,
-    spawn_token_state_sync,
+    InvalidatingIdentityProviderMapperRepository, InvalidatingOrganizationMemberRoleRepository,
+    InvalidatingRealmRepository, InvalidatingRoleRepository,
+    InvalidatingUserRequiredActionRepository, TokenState, spawn_token_state_sync,
 };
 use crate::{
     domain::{
         abyss::{
-            BrokerServiceImpl, IdentityProviderServiceImpl,
+            BrokerServiceImpl, IdentityProviderMapperServiceImpl, IdentityProviderServiceImpl,
             federation::services::FederationServiceImpl,
         },
         aegis::services::{
@@ -72,6 +72,7 @@ use crate::{
             services::AuthServiceImpl,
             token_exchange::TokenExchangeServiceImpl,
         },
+        certificate::trust_anchor_services::TrustAnchorServiceImpl,
         client::{
             services::{ClientServiceImpl, expire_previous_client_secrets_task},
             token_exchange_policy_services::TokenExchangePolicyServiceImpl,
@@ -101,7 +102,10 @@ use crate::{
         saml::services::SamlServiceImpl,
         seawatch::services::SecurityEventServiceImpl,
         session::services::UserSessionManagementServiceImpl,
-        trident::services::TridentServiceImpl,
+        trident::{
+            login_mail::LoginMailer, login_mail_delivery::LoginMailDelivery,
+            services::TridentServiceImpl,
+        },
         user::services::UserServiceImpl,
         webhook::services::WebhookServiceImpl,
     },
@@ -111,6 +115,10 @@ use crate::{
             client_scope_postgres_repository::PostgresClientScopeRepository,
             protocol_mapper_postgres_repository::PostgresProtocolMapperRepository,
             scope_mapping_postgres_repository::PostgresScopeMappingRepository,
+        },
+        certificate::{
+            PostgresTrustAnchorRepository, revocation::transport::ReqwestRevocationTransport,
+            webpki_validator::WebpkiTrustValidator,
         },
         client::repositories::{
             client_postgres_repository::PostgresClientRepository,
@@ -133,8 +141,10 @@ use crate::{
         health::repositories::PostgresHealthCheckRepository,
         identity_provider::{
             PostgresBrokerAuthSessionRepository, PostgresIdentityProviderLinkRepository,
-            PostgresIdentityProviderRepository, ReqwestOAuthClient,
+            PostgresIdentityProviderMapperRepository, PostgresIdentityProviderRepository,
+            ReqwestOAuthClient,
         },
+        login_mail::{PostgresLoginMailOutbox, login_mail_worker_task},
         maintenance::repositories::{
             maintenance_whitelist_repository::PostgresMaintenanceWhitelistRepository,
             realm_maintenance_whitelist_repository::PostgresRealmMaintenanceWhitelistRepository,
@@ -208,6 +218,7 @@ pub mod credential;
 pub mod email_template;
 pub mod health;
 pub mod identity_provider;
+pub mod identity_provider_mapper;
 pub mod mail;
 pub mod maintenance;
 pub mod migrate;
@@ -222,6 +233,7 @@ pub mod seawatch;
 pub mod sso_session;
 pub mod token_revocation;
 pub mod trident;
+pub mod trust_anchor;
 pub mod user;
 pub mod webhook;
 
@@ -461,6 +473,13 @@ pub async fn create_service_with_secrets(
     let identity_provider_link = Arc::new(PostgresIdentityProviderLinkRepository::new(
         postgres.get_db(),
     ));
+    let identity_provider_mapper = Arc::new(InvalidatingIdentityProviderMapperRepository::new(
+        Arc::new(PostgresIdentityProviderMapperRepository::new(
+            postgres.get_db(),
+        )),
+        token_state.clone(),
+    ));
+    let trust_anchor = Arc::new(PostgresTrustAnchorRepository::new(postgres.get_db()));
     let oauth_client = Arc::new(ReqwestOAuthClient::new(private_endpoints));
     let magic_link = Arc::new(PostgresMagicLinkRepository::new(postgres.get_db()));
     let aegis_cache = Arc::new(AegisConfigCache::new(config_cache_ttl));
@@ -612,6 +631,10 @@ pub async fn create_service_with_secrets(
             PrivateEndpoints::from_allowed(client_metadata_cleartext),
         ))),
         Arc::new(client_assertion_replay_store),
+        trust_anchor.clone(),
+        Arc::new(WebpkiTrustValidator::new(ReqwestRevocationTransport::new(
+            PrivateEndpoints::from_allowed(config.revocation_allow_private_endpoints),
+        ))),
     ));
 
     let auth_service = AuthServiceImpl::new(
@@ -700,7 +723,34 @@ pub async fn create_service_with_secrets(
         auth_sessions: PostgresAuthSessionRepository::new(postgres.get_db()),
         email_verification_tokens: PostgresEmailVerificationTokenRepository::new(postgres.get_db()),
         broker_auth_sessions: PostgresBrokerAuthSessionRepository::new(postgres.get_db()),
+        device_sessions: crate::infrastructure::repositories::device_session_repository::PostgresDeviceSessionRepository::new(
+            postgres.get_db(),
+        ),
+        magic_links: PostgresMagicLinkRepository::new(postgres.get_db()),
+        password_reset_tokens: PostgresPasswordResetTokenRepository::new(postgres.get_db()),
     }));
+
+    let login_mail_wake = Arc::new(tokio::sync::Notify::new());
+    let login_mail_outbox = Arc::new(PostgresLoginMailOutbox::new(
+        postgres.get_db(),
+        Arc::clone(&login_mail_wake),
+    ));
+    tokio::spawn(login_mail_worker_task(
+        LoginMailDelivery::new(
+            Arc::clone(&login_mail_outbox),
+            realm.clone(),
+            Arc::clone(&user_store),
+            hasher.clone(),
+            LoginMailer::new(
+                email_port.clone(),
+                smtp_config.clone(),
+                security_event.clone(),
+                email_template.clone(),
+                mjml_renderer.clone(),
+            ),
+        ),
+        login_mail_wake,
+    ));
 
     let app = ApplicationService {
         maintenance_service: MaintenanceServiceImpl::new(
@@ -857,13 +907,10 @@ pub async fn create_service_with_secrets(
             magic_link.clone(),
             Arc::clone(&user_store),
             realm.clone(),
-            email_port.clone(),
-            smtp_config.clone(),
+            login_mail_outbox,
             password_reset_token.clone(),
             security_event.clone(),
             webhook.clone(),
-            email_template.clone(),
-            mjml_renderer.clone(),
             password_policy.clone(),
             otp_enrollment.clone(),
             user_role.clone(),
@@ -945,6 +992,21 @@ pub async fn create_service_with_secrets(
             identity_provider_link.clone(),
             security_event.clone(),
         ),
+        trust_anchor_service: TrustAnchorServiceImpl::new(
+            trust_anchor.clone(),
+            policy.clone(),
+            realm.clone(),
+            security_event.clone(),
+        ),
+        identity_provider_mapper_service: IdentityProviderMapperServiceImpl::new(
+            identity_provider_mapper.clone(),
+            identity_provider.clone(),
+            policy.clone(),
+            realm.clone(),
+            role.clone(),
+            organization.clone(),
+            group.clone(),
+        ),
         federation_service: FederationServiceImpl::new(
             realm.clone(),
             federation.clone(),
@@ -964,6 +1026,8 @@ pub async fn create_service_with_secrets(
             oauth_client.clone(),
             login_admission.clone(),
             sso_session.clone(),
+            identity_provider_mapper.clone(),
+            security_event.clone(),
             flow_recorder.clone(),
         ),
         client_scope_service: ClientScopeServiceImpl::new(
@@ -1148,6 +1212,7 @@ mod tests {
         let app = create_service(FerriskeyConfig {
             webhook_allow_private_endpoints: false,
             client_metadata_allow_private_endpoints: false,
+            revocation_allow_private_endpoints: false,
             config_cache_ttl_seconds: 0,
             password_hashing: PasswordHashingCost::default(),
             refresh_token_format: Default::default(),
@@ -1199,6 +1264,7 @@ mod tests {
                     registration_source:
                         ferriskey_domain::client::entities::ClientRegistrationSource::Admin,
                     auth: ferriskey_domain::client::entities::auth_method::ClientAuthSettings::default_for(true),
+                    tls_client_certificate_bound_access_tokens: false,
                 },
             )
             .await
@@ -1276,6 +1342,8 @@ mod tests {
                     token_endpoint_auth_method: None,
                     jwks: None,
                     jwks_uri: None,
+                    certificate_subject: None,
+                    tls_client_certificate_bound_access_tokens: false,
                 },
             )
             .await
@@ -1370,6 +1438,7 @@ mod tests {
         let app = create_service(FerriskeyConfig {
             webhook_allow_private_endpoints: false,
             client_metadata_allow_private_endpoints: false,
+            revocation_allow_private_endpoints: false,
             config_cache_ttl_seconds: 0,
             password_hashing: PasswordHashingCost::default(),
             refresh_token_format: Default::default(),
