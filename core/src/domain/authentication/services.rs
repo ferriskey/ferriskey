@@ -5262,6 +5262,7 @@ where
     async fn introspect_opaque_refresh_token(
         &self,
         token: &OpaqueRefreshToken,
+        client: &Client,
         scope: &RealmScope,
     ) -> Result<TokenIntrospectionResponse, CoreError> {
         let inactive = TokenIntrospectionResponse {
@@ -5279,7 +5280,8 @@ where
             return Ok(inactive);
         };
 
-        if !stored.status.is_active()
+        if stored.client_id.as_deref() != Some(client.client_id.as_str())
+            || !stored.status.is_active()
             || stored
                 .expires_at
                 .is_some_and(|expires_at| expires_at < Utc::now())
@@ -6555,7 +6557,9 @@ where
         let token = input.token;
 
         if let Ok(PresentedRefreshToken::Opaque(opaque)) = PresentedRefreshToken::parse(&token) {
-            return self.introspect_opaque_refresh_token(&opaque, &scope).await;
+            return self
+                .introspect_opaque_refresh_token(&opaque, &client, &scope)
+                .await;
         }
 
         let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
@@ -6619,6 +6623,10 @@ where
         if input.token_type_hint.as_deref() == Some("refresh_token")
             || claims.typ == ClaimsTyp::Refresh
         {
+            if claims.azp != client.client_id {
+                return Ok(inactive);
+            }
+
             claims = match self.verify_refresh_token(token, scope.id()).await {
                 Ok((c, stored, _)) if stored.status.is_active() => c,
                 _ => return Ok(inactive),

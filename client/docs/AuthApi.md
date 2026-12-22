@@ -344,7 +344,7 @@ No authorization required
 > models::TokenIntrospectionResponse introspect_token(realm_name, introspect_request_validator)
 Token introspection
 
-OAuth2/OIDC Token Introspection (RFC 7662). Only confidential clients may call this endpoint using client_secret_basic or client_secret_post. Authorization requires the caller's service account to have the role `introspect` (treated as the `introspect` scope).
+OAuth2/OIDC Token Introspection (RFC 7662). Only confidential clients may call this endpoint using client_secret_basic or client_secret_post. Any enabled confidential client of the realm may introspect its access tokens; no role is required. A refresh token is reported only to the client it was issued to: any other client gets `active: false`.
 
 ### Parameters
 

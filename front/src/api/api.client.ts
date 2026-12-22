@@ -5832,7 +5832,7 @@ export type post_Exchange_token = {
 
     }
 /**
- * OAuth2/OIDC Token Introspection (RFC 7662). Only confidential clients may call this endpoint, authenticated with their registered method: client_secret_basic, client_secret_post, client_secret_jwt or private_key_jwt. Authorization requires the caller's service account to have the role `introspect` (treated as the `introspect` scope).
+ * OAuth2/OIDC Token Introspection (RFC 7662). Only confidential clients may call this endpoint, authenticated with their registered method: client_secret_basic, client_secret_post, client_secret_jwt or private_key_jwt. Any enabled confidential client of the realm may introspect its access tokens; no role is required. A refresh token is reported only to the client it was issued to: any other client gets `active: false`.
  */
 export type post_Introspect_token = {
       method: "POST",

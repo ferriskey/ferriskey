@@ -2,11 +2,11 @@ mod common;
 
 use axum_test::{TestResponse, TestServer};
 use common::{
-    ClientSpec, SeededClient, SeededUser, TestApp, async_commit_opaque_app, decode_unverified,
+    ClientSpec, SeededClient, SeededUser, TestApp, app, async_commit_opaque_app, decode_unverified,
     introspect, jwt_view_of_opaque_app, opaque_app, password_grant, refresh, rt,
 };
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::task::JoinSet;
 
@@ -394,6 +394,41 @@ fn spec_rtp_10_introspection_reports_an_active_opaque_token_until_it_rotates() {
         let rotated = introspect(&server, app, &login.client, login.refresh_token()).await;
         assert_eq!(rotated["active"], false, "{rotated}");
     });
+}
+
+async fn assert_only_the_owner_introspects_a_refresh_token(app: &TestApp) {
+    let server = app.server();
+    let login = login_with(
+        app,
+        &server,
+        ClientSpec::confidential().with_direct_access(),
+    )
+    .await;
+    let other = app.client(ClientSpec::confidential()).await;
+
+    let foreign = introspect(&server, app, &other, login.refresh_token()).await;
+    assert_eq!(foreign, json!({ "active": false }));
+
+    let owned = introspect(&server, app, &login.client, login.refresh_token()).await;
+    assert_eq!(owned["active"], true, "{owned}");
+    assert_eq!(owned["client_id"], login.client.client_id, "{owned}");
+
+    let access = introspect(&server, app, &other, login.access_token()).await;
+    assert_eq!(access["active"], true, "{access}");
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn ghsa_cfv7_57h5_mp2w_an_opaque_refresh_token_is_inactive_for_another_client() {
+    rt().block_on(assert_only_the_owner_introspects_a_refresh_token(
+        opaque_app(),
+    ));
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn ghsa_cfv7_57h5_mp2w_a_jwt_refresh_token_is_inactive_for_another_client() {
+    rt().block_on(assert_only_the_owner_introspects_a_refresh_token(app()));
 }
 
 async fn revoke(

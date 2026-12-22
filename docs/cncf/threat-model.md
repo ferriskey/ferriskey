@@ -61,7 +61,7 @@ Weaknesses that are not fixed yet are not listed in this file. They go through t
 | Code replay | A second redemption is refused and revokes the tokens the code produced | `api/tests/features/oidc/authorization_code.feature` |
 | Refresh token theft | Rotation on every use; reuse of a rotated token revokes the whole family | `api/tests/refresh_token_rotation_test.rs`, `api/tests/features/oidc/token_endpoint.feature` |
 | Confidential client impersonation | Client authentication by `client_secret_basic` or `client_secret_post`, compared in constant time, the same way on every OAuth endpoint | `api/tests/token_basic_auth_test.rs` |
-| Introspection used as an oracle | Introspection requires a confidential client with the `introspect` role | `api/tests/token_revocation_test.rs` |
+| Introspection used as an oracle | Introspection requires an authenticated confidential client of the same realm, which may introspect any access token it holds; a refresh token is reported only to the client it was issued to | `api/tests/oidc_cross_realm_test.rs`, `api/tests/opaque_refresh_token_test.rs` |
 | Token exchange used to escalate | Exchange disabled by default per client; delegation and impersonation are separate opt-ins; audiences limited to resources the client owns | `api/tests/token_exchange_test.rs`, `api/tests/token_exchange_policy_test.rs` |
 | Long-lived stolen access token | Access tokens last 300 seconds by default, refresh tokens 24 hours, both configurable per client | realm and client settings |
 
