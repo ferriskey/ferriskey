@@ -1073,6 +1073,14 @@ where
             ));
         };
 
+        let settings = self.realm_repository.get_realm_settings(scope.id()).await?;
+        let lockout_threshold = settings.as_ref().map(|s| s.lockout_threshold).unwrap_or(10);
+        if user.get().needs_lockout_reset() || lockout_threshold <= 1 {
+            self.user_repository
+                .reset_failed_login_attempts(user.get().id)
+                .await?;
+        }
+
         self
             .credential_repository
             .delete_by_id(&user, burnt_code.id)
@@ -1081,14 +1089,6 @@ where
                 error!("Failed to delete a credential even though it was just fetched with the same repository: {e}");
                 CoreError::InternalServerError
             })?;
-
-        let settings = self.realm_repository.get_realm_settings(scope.id()).await?;
-        let lockout_threshold = settings.as_ref().map(|s| s.lockout_threshold).unwrap_or(10);
-        if user.get().needs_lockout_reset() || lockout_threshold <= 1 {
-            self.user_repository
-                .reset_failed_login_attempts(user.get().id)
-                .await?;
-        }
 
         self.record_factor(
             &mut auth_session,

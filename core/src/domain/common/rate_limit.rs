@@ -342,6 +342,8 @@ struct LoginThrottleState {
     entries: HashMap<IpAddr, LoginFailureEntry>,
     overflow: LoginFailureEntry,
     overflow_in_flight: HashMap<IpAddr, u32>,
+    overflow_cooldowns: HashMap<IpAddr, Instant>,
+    overflow_cooldowns_dropped_until: Option<Instant>,
     last_sweep_at: Option<Instant>,
     #[cfg(test)]
     sweep_count: usize,
@@ -398,6 +400,8 @@ impl LoginThrottle {
                 entries: HashMap::new(),
                 overflow: LoginFailureEntry::default(),
                 overflow_in_flight: HashMap::new(),
+                overflow_cooldowns: HashMap::new(),
+                overflow_cooldowns_dropped_until: None,
                 last_sweep_at: None,
                 #[cfg(test)]
                 sweep_count: 0,
@@ -464,10 +468,26 @@ impl LoginThrottle {
         if let Some(entry) = state.entries.get(&key) {
             return self.check_entry(entry, now);
         }
-        if state.overflow_in_flight.contains_key(&key)
-            || state.entries.len() >= self.config.max_tracked
-        {
+        if state.overflow_in_flight.contains_key(&key) {
             return self.check_entry(&state.overflow, now);
+        }
+        if let Some(&until) = state.overflow_cooldowns.get(&key)
+            && until > now
+        {
+            return Err(until.saturating_duration_since(now));
+        }
+        if let Some(until) = state.overflow_cooldowns_dropped_until
+            && until > now
+        {
+            return Err(until.saturating_duration_since(now));
+        }
+        if state.entries.len() >= self.config.max_tracked {
+            let sweep_allowed = state
+                .last_sweep_at
+                .is_none_or(|t| now.saturating_duration_since(t) >= SATURATION_SWEEP_COOLDOWN);
+            if !(sweep_allowed && self.has_reclaimable_entry(&state.entries, now)) {
+                return self.check_entry(&state.overflow, now);
+            }
         }
         Ok(())
     }
@@ -516,6 +536,20 @@ impl LoginThrottle {
                 target: AttemptTarget::Overflow(key),
                 completed: false,
             });
+        }
+
+        if let Some(&until) = state.overflow_cooldowns.get(&key) {
+            if until > now {
+                return Err(until.saturating_duration_since(now));
+            }
+            state.overflow_cooldowns.remove(&key);
+        }
+
+        if let Some(until) = state.overflow_cooldowns_dropped_until {
+            if until > now {
+                return Err(until.saturating_duration_since(now));
+            }
+            state.overflow_cooldowns_dropped_until = None;
         }
 
         let has_slot = if state.entries.len() < self.config.max_tracked {
@@ -632,7 +666,19 @@ impl LoginThrottle {
             }
             AttemptTarget::Overflow(key) => {
                 Self::release_overflow_key(&mut state.overflow_in_flight, key);
-                self.fail_entry(&mut state.overflow, now)
+                let outcome = self.fail_entry(&mut state.overflow, now);
+                if let Some(until) = state.overflow.blocked_until
+                    && until > now
+                {
+                    Self::record_overflow_cooldown(
+                        &mut state,
+                        self.config.max_tracked,
+                        key,
+                        until,
+                        now,
+                    );
+                }
+                outcome
             }
         }
     }
@@ -677,6 +723,45 @@ impl LoginThrottle {
         let max_ms = u64::try_from(self.config.max_delay.as_millis()).unwrap_or(u64::MAX);
         let delay_ms = base_ms.saturating_mul(multiplier).min(max_ms);
         Some(Duration::from_millis(delay_ms))
+    }
+
+    fn record_overflow_cooldown(
+        state: &mut LoginThrottleState,
+        max_tracked: usize,
+        key: IpAddr,
+        until: Instant,
+        now: Instant,
+    ) {
+        if let Some(existing) = state.overflow_cooldowns.get_mut(&key) {
+            if until > *existing {
+                *existing = until;
+            }
+            return;
+        }
+        if state.overflow_cooldowns.len() >= max_tracked {
+            state
+                .overflow_cooldowns
+                .retain(|_, existing| *existing > now);
+        }
+        if state.overflow_cooldowns.len() < max_tracked {
+            state.overflow_cooldowns.insert(key, until);
+        } else {
+            let next_until = state
+                .overflow_cooldowns_dropped_until
+                .map_or(until, |existing| existing.max(until));
+            state.overflow_cooldowns_dropped_until = Some(next_until);
+        }
+    }
+
+    fn has_reclaimable_entry(
+        &self,
+        entries: &HashMap<IpAddr, LoginFailureEntry>,
+        now: Instant,
+    ) -> bool {
+        let window = self.config.window;
+        entries.values().any(|entry| {
+            entry.in_flight == 0 && (entry.is_expired(now, window) || !entry.is_blocked(now))
+        })
     }
 
     fn make_room(&self, entries: &mut HashMap<IpAddr, LoginFailureEntry>, now: Instant) -> bool {
@@ -1612,5 +1697,60 @@ mod tests {
                 .is_none()
         );
         assert_eq!(throttle.tracked(), 0);
+    }
+
+    #[test]
+    fn login_throttle_early_check_accounts_for_reclaimable_capacity() {
+        let throttle = login_throttle_with(1, 30, 60, 120, 1);
+        let t0 = Instant::now();
+
+        // Main entry fails at t=0 -> blocked until t=30.
+        throttle.reserve_at(ip(1), t0).expect("main").failed_at(t0);
+        // Overflow entry fails at t=10 -> overflow blocked until t=40.
+        let t10 = t0 + Duration::from_secs(10);
+        throttle
+            .reserve_at(ip(2), t10)
+            .expect("overflow")
+            .failed_at(t10);
+
+        // At t=31, ip(1) has cooled down and is reclaimable; a fresh IP should
+        // pass both check_at and reserve_at instead of inheriting overflow's block.
+        let t31 = t0 + Duration::from_secs(31);
+        assert!(throttle.check_at(ip(3), t31).is_ok());
+        let attempt = throttle
+            .reserve_at(ip(3), t31)
+            .expect("fresh IP evicts cooled main entry");
+        drop(attempt);
+    }
+
+    #[test]
+    fn login_throttle_preserves_overflow_cooldown_when_main_slot_opens() {
+        let throttle = login_throttle_with(1, 30, 60, 120, 1);
+        let now = Instant::now();
+
+        // Fill the single main slot with a clean in-flight request.
+        let slot_holder = throttle.reserve_at(ip(1), now).expect("slot 1");
+
+        // ip(2) hits overflow and fails, engaging a 30s cooldown.
+        throttle
+            .reserve_at(ip(2), now)
+            .expect("overflow attempt")
+            .failed_at(now);
+
+        // Main slot finishes cleanly and frees the table.
+        drop(slot_holder);
+        assert_eq!(throttle.tracked(), 0);
+
+        // ip(2) must stay blocked until its overflow cooldown expires.
+        assert!(throttle.check_at(ip(2), now).is_err());
+        assert!(throttle.reserve_at(ip(2), now).is_err());
+
+        // Once cooldown expires, ip(2) can be admitted normally.
+        let after_cooldown = now + Duration::from_secs(31);
+        assert!(throttle.check_at(ip(2), after_cooldown).is_ok());
+        let admitted = throttle
+            .reserve_at(ip(2), after_cooldown)
+            .expect("admitted after cooldown");
+        drop(admitted);
     }
 }

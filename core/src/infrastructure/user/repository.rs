@@ -158,7 +158,7 @@ fn classify_user_unique_violation(err: &DbErr) -> Option<UserUniqueViolation> {
     }
 }
 
-fn reset_lockout_statement(user_id: Uuid) -> Statement {
+fn reset_lockout_statement(user_id: Uuid, now: DateTime<Utc>) -> Statement {
     Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE users \
@@ -166,8 +166,8 @@ fn reset_lockout_statement(user_id: Uuid) -> Statement {
              locked_until = NULL \
          WHERE id = $1 \
            AND (failed_login_attempts <> 0 OR locked_until IS NOT NULL) \
-           AND (locked_until IS NULL OR locked_until <= NOW())",
-        [user_id.into()],
+           AND (locked_until IS NULL OR locked_until <= $2)",
+        [user_id.into(), now.into()],
     )
 }
 
@@ -820,7 +820,8 @@ impl UserRepository for PostgresUserRepository {
 
         // Never lift an active lock via counter reset; only `unlock_user`
         // clears a future `locked_until`.
-        if current_locked_until.is_some_and(|until| until.with_timezone(&Utc) > Utc::now()) {
+        let now = Utc::now();
+        if current_locked_until.is_some_and(|until| until.with_timezone(&Utc) > now) {
             txn.commit().await.map_err(|e| {
                 error!(
                     "error committing lockout reset transaction for locked user: {:?}",
@@ -843,7 +844,7 @@ impl UserRepository for PostgresUserRepository {
         })?;
 
         if current_attempts != 0 || current_locked_until.is_some() {
-            txn.execute_raw(reset_lockout_statement(user_id))
+            txn.execute_raw(reset_lockout_statement(user_id, now))
                 .await
                 .map_err(|e| {
                     error!("error resetting failed login attempts: {:?}", e);
@@ -1178,7 +1179,7 @@ mod tests {
 
     #[test]
     fn resetting_the_lockout_counter_is_a_single_conditional_update() {
-        let sql = reset_lockout_statement(Uuid::nil()).sql;
+        let sql = reset_lockout_statement(Uuid::nil(), Utc::now()).sql;
 
         assert!(str::contains(&sql, "UPDATE users"), "{sql}");
         assert!(str::contains(&sql, "failed_login_attempts = 0"), "{sql}");
@@ -1191,7 +1192,7 @@ mod tests {
             "{sql}"
         );
         assert!(
-            str::contains(&sql, "locked_until IS NULL OR locked_until <= NOW()"),
+            str::contains(&sql, "locked_until IS NULL OR locked_until <= $2"),
             "{sql}"
         );
     }
