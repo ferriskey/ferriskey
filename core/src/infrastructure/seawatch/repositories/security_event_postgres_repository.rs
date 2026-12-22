@@ -181,6 +181,7 @@ RETURNING id",
 struct PiiCacheState {
     generation: u64,
     entries: HashMap<Uuid, (PiiConfig, Instant)>,
+    audit_keys: HashMap<Uuid, String>,
 }
 
 #[derive(Clone)]
@@ -190,9 +191,14 @@ pub struct SecurityEventPiiCache {
 
 impl fmt::Debug for SecurityEventPiiCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let cached_realms = self.state.lock().map(|s| s.entries.len()).unwrap_or(0);
+        let (cached_realms, cached_audit_keys) = self
+            .state
+            .lock()
+            .map(|s| (s.entries.len(), s.audit_keys.len()))
+            .unwrap_or((0, 0));
         f.debug_struct("SecurityEventPiiCache")
             .field("cached_realms", &cached_realms)
+            .field("cached_audit_keys", &cached_audit_keys)
             .field("keys", &"<redacted>")
             .finish()
     }
@@ -204,6 +210,7 @@ impl SecurityEventPiiCache {
             state: Arc::new(Mutex::new(PiiCacheState {
                 generation: 0,
                 entries: HashMap::new(),
+                audit_keys: HashMap::new(),
             })),
         }
     }
@@ -212,6 +219,7 @@ impl SecurityEventPiiCache {
         if let Ok(mut state) = self.state.lock() {
             state.generation = state.generation.wrapping_add(1);
             state.entries.remove(&realm_id);
+            state.audit_keys.remove(&realm_id);
         }
     }
 
@@ -219,6 +227,7 @@ impl SecurityEventPiiCache {
         if let Ok(mut state) = self.state.lock() {
             state.generation = state.generation.wrapping_add(1);
             state.entries.clear();
+            state.audit_keys.clear();
         }
     }
 }
@@ -227,18 +236,14 @@ impl SecurityEventPiiCache {
 pub struct PostgresSecurityEventRepository {
     pub db: DatabaseConnection,
     pii_configs: SecurityEventPiiCache,
-    audit_keys: Arc<Mutex<HashMap<Uuid, String>>>,
     cipher: SecretCipher,
     pii_config_ttl: Duration,
 }
 
 impl fmt::Debug for PostgresSecurityEventRepository {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let cached_audit_keys = self.audit_keys.lock().map(|m| m.len()).unwrap_or(0);
         f.debug_struct("PostgresSecurityEventRepository")
             .field("pii_configs", &self.pii_configs)
-            .field("cached_audit_keys", &cached_audit_keys)
-            .field("audit_keys", &"<redacted>")
             .field("cipher", &self.cipher)
             .field("pii_config_ttl", &self.pii_config_ttl)
             .finish_non_exhaustive()
@@ -262,7 +267,6 @@ impl PostgresSecurityEventRepository {
         Self {
             db,
             pii_configs: SecurityEventPiiCache::new(),
-            audit_keys: Arc::new(Mutex::new(HashMap::new())),
             cipher,
             pii_config_ttl,
         }
@@ -354,14 +358,14 @@ impl PostgresSecurityEventRepository {
     /// all rows via `secrets_backfill::seal_existing_secrets` using
     /// `AUDIT_KEY_PURPOSE` and `realm_id` as AAD context.
     async fn realm_audit_key(&self, realm_id: Uuid) -> Result<String, CoreError> {
-        if let Some(cached) = self
-            .audit_keys
-            .lock()
-            .ok()
-            .and_then(|keys| keys.get(&realm_id).cloned())
-        {
-            return Ok(cached);
-        }
+        let read_generation = if let Ok(state) = self.pii_configs.state.lock() {
+            if let Some(cached) = state.audit_keys.get(&realm_id).cloned() {
+                return Ok(cached);
+            }
+            Some(state.generation)
+        } else {
+            None
+        };
 
         let context = realm_id.to_string();
         let existing = self
@@ -435,8 +439,11 @@ impl PostgresSecurityEventRepository {
                 CoreError::InternalServerError
             })?;
 
-        if let Ok(mut keys) = self.audit_keys.lock() {
-            keys.insert(realm_id, plain.clone());
+        if let Some(read_generation) = read_generation
+            && let Ok(mut state) = self.pii_configs.state.lock()
+            && state.generation == read_generation
+        {
+            state.audit_keys.insert(realm_id, plain.clone());
         }
 
         Ok(plain)
@@ -942,9 +949,11 @@ mod tests {
         assert_eq!(recovered.mode, AuditPiiMode::Pseudonymise);
 
         // Populate cached audit key and verify manual Debug redacts both caches.
-        repo.audit_keys
+        repo.pii_configs
+            .state
             .lock()
             .unwrap()
+            .audit_keys
             .insert(realm_id, "super-secret-audit-key".to_string());
         let repo_debug = format!("{repo:?}");
         assert!(
@@ -1141,6 +1150,91 @@ mod tests {
             Some(AuditPiiMode::Mask),
             "re-fetched Mask config should populate the cache after clear()"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_pii_config_fails_closed_when_invalidation_exhausts_retries() {
+        use std::time::Duration;
+
+        use sea_orm::SqlxPostgresConnector;
+        use sqlx::postgres::PgPoolOptions;
+
+        use super::PostgresSecurityEventRepository;
+        use crate::domain::seawatch::pii::{AuditPiiMode, PiiConfig};
+
+        let unreached_pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unreached")
+            .expect("lazy pool");
+        let repo = PostgresSecurityEventRepository::with_ttl(
+            SqlxPostgresConnector::from_sqlx_postgres_pool(unreached_pool),
+            Duration::from_secs(60),
+        );
+        let realm_id = Uuid::new_v4();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let cache = repo.pii_cache();
+
+        let err = repo
+            .resolve_pii_config_with(realm_id, move || {
+                calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let cache = cache.clone();
+                async move {
+                    // Simulate an invalidation racing with every attempt so no
+                    // stale `Off` policy can ever be returned or cached.
+                    cache.invalidate(realm_id);
+                    Ok(Some(PiiConfig {
+                        mode: AuditPiiMode::Off,
+                        pseudo_key: None,
+                    }))
+                }
+            })
+            .await
+            .expect_err("exhausted invalidation retries must fail closed");
+
+        assert!(
+            err.to_string().contains("invalidated concurrently"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert!(
+            !repo
+                .pii_configs
+                .state
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key(&realm_id),
+            "failed resolution must not cache stale Off config"
+        );
+    }
+
+    #[test]
+    fn pii_cache_invalidate_and_clear_also_evict_audit_keys() {
+        use super::SecurityEventPiiCache;
+
+        let cache = SecurityEventPiiCache::new();
+        let realm_a = Uuid::new_v4();
+        let realm_b = Uuid::new_v4();
+
+        {
+            let mut state = cache.state.lock().unwrap();
+            state.audit_keys.insert(realm_a, "key-a".to_string());
+            state.audit_keys.insert(realm_b, "key-b".to_string());
+        }
+
+        cache.invalidate(realm_a);
+        {
+            let state = cache.state.lock().unwrap();
+            assert!(!state.audit_keys.contains_key(&realm_a));
+            assert_eq!(
+                state.audit_keys.get(&realm_b).map(String::as_str),
+                Some("key-b")
+            );
+        }
+
+        cache.clear();
+        assert!(cache.state.lock().unwrap().audit_keys.is_empty());
     }
 
     mod postgres {
