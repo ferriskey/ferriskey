@@ -8,6 +8,7 @@ use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use thiserror::Error;
 
 const PREFIX: &str = "fkr_";
+const EXCHANGED_PREFIX: &str = "fkrx_";
 const SECRET_BYTES: usize = 32;
 const ENCODED_LEN: usize = 43;
 
@@ -45,16 +46,38 @@ pub struct OpaqueRefreshToken(String);
 
 impl fmt::Debug for OpaqueRefreshToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("fkr_…")
+        if self.is_exchanged() {
+            f.write_str("fkrx_…")
+        } else {
+            f.write_str("fkr_…")
+        }
     }
 }
 
 impl OpaqueRefreshToken {
-    #[must_use]
-    pub fn generate() -> Self {
+    fn generate_with_prefix(prefix: &str) -> Self {
         let mut secret = [0u8; SECRET_BYTES];
         rand::fill(&mut secret).expect("the operating system random generator is unavailable");
-        Self(format!("{PREFIX}{}", BASE64_URL_SAFE_NO_PAD.encode(secret)))
+        Self(format!("{prefix}{}", BASE64_URL_SAFE_NO_PAD.encode(secret)))
+    }
+
+    #[must_use]
+    pub fn generate() -> Self {
+        Self::generate_with_prefix(PREFIX)
+    }
+
+    /// Generate an opaque refresh token minted by RFC 8693 token exchange.
+    ///
+    /// Uses the distinct `fkrx_` prefix so older instances that only accept
+    /// `fkr_` reject exchanged tokens before touching PostgreSQL.
+    #[must_use]
+    pub fn generate_exchanged() -> Self {
+        Self::generate_with_prefix(EXCHANGED_PREFIX)
+    }
+
+    #[must_use]
+    pub fn is_exchanged(&self) -> bool {
+        self.0.starts_with(EXCHANGED_PREFIX)
     }
 
     #[must_use]
@@ -76,6 +99,7 @@ impl TryFrom<&str> for OpaqueRefreshToken {
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         let encoded = value
             .strip_prefix(PREFIX)
+            .or_else(|| value.strip_prefix(EXCHANGED_PREFIX))
             .filter(|encoded| encoded.len() == ENCODED_LEN)
             .ok_or(MalformedOpaqueRefreshToken)?;
         let decoded = BASE64_URL_SAFE_NO_PAD
@@ -113,6 +137,7 @@ mod tests {
         let text = token.as_str();
 
         assert!(text.starts_with("fkr_"), "{text}");
+        assert!(!token.is_exchanged());
         assert_eq!(text.len(), 47, "{text}");
         assert!(
             text[4..]
@@ -120,6 +145,33 @@ mod tests {
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_generated_exchanged_token_uses_the_fkrx_prefix() {
+        let token = OpaqueRefreshToken::generate_exchanged();
+        let text = token.as_str();
+
+        assert!(text.starts_with("fkrx_"), "{text}");
+        assert!(token.is_exchanged());
+        assert_eq!(text.len(), 48, "{text}");
+        assert!(
+            text[5..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "{text}"
+        );
+
+        let parsed = OpaqueRefreshToken::try_from(text).expect("exchanged token parses");
+        assert_eq!(parsed, token);
+        assert!(parsed.is_exchanged());
+        assert_eq!(
+            PresentedRefreshToken::parse(text),
+            Ok(PresentedRefreshToken::Opaque(token.clone()))
+        );
+        let rendered = format!("{token:?}");
+        assert_eq!(rendered, "fkrx_…");
+        assert!(!rendered.contains(&text[5..]));
     }
 
     #[test]

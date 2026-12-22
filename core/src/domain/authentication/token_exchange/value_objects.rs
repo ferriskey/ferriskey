@@ -30,8 +30,10 @@ pub struct TokenExchangeInput {
     pub subject_token: String,
     /// Token-type URN of `subject_token`.
     pub subject_token_type: String,
-    /// Requested type for the issued token. Defaults to `access_token` when
-    /// absent.
+    /// Requested type for the issued token. Defaults to
+    /// `urn:ietf:params:oauth:token-type:access_token` when absent; also
+    /// accepts `urn:ietf:params:oauth:token-type:refresh_token` when the
+    /// authorizing policy sets `allow_refresh_token = true`.
     pub requested_token_type: Option<String>,
     /// Target audience for the issued token.
     pub audience: Option<String>,
@@ -66,6 +68,13 @@ pub struct TokenExchangeOutput {
     /// token's scope.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// Refresh token issued when requested and allowed by the policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    /// Lifetime of the issued refresh token, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = 3600)]
+    pub refresh_expires_in: Option<i64>,
 }
 
 #[cfg(test)]
@@ -80,6 +89,8 @@ mod tests {
             token_type: "Bearer".to_string(),
             expires_in: 300,
             scope: None,
+            refresh_token: None,
+            refresh_expires_in: None,
         };
 
         let json = serde_json::to_value(&output).expect("output should serialize");
@@ -93,20 +104,36 @@ mod tests {
             json.get("scope").is_none(),
             "absent scope should be omitted from the RFC 8693 response"
         );
+        assert!(
+            json.get("refresh_token").is_none(),
+            "absent refresh_token should be omitted from the RFC 8693 response"
+        );
+        assert!(
+            json.get("refresh_expires_in").is_none(),
+            "absent refresh_expires_in should be omitted from the RFC 8693 response"
+        );
     }
 
     #[test]
-    fn output_serializes_present_scope() {
+    fn output_serializes_present_scope_and_refresh_token() {
         let output = TokenExchangeOutput {
             access_token: "new-token".to_string(),
-            issued_token_type: TokenType::AccessToken,
+            issued_token_type: TokenType::RefreshToken,
             token_type: "Bearer".to_string(),
             expires_in: 300,
             scope: Some("openid profile".to_string()),
+            refresh_token: Some("fkr_refresh".to_string()),
+            refresh_expires_in: Some(3600),
         };
 
         let json = serde_json::to_value(&output).expect("output should serialize");
+        assert_eq!(
+            json["issued_token_type"],
+            "urn:ietf:params:oauth:token-type:refresh_token"
+        );
         assert_eq!(json["scope"], "openid profile");
+        assert_eq!(json["refresh_token"], "fkr_refresh");
+        assert_eq!(json["refresh_expires_in"], 3600);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use ferriskey_domain::device_session::entities::SelectedAccount;
+use ferriskey_domain::generate_uuid_v7;
 use ferriskey_security::crypto::password_check::verify_password_credential;
 use ferriskey_security::jwt::ports::KeyStoreRepository;
 use jsonwebtoken::{Header, Validation};
@@ -51,6 +52,7 @@ use crate::domain::authentication::mapper_engine::{
 };
 use crate::domain::authentication::scope::resolve_requested_scope;
 use crate::domain::authentication::service_account_cache::{ServiceAccount, ServiceAccountCache};
+use crate::domain::authentication::token_exchange::services::resolve_scope as resolve_exchanged_scope;
 use crate::domain::certificate::Confirmation;
 use crate::domain::maintenance::ports::{
     MaintenanceWhitelistRepository, RealmMaintenanceWhitelistRepository,
@@ -83,7 +85,10 @@ use crate::domain::{
     },
     client::{
         entities::{Client, ClientRegistrationSource},
-        ports::{ClientRepository, PostLogoutRedirectUriRepository, RedirectUriRepository},
+        ports::{
+            ClientRepository, PostLogoutRedirectUriRepository, RedirectUriRepository,
+            TokenExchangePolicyRepository,
+        },
         redirect_uri_matching::redirect_uri_matches_any,
     },
     client_metadata::{ports::ClientMetadataResolver, validation::client_uri_host},
@@ -96,10 +101,13 @@ use crate::domain::{
     email_verification::ports::EmailVerificationService,
     jwt::{
         JwtError, OpaqueRefreshToken, PresentedRefreshToken, RefreshTokenHash,
-        entities::{ClaimsTyp, IdTokenClaims, JwkKey, Jwt, JwtClaim, JwtKeyPair},
+        entities::{
+            ClaimsTyp, IdTokenClaims, JwkKey, Jwt, JwtClaim, JwtKeyPair,
+            RefreshTokenExchangeContext, TokenExchangeMode,
+        },
         ports::{
-            AccessTokenRepository, ConsumeOutcome, RefreshBinding, RefreshTokenRepository,
-            RefreshTokenSuccessor, RotateOutcome,
+            AccessTokenRepository, ConsumeOutcome, NewExchangedRefreshToken, RefreshBinding,
+            RefreshTokenRepository, RefreshTokenSuccessor, RotateOutcome,
         },
     },
     realm::{
@@ -534,7 +542,7 @@ fn claims_to_introspection_response(
         cnf: claims.cnf,
         token_type: Some(match claims.typ {
             ClaimsTyp::Bearer => "Bearer".to_string(),
-            ClaimsTyp::Refresh => "Refresh".to_string(),
+            ClaimsTyp::Refresh | ClaimsTyp::ExchangedRefresh => "Refresh".to_string(),
             ClaimsTyp::Temporary => "Temporary".to_string(),
             ClaimsTyp::Id => "ID".to_string(),
         }),
@@ -1341,7 +1349,20 @@ impl RefreshPlan {
             .single()
             .ok_or(CoreError::InternalServerError)?;
 
-        Ok(Self {
+        Ok(Self::with_expiry(format, expires_at, lifetime))
+    }
+
+    fn new_exchanged(format: RefreshTokenFormat, lifetime: i64) -> Result<Self, CoreError> {
+        let expires_at = Utc
+            .timestamp_opt(Utc::now().timestamp() + lifetime, 0)
+            .single()
+            .ok_or(CoreError::InternalServerError)?;
+
+        Ok(Self::with_expiry_exchanged(format, expires_at, lifetime))
+    }
+
+    fn with_expiry(format: RefreshTokenFormat, expires_at: DateTime<Utc>, lifetime: i64) -> Self {
+        Self {
             jti: Uuid::new_v4(),
             expires_at,
             lifetime,
@@ -1349,7 +1370,23 @@ impl RefreshPlan {
                 RefreshTokenFormat::Jwt => None,
                 RefreshTokenFormat::Opaque => Some(OpaqueRefreshToken::generate()),
             },
-        })
+        }
+    }
+
+    fn with_expiry_exchanged(
+        format: RefreshTokenFormat,
+        expires_at: DateTime<Utc>,
+        lifetime: i64,
+    ) -> Self {
+        Self {
+            jti: Uuid::new_v4(),
+            expires_at,
+            lifetime,
+            opaque: match format {
+                RefreshTokenFormat::Jwt => None,
+                RefreshTokenFormat::Opaque => Some(OpaqueRefreshToken::generate_exchanged()),
+            },
+        }
     }
 
     fn hash(&self) -> Option<RefreshTokenHash> {
@@ -1374,6 +1411,13 @@ impl RefreshPlan {
         );
         claims.sid = session_id;
         claims.jti = self.jti;
+        claims.exp = Some(self.expires_at.timestamp());
+        claims
+    }
+
+    fn exchanged_claims(&self, access: &JwtClaim, session_id: Option<Uuid>) -> JwtClaim {
+        let mut claims = self.claims(access, session_id);
+        claims.typ = ClaimsTyp::ExchangedRefresh;
         claims
     }
 }
@@ -1434,6 +1478,7 @@ pub struct AuthServiceImpl<
     CO,
     CM,
     CAV,
+    TEP,
 > where
     R: RealmRepository,
     C: ClientRepository,
@@ -1466,6 +1511,7 @@ pub struct AuthServiceImpl<
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier + ClientCertificateVerifier,
+    TEP: TokenExchangePolicyRepository,
 {
     pub(crate) realm_repository: Arc<R>,
     pub(crate) client_repository: Arc<C>,
@@ -1502,6 +1548,7 @@ pub struct AuthServiceImpl<
     pub(crate) client_metadata_resolver: Arc<CM>,
     pub(crate) service_account_cache: Arc<ServiceAccountCache>,
     pub(crate) client_assertion_verifier: Arc<CAV>,
+    pub(crate) token_exchange_policy_repository: Arc<TEP>,
     pub(crate) refresh_token_format: RefreshTokenFormat,
 }
 
@@ -1537,6 +1584,7 @@ impl<
     CO,
     CM,
     CAV,
+    TEP,
 >
     AuthServiceImpl<
         R,
@@ -1570,6 +1618,7 @@ impl<
         CO,
         CM,
         CAV,
+        TEP,
     >
 where
     R: RealmRepository,
@@ -1603,6 +1652,7 @@ where
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier + ClientCertificateVerifier,
+    TEP: TokenExchangePolicyRepository,
 {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -1640,6 +1690,7 @@ where
         client_metadata_resolver: Arc<CM>,
         service_account_cache: Arc<ServiceAccountCache>,
         client_assertion_verifier: Arc<CAV>,
+        token_exchange_policy_repository: Arc<TEP>,
     ) -> Self {
         Self {
             realm_repository,
@@ -1677,6 +1728,7 @@ where
             client_metadata_resolver,
             service_account_cache,
             client_assertion_verifier,
+            token_exchange_policy_repository,
             refresh_token_format: RefreshTokenFormat::default(),
         }
     }
@@ -1720,6 +1772,7 @@ impl<
     CO,
     CM,
     CAV,
+    TEP,
 >
     AuthServiceImpl<
         R,
@@ -1753,6 +1806,7 @@ impl<
         CO,
         CM,
         CAV,
+        TEP,
     >
 where
     R: RealmRepository,
@@ -1786,6 +1840,7 @@ where
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier + ClientCertificateVerifier,
+    TEP: TokenExchangePolicyRepository,
 {
     /// Everything `/auth` checks before it opens a login session. The PAR
     /// endpoint runs the same checks before it stores a request.
@@ -2956,6 +3011,103 @@ where
         Ok(jwt)
     }
 
+    /// Validate that `session_id` names a live SSO session in `realm_id` owned
+    /// by `user_id`, returning its expiration timestamp.
+    pub(crate) async fn verify_active_session(
+        &self,
+        realm_id: RealmId,
+        session_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<DateTime<Utc>, CoreError> {
+        let session = self
+            .ensure_session_binding(Some(session_id), realm_id)
+            .await?
+            .ok_or(CoreError::SessionRevoked)?;
+
+        if session.user_id != user_id {
+            warn!(
+                session_id = %session_id,
+                session_user_id = %session.user_id,
+                subject_user_id = %user_id,
+                "Rejecting token: the session it names belongs to another user"
+            );
+            return Err(CoreError::SessionRevoked);
+        }
+
+        if session.expires_at <= Utc::now() {
+            return Err(CoreError::SessionRevoked);
+        }
+
+        Ok(session.expires_at)
+    }
+
+    /// Issue and persist a session-bound refresh token for an RFC 8693 token
+    /// exchange. Its lifetime is capped by the live SSO session (not by the
+    /// short-lived subject access token) so it outlives the caller's access
+    /// token while still being cut off when the session ends.
+    pub(crate) async fn issue_exchanged_refresh_token(
+        &self,
+        realm_id: RealmId,
+        claims: JwtClaim,
+        session_id: Uuid,
+        lifetime: i64,
+        exchange_context: RefreshTokenExchangeContext,
+    ) -> Result<Jwt, CoreError> {
+        let session_expires_at = self
+            .verify_active_session(realm_id, session_id, claims.sub)
+            .await?;
+
+        let now = Utc::now();
+        let requested_expires_at =
+            now + Duration::try_seconds(lifetime).ok_or(CoreError::InternalServerError)?;
+        let effective_expires_at = requested_expires_at.min(session_expires_at);
+        if effective_expires_at <= now {
+            return Err(CoreError::SessionRevoked);
+        }
+
+        let effective_lifetime = (effective_expires_at.timestamp() - now.timestamp()).max(1);
+        let plan = RefreshPlan::with_expiry_exchanged(
+            self.refresh_token_format,
+            effective_expires_at,
+            effective_lifetime,
+        );
+
+        let refresh_token = match plan.opaque_token() {
+            Some(token) => token,
+            None => {
+                let jwt_key_pair = self
+                    .keystore_repository
+                    .get_or_generate_key(realm_id)
+                    .await
+                    .map_err(|_| CoreError::InternalServerError)?;
+                let refresh_claims = plan.exchanged_claims(&claims, Some(session_id));
+                encode_token_with_key(
+                    &refresh_claims,
+                    effective_expires_at.timestamp(),
+                    &jwt_key_pair,
+                )
+                .await?
+            }
+        };
+
+        self.refresh_token_repository
+            .create_exchanged(NewExchangedRefreshToken {
+                jti: plan.jti,
+                user_id: claims.sub,
+                expires_at: effective_expires_at,
+                session_id,
+                token_hash: plan.hash(),
+                client_id: claims.azp,
+                scope: claims.scope,
+                certificate_thumbprint: bound_thumbprint(claims.cnf.as_ref()),
+                exchange_context,
+            })
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+
+        Ok(refresh_token)
+    }
+
     /// The live session a token names, if it names one.
     async fn ensure_session_binding(
         &self,
@@ -4097,9 +4249,18 @@ where
     async fn refusal_for_unconsumed_refresh_token(
         &self,
         hash: RefreshTokenHash,
+        realm_id: RealmId,
+        expect_exchanged: bool,
         binding: &RefreshBinding,
     ) -> CoreError {
-        match self.refresh_token_repository.get_by_hash(hash).await {
+        match self
+            .refresh_token_repository
+            .get_by_hash(hash, realm_id.into())
+            .await
+        {
+            Ok(Some(stored)) if stored.exchange_context.is_some() != expect_exchanged => {
+                CoreError::InvalidGrant("The refresh token is invalid.".to_string())
+            }
             Ok(Some(stored)) if !binding.allows(stored.certificate_thumbprint.as_deref()) => {
                 CoreError::InvalidGrant(
                     "This refresh token is bound to another certificate.".to_string(),
@@ -4124,6 +4285,379 @@ where
         }
     }
 
+    async fn audit_exchanged_refresh(
+        &self,
+        realm: &RealmScope,
+        client: &Client,
+        user_id: Option<Uuid>,
+        exchange_ctx: &RefreshTokenExchangeContext,
+        status: EventStatus,
+        details: serde_json::Value,
+    ) {
+        let event = match user_id {
+            Some(actor_id) => SecurityEvent::new(
+                realm.id(),
+                SecurityEventType::ExchangedTokenRefreshed,
+                status,
+                actor_id,
+            ),
+            None => SecurityEvent::without_actor(
+                realm.id(),
+                SecurityEventType::ExchangedTokenRefreshed,
+                status,
+            ),
+        }
+        .with_target(
+            "client".to_string(),
+            client.id,
+            Some(client.client_id.clone()),
+        )
+        .with_details(details);
+
+        if let Err(err) = self.security_event_repository.store_event(event).await {
+            warn!(
+                policy_id = %exchange_ctx.policy_id,
+                client_id = %client.client_id,
+                "Failed to store ExchangedTokenRefreshed security event: {err}"
+            );
+        }
+    }
+
+    async fn audit_exchanged_refresh_failure(
+        &self,
+        realm: &RealmScope,
+        client: &Client,
+        user_id: Option<Uuid>,
+        exchange_ctx: &RefreshTokenExchangeContext,
+        reason: &str,
+    ) {
+        self.audit_exchanged_refresh(
+            realm,
+            client,
+            user_id,
+            exchange_ctx,
+            EventStatus::Failure,
+            serde_json::json!({
+                "client_id": client.client_id,
+                "audience": exchange_ctx.audience,
+                "policy_id": exchange_ctx.policy_id,
+                "error_code": "invalid_grant",
+                "reason": reason,
+            }),
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn validate_exchanged_refresh(
+        &self,
+        realm: &RealmScope,
+        client: &Client,
+        user: &User,
+        session: Option<&UserSession>,
+        exchange_ctx: &RefreshTokenExchangeContext,
+        original_scope: Option<&str>,
+        requested_scope: Option<&str>,
+        requested_resource: Option<&str>,
+    ) -> Result<(Client, Option<String>, UserSession), CoreError> {
+        let Some(session) = session else {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "session_missing",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The session backing this refresh token has been revoked or has expired."
+                    .to_string(),
+            ));
+        };
+
+        if session.realm_id != Uuid::from(realm.id()) || session.user_id != user.id {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "session_owner_mismatch",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The session backing this refresh token is invalid.".to_string(),
+            ));
+        }
+
+        if !client.enabled
+            || !client.token_exchange_enabled
+            || client.registration_source != ClientRegistrationSource::Admin
+        {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "token_exchange_disabled",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "Token exchange is no longer enabled for this client.".to_string(),
+            ));
+        }
+
+        if requested_resource.is_some() {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "resource_not_allowed",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "Cannot change resource on an exchanged refresh token.".to_string(),
+            ));
+        }
+
+        let policy = self
+            .token_exchange_policy_repository
+            .find_by_id(exchange_ctx.policy_id)
+            .await
+            .map_err(|_| CoreError::InternalServerError)?
+            .in_realm(realm)
+            .ok()
+            .flatten()
+            .map(Scoped::into_inner);
+
+        let Some(policy) = policy else {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "policy_not_found",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The token exchange policy for this refresh token no longer exists.".to_string(),
+            ));
+        };
+
+        if policy.client_id != client.id
+            || policy.target_audience != exchange_ctx.audience
+            || !policy.allow_refresh_token
+        {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "refresh_token_disabled",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The token exchange policy no longer permits refresh tokens.".to_string(),
+            ));
+        }
+
+        let mode_allowed = match exchange_ctx.mode {
+            TokenExchangeMode::Delegation => policy.allow_delegation,
+            TokenExchangeMode::Impersonation => policy.allow_impersonation,
+        };
+        if !mode_allowed {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "exchange_mode_disabled",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The token exchange policy no longer permits this exchange mode.".to_string(),
+            ));
+        }
+
+        let target_client = self
+            .client_repository
+            .get_by_id(realm.id(), exchange_ctx.target_client_id)
+            .await
+            .ok()
+            .and_then(|found| found.in_realm(realm).ok())
+            .map(Scoped::into_inner)
+            .filter(|target| {
+                target.enabled
+                    && target.id == exchange_ctx.target_client_id
+                    && target.client_id == exchange_ctx.audience
+            });
+
+        let Some(target_client) = target_client else {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "target_unavailable",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The target audience client is no longer available.".to_string(),
+            ));
+        };
+
+        let Ok(effective_scope) = resolve_exchanged_scope(
+            requested_scope,
+            original_scope,
+            policy.allowed_scopes.as_deref(),
+        ) else {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "invalid_scope",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "Requested scope exceeds the token exchange policy or original grant.".to_string(),
+            ));
+        };
+
+        if original_scope.is_some_and(|s| !s.trim().is_empty()) && effective_scope.is_none() {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "invalid_scope",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The token exchange policy no longer permits any of the granted scopes."
+                    .to_string(),
+            ));
+        }
+
+        Ok((target_client, effective_scope, session.clone()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn mint_exchanged_refresh_response(
+        &self,
+        realm: &RealmScope,
+        base_url: &str,
+        client: &Client,
+        target_client: &Client,
+        user: &User,
+        session: &UserSession,
+        exchange_ctx: &RefreshTokenExchangeContext,
+        effective_scope: Option<String>,
+        confirmation: Option<Confirmation>,
+        lifetimes: TokenLifetimes,
+        mut plan: RefreshPlan,
+        successor_expires_at: Option<DateTime<Utc>>,
+    ) -> Result<JwtToken, CoreError> {
+        let now = Utc::now().timestamp();
+        let access_exp = (now + lifetimes.access_token).min(session.expires_at.timestamp());
+        if access_exp <= now {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "session_expired",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The session backing this refresh token has expired.".to_string(),
+            ));
+        }
+
+        let mut additional_claims = self
+            .exchange_mapped_claims(realm, user, target_client, effective_scope.clone())
+            .await?;
+        if let Some(act) = exchange_ctx.act.clone() {
+            additional_claims.insert("act".to_string(), act);
+        }
+
+        let iss = format!("{base_url}/realms/{}", realm.name());
+        let access_claims = JwtClaim {
+            sub: user.id,
+            iat: now,
+            jti: generate_uuid_v7(),
+            iss,
+            typ: ClaimsTyp::Bearer,
+            azp: client.client_id.clone(),
+            aud: vec![exchange_ctx.audience.clone()],
+            scope: effective_scope.clone(),
+            exp: Some(access_exp),
+            preferred_username: None,
+            email: None,
+            client_id: None,
+            sid: Some(session.id),
+            additional_claims,
+            cnf: confirmation,
+        };
+
+        let jwt = self
+            .issue_access_token(realm.id(), access_claims.clone())
+            .await?;
+
+        if let Some(capped) = successor_expires_at {
+            plan.expires_at = capped;
+            plan.lifetime = (capped.timestamp() - now).max(1);
+        }
+
+        let rotated_refresh_token = match plan.opaque_token() {
+            Some(token) => token,
+            None => {
+                let refresh_claims = plan.exchanged_claims(&access_claims, Some(session.id));
+                let jwt_key_pair = self
+                    .keystore_repository
+                    .get_or_generate_key(realm.id())
+                    .await
+                    .map_err(|_| CoreError::InternalServerError)?;
+                encode_token_with_key(&refresh_claims, plan.expires_at.timestamp(), &jwt_key_pair)
+                    .await?
+            }
+        };
+
+        self.audit_exchanged_refresh(
+            realm,
+            client,
+            Some(user.id),
+            exchange_ctx,
+            EventStatus::Success,
+            serde_json::json!({
+                "client_id": client.client_id,
+                "audience": exchange_ctx.audience,
+                "policy_id": exchange_ctx.policy_id,
+                "scope": effective_scope,
+                "session_id": session.id,
+            }),
+        )
+        .await;
+
+        trace_refreshed_tokens(Uuid::from(realm.id()), client.id, user.id, Some(session.id));
+
+        let refresh_expires_in = Self::expires_in_from(
+            successor_expires_at
+                .map(|dt| dt.timestamp())
+                .unwrap_or(plan.expires_at.timestamp()),
+        );
+
+        Ok(JwtToken::new(
+            jwt.token,
+            "Bearer".to_string(),
+            rotated_refresh_token.token,
+            Self::expires_in_from(jwt.expires_at),
+            refresh_expires_in,
+            None,
+            None,
+        ))
+    }
+
     async fn refresh_with_opaque_token(
         &self,
         token: &OpaqueRefreshToken,
@@ -4135,23 +4669,125 @@ where
 
         let settings = self.realm_settings_of(&params.realm).await?;
         let lifetimes = TokenLifetimes::resolve(&settings, &client);
-        let plan = RefreshPlan::new(self.refresh_token_format, lifetimes.refresh_token)?;
+        let expect_exchanged = token.is_exchanged();
+        let plan = if expect_exchanged {
+            RefreshPlan::new_exchanged(self.refresh_token_format, lifetimes.refresh_token)?
+        } else {
+            RefreshPlan::new(self.refresh_token_format, lifetimes.refresh_token)?
+        };
         let hash = token.hash();
 
         let binding = refresh_binding(&client, params.presented_certificate.as_ref());
+        let mut successor_scope = None;
 
-        if params.resource.is_some()
+        // Only pre-read for exchanged (`fkrx_`) tokens or resource-bearing requests,
+        // keeping ordinary (`fkr_`) refreshes within the 1-statement budget.
+        if (expect_exchanged || params.resource.is_some())
             && let Some(stored) = self
                 .refresh_token_repository
-                .get_by_hash(hash)
+                .get_by_hash(hash, params.realm.id().into())
                 .await
                 .map_err(|_| CoreError::InternalServerError)?
         {
-            effective_refresh_resource(
-                stored.resource.as_deref(),
-                params.resource.as_deref(),
-                &settings.allowed_resources,
-            )?;
+            if stored.exchange_context.is_some() != expect_exchanged {
+                return Err(CoreError::InvalidGrant(
+                    "The refresh token is invalid.".to_string(),
+                ));
+            }
+            if stored.status.is_active() {
+                if let Some(exchange_ctx) = stored.exchange_context.as_ref() {
+                    if stored.client_id.as_deref() == Some(params.client_id.as_str()) {
+                        if params.resource.is_some() {
+                            self.audit_exchanged_refresh_failure(
+                                &params.realm,
+                                &client,
+                                Some(stored.user_id),
+                                exchange_ctx,
+                                "resource_not_allowed",
+                            )
+                            .await;
+                            return Err(CoreError::InvalidGrant(
+                                "Cannot change resource on an exchanged refresh token.".to_string(),
+                            ));
+                        }
+
+                        let policy = self
+                            .token_exchange_policy_repository
+                            .find_by_id(exchange_ctx.policy_id)
+                            .await
+                            .map_err(|_| CoreError::InternalServerError)?
+                            .in_realm(&params.realm)
+                            .ok()
+                            .flatten()
+                            .map(Scoped::into_inner);
+
+                        let Some(policy) = policy else {
+                            self.audit_exchanged_refresh_failure(
+                                &params.realm,
+                                &client,
+                                Some(stored.user_id),
+                                exchange_ctx,
+                                "policy_not_found",
+                            )
+                            .await;
+                            return Err(CoreError::InvalidGrant(
+                                "The token exchange policy for this refresh token no longer exists."
+                                    .to_string(),
+                            ));
+                        };
+
+                        let effective = match resolve_exchanged_scope(
+                            params.scope.as_deref(),
+                            stored.scope.as_deref(),
+                            policy.allowed_scopes.as_deref(),
+                        ) {
+                            Ok(effective) => effective,
+                            Err(_) => {
+                                self.audit_exchanged_refresh_failure(
+                                    &params.realm,
+                                    &client,
+                                    Some(stored.user_id),
+                                    exchange_ctx,
+                                    "invalid_scope",
+                                )
+                                .await;
+                                return Err(CoreError::InvalidGrant(
+                                    "Requested scope exceeds the token exchange policy or original grant."
+                                        .to_string(),
+                                ));
+                            }
+                        };
+
+                        if stored
+                            .scope
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty())
+                            && effective.is_none()
+                        {
+                            self.audit_exchanged_refresh_failure(
+                                &params.realm,
+                                &client,
+                                Some(stored.user_id),
+                                exchange_ctx,
+                                "invalid_scope",
+                            )
+                            .await;
+                            return Err(CoreError::InvalidGrant(
+                                "The token exchange policy no longer permits any of the granted scopes."
+                                    .to_string(),
+                            ));
+                        }
+
+                        successor_scope = effective;
+                    }
+                } else if params.resource.is_some() {
+                    effective_refresh_resource(
+                        stored.resource.as_deref(),
+                        params.resource.as_deref(),
+                        &settings.allowed_resources,
+                    )?;
+                }
+            }
         }
 
         let outcome = self
@@ -4159,10 +4795,13 @@ where
             .consume_and_rotate(
                 hash,
                 &params.client_id,
+                params.realm.id().into(),
+                expect_exchanged,
                 RefreshTokenSuccessor {
                     jti: plan.jti,
                     expires_at: Some(plan.expires_at),
                     token_hash: plan.hash(),
+                    scope: successor_scope,
                     certificate_thumbprint: bound_thumbprint(params.confirmation.as_ref()),
                 },
                 binding.clone(),
@@ -4176,7 +4815,12 @@ where
         } = outcome
         else {
             return Err(self
-                .refusal_for_unconsumed_refresh_token(hash, &binding)
+                .refusal_for_unconsumed_refresh_token(
+                    hash,
+                    params.realm.id(),
+                    expect_exchanged,
+                    &binding,
+                )
                 .await);
         };
         let family_id = consumed.family_id;
@@ -4187,20 +4831,21 @@ where
         {
             Ok(session) => session,
             Err(error @ CoreError::SessionRevoked) => {
+                if let Some(exchange_ctx) = consumed.exchange_context.as_ref() {
+                    self.audit_exchanged_refresh_failure(
+                        &params.realm,
+                        &client,
+                        Some(consumed.user_id),
+                        exchange_ctx,
+                        "session_revoked",
+                    )
+                    .await;
+                }
                 return Err(self
                     .revoke_family_then(family_id, revoked_session_is_an_invalid_grant(error))
                     .await);
             }
             Err(error) => return Err(error),
-        };
-
-        let resource = match effective_refresh_resource(
-            consumed.resource.as_deref(),
-            params.resource.as_deref(),
-            &settings.allowed_resources,
-        ) {
-            Ok(resource) => resource,
-            Err(error) => return Err(self.revoke_family_then(family_id, error).await),
         };
 
         let user = self
@@ -4221,10 +4866,65 @@ where
         };
 
         if !user.enabled {
+            if let Some(exchange_ctx) = consumed.exchange_context.as_ref() {
+                self.audit_exchanged_refresh_failure(
+                    &params.realm,
+                    &client,
+                    Some(user.id),
+                    exchange_ctx,
+                    "user_disabled",
+                )
+                .await;
+            }
             return Err(self
                 .revoke_family_then(family_id, CoreError::UserDisabled)
                 .await);
         }
+
+        if let Some(exchange_ctx) = consumed.exchange_context.as_ref() {
+            let (target_client, effective_scope, session) = match self
+                .validate_exchanged_refresh(
+                    &params.realm,
+                    &client,
+                    &user,
+                    session.as_ref(),
+                    exchange_ctx,
+                    consumed.scope.as_deref(),
+                    params.scope.as_deref(),
+                    params.resource.as_deref(),
+                )
+                .await
+            {
+                Ok(validated) => validated,
+                Err(error) => return Err(self.revoke_family_then(family_id, error).await),
+            };
+
+            return self
+                .mint_exchanged_refresh_response(
+                    &params.realm,
+                    &params.base_url,
+                    &client,
+                    &target_client,
+                    &user,
+                    &session,
+                    exchange_ctx,
+                    effective_scope,
+                    params.confirmation,
+                    lifetimes,
+                    plan,
+                    successor.expires_at,
+                )
+                .await;
+        }
+
+        let resource = match effective_refresh_resource(
+            consumed.resource.as_deref(),
+            params.resource.as_deref(),
+            &settings.allowed_resources,
+        ) {
+            Ok(resource) => resource,
+            Err(error) => return Err(self.revoke_family_then(family_id, error).await),
+        };
 
         let client_scopes = self
             .scope_mapping_repository
@@ -4295,8 +4995,15 @@ where
             .await
             .map_err(revoked_session_is_an_invalid_grant)?;
 
-        if claims.typ != ClaimsTyp::Refresh {
+        if !matches!(claims.typ, ClaimsTyp::Refresh | ClaimsTyp::ExchangedRefresh) {
             return Err(CoreError::InvalidToken);
+        }
+
+        let typ_is_exchanged = claims.typ == ClaimsTyp::ExchangedRefresh;
+        if typ_is_exchanged != stored.exchange_context.is_some() {
+            return Err(CoreError::InvalidGrant(
+                "The refresh token is invalid.".to_string(),
+            ));
         }
 
         if claims.azp != params.client_id {
@@ -4329,11 +5036,6 @@ where
         }
 
         let settings = self.realm_settings_of(&params.realm).await?;
-        let resource = effective_refresh_resource(
-            stored.resource.as_deref(),
-            params.resource.as_deref(),
-            &settings.allowed_resources,
-        )?;
 
         let user = self
             .user_repository
@@ -4345,10 +5047,116 @@ where
             .into_inner();
 
         if !user.enabled {
+            if let Some(exchange_ctx) = stored.exchange_context.as_ref() {
+                self.audit_exchanged_refresh_failure(
+                    &params.realm,
+                    &client,
+                    Some(user.id),
+                    exchange_ctx,
+                    "user_disabled",
+                )
+                .await;
+            }
             return Err(CoreError::UserDisabled);
         }
 
         let lifetimes = TokenLifetimes::resolve(&settings, &client);
+
+        if let Some(exchange_ctx) = stored.exchange_context.as_ref() {
+            let (target_client, effective_scope, session) = self
+                .validate_exchanged_refresh(
+                    &params.realm,
+                    &client,
+                    &user,
+                    session.as_ref(),
+                    exchange_ctx,
+                    stored.scope.as_deref(),
+                    params.scope.as_deref(),
+                    params.resource.as_deref(),
+                )
+                .await?;
+
+            let now = Utc::now();
+            let requested_expires_at = now
+                + Duration::try_seconds(lifetimes.refresh_token)
+                    .ok_or(CoreError::InternalServerError)?;
+            let effective_expires_at = requested_expires_at.min(session.expires_at);
+            if effective_expires_at <= now {
+                self.audit_exchanged_refresh_failure(
+                    &params.realm,
+                    &client,
+                    Some(user.id),
+                    exchange_ctx,
+                    "session_expired",
+                )
+                .await;
+                return Err(CoreError::InvalidGrant(
+                    "The session backing this refresh token has expired.".to_string(),
+                ));
+            }
+            let effective_lifetime = (effective_expires_at.timestamp() - now.timestamp()).max(1);
+            let plan = RefreshPlan::with_expiry_exchanged(
+                self.refresh_token_format,
+                effective_expires_at,
+                effective_lifetime,
+            );
+
+            let outcome = self
+                .refresh_token_repository
+                .rotate(
+                    stored.id,
+                    stored.jti,
+                    plan.jti,
+                    user.id,
+                    stored.family_id,
+                    Some(plan.expires_at),
+                    plan.hash(),
+                    Some(params.client_id.clone()),
+                    effective_scope.clone(),
+                    bound_thumbprint(params.confirmation.as_ref()),
+                )
+                .await
+                .map_err(|_| CoreError::InternalServerError)?;
+
+            return match outcome {
+                RotateOutcome::Conflict => {
+                    warn!(
+                        family_id = %stored.family_id,
+                        "concurrent refresh token rotation detected — revoking family"
+                    );
+                    self.refresh_token_repository
+                        .revoke_family(stored.family_id)
+                        .await
+                        .map_err(|_| CoreError::InternalServerError)?;
+                    Err(CoreError::InvalidGrant(
+                        "This refresh token has already been used.".to_string(),
+                    ))
+                }
+                RotateOutcome::Rotated(new_stored) => {
+                    self.mint_exchanged_refresh_response(
+                        &params.realm,
+                        &params.base_url,
+                        &client,
+                        &target_client,
+                        &user,
+                        &session,
+                        exchange_ctx,
+                        effective_scope,
+                        params.confirmation,
+                        lifetimes,
+                        plan,
+                        new_stored.expires_at,
+                    )
+                    .await
+                }
+            };
+        }
+
+        let resource = effective_refresh_resource(
+            stored.resource.as_deref(),
+            params.resource.as_deref(),
+            &settings.allowed_resources,
+        )?;
 
         let client_scopes = self
             .scope_mapping_repository
@@ -5511,7 +6319,7 @@ where
 
         let stored = self
             .refresh_token_repository
-            .get_by_hash(token.hash())
+            .get_by_hash(token.hash(), scope.id().into())
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
@@ -5520,6 +6328,7 @@ where
         };
 
         if stored.client_id.as_deref() != Some(client.client_id.as_str())
+            || stored.exchange_context.is_some() != token.is_exchanged()
             || !stored.status.is_active()
             || stored
                 .expires_at
@@ -5559,6 +6368,10 @@ where
             exp: stored.expires_at.map(|expires_at| expires_at.timestamp()),
             iat: Some(stored.created_at.timestamp()),
             nbf: Some(stored.created_at.timestamp()),
+            aud: stored
+                .exchange_context
+                .as_ref()
+                .map(|ctx| ctx.audience.clone()),
             jti: Some(stored.jti.to_string()),
             realm: Some(scope.name().to_owned()),
             ..Default::default()
@@ -5671,6 +6484,7 @@ impl<
     CO,
     CM,
     CAV,
+    TEP,
 > LoginAdmissionPort
     for AuthServiceImpl<
         R,
@@ -5704,6 +6518,7 @@ impl<
         CO,
         CM,
         CAV,
+        TEP,
     >
 where
     R: RealmRepository,
@@ -5737,6 +6552,7 @@ where
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier + ClientCertificateVerifier,
+    TEP: TokenExchangePolicyRepository,
 {
     async fn admit(&self, input: AdmitLoginInput) -> Result<LoginAdmission, CoreError> {
         let client = self
@@ -5852,6 +6668,7 @@ impl<
     CO,
     CM,
     CAV,
+    TEP,
 > AuthService
     for AuthServiceImpl<
         R,
@@ -5885,6 +6702,7 @@ impl<
         CO,
         CM,
         CAV,
+        TEP,
     >
 where
     R: RealmRepository,
@@ -5918,6 +6736,7 @@ where
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier + ClientCertificateVerifier,
+    TEP: TokenExchangePolicyRepository,
 {
     async fn auth(&self, input: AuthInput) -> Result<AuthOutput, CoreError> {
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
@@ -6860,14 +7679,20 @@ where
 
         // If the token is a refresh token (or hinted as such), enforce refresh token repository checks.
         if input.token_type_hint.as_deref() == Some("refresh_token")
-            || claims.typ == ClaimsTyp::Refresh
+            || matches!(claims.typ, ClaimsTyp::Refresh | ClaimsTyp::ExchangedRefresh)
         {
             if claims.azp != client.client_id {
                 return Ok(inactive);
             }
 
             claims = match self.verify_refresh_token(token, scope.id()).await {
-                Ok((c, stored, _)) if stored.status.is_active() => c,
+                Ok((c, stored, _))
+                    if stored.status.is_active()
+                        && (c.typ == ClaimsTyp::ExchangedRefresh)
+                            == stored.exchange_context.is_some() =>
+                {
+                    c
+                }
                 _ => return Ok(inactive),
             };
         }
@@ -6933,7 +7758,7 @@ where
         }
 
         match claims.typ {
-            ClaimsTyp::Refresh => {
+            ClaimsTyp::Refresh | ClaimsTyp::ExchangedRefresh => {
                 self.refresh_token_repository
                     .revoke_by_jti(claims.jti)
                     .await
@@ -9913,6 +10738,33 @@ mod refresh_plan_tests {
         assert_eq!(claims.azp, "web");
         assert_eq!(claims.scope.as_deref(), Some("openid"));
         assert_eq!(claims.typ, ClaimsTyp::Refresh);
+    }
+
+    #[test]
+    fn an_exchanged_plan_uses_fkrx_for_opaque_and_exchanged_refresh_typ_for_jwt() {
+        let opaque_plan =
+            RefreshPlan::new_exchanged(RefreshTokenFormat::Opaque, 3600).expect("opaque plan");
+        let opaque = opaque_plan.opaque_token().expect("opaque token");
+        assert!(opaque.token.starts_with("fkrx_"), "{}", opaque.token);
+        let parsed = OpaqueRefreshToken::try_from(opaque.token.as_str()).expect("well formed");
+        assert!(parsed.is_exchanged());
+        assert_eq!(opaque_plan.hash(), Some(parsed.hash()));
+
+        let jwt_plan = RefreshPlan::new_exchanged(RefreshTokenFormat::Jwt, 3600).expect("jwt plan");
+        assert!(jwt_plan.opaque_token().is_none());
+        let access = JwtClaim::new(
+            Uuid::new_v4(),
+            "alice".to_string(),
+            "http://localhost/realms/r".to_string(),
+            vec!["orders".to_string()],
+            ClaimsTyp::Bearer,
+            "gateway".to_string(),
+            None,
+            Some("profile".to_string()),
+            300,
+        );
+        let claims = jwt_plan.exchanged_claims(&access, Some(Uuid::new_v4()));
+        assert_eq!(claims.typ, ClaimsTyp::ExchangedRefresh);
     }
 }
 

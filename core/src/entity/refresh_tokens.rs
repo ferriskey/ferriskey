@@ -39,6 +39,11 @@ pub struct Model {
     pub previous_token_hash: Option<Vec<u8>>,
     pub certificate_thumbprint: Option<String>,
     pub previous_certificate_thumbprint: Option<String>,
+    pub exchange_policy_id: Option<Uuid>,
+    pub exchange_audience: Option<String>,
+    pub exchange_target_client_id: Option<Uuid>,
+    pub exchange_mode: Option<String>,
+    pub exchange_act: Option<Json>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -62,6 +67,11 @@ pub enum Column {
     PreviousTokenHash,
     CertificateThumbprint,
     PreviousCertificateThumbprint,
+    ExchangePolicyId,
+    ExchangeAudience,
+    ExchangeTargetClientId,
+    ExchangeMode,
+    ExchangeAct,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -106,6 +116,11 @@ impl ColumnTrait for Column {
             Self::PreviousCertificateThumbprint => {
                 ColumnType::String(StringLen::N(43u32)).def().null()
             }
+            Self::ExchangePolicyId => ColumnType::Uuid.def().null(),
+            Self::ExchangeAudience => ColumnType::Text.def().null(),
+            Self::ExchangeTargetClientId => ColumnType::Uuid.def().null(),
+            Self::ExchangeMode => ColumnType::String(StringLen::N(16u32)).def().null(),
+            Self::ExchangeAct => ColumnType::JsonBinary.def().null(),
         }
     }
 }

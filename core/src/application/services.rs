@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Utc;
+use uuid::Uuid;
 
 use ferriskey_compass::recorder::FlowRecorder;
 use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
@@ -17,7 +18,7 @@ use crate::domain::authentication::pushed_authorization::entities::{
 };
 use crate::domain::certificate::ClientCertificate;
 use crate::domain::client::entities::Client;
-use crate::domain::jwt::entities::{Jwt, JwtClaim};
+use crate::domain::jwt::entities::{Jwt, JwtClaim, RefreshTokenExchangeContext};
 use crate::domain::realm::entities::{RealmId, RealmScope};
 use crate::domain::user::entities::User;
 
@@ -525,6 +526,7 @@ pub(crate) type ApplicationAuthService = AuthServiceImpl<
     ConsentDecisionRepo,
     ApplicationClientMetadataResolver,
     ApplicationClientAssertionVerifier,
+    TokenExchangePolicyRepo,
 >;
 
 type LoginActionTokenRepo = PostgresLoginActionTokenRepository;
@@ -573,6 +575,34 @@ impl SubjectTokenIssuer for ApplicationAuthService {
         claims: JwtClaim,
     ) -> Result<Jwt, CoreError> {
         AuthServiceImpl::issue_access_token(self, realm_id, claims).await
+    }
+
+    async fn verify_active_session(
+        &self,
+        realm_id: RealmId,
+        session_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<chrono::DateTime<chrono::Utc>, CoreError> {
+        AuthServiceImpl::verify_active_session(self, realm_id, session_id, user_id).await
+    }
+
+    async fn issue_exchanged_refresh_token(
+        &self,
+        realm_id: RealmId,
+        claims: JwtClaim,
+        session_id: Uuid,
+        lifetime: i64,
+        exchange_context: RefreshTokenExchangeContext,
+    ) -> Result<Jwt, CoreError> {
+        AuthServiceImpl::issue_exchanged_refresh_token(
+            self,
+            realm_id,
+            claims,
+            session_id,
+            lifetime,
+            exchange_context,
+        )
+        .await
     }
 }
 

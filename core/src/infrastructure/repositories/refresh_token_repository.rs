@@ -10,10 +10,12 @@ use crate::domain::{
     common::generate_uuid_v7,
     jwt::{
         JwtError, RefreshTokenHash,
-        entities::{RefreshToken, RefreshTokenStatus},
+        entities::{
+            RefreshToken, RefreshTokenExchangeContext, RefreshTokenStatus, TokenExchangeMode,
+        },
         ports::{
-            ConsumeOutcome, RefreshBinding, RefreshTokenRepository, RefreshTokenSuccessor,
-            RotateOutcome,
+            ConsumeOutcome, NewExchangedRefreshToken, RefreshBinding, RefreshTokenRepository,
+            RefreshTokenSuccessor, RotateOutcome,
         },
     },
 };
@@ -24,6 +26,27 @@ impl From<crate::entity::refresh_tokens::Model> for RefreshToken {
         let expires_at = model.expires_at.map(|dt| Utc.from_utc_datetime(&dt));
         let rotated_at = model.rotated_at.map(|dt| dt.with_timezone(&Utc));
         let status = RefreshTokenStatus::parse(&model.status);
+
+        let exchange_context = match (
+            model.exchange_policy_id,
+            model.exchange_audience,
+            model.exchange_target_client_id,
+            model
+                .exchange_mode
+                .as_deref()
+                .and_then(TokenExchangeMode::parse),
+        ) {
+            (Some(policy_id), Some(audience), Some(target_client_id), Some(mode)) => {
+                Some(RefreshTokenExchangeContext {
+                    policy_id,
+                    audience,
+                    target_client_id,
+                    mode,
+                    act: model.exchange_act,
+                })
+            }
+            _ => None,
+        };
 
         RefreshToken {
             id: model.id,
@@ -41,6 +64,7 @@ impl From<crate::entity::refresh_tokens::Model> for RefreshToken {
             client_id: model.client_id,
             scope: model.scope,
             certificate_thumbprint: model.certificate_thumbprint,
+            exchange_context,
         }
     }
 }
@@ -56,24 +80,37 @@ WHERE id = $1 AND jti = $2 AND status = 'active' AND user_id = $10 AND family_id
 RETURNING
         id, jti, user_id, revoked, expires_at, created_at, family_id, status, replaced_by,
         rotated_at, session_id, resource, token_hash, client_id, scope, previous_jti,
-        previous_token_hash, certificate_thumbprint, previous_certificate_thumbprint";
+        previous_token_hash, certificate_thumbprint, previous_certificate_thumbprint,
+        exchange_policy_id, exchange_audience, exchange_target_client_id, exchange_mode,
+        exchange_act";
 
 const CONSUME_AND_ROTATE_SQL: &str = "\
 UPDATE refresh_tokens t
 SET previous_jti = o.jti, previous_token_hash = o.token_hash,
     previous_certificate_thumbprint = o.certificate_thumbprint, jti = $5, token_hash = $7,
-    expires_at = $6, created_at = $4, rotated_at = $3, replaced_by = NULL,
+    expires_at = CASE
+        WHEN o.exchange_policy_id IS NOT NULL AND o.session_id IS NOT NULL THEN
+            LEAST($6, COALESCE((SELECT s.expires_at FROM user_sessions s WHERE s.id = o.session_id), $6))
+        ELSE $6
+    END,
+    created_at = $4, rotated_at = $3, replaced_by = NULL,
+    scope = COALESCE($12, o.scope),
     certificate_thumbprint = COALESCE($10, t.certificate_thumbprint)
 FROM (
     SELECT
-            id, jti, user_id, revoked, expires_at, created_at, family_id, status, replaced_by,
-            rotated_at, session_id, resource, token_hash, client_id, scope, previous_jti,
-            previous_token_hash, certificate_thumbprint, previous_certificate_thumbprint
-    FROM refresh_tokens
-    WHERE token_hash = $1 AND client_id = $2 AND status = 'active'
-      AND (expires_at IS NULL OR expires_at > $4)
-      AND ($8 IS NOT TRUE OR certificate_thumbprint IS NULL OR certificate_thumbprint = $9)
-    FOR UPDATE
+            rt.id, rt.jti, rt.user_id, rt.revoked, rt.expires_at, rt.created_at, rt.family_id,
+            rt.status, rt.replaced_by, rt.rotated_at, rt.session_id, rt.resource, rt.token_hash,
+            rt.client_id, rt.scope, rt.previous_jti, rt.previous_token_hash,
+            rt.certificate_thumbprint, rt.previous_certificate_thumbprint,
+            rt.exchange_policy_id, rt.exchange_audience, rt.exchange_target_client_id,
+            rt.exchange_mode, rt.exchange_act
+    FROM refresh_tokens rt
+    INNER JOIN users u ON u.id = rt.user_id
+    WHERE rt.token_hash = $1 AND rt.client_id = $2 AND u.realm_id = $11 AND rt.status = 'active'
+      AND (rt.expires_at IS NULL OR rt.expires_at > $4)
+      AND ($8 IS NOT TRUE OR rt.certificate_thumbprint IS NULL OR rt.certificate_thumbprint = $9)
+      AND ((rt.exchange_policy_id IS NOT NULL) = $13)
+    FOR UPDATE OF rt
 ) o
 WHERE t.id = o.id
 RETURNING
@@ -85,6 +122,11 @@ RETURNING
     o.previous_token_hash AS c_previous_token_hash,
     o.certificate_thumbprint AS c_certificate_thumbprint,
     o.previous_certificate_thumbprint AS c_previous_certificate_thumbprint,
+    o.exchange_policy_id AS c_exchange_policy_id,
+    o.exchange_audience AS c_exchange_audience,
+    o.exchange_target_client_id AS c_exchange_target_client_id,
+    o.exchange_mode AS c_exchange_mode,
+    o.exchange_act AS c_exchange_act,
     t.id AS s_id, t.jti AS s_jti, t.user_id AS s_user_id, t.revoked AS s_revoked,
     t.expires_at AS s_expires_at, t.created_at AS s_created_at, t.family_id AS s_family_id,
     t.status AS s_status, t.replaced_by AS s_replaced_by, t.rotated_at AS s_rotated_at,
@@ -92,7 +134,12 @@ RETURNING
     t.client_id AS s_client_id, t.scope AS s_scope, t.previous_jti AS s_previous_jti,
     t.previous_token_hash AS s_previous_token_hash,
     t.certificate_thumbprint AS s_certificate_thumbprint,
-    t.previous_certificate_thumbprint AS s_previous_certificate_thumbprint";
+    t.previous_certificate_thumbprint AS s_previous_certificate_thumbprint,
+    t.exchange_policy_id AS s_exchange_policy_id,
+    t.exchange_audience AS s_exchange_audience,
+    t.exchange_target_client_id AS s_exchange_target_client_id,
+    t.exchange_mode AS s_exchange_mode,
+    t.exchange_act AS s_exchange_act";
 
 /// A row holds its current token and the one before it. Presenting the previous one reads as the
 /// superseded token it is, whatever the row's own status says about the current one.
@@ -170,6 +217,51 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             previous_token_hash: Set(None),
             certificate_thumbprint: Set(certificate_thumbprint),
             previous_certificate_thumbprint: Set(None),
+            exchange_policy_id: Set(None),
+            exchange_audience: Set(None),
+            exchange_target_client_id: Set(None),
+            exchange_mode: Set(None),
+            exchange_act: Set(None),
+        };
+
+        let refresh_token = model
+            .insert(&self.issued_db)
+            .await
+            .map_err(|e| JwtError::GenerationError(e.to_string()))?;
+
+        Ok(refresh_token.into())
+    }
+
+    async fn create_exchanged(
+        &self,
+        token: NewExchangedRefreshToken,
+    ) -> Result<RefreshToken, JwtError> {
+        let family_id = Uuid::new_v4();
+        let model = crate::entity::refresh_tokens::ActiveModel {
+            id: Set(generate_uuid_v7()),
+            jti: Set(token.jti),
+            user_id: Set(token.user_id),
+            revoked: Set(false),
+            created_at: Set(Utc::now().naive_utc()),
+            expires_at: Set(Some(token.expires_at.naive_utc())),
+            family_id: Set(family_id),
+            status: Set("active".to_string()),
+            replaced_by: Set(None),
+            rotated_at: Set(None),
+            session_id: Set(Some(token.session_id)),
+            resource: Set(None),
+            token_hash: Set(hash_value(token.token_hash)),
+            client_id: Set(Some(token.client_id)),
+            scope: Set(token.scope),
+            previous_jti: Set(None),
+            previous_token_hash: Set(None),
+            certificate_thumbprint: Set(token.certificate_thumbprint),
+            previous_certificate_thumbprint: Set(None),
+            exchange_policy_id: Set(Some(token.exchange_context.policy_id)),
+            exchange_audience: Set(Some(token.exchange_context.audience)),
+            exchange_target_client_id: Set(Some(token.exchange_context.target_client_id)),
+            exchange_mode: Set(Some(token.exchange_context.mode.as_str().to_string())),
+            exchange_act: Set(token.exchange_context.act),
         };
 
         let refresh_token = model
@@ -212,6 +304,11 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             previous_token_hash: Set(None),
             certificate_thumbprint: Set(None),
             previous_certificate_thumbprint: Set(None),
+            exchange_policy_id: Set(None),
+            exchange_audience: Set(None),
+            exchange_target_client_id: Set(None),
+            exchange_mode: Set(None),
+            exchange_act: Set(None),
         };
 
         let refresh_token = model
@@ -318,6 +415,8 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
         &self,
         hash: RefreshTokenHash,
         client_id: &str,
+        realm_id: Uuid,
+        expect_exchanged: bool,
         successor: RefreshTokenSuccessor,
         binding: RefreshBinding,
     ) -> Result<ConsumeOutcome, JwtError> {
@@ -343,6 +442,9 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
                     checked.into(),
                     presented.into(),
                     successor.certificate_thumbprint.into(),
+                    realm_id.into(),
+                    successor.scope.into(),
+                    expect_exchanged.into(),
                 ],
             ))
             .await
@@ -363,7 +465,16 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
         })
     }
 
-    async fn get_by_hash(&self, hash: RefreshTokenHash) -> Result<Option<RefreshToken>, JwtError> {
+    async fn get_by_hash(
+        &self,
+        hash: RefreshTokenHash,
+        realm_id: Uuid,
+    ) -> Result<Option<RefreshToken>, JwtError> {
+        let realm_users = Query::select()
+            .column(crate::entity::users::Column::Id)
+            .from(crate::entity::users::Entity)
+            .and_where(crate::entity::users::Column::RealmId.eq(realm_id))
+            .to_owned();
         let model = crate::entity::refresh_tokens::Entity::find()
             .filter(
                 Condition::any()
@@ -373,6 +484,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
                             .eq(hash.0.to_vec()),
                     ),
             )
+            .filter(crate::entity::refresh_tokens::Column::UserId.in_subquery(realm_users))
             .one(&self.db)
             .await
             .map_err(|e| JwtError::GenerationError(e.to_string()))?;
@@ -622,6 +734,7 @@ mod tests {
             jti: Uuid::new_v4(),
             expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
             token_hash: Some(OpaqueRefreshToken::generate().hash()),
+            scope: None,
             certificate_thumbprint: certificate_thumbprint.map(str::to_string),
         }
     }
@@ -636,6 +749,8 @@ mod tests {
             .consume_and_rotate(
                 token.hash(),
                 client_id,
+                seeded.realm_id,
+                token.is_exchanged(),
                 successor(),
                 RefreshBinding::Unchecked,
             )
@@ -864,13 +979,20 @@ mod tests {
 
         seeded
             .repository
-            .consume_and_rotate(token.hash(), "web", next, RefreshBinding::Unchecked)
+            .consume_and_rotate(
+                token.hash(),
+                "web",
+                seeded.realm_id,
+                false,
+                next,
+                RefreshBinding::Unchecked,
+            )
             .await
             .expect("consume");
 
         let found = seeded
             .repository
-            .get_by_hash(next_hash)
+            .get_by_hash(next_hash, seeded.realm_id)
             .await
             .expect("lookup")
             .expect("the successor is stored under its hash");
@@ -888,7 +1010,7 @@ mod tests {
         assert!(matches!(outcome, ConsumeOutcome::NotConsumed));
         let after = seeded
             .repository
-            .get_by_hash(token.hash())
+            .get_by_hash(token.hash(), seeded.realm_id)
             .await
             .expect("lookup")
             .expect("still stored");
@@ -898,13 +1020,144 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_token_presented_in_another_realm_is_neither_visible_nor_consumed() {
+        let seeded = seed().await;
+        let (token, _) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
+        let other_realm = Uuid::new_v4();
+
+        assert!(
+            seeded
+                .repository
+                .get_by_hash(token.hash(), other_realm)
+                .await
+                .expect("lookup")
+                .is_none()
+        );
+        let outcome = seeded
+            .repository
+            .consume_and_rotate(
+                token.hash(),
+                "web",
+                other_realm,
+                false,
+                successor(),
+                RefreshBinding::Unchecked,
+            )
+            .await
+            .expect("consume");
+        assert!(matches!(outcome, ConsumeOutcome::NotConsumed));
+
+        let still_active = seeded
+            .repository
+            .get_by_hash(token.hash(), seeded.realm_id)
+            .await
+            .expect("lookup")
+            .expect("still active in its own realm");
+        assert_eq!(still_active.status, RefreshTokenStatus::Active);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn consume_enforces_exchanged_flag_coherence_before_mutating() {
+        let seeded = seed().await;
+        let (ordinary, _) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
+
+        // Treating an ordinary row as exchanged must not consume it.
+        let mismatched_ordinary = seeded
+            .repository
+            .consume_and_rotate(
+                ordinary.hash(),
+                "web",
+                seeded.realm_id,
+                true,
+                successor(),
+                RefreshBinding::Unchecked,
+            )
+            .await
+            .expect("consume");
+        assert!(matches!(mismatched_ordinary, ConsumeOutcome::NotConsumed));
+
+        // Treating an exchanged row as ordinary must not consume it.
+        let exchanged_token = OpaqueRefreshToken::generate_exchanged();
+        seeded
+            .repository
+            .create_exchanged(NewExchangedRefreshToken {
+                jti: Uuid::new_v4(),
+                user_id: seeded.user_id,
+                expires_at: Utc::now() + chrono::Duration::hours(1),
+                session_id: Uuid::new_v4(),
+                token_hash: Some(exchanged_token.hash()),
+                client_id: "web".to_string(),
+                scope: Some("openid profile".to_string()),
+                certificate_thumbprint: None,
+                exchange_context: RefreshTokenExchangeContext {
+                    policy_id: Uuid::new_v4(),
+                    audience: "orders".to_string(),
+                    target_client_id: Uuid::new_v4(),
+                    mode: TokenExchangeMode::Impersonation,
+                    act: None,
+                },
+            })
+            .await
+            .expect("create exchanged refresh token");
+
+        let mismatched_exchanged = seeded
+            .repository
+            .consume_and_rotate(
+                exchanged_token.hash(),
+                "web",
+                seeded.realm_id,
+                false,
+                successor(),
+                RefreshBinding::Unchecked,
+            )
+            .await
+            .expect("consume");
+        assert!(matches!(mismatched_exchanged, ConsumeOutcome::NotConsumed));
+
+        // Matching expect_exchanged = true succeeds and preserves exchange context.
+        let matched = seeded
+            .repository
+            .consume_and_rotate(
+                exchanged_token.hash(),
+                "web",
+                seeded.realm_id,
+                true,
+                RefreshTokenSuccessor {
+                    jti: Uuid::new_v4(),
+                    expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
+                    token_hash: Some(OpaqueRefreshToken::generate_exchanged().hash()),
+                    scope: Some("profile".to_string()),
+                    certificate_thumbprint: None,
+                },
+                RefreshBinding::Unchecked,
+            )
+            .await
+            .expect("consume");
+        let ConsumeOutcome::Rotated { successor, .. } = matched else {
+            panic!("exchanged row with expect_exchanged=true must rotate");
+        };
+        assert_eq!(successor.scope.as_deref(), Some("profile"));
+        assert!(successor.exchange_context.is_some());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
     async fn a_bound_token_is_consumed_only_with_its_certificate_when_the_binding_is_checked() {
         let seeded = seed().await;
         let consume_with = |token: OpaqueRefreshToken, binding: RefreshBinding| {
             let repository = &seeded.repository;
+            let realm_id = seeded.realm_id;
             async move {
                 repository
-                    .consume_and_rotate(token.hash(), "web", successor(), binding)
+                    .consume_and_rotate(
+                        token.hash(),
+                        "web",
+                        realm_id,
+                        token.is_exchanged(),
+                        successor(),
+                        binding,
+                    )
                     .await
                     .expect("consume")
             }
@@ -962,9 +1215,17 @@ mod tests {
         let seeded = seed().await;
         let consume_into = |token: OpaqueRefreshToken, successor: RefreshTokenSuccessor| {
             let repository = &seeded.repository;
+            let realm_id = seeded.realm_id;
             async move {
                 let outcome = repository
-                    .consume_and_rotate(token.hash(), "web", successor, RefreshBinding::Unchecked)
+                    .consume_and_rotate(
+                        token.hash(),
+                        "web",
+                        realm_id,
+                        token.is_exchanged(),
+                        successor,
+                        RefreshBinding::Unchecked,
+                    )
                     .await
                     .expect("consume");
                 match outcome {
@@ -1083,7 +1344,7 @@ mod tests {
             .expect("revoke");
         let still_active = seeded
             .repository
-            .get_by_hash(token.hash())
+            .get_by_hash(token.hash(), seeded.realm_id)
             .await
             .expect("lookup")
             .expect("stored")
@@ -1100,7 +1361,7 @@ mod tests {
             .expect("revoke");
         let revoked = seeded
             .repository
-            .get_by_hash(token.hash())
+            .get_by_hash(token.hash(), seeded.realm_id)
             .await
             .expect("lookup")
             .expect("stored")
@@ -1140,7 +1401,7 @@ mod tests {
         assert!(matches!(outcome, RotateOutcome::Rotated(_)));
         let found = seeded
             .repository
-            .get_by_hash(next.hash())
+            .get_by_hash(next.hash(), seeded.realm_id)
             .await
             .expect("lookup")
             .expect("stored under its hash");
@@ -1169,7 +1430,7 @@ mod tests {
         ));
         let found = seeded
             .repository
-            .get_by_hash(first.hash())
+            .get_by_hash(first.hash(), seeded.realm_id)
             .await
             .expect("lookup")
             .expect("the previous token is still known");
@@ -1184,10 +1445,13 @@ mod tests {
             .consume_and_rotate(
                 second,
                 "web",
+                seeded.realm_id,
+                false,
                 RefreshTokenSuccessor {
                     jti: Uuid::new_v4(),
                     expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
                     token_hash: Some(third.hash()),
+                    scope: None,
                     certificate_thumbprint: None,
                 },
                 RefreshBinding::Unchecked,
@@ -1199,7 +1463,7 @@ mod tests {
         assert!(
             seeded
                 .repository
-                .get_by_hash(first.hash())
+                .get_by_hash(first.hash(), seeded.realm_id)
                 .await
                 .expect("lookup")
                 .is_none()
@@ -1207,7 +1471,7 @@ mod tests {
         assert_eq!(
             seeded
                 .repository
-                .get_by_hash(second)
+                .get_by_hash(second, seeded.realm_id)
                 .await
                 .expect("lookup")
                 .expect("the new previous token is known")
@@ -1217,7 +1481,7 @@ mod tests {
         assert_eq!(
             seeded
                 .repository
-                .get_by_hash(third.hash())
+                .get_by_hash(third.hash(), seeded.realm_id)
                 .await
                 .expect("lookup")
                 .expect("the current token is known")
@@ -1233,9 +1497,10 @@ mod tests {
         let seeded = seed().await;
         let previous_binding = |token: OpaqueRefreshToken| {
             let repository = &seeded.repository;
+            let realm_id = seeded.realm_id;
             async move {
                 repository
-                    .get_by_hash(token.hash())
+                    .get_by_hash(token.hash(), realm_id)
                     .await
                     .expect("lookup")
                     .expect("the previous token is still known")
@@ -1244,11 +1509,14 @@ mod tests {
         };
         let rotate_to = |token: OpaqueRefreshToken, thumbprint: &'static str| {
             let repository = &seeded.repository;
+            let realm_id = seeded.realm_id;
             async move {
                 let outcome = repository
                     .consume_and_rotate(
                         token.hash(),
                         "web",
+                        realm_id,
+                        token.is_exchanged(),
                         successor_bound_to(Some(thumbprint)),
                         RefreshBinding::Unchecked,
                     )
@@ -1375,7 +1643,7 @@ mod tests {
         assert_eq!(
             seeded
                 .repository
-                .get_by_hash(first.hash())
+                .get_by_hash(first.hash(), seeded.realm_id)
                 .await
                 .expect("lookup")
                 .expect("known")
@@ -1391,7 +1659,7 @@ mod tests {
         assert_eq!(
             seeded
                 .repository
-                .get_by_hash(first.hash())
+                .get_by_hash(first.hash(), seeded.realm_id)
                 .await
                 .expect("lookup")
                 .expect("known")
@@ -1417,7 +1685,7 @@ mod tests {
 
         let by_hash = seeded
             .repository
-            .get_by_hash(token.hash())
+            .get_by_hash(token.hash(), seeded.realm_id)
             .await
             .expect("lookup")
             .expect("known");

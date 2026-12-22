@@ -34,6 +34,7 @@ pub const DEFAULT_TEMPORARY_TOKEN_LIFETIME: i64 = 300; // 5 minutes
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ClaimsTyp {
     Refresh,
+    ExchangedRefresh,
     Bearer,
     Temporary,
     #[serde(rename = "ID")]
@@ -310,6 +311,46 @@ impl RefreshTokenStatus {
     }
 }
 
+/// Whether an RFC 8693 token exchange was authorized as delegation (with an
+/// `actor_token`) or impersonation (without an `actor_token`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenExchangeMode {
+    Delegation,
+    Impersonation,
+}
+
+impl TokenExchangeMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Delegation => "delegation",
+            Self::Impersonation => "impersonation",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "delegation" => Some(Self::Delegation),
+            "impersonation" => Some(Self::Impersonation),
+            _ => None,
+        }
+    }
+}
+
+/// Exchange metadata persisted on a refresh token minted by RFC 8693 token exchange.
+///
+/// Carried across rotations so every subsequent `refresh_token` grant reloads the
+/// authorizing policy, validates the target client identity and exchange mode,
+/// and preserves the target audience and `act` delegation chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshTokenExchangeContext {
+    pub policy_id: Uuid,
+    pub audience: String,
+    pub target_client_id: Uuid,
+    pub mode: TokenExchangeMode,
+    pub act: Option<serde_json::Value>,
+}
+
 pub struct RefreshToken {
     pub id: Uuid,
     pub jti: Uuid,
@@ -331,6 +372,8 @@ pub struct RefreshToken {
     pub client_id: Option<String>,
     pub scope: Option<String>,
     pub certificate_thumbprint: Option<String>,
+    /// Present when this refresh token was minted by an RFC 8693 token exchange.
+    pub exchange_context: Option<RefreshTokenExchangeContext>,
 }
 
 impl RefreshToken {
@@ -363,6 +406,7 @@ impl RefreshToken {
             client_id: None,
             scope: None,
             certificate_thumbprint: None,
+            exchange_context: None,
         }
     }
 }
@@ -753,6 +797,18 @@ mod tests {
 
         assert_eq!(claims.typ, ClaimsTyp::Refresh);
         assert_eq!(claims.scope, scope);
+    }
+
+    #[test]
+    fn exchanged_refresh_typ_serializes_distinctly_from_standard_refresh() {
+        assert_eq!(
+            serde_json::to_string(&ClaimsTyp::ExchangedRefresh).expect("serialize"),
+            "\"ExchangedRefresh\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ClaimsTyp>("\"ExchangedRefresh\"").expect("deserialize"),
+            ClaimsTyp::ExchangedRefresh
+        );
     }
 
     fn sample_claims() -> JwtClaim {

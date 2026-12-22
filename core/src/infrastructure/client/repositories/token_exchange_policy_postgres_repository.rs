@@ -34,6 +34,7 @@ impl From<PolicyModel> for TokenExchangePolicy {
             allowed_scopes: scopes_from_column(model.allowed_scopes),
             allow_impersonation: model.allow_impersonation,
             allow_delegation: model.allow_delegation,
+            allow_refresh_token: model.allow_refresh_token,
             created_at: DateTime::<Utc>::from_naive_utc_and_offset(model.created_at, Utc),
             updated_at: DateTime::<Utc>::from_naive_utc_and_offset(model.updated_at, Utc),
         }
@@ -68,6 +69,7 @@ impl TokenExchangePolicyRepository for PostgresTokenExchangePolicyRepository {
             allowed_scopes: Set(scopes_to_column(policy.allowed_scopes.as_deref())),
             allow_impersonation: Set(policy.allow_impersonation),
             allow_delegation: Set(policy.allow_delegation),
+            allow_refresh_token: Set(policy.allow_refresh_token),
             created_at: Set(policy.created_at.naive_utc()),
             updated_at: Set(policy.updated_at.naive_utc()),
         };
@@ -108,6 +110,21 @@ impl TokenExchangePolicyRepository for PostgresTokenExchangePolicyRepository {
             .await
             .map_err(|e| {
                 error!("Error looking up token exchange policy: {e:?}");
+                CoreError::InternalServerError
+            })?;
+
+        Ok(row.map(|model| Unscoped::new(model.into())))
+    }
+
+    async fn find_by_id(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<Unscoped<TokenExchangePolicy>>, CoreError> {
+        let row = PolicyEntity::find_by_id(id)
+            .one(&self.db)
+            .await
+            .map_err(|e| {
+                error!("Error looking up token exchange policy by id: {e:?}");
                 CoreError::InternalServerError
             })?;
 
@@ -246,6 +263,7 @@ mod tests {
             allowed_scopes: Some(vec!["orders:read".to_string()]),
             allow_impersonation: true,
             allow_delegation: false,
+            allow_refresh_token: false,
         }
     }
 
