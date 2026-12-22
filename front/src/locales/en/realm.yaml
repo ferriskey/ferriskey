@@ -128,6 +128,19 @@ tokens:
   temporary:
     label: Temporary Token Lifetime
     description: How long temporary tokens remain valid — password reset, for example.
+  client_secret:
+    title: Client secret policy
+    description: Default expiration and rotation grace window for confidential client secrets in this realm.
+    lifetime:
+      label: Client Secret Lifetime
+      description: How long confidential client secrets remain valid before expiring. Leave empty so secrets never expire by default. Saving a value applies it to existing confidential clients that have no expiry yet.
+      placeholder: Never expires
+      error: Must be between 1 second and 10 years.
+    default_grace:
+      label: Default Rotation Grace Period
+      description: How long the previous secret keeps working when rotating without an explicit grace period. Leave empty to cut off immediately by default.
+      placeholder: No grace period
+      error: Must be between 0 seconds and 30 days.
 
 mcp:
   title: MCP / Client registration

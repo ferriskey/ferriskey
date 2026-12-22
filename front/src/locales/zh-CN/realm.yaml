@@ -141,6 +141,19 @@ tokens:
   temporary:
     label: 临时令牌有效期
     description: 临时令牌保持有效的时长，例如用于密码重置的令牌。
+  client_secret:
+    title: 客户端密钥策略
+    description: 此域中机密客户端密钥的默认有效期和轮换宽限期。
+    lifetime:
+      label: 客户端密钥有效期
+      description: 机密客户端密钥在过期前保持有效的时长。留空则默认永不过期。保存值后会应用于尚无过期时间的现有机密客户端。
+      placeholder: 永不过期
+      error: 必须在 1 秒到 10 年之间。
+    default_grace:
+      label: 默认轮换宽限期
+      description: 未指定宽限期进行密钥轮换时，旧密钥继续有效的时长。留空则默认立即失效。
+      placeholder: 无宽限期
+      error: 必须在 0 秒到 30 天之间。
 
 mcp:
   title: MCP / 客户端注册
