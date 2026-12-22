@@ -513,6 +513,13 @@ impl RealmRepository for PostgresRealmRepository {
                     Expr::value(Some(expires_at.fixed_offset())),
                 )
                 .col_expr(
+                    crate::entity::clients::Column::PreviousSecretExpiresAt,
+                    Expr::cust_with_values(
+                        "CASE WHEN previous_secret_expires_at IS NOT NULL AND previous_secret_expires_at > $1 THEN $1 ELSE previous_secret_expires_at END",
+                        [expires_at.naive_utc()],
+                    ),
+                )
+                .col_expr(
                     crate::entity::clients::Column::SecretExpiredEventAt,
                     Expr::value(Option::<chrono::DateTime<chrono::FixedOffset>>::None),
                 )

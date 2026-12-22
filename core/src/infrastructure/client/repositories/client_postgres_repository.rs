@@ -988,22 +988,19 @@ impl ClientRepository for PostgresClientRepository {
         &self,
         now: DateTime<Utc>,
     ) -> Result<Vec<ExpiredClientSecret>, CoreError> {
+        // List due clients without bulk-marking them so a process crash
+        // mid-sweep leaves remaining clients eligible for the next sweep;
+        // callers claim each row atomically via `mark_current_secret_expired`.
         let rows = self
             .db
             .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                "WITH due AS (\
-                     SELECT id, realm_id, secret_expires_at AS expired_at FROM clients \
-                     WHERE secret IS NOT NULL \
-                       AND public_client = false \
-                       AND secret_expires_at IS NOT NULL \
-                       AND secret_expires_at <= $1 \
-                       AND secret_expired_event_at IS NULL \
-                     FOR UPDATE), \
-                 marked AS (\
-                     UPDATE clients SET secret_expired_event_at = $1 \
-                     FROM due WHERE clients.id = due.id RETURNING clients.id) \
-                 SELECT due.id, due.realm_id, due.expired_at FROM due JOIN marked ON marked.id = due.id",
+                "SELECT id, realm_id, secret_expires_at AS expired_at FROM clients \
+                 WHERE secret IS NOT NULL \
+                   AND public_client = false \
+                   AND secret_expires_at IS NOT NULL \
+                   AND secret_expires_at <= $1 \
+                   AND secret_expired_event_at IS NULL",
                 [now.fixed_offset().into()],
             ))
             .await

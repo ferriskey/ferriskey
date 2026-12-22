@@ -1281,25 +1281,43 @@ where
             self.record_secret_expiry(secret).await;
         }
 
-        let expired_current = self.client_repository.expire_current_secrets(now).await?;
-        for secret in &expired_current {
-            let stored = self.record_secret_expiry(secret).await;
+        let due_current = self.client_repository.expire_current_secrets(now).await?;
+        let mut recorded_current = 0usize;
+        for secret in &due_current {
+            let claimed = match self
+                .client_repository
+                .mark_current_secret_expired(secret.realm_id, secret.client_id, now)
+                .await
+            {
+                Ok(Some(marked)) => marked,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::error!(
+                        client = %secret.client_id,
+                        ?error,
+                        "failed to claim expired client secret for audit emission"
+                    );
+                    continue;
+                }
+            };
+            recorded_current += 1;
+            let stored = self.record_secret_expiry(&claimed).await;
             if !stored
-                && secret.kind == ExpiredSecretKind::Current
+                && claimed.kind == ExpiredSecretKind::Current
                 && let Err(unmark_error) = self
                     .client_repository
-                    .unmark_current_secret_expired(secret.realm_id, secret.client_id, now)
+                    .unmark_current_secret_expired(claimed.realm_id, claimed.client_id, now)
                     .await
             {
                 tracing::error!(
-                    client = %secret.client_id,
+                    client = %claimed.client_id,
                     ?unmark_error,
                     "failed to roll back client secret expiry marker after event store failure"
                 );
             }
         }
 
-        Ok(expired_previous.len() + expired_current.len())
+        Ok(expired_previous.len() + recorded_current)
     }
 
     async fn get_client_roles(
@@ -1475,15 +1493,16 @@ where
             .check(CertificateUse::after(&payload, target.get()))
             .map_err(|violation| CoreError::InvalidClientAuthentication(violation.to_string()))?;
 
-        let client =
-            self.client_repository
-                .update_client(&target, payload)
-                .await
-                .map_err(|refused| match refused {
-                    CoreError::InvalidClientAuthentication(_)
-                    | CoreError::InvalidSecretLifetime(_) => refused,
-                    _ => CoreError::NotFound,
-                })?;
+        let client = self
+            .client_repository
+            .update_client(&target, payload)
+            .await
+            .map_err(|refused| match refused {
+                CoreError::InvalidClientAuthentication(_)
+                | CoreError::InvalidSecretLifetime(_)
+                | CoreError::Invalid => refused,
+                _ => CoreError::NotFound,
+            })?;
 
         self.webhook_repository
             .notify(
@@ -3122,6 +3141,21 @@ mod tests {
                     })
                 });
             mocks
+                .client
+                .expect_mark_current_secret_expired()
+                .withf(move |r, c, _| *r == realm_id && *c == client_id)
+                .times(1)
+                .returning(move |_, _, _| {
+                    Box::pin(async move {
+                        Ok(Some(ExpiredClientSecret {
+                            client_id,
+                            realm_id,
+                            expired_at,
+                            kind: ExpiredSecretKind::Current,
+                        }))
+                    })
+                });
+            mocks
                 .security_event
                 .expect_store_event()
                 .withf(move |event: &SecurityEvent| {
@@ -3173,6 +3207,21 @@ mod tests {
                             expired_at,
                             kind: ExpiredSecretKind::Current,
                         }])
+                    })
+                });
+            mocks
+                .client
+                .expect_mark_current_secret_expired()
+                .withf(move |r, c, _| *r == realm_id && *c == client_id)
+                .times(1)
+                .returning(move |_, _, _| {
+                    Box::pin(async move {
+                        Ok(Some(ExpiredClientSecret {
+                            client_id,
+                            realm_id,
+                            expired_at,
+                            kind: ExpiredSecretKind::Current,
+                        }))
                     })
                 });
             mocks
