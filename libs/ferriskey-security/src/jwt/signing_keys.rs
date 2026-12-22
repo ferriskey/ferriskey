@@ -92,13 +92,17 @@ pub struct PassiveKey {
 /// algorithm, and the passive ones, which only verify until they retire.
 #[derive(Clone)]
 pub struct RealmKeySet {
+    signs_with: SigningAlgorithm,
     rs256: JwtKeyPair,
     others: Vec<JwtKeyPair>,
     passive: Vec<PassiveKey>,
 }
 
 impl RealmKeySet {
+    /// `signs_with` is the algorithm the realm signs its tokens with: its active
+    /// key has to be there, like the RS256 one.
     pub fn new(
+        signs_with: SigningAlgorithm,
         active: impl IntoIterator<Item = JwtKeyPair>,
         passive: Vec<PassiveKey>,
     ) -> Result<Self, SecurityError> {
@@ -111,14 +115,25 @@ impl RealmKeySet {
                 .position(|algorithm| *algorithm == key.algorithm)
         });
 
-        Ok(Self {
+        let set = Self {
+            signs_with,
             rs256: rs256
                 .into_iter()
                 .next()
                 .ok_or(SecurityError::RealmKeyNotFound)?,
             others,
             passive,
-        })
+        };
+
+        match set.active(signs_with) {
+            Some(_) => Ok(set),
+            None => Err(SecurityError::RealmKeyNotFound),
+        }
+    }
+
+    /// The key that signs the tokens of the realm.
+    pub fn signing_key(&self) -> &JwtKeyPair {
+        self.active(self.signs_with).unwrap_or(&self.rs256)
     }
 
     pub fn active_rs256(&self) -> &JwtKeyPair {
@@ -233,6 +248,7 @@ mod tests {
         let passive = Uuid::new_v4();
         let retired = Uuid::new_v4();
         let set = RealmKeySet::new(
+            SigningAlgorithm::Rs256,
             [key_pair(active)],
             vec![
                 PassiveKey {
@@ -257,6 +273,7 @@ mod tests {
         let active = Uuid::new_v4();
         let passive = Uuid::new_v4();
         let set = RealmKeySet::new(
+            SigningAlgorithm::Rs256,
             [key_pair(active)],
             vec![PassiveKey {
                 key: key_pair(passive),
@@ -281,6 +298,7 @@ mod tests {
         let rs256 = Uuid::new_v4();
         let es256 = Uuid::new_v4();
         let set = RealmKeySet::new(
+            SigningAlgorithm::Rs256,
             [
                 key_pair_for(SigningAlgorithm::EdDsa, Uuid::new_v4()),
                 key_pair_for(SigningAlgorithm::Es256, es256),
@@ -314,10 +332,35 @@ mod tests {
     #[test]
     fn a_key_set_without_an_active_rs256_key_is_refused() {
         let set = RealmKeySet::new(
+            SigningAlgorithm::Rs256,
             [key_pair_for(SigningAlgorithm::Es256, Uuid::new_v4())],
             Vec::new(),
         );
 
         assert!(matches!(set, Err(SecurityError::RealmKeyNotFound)));
+    }
+
+    #[test]
+    fn spec_2100_1_the_realm_algorithm_chooses_the_signing_key() {
+        let keys =
+            || SigningAlgorithm::ALL.map(|algorithm| key_pair_for(algorithm, Uuid::new_v4()));
+
+        for algorithm in SigningAlgorithm::ALL {
+            let set = RealmKeySet::new(algorithm, keys(), Vec::new()).expect("key set");
+
+            assert_eq!(set.signing_key().algorithm, algorithm);
+            assert_eq!(set.active_rs256().algorithm, SigningAlgorithm::Rs256);
+        }
+    }
+
+    #[test]
+    fn a_key_set_without_the_key_of_the_realm_algorithm_is_refused() {
+        let set = RealmKeySet::new(
+            SigningAlgorithm::Es256,
+            [key_pair_for(SigningAlgorithm::Rs256, Uuid::new_v4())],
+            Vec::new(),
+        );
+
+        assert!(matches!(set.err(), Some(SecurityError::RealmKeyNotFound)));
     }
 }

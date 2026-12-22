@@ -250,6 +250,18 @@ pub trait KeyStoreRepository: Send + Sync {
         algorithm: SigningAlgorithm,
     ) -> impl Future<Output = Result<JwtKeyPair, SecurityError>> + Send;
 
+    /// The active key of the algorithm the realm signs its tokens with.
+    fn get_signing_key(
+        &self,
+        realm_id: RealmId,
+    ) -> impl Future<Output = Result<JwtKeyPair, SecurityError>> + Send {
+        async move {
+            self.get_key_set(realm_id)
+                .await
+                .map(|set| set.signing_key().clone())
+        }
+    }
+
     /// The active keys and the passive keys still published for verification.
     fn get_key_set(
         &self,

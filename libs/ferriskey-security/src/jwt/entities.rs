@@ -263,6 +263,16 @@ pub enum JwkKey {
     Okp(OkpJwk),
 }
 
+impl JwkKey {
+    pub fn alg(&self) -> &str {
+        match self {
+            Self::Rsa(jwk) => &jwk.alg,
+            Self::Ec(jwk) => &jwk.alg,
+            Self::Okp(jwk) => &jwk.alg,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 pub struct RsaJwk {
     pub kid: String,

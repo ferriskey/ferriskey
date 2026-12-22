@@ -168,9 +168,16 @@ export const useUpdateRealmSettings = () => {
         },
       }).queryKey
 
+      const signingKeys = window.tanstackApi.get('/realms/{realm_name}/keys', {
+        path: {
+          realm_name: res.data.name,
+        },
+      }).queryKey
+
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: [...loginKeys] }),
         queryClient.invalidateQueries({ queryKey: [...realmKeys] }),
+        queryClient.invalidateQueries({ queryKey: [...signingKeys] }),
       ])
     },
   })

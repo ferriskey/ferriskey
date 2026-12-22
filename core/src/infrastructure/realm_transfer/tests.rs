@@ -881,3 +881,42 @@ async fn spec_2098_12_a_key_from_an_older_schema_is_imported_as_rs256() {
         "RS256"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn spec_2100_5_only_a_bundle_whose_algorithm_had_an_effect_keeps_it() {
+    for (schema, expected) in [(20261222100000, "RS256"), (20261222110000, "ES256")] {
+        let source = instance(RING_A).await;
+        let target = instance(RING_B).await;
+        let seeded = seed(&source, "acme").await;
+        sqlx::query(
+            "UPDATE realm_settings SET default_signing_algorithm = 'ES256' WHERE realm_id = $1",
+        )
+        .bind(seeded.realm.id)
+        .execute(&source.pool)
+        .await
+        .expect("choose es256");
+        let rows = export(&source, &seeded.realm).await;
+
+        target
+            .archive
+            .import_rows(
+                &BundleHeader::new(seeded.realm.clone(), schema, Utc::now()),
+                ImportMode::Create,
+                &mut Feed(rows.into_iter()),
+            )
+            .await
+            .expect("import");
+
+        assert_eq!(
+            stored(
+                &target.pool,
+                "SELECT default_signing_algorithm FROM realm_settings WHERE realm_id = $1",
+                seeded.realm.id
+            )
+            .await,
+            expected,
+            "schema {schema}"
+        );
+    }
+}

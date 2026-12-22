@@ -1,5 +1,6 @@
 use std::fmt::Display;
 
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::signing_keys::SigningKey;
 use futures::Stream;
 use uuid::Uuid;
@@ -167,9 +168,10 @@ impl SigningKeyService for ApplicationService {
         &self,
         identity: Identity,
         realm_name: String,
+        algorithm: Option<SigningAlgorithm>,
     ) -> Result<SigningKey, CoreError> {
         self.signing_key_service
-            .rotate_signing_key(identity, realm_name)
+            .rotate_signing_key(identity, realm_name, algorithm)
             .await
     }
 

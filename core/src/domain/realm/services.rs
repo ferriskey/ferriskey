@@ -46,6 +46,7 @@ use ferriskey_aegis::ports::{
     ClientScopeMappingRepository, ClientScopeRepository, ProtocolMapperRepository,
 };
 use ferriskey_aegis::value_objects::{CreateClientScopeRequest, CreateProtocolMapperRequest};
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use serde_json::json;
 use tracing::instrument;
 
@@ -372,7 +373,7 @@ where
             .create_realm(input.realm_name, input.display_name)
             .await?;
         self.realm_repository
-            .create_realm_settings(realm.id, "RS256".to_string())
+            .create_realm_settings(realm.id, SigningAlgorithm::Rs256.to_string())
             .await?;
 
         let name = format!("{}-realm", realm.name);
@@ -856,7 +857,7 @@ where
             .realm_repository
             .update_realm_setting(
                 scope.id(),
-                input.algorithm,
+                input.algorithm.map(|algorithm| algorithm.to_string()),
                 input.user_registration_enabled,
                 input.forgot_password_enabled,
                 input.remember_me_enabled,

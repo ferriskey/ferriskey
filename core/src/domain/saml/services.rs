@@ -642,7 +642,12 @@ pub(crate) mod tests {
         }
 
         async fn get_key_set(&self, _realm_id: RealmId) -> Result<Arc<RealmKeySet>, SecurityError> {
-            RealmKeySet::new([self.es256.clone(), self.rs256.clone()], Vec::new()).map(Arc::new)
+            RealmKeySet::new(
+                SigningAlgorithm::Es256,
+                [self.es256.clone(), self.rs256.clone()],
+                Vec::new(),
+            )
+            .map(Arc::new)
         }
     }
 

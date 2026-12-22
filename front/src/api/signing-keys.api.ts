@@ -22,9 +22,10 @@ export const useRotateSigningKey = () => {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: ({ realm }: { realm: string }) =>
+    mutationFn: ({ realm, algorithm }: { realm: string; algorithm: Schemas.SigningAlgorithm }) =>
       window.api.post('/realms/{realm_name}/keys/rotate', {
         path: { realm_name: realm },
+        query: { algorithm },
       }),
     onSuccess: async (_response, variables) => {
       await queryClient.invalidateQueries({ queryKey: signingKeysKey(variables.realm) })

@@ -3,6 +3,7 @@ use std::fmt;
 use aws_lc_rs::digest::{SHA256, SHA512, digest};
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
+use tracing::error;
 use utoipa::ToSchema;
 
 use crate::SecurityError;
@@ -29,6 +30,23 @@ impl SigningAlgorithm {
             Self::Es256 => "ES256",
             Self::EdDsa => "EdDSA",
         }
+    }
+
+    /// The algorithm a realm signs its tokens with, from its stored setting. A
+    /// value this version does not know signs with RS256, which every client
+    /// supports, instead of stopping the realm.
+    pub fn of_realm(stored: Option<&str>) -> Self {
+        let Some(stored) = stored else {
+            return Self::Rs256;
+        };
+
+        Self::try_from(stored).unwrap_or_else(|_| {
+            error!(
+                algorithm = stored,
+                "a realm has an unknown default signing algorithm: signing with RS256"
+            );
+            Self::Rs256
+        })
     }
 
     /// The `at_hash` of an access token in an ID token signed with this
@@ -90,6 +108,19 @@ mod tests {
 
             assert_eq!(algorithm.at_hash("abc"), expected, "{algorithm}");
         }
+    }
+
+    #[test]
+    fn spec_2100_3_a_realm_without_a_known_algorithm_signs_with_rs256() {
+        assert_eq!(SigningAlgorithm::of_realm(None), SigningAlgorithm::Rs256);
+        assert_eq!(
+            SigningAlgorithm::of_realm(Some("RSA256")),
+            SigningAlgorithm::Rs256
+        );
+        assert_eq!(
+            SigningAlgorithm::of_realm(Some("ES256")),
+            SigningAlgorithm::Es256
+        );
     }
 
     #[test]
