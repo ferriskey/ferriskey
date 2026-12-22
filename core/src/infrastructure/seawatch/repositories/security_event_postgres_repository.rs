@@ -178,14 +178,19 @@ RETURNING id",
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
+struct PiiCacheState {
+    generation: u64,
+    entries: HashMap<Uuid, (PiiConfig, Instant)>,
+}
+
 #[derive(Clone)]
 pub struct SecurityEventPiiCache {
-    entries: Arc<Mutex<HashMap<Uuid, (PiiConfig, Instant)>>>,
+    state: Arc<Mutex<PiiCacheState>>,
 }
 
 impl fmt::Debug for SecurityEventPiiCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let cached_realms = self.entries.lock().map(|m| m.len()).unwrap_or(0);
+        let cached_realms = self.state.lock().map(|s| s.entries.len()).unwrap_or(0);
         f.debug_struct("SecurityEventPiiCache")
             .field("cached_realms", &cached_realms)
             .field("keys", &"<redacted>")
@@ -196,19 +201,24 @@ impl fmt::Debug for SecurityEventPiiCache {
 impl SecurityEventPiiCache {
     pub(crate) fn new() -> Self {
         Self {
-            entries: Arc::new(Mutex::new(HashMap::new())),
+            state: Arc::new(Mutex::new(PiiCacheState {
+                generation: 0,
+                entries: HashMap::new(),
+            })),
         }
     }
 
     pub fn invalidate(&self, realm_id: Uuid) {
-        if let Ok(mut configs) = self.entries.lock() {
-            configs.remove(&realm_id);
+        if let Ok(mut state) = self.state.lock() {
+            state.generation = state.generation.wrapping_add(1);
+            state.entries.remove(&realm_id);
         }
     }
 
     pub fn clear(&self) {
-        if let Ok(mut configs) = self.entries.lock() {
-            configs.clear();
+        if let Ok(mut state) = self.state.lock() {
+            state.generation = state.generation.wrapping_add(1);
+            state.entries.clear();
         }
     }
 }
@@ -275,27 +285,31 @@ impl PostgresSecurityEventRepository {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<Option<PiiConfig>, DbErr>>,
     {
-        if !self.pii_config_ttl.is_zero() {
-            let cached = self
-                .pii_configs
-                .entries
-                .lock()
-                .ok()
-                .and_then(|configs| configs.get(&realm_id).cloned());
-            if let Some((config, loaded_at)) = cached
-                && loaded_at.elapsed() < self.pii_config_ttl
-            {
-                return Ok(config);
+        let read_generation = if !self.pii_config_ttl.is_zero() {
+            let mut generation = None;
+            if let Ok(state) = self.pii_configs.state.lock() {
+                if let Some((config, loaded_at)) = state.entries.get(&realm_id)
+                    && loaded_at.elapsed() < self.pii_config_ttl
+                {
+                    return Ok(config.clone());
+                }
+                generation = Some(state.generation);
             }
-        }
+            generation
+        } else {
+            None
+        };
 
         // Distinguish a missing `realm_settings` row (`Ok(None)` -> default `Off`)
         // from a database failure (`Err` -> fail closed and never cache).
         let config = loader().await?.unwrap_or_default();
-        if !self.pii_config_ttl.is_zero()
-            && let Ok(mut configs) = self.pii_configs.entries.lock()
+        if let Some(read_generation) = read_generation
+            && let Ok(mut state) = self.pii_configs.state.lock()
+            && state.generation == read_generation
         {
-            configs.insert(realm_id, (config.clone(), Instant::now()));
+            state
+                .entries
+                .insert(realm_id, (config.clone(), Instant::now()));
         }
         Ok(config)
     }
@@ -893,7 +907,7 @@ mod tests {
             .await;
         assert!(err.is_err());
         assert!(
-            repo.pii_configs.entries.lock().unwrap().is_empty(),
+            repo.pii_configs.state.lock().unwrap().entries.is_empty(),
             "a database failure must never poison the PII config cache"
         );
 
@@ -959,11 +973,126 @@ mod tests {
         assert!(
             !repo
                 .pii_configs
-                .entries
+                .state
                 .lock()
                 .unwrap()
+                .entries
                 .contains_key(&other_realm),
             "disconnected DB error must not cache an Off entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalidation_during_inflight_load_does_not_cache_stale_pii_config() {
+        use std::time::Duration;
+
+        use sea_orm::SqlxPostgresConnector;
+        use sqlx::postgres::PgPoolOptions;
+
+        use super::PostgresSecurityEventRepository;
+        use crate::domain::seawatch::pii::{AuditPiiMode, PiiConfig};
+
+        let unreached_pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unreached")
+            .expect("lazy pool");
+        let repo = PostgresSecurityEventRepository::with_ttl(
+            SqlxPostgresConnector::from_sqlx_postgres_pool(unreached_pool),
+            Duration::from_secs(60),
+        );
+        let realm_id = Uuid::new_v4();
+
+        // 1. `invalidate(realm_id)` during an in-flight load of `Off` must stop
+        //    the stale result from populating the cache.
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let inflight_repo = repo.clone();
+        let handle = tokio::spawn(async move {
+            inflight_repo
+                .resolve_pii_config_with(realm_id, || async move {
+                    let _ = started_tx.send(());
+                    let _ = finish_rx.await;
+                    Ok(Some(PiiConfig {
+                        mode: AuditPiiMode::Off,
+                        pseudo_key: None,
+                    }))
+                })
+                .await
+        });
+
+        started_rx.await.expect("loader started");
+        repo.invalidate_pii_config(realm_id);
+        let _ = finish_tx.send(());
+
+        let stale = handle.await.expect("join").expect("inflight resolve");
+        assert_eq!(stale.mode, AuditPiiMode::Off);
+        assert!(
+            !repo
+                .pii_configs
+                .state
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key(&realm_id),
+            "stale Off config must not be cached after concurrent invalidate()"
+        );
+
+        // Next call must observe the updated `Mask` policy from the loader.
+        let fresh = repo
+            .resolve_pii_config_with(realm_id, || async {
+                Ok(Some(PiiConfig {
+                    mode: AuditPiiMode::Mask,
+                    pseudo_key: None,
+                }))
+            })
+            .await
+            .expect("fresh resolve");
+        assert_eq!(fresh.mode, AuditPiiMode::Mask);
+        assert!(
+            repo.pii_configs
+                .state
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key(&realm_id),
+            "non-stale Mask config should populate the cache"
+        );
+
+        // 2. `clear()` during an in-flight load must also suppress caching.
+        let other_realm = Uuid::new_v4();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let inflight_repo = repo.clone();
+        let handle = tokio::spawn(async move {
+            inflight_repo
+                .resolve_pii_config_with(other_realm, || async move {
+                    let _ = started_tx.send(());
+                    let _ = finish_rx.await;
+                    Ok(Some(PiiConfig {
+                        mode: AuditPiiMode::Off,
+                        pseudo_key: None,
+                    }))
+                })
+                .await
+        });
+
+        started_rx.await.expect("second loader started");
+        repo.pii_cache().clear();
+        let _ = finish_tx.send(());
+
+        let _ = handle
+            .await
+            .expect("join")
+            .expect("second inflight resolve");
+        assert!(
+            !repo
+                .pii_configs
+                .state
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key(&other_realm),
+            "stale Off config must not be cached after concurrent clear()"
         );
     }
 
