@@ -876,8 +876,8 @@ fn ghsa_8pcj_7r68_hcpr_a_lockout_reached_through_reauthenticate_refuses_the_next
         assert_eq!(locked.status_code(), 401, "{}", locked.text());
         assert_eq!(
             locked.json::<Value>()["reason"],
-            json!("account_locked"),
-            "the correct password must be refused while the account is locked"
+            json!("invalid_credentials"),
+            "the correct password must be refused with the same external reason while locked"
         );
 
         let failures = login_failures_of(&deployment.pool, user_id).await;
@@ -937,6 +937,7 @@ fn ghsa_6rrv_6jqc_x2px_a_lockout_reached_through_challenge_otp_refuses_the_right
                 .json(&json!({ "code": code }))
         };
 
+        let mut last_wrong_body = None;
         for (guess, code) in wrong_otp_codes(10).into_iter().enumerate() {
             let refused = challenge(code).await;
             assert_eq!(
@@ -946,14 +947,15 @@ fn ghsa_6rrv_6jqc_x2px_a_lockout_reached_through_challenge_otp_refuses_the_right
                 guess + 1,
                 refused.text()
             );
+            last_wrong_body = Some(refused.json::<Value>());
         }
 
         let locked = challenge(otp_code_at(otp_counter())).await;
-        assert_eq!(locked.status_code(), 401, "{}", locked.text());
+        assert_eq!(locked.status_code(), 400, "{}", locked.text());
         assert_eq!(
-            locked.json::<Value>()["reason"],
-            json!("account_locked"),
-            "the right code must be refused while the account is locked"
+            locked.json::<Value>(),
+            last_wrong_body.expect("wrong otp body"),
+            "the right code must be refused identically to a wrong code while the account is locked"
         );
     });
 }
