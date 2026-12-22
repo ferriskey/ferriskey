@@ -786,6 +786,12 @@ export type InitiateDeviceFlowOutput = {
   verification_uri_complete: string;
 }
 export type IntrospectRequestValidator = Partial<{ client_assertion: (string | null), client_assertion_type: (string | null), client_id: (string | null), client_secret: (string | null), token: string, token_type_hint: (string | null) }>
+/**
+ * Audience (`aud`) claim for RFC 7662 §2.2 / RFC 7519 §4.1.3 token introspection.
+ * Serializes as a JSON string for a single audience and as a JSON array of
+ * strings for multiple audiences.
+ */
+export type IntrospectionAudience = (string | Array<string>)
 export type IssueBody = { column?: (number | null), line?: (number | null), message: string, policy?: (string | null) }
 export type OrganizationAttribute = { created_at: string, id: string, key: string, organization_id: OrganizationId, value: string }
 export type ListOrganizationAttributesResponse = { data: Array<OrganizationAttribute> }
@@ -1200,7 +1206,7 @@ export type TokenExchangeOutput = {
   token_type: string;
 }
 export type TokenExchangePolicy = { allow_delegation: boolean, allow_impersonation: boolean, allowed_scopes?: (Array<string> | null), client_id: string, created_at: string, id: string, realm_id: RealmId, target_audience: string, updated_at: string }
-export type TokenIntrospectionResponse = { active: boolean, aud?: (string | Array<string> | null), azp?: (string | null), client_id?: (string | null), cnf?: (Confirmation | null), email?: (string | null), exp?: (number | null), iat?: (number | null), iss?: (string | null), jti?: (string | null), nbf?: (number | null), preferred_username?: (string | null), realm?: (string | null), scope?: (string | null), sid?: (string | null), sub?: (string | null), token_type?: (string | null), username?: (string | null), [key: string]: unknown }
+export type TokenIntrospectionResponse = ({ active: boolean, aud?: (IntrospectionAudience | null), azp?: (string | null), client_id?: (string | null), cnf?: (Confirmation | null), email?: (string | null), exp?: (number | null), iat?: (number | null), iss?: (string | null), jti?: (string | null), nbf?: (number | null), preferred_username?: (string | null), realm?: (string | null), scope?: (string | null), sid?: (string | null), sub?: (string | null), token_type?: (string | null), username?: (string | null) } & Record<string, boolean | (IntrospectionAudience | null) | (string | null) | (string | null) | (Confirmation | null) | (string | null) | (number | null) | (number | null) | (string | null) | (string | null) | (number | null) | (string | null) | (string | null) | (string | null) | (string | null) | (string | null) | (string | null) | (string | null) | unknown>)
 export type TokenRequestValidator = Partial<{ actor_token: (string | null), actor_token_type: (string | null), audience: (string | null), client_assertion: (string | null), client_assertion_type: (string | null), client_id: (string | null), client_secret: (string | null), code: (string | null), code_verifier: (string | null), device_code: (string | null), grant_type: GrantType, password: (string | null), redirect_uri: (string | null), refresh_token: (string | null), requested_token_type: (string | null), resource: (string | null), scope: (string | null), subject_token: (string | null), subject_token_type: (string | null), username: (string | null) }>
 /**
  * The two success bodies of the token endpoint, for the OpenAPI document
