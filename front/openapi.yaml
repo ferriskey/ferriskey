@@ -6579,9 +6579,12 @@ components:
         active:
           type: boolean
         aud:
-          type:
-          - string
-          - 'null'
+          oneOf:
+          - type: string
+          - type: array
+            items:
+              type: string
+          - type: 'null'
         client_id:
           type:
           - string

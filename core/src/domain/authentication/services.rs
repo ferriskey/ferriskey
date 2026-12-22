@@ -379,7 +379,7 @@ async fn resolve_introspection_mapper_client<C: ClientRepository>(
             .as_ref()
             .is_some_and(|settings| settings.allowed_resources.iter().any(|r| r == aud));
 
-        if !aud.is_empty() && aud != claims.azp && (has_act || !is_allowed_resource) {
+        if !aud.is_empty() && aud != claims.azp {
             if aud == caller.client_id {
                 return Ok(IntrospectionMapperClient::Resolved {
                     client_id: caller.id,
@@ -399,10 +399,10 @@ async fn resolve_introspection_mapper_client<C: ClientRepository>(
                         Err(_) => Ok(IntrospectionMapperClient::Unavailable),
                     };
                 }
-                Err(CoreError::NotFound) if has_act => {
+                Err(CoreError::NotFound) if !has_act && is_allowed_resource => {}
+                Err(CoreError::NotFound) => {
                     return Ok(IntrospectionMapperClient::Unavailable);
                 }
-                Err(CoreError::NotFound) => {}
                 Err(err) => return Err(err),
             }
         }
@@ -10785,6 +10785,121 @@ mod introspection_response_tests {
             )
             .await
             .expect("delegated target resolved despite allowed_resources overlap");
+
+            assert!(!claims.additional_claims.contains_key("secret_claim"));
+        }
+
+        // 7. Impersonation tokens (without `act`) whose target client was deleted
+        // must fail closed rather than falling back to the `azp` client's mappers.
+        {
+            let mut claims = make_claims();
+            claims.azp = caller.client_id.clone();
+            claims.aud = vec!["deleted-impersonated-target".to_string()];
+
+            let mut clients = MockClientRepository::new();
+            clients
+                .expect_get_by_client_id()
+                .withf(move |cid, rid| cid == "deleted-impersonated-target" && *rid == realm_id)
+                .times(1)
+                .returning(|_, _| Box::pin(async { Err(CoreError::NotFound) }));
+            let scope_mappings = MockClientScopeMappingRepository::new();
+            let protocol_mappers = MockProtocolMapperRepository::new();
+
+            filter_introspection_claims_with(
+                &clients,
+                &scope_mappings,
+                &protocol_mappers,
+                &realm_scope,
+                &caller,
+                &mut claims,
+            )
+            .await
+            .expect("deleted impersonation target succeeds fail-closed");
+
+            assert!(claims.additional_claims.is_empty());
+            assert!(claims.preferred_username.is_none());
+            assert!(claims.email.is_none());
+        }
+
+        // 8. Impersonation tokens (without `act`) whose target client_id also
+        // appears in `allowed_resources` still prefer the existing target client's
+        // mappers instead of falling back to `azp`.
+        {
+            let mut realm_with_resource = realm_scope.realm().clone();
+            let mut settings = RealmSetting::new(realm_id, Some("RS256".to_string()));
+            settings.allowed_resources = vec!["billing-api".to_string()];
+            realm_with_resource.settings = Some(settings);
+            let scope_with_resource = RealmScope::from_realm(realm_with_resource);
+
+            let target = Client::from_realm_and_client_id(realm_id, "billing-api".to_string());
+            let target_id = target.id;
+            let billing_scope = ClientScope::new(
+                realm_id,
+                "billing".to_string(),
+                None,
+                "openid-connect".to_string(),
+            );
+            let scope_id = billing_scope.id;
+            let hidden_mapper = ProtocolMapper {
+                id: Uuid::new_v4(),
+                client_scope_id: scope_id,
+                name: "billing-secret".to_string(),
+                mapper_type: "oidc-hardcoded-claim-mapper".to_string(),
+                config: json!({
+                    "claim.name": "secret_claim",
+                    "claim.value": "top-secret",
+                    "introspection.token.claim": "false"
+                }),
+                created_at: Utc::now(),
+            };
+
+            let mut claims = make_claims();
+            claims.azp = caller.client_id.clone();
+            claims.aud = vec!["billing-api".to_string()];
+            claims.scope = Some("billing".to_string());
+
+            let mut clients = MockClientRepository::new();
+            clients
+                .expect_get_by_client_id()
+                .withf(move |cid, rid| cid == "billing-api" && *rid == realm_id)
+                .times(1)
+                .returning(move |_, _| {
+                    let t = target.clone();
+                    Box::pin(async move { Ok(Unscoped::new(t)) })
+                });
+            let mut scope_mappings = MockClientScopeMappingRepository::new();
+            scope_mappings
+                .expect_get_scope_set()
+                .withf(move |cid| *cid == target_id)
+                .times(1)
+                .returning(move |_| {
+                    let s = billing_scope.clone();
+                    Box::pin(async move {
+                        Ok(ClientScopeSet {
+                            default: vec![],
+                            optional: vec![s],
+                        })
+                    })
+                });
+            let mut protocol_mappers = MockProtocolMapperRepository::new();
+            protocol_mappers
+                .expect_get_by_scope_ids()
+                .times(1)
+                .returning(move |_| {
+                    let m = hidden_mapper.clone();
+                    Box::pin(async move { Ok(HashMap::from([(scope_id, vec![m])])) })
+                });
+
+            filter_introspection_claims_with(
+                &clients,
+                &scope_mappings,
+                &protocol_mappers,
+                &scope_with_resource,
+                &caller,
+                &mut claims,
+            )
+            .await
+            .expect("impersonation target resolved despite allowed_resources overlap");
 
             assert!(!claims.additional_claims.contains_key("secret_claim"));
         }
