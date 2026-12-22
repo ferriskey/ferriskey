@@ -158,6 +158,7 @@ configure_otp:
   step_qr:
     title: 扫描二维码
     manual: 无法扫描？请手动输入此密钥：
+    regenerate: 生成新的二维码
   step_verify:
     title: 验证并为您的设备命名
     device_label: 设备名称（可选）

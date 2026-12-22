@@ -349,6 +349,19 @@ export default function PageExecuteActions({
                             )}
                           </Button>
                         </div>
+                        {onRetryOtpSetup && (
+                          <div className='flex justify-end'>
+                            <Button
+                              type='button'
+                              variant='link'
+                              size='sm'
+                              className='h-auto px-0 text-xs text-muted-foreground'
+                              onClick={onRetryOtpSetup}
+                            >
+                              {t('configure_otp.step_qr.regenerate')}
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     </>
                   )}
