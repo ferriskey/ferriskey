@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import type { Schemas } from '@/api/api.client'
 
 export type LockoutState =
@@ -9,6 +10,8 @@ export type LockoutFields = Pick<
   Schemas.User,
   'permanently_locked' | 'permanently_locked_at' | 'locked_until'
 >
+
+const MAX_TIMEOUT_MS = 2_147_483_647
 
 export function getUserLockoutState(
   user: LockoutFields,
@@ -34,4 +37,28 @@ export function getUserLockoutState(
 
 export function isUserLocked(user: LockoutFields, nowMs: number = Date.now()): boolean {
   return getUserLockoutState(user, nowMs).kind !== 'unlocked'
+}
+
+/**
+ * Tracks a timestamp that ticks once when the earliest temporary lockout
+ * among `users` expires so badges and unlock buttons clear without a manual reload.
+ */
+export function useLockoutNow(users: readonly (LockoutFields | null | undefined)[]): number {
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  const earliestExpiryMs = users.reduce<number | null>((earliest, user) => {
+    if (!user || user.permanently_locked || !user.locked_until) return earliest
+    const untilMs = new Date(user.locked_until).getTime()
+    if (Number.isNaN(untilMs) || untilMs <= nowMs) return earliest
+    return earliest === null || untilMs < earliest ? untilMs : earliest
+  }, null)
+
+  useEffect(() => {
+    if (earliestExpiryMs === null) return
+    const delay = Math.min(Math.max(earliestExpiryMs - Date.now() + 50, 50), MAX_TIMEOUT_MS)
+    const id = window.setTimeout(() => setNowMs(Date.now()), delay)
+    return () => window.clearTimeout(id)
+  }, [earliestExpiryMs])
+
+  return nowMs
 }

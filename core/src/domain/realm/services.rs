@@ -157,24 +157,13 @@ where
 
     async fn validate_lockout_setting_update(
         &self,
-        scope: &RealmScope,
+        _scope: &RealmScope,
         input: &UpdateRealmSettingInput,
     ) -> Result<(), CoreError> {
-        let needs_stored = (matches!(input.lockout_max_wait_seconds, Some(Some(_)))
-            && input.lockout_duration_seconds.is_none())
-            || (input.lockout_duration_seconds.is_some()
-                && input.lockout_max_wait_seconds.is_none());
-
-        let stored = if needs_stored {
-            match scope.realm().settings.clone() {
-                Some(settings) => Some(settings),
-                None => self.realm_repository.get_realm_settings(scope.id()).await?,
-            }
-        } else {
-            None
-        };
-
-        validate_lockout_policy_values(input, stored.as_ref())
+        // Scalar bounds and intra-payload duration/ceiling checks run here;
+        // cross-field checks against stored values are enforced under the
+        // repository row lock so concurrent updates never fail on stale snapshots.
+        validate_lockout_policy_values(input, None)
     }
 
     async fn seed_default_scopes_for_client(
@@ -1211,15 +1200,14 @@ fn validate_lockout_policy_values(
     if needs_ceiling_check {
         let effective_duration = input
             .lockout_duration_seconds
-            .or_else(|| stored.map(|s| s.lockout_duration_seconds))
-            .unwrap_or(900);
+            .or_else(|| stored.map(|s| s.lockout_duration_seconds));
         let effective_max_wait = match input.lockout_max_wait_seconds {
             Some(explicit) => explicit,
             None => stored.and_then(|s| s.lockout_max_wait_seconds),
         };
 
-        if let Some(max_wait) = effective_max_wait
-            && max_wait < effective_duration
+        if let (Some(duration), Some(max_wait)) = (effective_duration, effective_max_wait)
+            && max_wait < duration
         {
             return Err(CoreError::InvalidLockoutPolicy(
                 "lockout_max_wait_seconds must be greater than or equal to lockout_duration_seconds"

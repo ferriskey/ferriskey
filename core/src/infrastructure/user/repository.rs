@@ -171,11 +171,6 @@ fn reset_lockout_update(user_id: Uuid) -> UpdateMany<users::Entity> {
             users::Column::LockedUntil,
             Expr::value(None::<DateTime<FixedOffset>>),
         )
-        .col_expr(users::Column::ConsecutiveLockouts, Expr::value(0))
-        .col_expr(
-            users::Column::FirstLockoutAt,
-            Expr::value(None::<DateTime<FixedOffset>>),
-        )
         .filter(users::Column::Id.eq(user_id))
         .filter(users::Column::PermanentlyLocked.eq(false))
         .filter(
@@ -187,9 +182,7 @@ fn reset_lockout_update(user_id: Uuid) -> UpdateMany<users::Entity> {
             Condition::any()
                 .add(users::Column::FailedLoginAttempts.ne(0))
                 .add(users::Column::FirstFailedLoginAt.is_not_null())
-                .add(users::Column::LockedUntil.is_not_null())
-                .add(users::Column::ConsecutiveLockouts.ne(0))
-                .add(users::Column::FirstLockoutAt.is_not_null()),
+                .add(users::Column::LockedUntil.is_not_null()),
         )
 }
 
@@ -620,8 +613,8 @@ WITH state AS (
         (permanently_locked OR (locked_until IS NOT NULL AND locked_until > $2::TIMESTAMPTZ)) AS is_actively_locked,
         CASE
             WHEN $7::INT IS NOT NULL
-                 AND first_failed_login_at IS NOT NULL
-                 AND $2::TIMESTAMPTZ >= first_failed_login_at + make_interval(secs => $7::INT)
+                 AND (first_failed_login_at IS NULL
+                      OR $2::TIMESTAMPTZ >= first_failed_login_at + make_interval(secs => $7::INT))
             THEN 1
             ELSE LEAST(GREATEST(failed_login_attempts, 0), 2147483646) + 1
         END AS next_attempts,
@@ -1182,10 +1175,13 @@ mod tests {
         );
         assert!(str::contains(&sql, r#""locked_until" = NULL"#), "{sql}");
         assert!(
-            str::contains(&sql, r#""consecutive_lockouts" = 0"#),
-            "{sql}"
+            !str::contains(&sql, r#""consecutive_lockouts""#),
+            "ordinary login reset must preserve lock-window history: {sql}"
         );
-        assert!(str::contains(&sql, r#""first_lockout_at" = NULL"#), "{sql}");
+        assert!(
+            !str::contains(&sql, r#""first_lockout_at""#),
+            "ordinary login reset must preserve lock-window history: {sql}"
+        );
         assert!(
             str::contains(&sql, r#""permanently_locked" = FALSE"#),
             "{sql}"
@@ -1197,7 +1193,7 @@ mod tests {
         assert!(
             str::contains(
                 &sql,
-                r#""failed_login_attempts" <> 0 OR "users"."first_failed_login_at" IS NOT NULL OR "users"."locked_until" IS NOT NULL OR "users"."consecutive_lockouts" <> 0 OR "users"."first_lockout_at" IS NOT NULL"#
+                r#""failed_login_attempts" <> 0 OR "users"."first_failed_login_at" IS NOT NULL OR "users"."locked_until" IS NOT NULL"#
             ),
             "{sql}"
         );

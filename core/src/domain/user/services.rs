@@ -1097,7 +1097,8 @@ where
         let outcome = self.user_repository.unlock_user(&user).await?;
 
         if outcome.transitioned() {
-            self.security_event_repository
+            if let Err(err) = self
+                .security_event_repository
                 .store_event(
                     SecurityEvent::new(
                         realm.id,
@@ -1112,9 +1113,13 @@ where
                         "previous_consecutive_lockouts": outcome.previous_consecutive_lockouts,
                     })),
                 )
-                .await?;
+                .await
+            {
+                tracing::warn!(%user_id, error = %err, "failed to store account_unlocked security event");
+            }
 
-            self.webhook_repository
+            if let Err(err) = self
+                .webhook_repository
                 .notify(
                     realm.id,
                     WebhookPayload::new(
@@ -1129,7 +1134,10 @@ where
                         }),
                     ),
                 )
-                .await?;
+                .await
+            {
+                tracing::warn!(%user_id, error = %err, "failed to dispatch user.unlocked webhook");
+            }
         }
 
         Ok(())

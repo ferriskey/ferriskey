@@ -171,8 +171,6 @@ impl User {
         self.failed_login_attempts > 0
             || self.first_failed_login_at.is_some()
             || self.locked_until.is_some()
-            || self.consecutive_lockouts > 0
-            || self.first_lockout_at.is_some()
     }
 }
 
@@ -379,16 +377,14 @@ mod tests {
         assert!(user.needs_lockout_reset());
 
         user.locked_until = None;
-        user.consecutive_lockouts = 2;
-        assert!(user.needs_lockout_reset());
-
-        user.consecutive_lockouts = 0;
         user.first_failed_login_at = Some(Utc::now());
         assert!(user.needs_lockout_reset());
 
         user.first_failed_login_at = None;
+        user.consecutive_lockouts = 2;
         user.first_lockout_at = Some(Utc::now());
-        assert!(user.needs_lockout_reset());
+        // Lock-window history is intentionally preserved across ordinary logins.
+        assert!(!user.needs_lockout_reset());
     }
 }
 
