@@ -45,11 +45,11 @@ use crate::{
             service::violations_to_core_error, validator,
         },
         realm::{
-            entities::{RealmId, RealmScope, Scoped, Unscoped, UnscopedOption},
+            entities::{RealmId, RealmScope, RealmSetting, Scoped, Unscoped, UnscopedOption},
             ports::RealmRepository,
         },
         seawatch::{
-            entities::{EventStatus, SecurityEvent, SecurityEventType},
+            entities::{ActorType, EventStatus, SecurityEvent, SecurityEventType},
             ports::SecurityEventRepository,
         },
         session::ports::TokenRevocationPort,
@@ -465,6 +465,62 @@ where
             self.pending_auth_step_for(user_id, scope, &[], login).await?,
             Some(PendingAuthStep::RequiredActions(actions)) if actions.contains(&action)
         ))
+    }
+
+    async fn resolve_realm_settings<'s>(
+        &self,
+        scope: &'s RealmScope,
+    ) -> Result<std::borrow::Cow<'s, RealmSetting>, CoreError> {
+        if let Some(settings) = scope.settings() {
+            return Ok(std::borrow::Cow::Borrowed(settings));
+        }
+
+        self.realm_repository
+            .get_realm_settings(scope.id())
+            .await?
+            .map(std::borrow::Cow::Owned)
+            .ok_or(CoreError::InvalidRealm)
+    }
+
+    async fn record_password_login_disabled(&self, realm_id: RealmId, user_id: Option<Uuid>) {
+        let event = match user_id {
+            Some(user_id) => SecurityEvent::new(
+                realm_id,
+                SecurityEventType::LoginFailure,
+                EventStatus::Failure,
+                user_id,
+            )
+            .with_actor(user_id, ActorType::User),
+            None => SecurityEvent::without_actor(
+                realm_id,
+                SecurityEventType::LoginFailure,
+                EventStatus::Failure,
+            ),
+        };
+
+        let _ = self
+            .security_event_repository
+            .store_event(event.with_details(serde_json::json!({
+                "reason": "password_login_disabled"
+            })))
+            .await
+            .inspect_err(|e| warn!(error = ?e, "Failed to record password_login_disabled event"));
+    }
+
+    async fn user_allowed_password_login(
+        &self,
+        settings: &RealmSetting,
+        user_id: Uuid,
+    ) -> Result<bool, CoreError> {
+        if settings.password_login_enabled {
+            return Ok(true);
+        }
+        let roles = self
+            .user_role_repository
+            .get_user_roles(user_id)
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+        Ok(settings.allows_password_login_for(&roles))
     }
 
     async fn store_auth_code_and_generate_login_url(
@@ -2090,14 +2146,28 @@ where
         {
             Ok(Some(user)) => user,
             Ok(None) => {
+                if !settings.password_login_enabled {
+                    self.record_password_login_disabled(realm.id, None).await;
+                }
                 warn!("User not found for magic link generation");
                 return Ok(());
             }
             Err(e) => {
                 error!("Failed to look up user during magic link generation: {}", e);
+                if !settings.password_login_enabled {
+                    self.record_password_login_disabled(realm.id, None).await;
+                }
                 return Ok(()); // Valid on purpose to avoid leaking email existence
             }
         };
+
+        if !self.user_allowed_password_login(&settings, user.id).await? {
+            self.record_password_login_disabled(realm.id, Some(user.id))
+                .await;
+            // Identical generic response to unknown and exempt emails so
+            // magic-link generation never acts as a break-glass account oracle.
+            return Ok(());
+        }
 
         let active_links = self
             .magic_link_repository
@@ -2262,6 +2332,20 @@ where
             return Err(CoreError::InvalidMagicLink);
         }
 
+        let settings = self.resolve_realm_settings(&scope).await?;
+        if !self
+            .user_allowed_password_login(settings.as_ref(), magic_link.user_id)
+            .await?
+        {
+            let _ = self
+                .magic_link_repository
+                .delete_by_token_id(magic_link.magic_token_id)
+                .await;
+            self.record_password_login_disabled(scope.id(), Some(magic_link.user_id))
+                .await;
+            return Err(CoreError::PasswordLoginDisabled);
+        }
+
         self.record_factor(
             &mut auth_session,
             magic_link.user_id,
@@ -2332,6 +2416,14 @@ where
                 return Ok(());
             }
         };
+
+        if !self.user_allowed_password_login(&settings, user.id).await? {
+            self.record_password_login_disabled(realm.id, Some(user.id))
+                .await;
+            // Identical response to an unknown email so forgot-password never
+            // discloses whether an account exists or holds the exempt role.
+            return Ok(());
+        }
 
         // Rate limit: max 3 active tokens per user
         let active_count = self
@@ -2450,19 +2542,33 @@ where
             return Err(CoreError::InvalidToken);
         }
 
-        // 3. Enforce password policy before applying the new credential.
-        let policy = self
-            .password_policy_repository
-            .find_by_realm_id(prt.realm_id)
-            .await?
-            .unwrap_or_else(|| PasswordPolicy::default(prt.realm_id));
-
         let scope = RealmScope::from_realm(
             self.realm_repository
                 .get_by_id(prt.realm_id.into())
                 .await?
                 .ok_or(CoreError::InvalidRealm)?,
         );
+
+        let settings = self.resolve_realm_settings(&scope).await?;
+        if !self
+            .user_allowed_password_login(settings.as_ref(), prt.user_id)
+            .await?
+        {
+            let _ = self
+                .password_reset_token_repository
+                .delete_by_token_id(input.token_id)
+                .await;
+            self.record_password_login_disabled(scope.id(), Some(prt.user_id))
+                .await;
+            return Err(CoreError::PasswordLoginDisabled);
+        }
+
+        // 3. Enforce password policy before applying the new credential.
+        let policy = self
+            .password_policy_repository
+            .find_by_realm_id(prt.realm_id)
+            .await?
+            .unwrap_or_else(|| PasswordPolicy::default(prt.realm_id));
 
         // Look up user context for the common-password check (username/email match).
         let target_user = self
@@ -4399,7 +4505,8 @@ mod tests {
     #[tokio::test]
     async fn complete_password_reset_valid_token_succeeds() {
         let mut builder = TridentTestBuilder::new();
-        let realm = create_test_realm_with_name("test-realm");
+        let mut realm = create_test_realm_with_name("test-realm");
+        realm.settings = Some(RealmSetting::new(realm.id, None));
         let token_id = Uuid::new_v4();
 
         let prt = PasswordResetToken {
@@ -7402,5 +7509,539 @@ mod tests {
             );
             assert!(output.sso_session.is_none());
         }
+    }
+
+    fn exempt_role_in(realm_id: RealmId) -> crate::domain::role::entities::Role {
+        let now = Utc::now();
+        crate::domain::role::entities::Role {
+            id: Uuid::now_v7(),
+            name: "break-glass".to_string(),
+            description: None,
+            permissions: vec![],
+            realm_id,
+            client_id: None,
+            client: None,
+            require_mfa: false,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn request_password_reset_returns_ok_without_email_for_non_exempt_when_password_login_disabled()
+     {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.forgot_password_enabled = true;
+        settings.password_login_enabled = false;
+        settings.password_login_exempt_role_id = Some(Uuid::now_v7());
+
+        let mut builder = TridentTestBuilder::new();
+        let realm_clone = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = realm_clone.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let settings_clone = settings.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(move |_| {
+                let s = settings_clone.clone();
+                Box::pin(async move { Ok(Some(s)) })
+            });
+        let user_id = user.id;
+        let user_clone = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_email()
+            .returning(move |_, _| {
+                let u = user_clone.clone();
+                Box::pin(async move { Ok(Some(u)) })
+            });
+        Arc::get_mut(&mut builder.user_role_repo)
+            .unwrap()
+            .expect_get_user_roles()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(vec![]) }));
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_create()
+            .never();
+        Arc::get_mut(&mut builder.login_mail_outbox)
+            .unwrap()
+            .expect_enqueue()
+            .never();
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .times(1)
+            .withf(move |event| {
+                event.event_type == SecurityEventType::LoginFailure
+                    && event.actor_id == Some(user_id)
+                    && event.details
+                        == Some(serde_json::json!({ "reason": "password_login_disabled" }))
+            })
+            .return_once(|_| Box::pin(async { Ok(()) }));
+
+        let result = builder.build().request_password_reset(reset_input()).await;
+        assert!(
+            result.is_ok(),
+            "must match unknown-email response: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn request_password_reset_sends_email_for_exempt_user_when_password_login_disabled() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let exempt_role = exempt_role_in(realm.id);
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.forgot_password_enabled = true;
+        settings.password_login_enabled = false;
+        settings.password_login_exempt_role_id = Some(exempt_role.id);
+
+        let mut builder = TridentTestBuilder::new();
+        let realm_clone = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = realm_clone.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let settings_clone = settings.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(move |_| {
+                let s = settings_clone.clone();
+                Box::pin(async move { Ok(Some(s)) })
+            });
+        let user_clone = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_email()
+            .returning(move |_, _| {
+                let u = user_clone.clone();
+                Box::pin(async move { Ok(Some(u)) })
+            });
+        Arc::get_mut(&mut builder.user_role_repo)
+            .unwrap()
+            .expect_get_user_roles()
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(vec![exempt_role]) }));
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_count_active_by_user_id()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(0) }));
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_create()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.login_mail_outbox)
+            .unwrap()
+            .expect_enqueue()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(()) }));
+
+        let result = builder.build().request_password_reset(reset_input()).await;
+        assert!(
+            result.is_ok(),
+            "exempt user reset should succeed: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn complete_password_reset_refuses_non_exempt_user_when_password_login_disabled() {
+        let mut realm = create_test_realm_with_name("test-realm");
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.password_login_enabled = false;
+        settings.password_login_exempt_role_id = Some(Uuid::now_v7());
+        realm.settings = Some(settings);
+        let user = create_test_user_with_email(&realm, "user@example.com");
+
+        let mut builder = TridentTestBuilder::new();
+        let token_id = Uuid::new_v4();
+        let prt = PasswordResetToken {
+            id: Uuid::new_v4(),
+            user_id: user.id,
+            realm_id: Uuid::from(realm.id),
+            token_id,
+            token_hash: "hashed_token".to_string(),
+            created_at: Utc::now(),
+            expires_at: Utc::now() + Duration::minutes(30),
+            auth_session_code: None,
+        };
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let r = resolved.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_get_by_token_id()
+            .returning(move |_| {
+                let t = prt.clone();
+                Box::pin(async move { Ok(Some(t)) })
+            });
+        Arc::get_mut(&mut builder.hasher_repo)
+            .unwrap()
+            .expect_verify_magic_token()
+            .times(1)
+            .return_once(|_, _| Box::pin(async { Ok(true) }));
+        Arc::get_mut(&mut builder.user_role_repo)
+            .unwrap()
+            .expect_get_user_roles()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(vec![]) }));
+        let user_id = user.id;
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_delete_by_token_id()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .times(1)
+            .withf(move |event| {
+                event.event_type == SecurityEventType::LoginFailure
+                    && event.actor_id == Some(user_id)
+                    && event.details
+                        == Some(serde_json::json!({ "reason": "password_login_disabled" }))
+            })
+            .return_once(|_| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_set_password_credential()
+            .never();
+
+        let result = builder
+            .build()
+            .complete_password_reset(CompletePasswordResetInput {
+                webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                browser_session: None,
+                token_id,
+                token: "raw_token".to_string(),
+                new_password: "Str0ng!P@ssword#2024".to_string(),
+            })
+            .await;
+
+        assert!(matches!(result, Err(CoreError::PasswordLoginDisabled)));
+    }
+
+    #[tokio::test]
+    async fn generate_magic_link_returns_ok_without_email_for_non_exempt_and_unknown_with_audit_event()
+     {
+        for known in [false, true] {
+            let realm = create_test_realm_with_name("test-realm");
+            let user = create_test_user_with_email(&realm, "user@example.com");
+            let user_id = user.id;
+            let mut settings = RealmSetting::new(realm.id, None);
+            settings.magic_link_enabled = true;
+            settings.password_login_enabled = false;
+            settings.password_login_exempt_role_id = Some(Uuid::now_v7());
+
+            let mut builder = TridentTestBuilder::new();
+            let realm_clone = realm.clone();
+            Arc::get_mut(&mut builder.realm_repo)
+                .unwrap()
+                .expect_get_by_name()
+                .returning(move |_| {
+                    let r = realm_clone.clone();
+                    Box::pin(async move { Ok(Some(r)) })
+                });
+            let settings_clone = settings.clone();
+            Arc::get_mut(&mut builder.realm_repo)
+                .unwrap()
+                .expect_get_realm_settings()
+                .returning(move |_| {
+                    let s = settings_clone.clone();
+                    Box::pin(async move { Ok(Some(s)) })
+                });
+            let maybe_user = known.then_some(user);
+            Arc::get_mut(&mut builder.user_repo)
+                .unwrap()
+                .expect_get_by_email()
+                .returning(move |_, _| {
+                    let u = maybe_user.clone();
+                    Box::pin(async move { Ok(u) })
+                });
+            if known {
+                Arc::get_mut(&mut builder.user_role_repo)
+                    .unwrap()
+                    .expect_get_user_roles()
+                    .times(1)
+                    .return_once(|_| Box::pin(async { Ok(vec![]) }));
+            } else {
+                Arc::get_mut(&mut builder.user_role_repo)
+                    .unwrap()
+                    .expect_get_user_roles()
+                    .never();
+            }
+            Arc::get_mut(&mut builder.magic_link_repo)
+                .unwrap()
+                .expect_create_magic_link()
+                .never();
+            Arc::get_mut(&mut builder.login_mail_outbox)
+                .unwrap()
+                .expect_enqueue()
+                .never();
+            let expected_actor = known.then_some(user_id);
+            Arc::get_mut(&mut builder.security_event_repo)
+                .unwrap()
+                .expect_store_event()
+                .times(1)
+                .withf(move |event| {
+                    event.event_type == SecurityEventType::LoginFailure
+                        && event.actor_id == expected_actor
+                        && event.details
+                            == Some(serde_json::json!({ "reason": "password_login_disabled" }))
+                })
+                .return_once(|_| Box::pin(async { Ok(()) }));
+
+            let result = builder
+                .build()
+                .generate_magic_link(plain_magic_link_input())
+                .await;
+
+            assert!(
+                result.is_ok(),
+                "magic link must return generic Ok(()) to avoid break-glass enumeration: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_magic_link_creates_link_for_exempt_user_when_password_login_disabled() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let exempt_role = exempt_role_in(realm.id);
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.magic_link_enabled = true;
+        settings.password_login_enabled = false;
+        settings.password_login_exempt_role_id = Some(exempt_role.id);
+
+        let mut builder = TridentTestBuilder::new();
+        let realm_clone = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = realm_clone.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let settings_clone = settings.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(move |_| {
+                let s = settings_clone.clone();
+                Box::pin(async move { Ok(Some(s)) })
+            });
+        let user_clone = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_email()
+            .returning(move |_, _| {
+                let u = user_clone.clone();
+                Box::pin(async move { Ok(Some(u)) })
+            });
+        Arc::get_mut(&mut builder.user_role_repo)
+            .unwrap()
+            .expect_get_user_roles()
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(vec![exempt_role]) }));
+        Arc::get_mut(&mut builder.magic_link_repo)
+            .unwrap()
+            .expect_count_active_by_user_id()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(0) }));
+        Arc::get_mut(&mut builder.magic_link_repo)
+            .unwrap()
+            .expect_create_magic_link()
+            .times(1)
+            .return_once(|_, _, _, _, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.login_mail_outbox)
+            .unwrap()
+            .expect_enqueue()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .never();
+
+        let result = builder
+            .build()
+            .generate_magic_link(plain_magic_link_input())
+            .await;
+
+        assert!(
+            result.is_ok(),
+            "exempt user magic link should succeed: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_magic_link_fails_closed_when_realm_settings_missing() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+
+        let MagicLinkFixture {
+            mut builder,
+            token_id,
+            session,
+        } = magic_link_fixture(&realm, &user);
+
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(None) }));
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_update_user_id()
+            .never();
+
+        let result = builder
+            .build()
+            .verify_magic_link(VerifyMagicLinkInput {
+                magic_token: "raw-token".to_string(),
+                magic_token_id: token_id,
+                webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                browser_session: Some(session.id),
+            })
+            .await;
+
+        assert!(matches!(result, Err(CoreError::InvalidRealm)));
+    }
+
+    #[tokio::test]
+    async fn complete_password_reset_fails_closed_when_realm_settings_missing() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+
+        let mut builder = TridentTestBuilder::new();
+        let token_id = Uuid::new_v4();
+        let prt = PasswordResetToken {
+            id: Uuid::new_v4(),
+            user_id: user.id,
+            realm_id: Uuid::from(realm.id),
+            token_id,
+            token_hash: "hashed_token".to_string(),
+            created_at: Utc::now(),
+            expires_at: Utc::now() + Duration::minutes(30),
+            auth_session_code: None,
+        };
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let r = resolved.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(None) }));
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_get_by_token_id()
+            .returning(move |_| {
+                let t = prt.clone();
+                Box::pin(async move { Ok(Some(t)) })
+            });
+        Arc::get_mut(&mut builder.hasher_repo)
+            .unwrap()
+            .expect_verify_magic_token()
+            .times(1)
+            .return_once(|_, _| Box::pin(async { Ok(true) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_set_password_credential()
+            .never();
+
+        let result = builder
+            .build()
+            .complete_password_reset(CompletePasswordResetInput {
+                webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                browser_session: None,
+                token_id,
+                token: "raw_token".to_string(),
+                new_password: "Str0ng!P@ssword#2024".to_string(),
+            })
+            .await;
+
+        assert!(matches!(result, Err(CoreError::InvalidRealm)));
+    }
+
+    #[tokio::test]
+    async fn verify_magic_link_refuses_non_exempt_when_password_login_disabled() {
+        let mut realm = create_test_realm_with_name("test-realm");
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.magic_link_enabled = true;
+        settings.password_login_enabled = false;
+        settings.password_login_exempt_role_id = Some(Uuid::now_v7());
+        realm.settings = Some(settings);
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let user_id = user.id;
+
+        let MagicLinkFixture {
+            mut builder,
+            token_id,
+            session,
+        } = magic_link_fixture(&realm, &user);
+
+        Arc::get_mut(&mut builder.user_role_repo)
+            .unwrap()
+            .expect_get_user_roles()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(vec![]) }));
+        Arc::get_mut(&mut builder.magic_link_repo)
+            .unwrap()
+            .expect_delete_by_token_id()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .times(1)
+            .withf(move |event| {
+                event.event_type == SecurityEventType::LoginFailure
+                    && event.actor_id == Some(user_id)
+                    && event.details
+                        == Some(serde_json::json!({ "reason": "password_login_disabled" }))
+            })
+            .return_once(|_| Box::pin(async { Ok(()) }));
+
+        let result = builder
+            .build()
+            .verify_magic_link(VerifyMagicLinkInput {
+                magic_token: "raw-token".to_string(),
+                magic_token_id: token_id,
+                webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                browser_session: Some(session.id),
+            })
+            .await;
+
+        assert!(matches!(result, Err(CoreError::PasswordLoginDisabled)));
     }
 }

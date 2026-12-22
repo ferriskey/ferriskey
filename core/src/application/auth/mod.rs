@@ -4,8 +4,8 @@ use crate::{
         authentication::{
             entities::{
                 AuthInput, AuthOutput, AuthenticateInput, AuthenticateOutput,
-                AuthorizeRequestInput, AuthorizeRequestOutput, ExchangeTokenInput, JwtToken,
-                TokenIntrospectionResponse,
+                AuthorizeRequestInput, AuthorizeRequestOutput, ExchangeTokenInput,
+                IdentifyLoginInput, IdentifyLoginOutput, JwtToken, TokenIntrospectionResponse,
             },
             ports::{AuthService, LoginActionGrant, SessionOrigin},
             value_objects::{
@@ -38,6 +38,13 @@ impl AuthService for ApplicationService {
         origin: SessionOrigin,
     ) -> Result<AuthenticateOutput, CoreError> {
         self.auth_service.authenticate_from(input, origin).await
+    }
+
+    async fn identify_login(
+        &self,
+        input: IdentifyLoginInput,
+    ) -> Result<IdentifyLoginOutput, CoreError> {
+        self.auth_service.identify_login(input).await
     }
 
     async fn authorize_request(

@@ -194,6 +194,24 @@ pub struct AuthorizeRequestInput {
     pub client_certificate: Option<ClientCertificate>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentifyLoginInput {
+    pub realm_name: String,
+    pub session_code: Uuid,
+    pub username: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentifyNextStep {
+    Password,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentifyLoginOutput {
+    pub next_step: IdentifyNextStep,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
