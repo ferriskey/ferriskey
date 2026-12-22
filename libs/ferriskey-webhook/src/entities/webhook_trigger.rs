@@ -22,6 +22,10 @@ pub enum WebhookTrigger {
     UserBulkDeleted,
     #[serde(rename = "user.credentials.deleted")]
     UserDeleteCredentials,
+    #[serde(rename = "user.locked")]
+    UserLocked,
+    #[serde(rename = "user.unlocked")]
+    UserUnlocked,
     #[serde(rename = "auth.reset_password")]
     AuthResetPassword,
     #[serde(rename = "auth.device_flow.initiated")]
@@ -93,6 +97,8 @@ impl Display for WebhookTrigger {
             WebhookTrigger::UserDeleted => write!(f, "user.deleted"),
             WebhookTrigger::UserBulkDeleted => write!(f, "user.bulk_deleted"),
             WebhookTrigger::UserDeleteCredentials => write!(f, "user.credentials.deleted"),
+            WebhookTrigger::UserLocked => write!(f, "user.locked"),
+            WebhookTrigger::UserUnlocked => write!(f, "user.unlocked"),
             WebhookTrigger::UserRoleAssigned => write!(f, "user.role.assigned"),
             WebhookTrigger::UserRoleUnassigned => write!(f, "user.role.unassigned"),
             WebhookTrigger::AuthResetPassword => write!(f, "auth.reset_password"),
@@ -148,6 +154,8 @@ impl TryFrom<String> for WebhookTrigger {
             "user.deleted" => Ok(WebhookTrigger::UserDeleted),
             "user.bulk_deleted" => Ok(WebhookTrigger::UserBulkDeleted),
             "user.credentials.deleted" => Ok(WebhookTrigger::UserDeleteCredentials),
+            "user.locked" => Ok(WebhookTrigger::UserLocked),
+            "user.unlocked" => Ok(WebhookTrigger::UserUnlocked),
             "user.role.assigned" => Ok(WebhookTrigger::UserRoleAssigned),
             "user.role.unassigned" => Ok(WebhookTrigger::UserRoleUnassigned),
             "auth.reset_password" => Ok(WebhookTrigger::AuthResetPassword),

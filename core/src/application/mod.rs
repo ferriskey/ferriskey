@@ -52,7 +52,7 @@ use crate::infrastructure::token_state::{
     CachedUserSessionRepository, InvalidatingClientRepository, InvalidatingGroupMemberRepository,
     InvalidatingGroupRepository, InvalidatingGroupRoleRepository,
     InvalidatingIdentityProviderMapperRepository, InvalidatingOrganizationMemberRoleRepository,
-    InvalidatingRealmRepository, InvalidatingRoleRepository,
+    InvalidatingRealmRepository, InvalidatingRoleRepository, InvalidatingUserRepository,
     InvalidatingUserRequiredActionRepository, TokenState, spawn_token_state_sync,
 };
 use crate::{
@@ -752,6 +752,11 @@ pub async fn create_service_with_secrets(
         login_mail_wake,
     ));
 
+    let fresh_user = Arc::new(InvalidatingUserRepository::new(
+        Arc::clone(&user_store),
+        token_state.clone(),
+    ));
+
     let app = ApplicationService {
         maintenance_service: MaintenanceServiceImpl::new(
             realm.clone(),
@@ -905,7 +910,7 @@ pub async fn create_service_with_secrets(
             hasher.clone(),
             user_required_action.clone(),
             magic_link.clone(),
-            Arc::clone(&user_store),
+            Arc::clone(&fresh_user),
             realm.clone(),
             login_mail_outbox,
             password_reset_token.clone(),
@@ -924,7 +929,7 @@ pub async fn create_service_with_secrets(
             crate::domain::account_security::services::AccountSecurityServiceImpl::new(
                 credential.clone(),
                 hasher.clone(),
-                Arc::clone(&user_store),
+                Arc::clone(&fresh_user),
                 realm.clone(),
                 password_policy.clone(),
                 otp_enrollment.clone(),
@@ -934,6 +939,7 @@ pub async fn create_service_with_secrets(
                 user_required_action.clone(),
                 passkey_registration.clone(),
                 security_event.clone(),
+                webhook.clone(),
             ),
         user_service: UserServiceImpl::new(
             realm.clone(),

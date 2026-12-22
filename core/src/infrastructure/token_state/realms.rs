@@ -104,6 +104,11 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
         email_verification_ttl_hours: Option<i64>,
         lockout_threshold: Option<i32>,
         lockout_duration_seconds: Option<i32>,
+        lockout_wait_increment_seconds: Option<i32>,
+        lockout_max_wait_seconds: Option<Option<i32>>,
+        failure_window_seconds: Option<Option<i32>>,
+        permanent_lockout_after: Option<i32>,
+        lock_window_seconds: Option<Option<i32>>,
         login_aliases: Option<LoginAliases>,
         locales: Option<SupportedLocales>,
         seawatch_pii_mode: Option<String>,
@@ -148,6 +153,11 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
                 email_verification_ttl_hours,
                 lockout_threshold,
                 lockout_duration_seconds,
+                lockout_wait_increment_seconds,
+                lockout_max_wait_seconds,
+                failure_window_seconds,
+                permanent_lockout_after,
+                lock_window_seconds,
                 login_aliases,
                 locales,
                 seawatch_pii_mode,
@@ -264,6 +274,11 @@ mod tests {
              _,
              _,
              _,
+             _,
+             _,
+             _,
+             _,
+             _,
              _| {
                 let settings = RealmSetting::new(realm_id, None);
                 Box::pin(async move { Ok(settings) })
@@ -274,6 +289,11 @@ mod tests {
         repository
             .update_realm_setting(
                 RealmId::default(),
+                None,
+                None,
+                None,
+                None,
+                None,
                 None,
                 None,
                 None,

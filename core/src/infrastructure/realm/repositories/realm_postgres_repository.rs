@@ -1,6 +1,6 @@
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, EntityTrait,
-    QueryFilter, QueryTrait, Select, TransactionTrait,
+    QueryFilter, QuerySelect, QueryTrait, Select, TransactionTrait,
 };
 
 use crate::{
@@ -274,6 +274,11 @@ impl RealmRepository for PostgresRealmRepository {
         email_verification_ttl_hours: Option<i64>,
         lockout_threshold: Option<i32>,
         lockout_duration_seconds: Option<i32>,
+        lockout_wait_increment_seconds: Option<i32>,
+        lockout_max_wait_seconds: Option<Option<i32>>,
+        failure_window_seconds: Option<Option<i32>>,
+        permanent_lockout_after: Option<i32>,
+        lock_window_seconds: Option<Option<i32>>,
         login_aliases: Option<LoginAliases>,
         locales: Option<SupportedLocales>,
         seawatch_pii_mode: Option<String>,
@@ -295,14 +300,41 @@ impl RealmRepository for PostgresRealmRepository {
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
     ) -> Result<RealmSetting, CoreError> {
-        let realm_setting = crate::entity::realm_settings::Entity::find()
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+
+        let existing = crate::entity::realm_settings::Entity::find()
             .filter(crate::entity::realm_settings::Column::RealmId.eq::<Uuid>(realm_id.into()))
-            .one(&self.db)
+            .lock_exclusive()
+            .one(&txn)
             .await
             .map_err(|_| CoreError::InternalServerError)?
             .ok_or(CoreError::NotFound)?;
 
-        let mut realm_setting: crate::entity::realm_settings::ActiveModel = realm_setting.into();
+        let effective_duration =
+            lockout_duration_seconds.unwrap_or(existing.lockout_duration_seconds);
+        let effective_max_wait = match lockout_max_wait_seconds {
+            Some(explicit) => explicit,
+            None => existing.lockout_max_wait_seconds,
+        };
+        if let Some(max_wait) = effective_max_wait {
+            if max_wait < 1 {
+                return Err(CoreError::InvalidLockoutPolicy(
+                    "lockout_max_wait_seconds must be at least 1".to_string(),
+                ));
+            }
+            if max_wait < effective_duration {
+                return Err(CoreError::InvalidLockoutPolicy(
+                    "lockout_max_wait_seconds must be greater than or equal to lockout_duration_seconds"
+                        .to_string(),
+                ));
+            }
+        }
+
+        let mut realm_setting: crate::entity::realm_settings::ActiveModel = existing.into();
 
         if let Some(algorithm) = algorithm {
             realm_setting.default_signing_algorithm = Set(Some(algorithm));
@@ -384,6 +416,26 @@ impl RealmRepository for PostgresRealmRepository {
 
         if let Some(duration) = lockout_duration_seconds {
             realm_setting.lockout_duration_seconds = Set(duration);
+        }
+
+        if let Some(increment) = lockout_wait_increment_seconds {
+            realm_setting.lockout_wait_increment_seconds = Set(increment);
+        }
+
+        if let Some(max_wait) = lockout_max_wait_seconds {
+            realm_setting.lockout_max_wait_seconds = Set(max_wait);
+        }
+
+        if let Some(window) = failure_window_seconds {
+            realm_setting.failure_window_seconds = Set(window);
+        }
+
+        if let Some(permanent_after) = permanent_lockout_after {
+            realm_setting.permanent_lockout_after = Set(permanent_after);
+        }
+
+        if let Some(lock_window) = lock_window_seconds {
+            realm_setting.lock_window_seconds = Set(lock_window);
         }
 
         if let Some(aliases) = login_aliases {
@@ -469,16 +521,23 @@ impl RealmRepository for PostgresRealmRepository {
                     .map_err(|_| CoreError::InternalServerError)?);
         }
 
-        let txn = self
-            .db
-            .begin()
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
-
         let realm_setting = realm_setting
             .update(&txn)
             .await
-            .map_err(|_| CoreError::InternalServerError)?
+            .map_err(|err| {
+                let message = err.to_string();
+                if message.contains("chk_realm_settings_lockout_")
+                    || message.contains("chk_realm_settings_failure_window_")
+                    || message.contains("chk_realm_settings_permanent_lockout_")
+                    || message.contains("chk_realm_settings_lock_window_")
+                {
+                    CoreError::InvalidLockoutPolicy(
+                        "lockout settings violate realm policy constraints".to_string(),
+                    )
+                } else {
+                    CoreError::InternalServerError
+                }
+            })?
             .into();
 
         if let Some(retained) = retained_resources {

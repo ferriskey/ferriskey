@@ -44,17 +44,131 @@ pub struct User {
     pub updated_at: DateTime<Utc>,
     pub failed_login_attempts: i32,
     pub locked_until: Option<DateTime<Utc>>,
+    pub first_failed_login_at: Option<DateTime<Utc>>,
+    pub consecutive_lockouts: i32,
+    pub first_lockout_at: Option<DateTime<Utc>>,
+    pub permanently_locked: bool,
+    pub permanently_locked_at: Option<DateTime<Utc>>,
     pub locale: Option<String>,
     pub federation_provider_id: Option<Uuid>,
 }
 
+/// Lockout rules applied when recording a failed authentication attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockoutPolicy {
+    pub threshold: i32,
+    pub duration_seconds: i32,
+    pub wait_increment_seconds: i32,
+    pub max_wait_seconds: Option<i32>,
+    pub failure_window_seconds: Option<i32>,
+    pub permanent_lockout_after: i32,
+    pub lock_window_seconds: Option<i32>,
+}
+
+impl Default for LockoutPolicy {
+    fn default() -> Self {
+        Self {
+            threshold: 10,
+            duration_seconds: 900,
+            wait_increment_seconds: 0,
+            max_wait_seconds: None,
+            failure_window_seconds: None,
+            permanent_lockout_after: 0,
+            lock_window_seconds: None,
+        }
+    }
+}
+
+impl LockoutPolicy {
+    pub fn from_realm_settings(settings: Option<&crate::realm::RealmSetting>) -> Self {
+        match settings {
+            Some(s) => Self {
+                threshold: s.lockout_threshold,
+                duration_seconds: s.lockout_duration_seconds,
+                wait_increment_seconds: s.lockout_wait_increment_seconds,
+                max_wait_seconds: s.lockout_max_wait_seconds,
+                failure_window_seconds: s.failure_window_seconds,
+                permanent_lockout_after: s.permanent_lockout_after,
+                lock_window_seconds: s.lock_window_seconds,
+            },
+            None => Self::default(),
+        }
+    }
+
+    /// Fixed window during which prior temporary locks count toward
+    /// progressive backoff and `permanent_lockout_after`. Falls back to
+    /// `failure_window_seconds` when unset.
+    pub fn effective_lock_window_seconds(&self) -> Option<i32> {
+        self.lock_window_seconds.or(self.failure_window_seconds)
+    }
+
+    /// Compute wait duration in seconds for the `(prior_active_lockouts + 1)`-th
+    /// temporary lock, clamped by `max_wait_seconds` when configured.
+    pub fn wait_seconds_for(&self, prior_active_lockouts: i32) -> i64 {
+        let base = i64::from(self.duration_seconds.max(0));
+        let inc = i64::from(self.wait_increment_seconds.max(0));
+        let prior = i64::from(prior_active_lockouts.max(0));
+        let raw = base.saturating_add(prior.saturating_mul(inc));
+        match self.max_wait_seconds {
+            Some(max_wait) => raw.min(i64::from(max_wait.max(0))),
+            None => raw,
+        }
+    }
+}
+
+/// Outcome of atomically recording a failed authentication attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailedLoginOutcome {
+    /// Failure was counted, threshold was not reached (or lockout duration was 0).
+    Recorded { failed_login_attempts: i32 },
+    /// Threshold reached: a temporary lock just started.
+    TemporaryLockStarted {
+        locked_until: DateTime<Utc>,
+        duration_seconds: i64,
+        consecutive_lockouts: i32,
+    },
+    /// Threshold reached after `permanent_lockout_after` temporary locks: account
+    /// is now permanently locked until an admin unlocks it.
+    PermanentLockTriggered {
+        permanently_locked_at: DateTime<Utc>,
+        consecutive_lockouts: i32,
+    },
+    /// Account was already under an active temporary lock before this failure.
+    AlreadyTemporarilyLocked,
+    /// Account was already permanently locked before this failure.
+    AlreadyPermanentlyLocked,
+}
+
+/// Outcome of atomically clearing an account's lockout state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UnlockUserOutcome {
+    pub was_permanently_locked: bool,
+    pub was_temporarily_locked: bool,
+    pub previous_consecutive_lockouts: i32,
+}
+
+impl UnlockUserOutcome {
+    /// Returns `true` when the unlock lifted an active temporary or permanent lock.
+    pub fn transitioned(&self) -> bool {
+        self.was_permanently_locked || self.was_temporarily_locked
+    }
+}
+
 impl User {
     pub fn is_locked(&self, now: DateTime<Utc>) -> bool {
-        self.locked_until.is_some_and(|t| t > now)
+        self.permanently_locked || self.locked_until.is_some_and(|t| t > now)
+    }
+
+    pub fn is_temporarily_locked(&self, now: DateTime<Utc>) -> bool {
+        !self.permanently_locked && self.locked_until.is_some_and(|t| t > now)
     }
 
     pub fn needs_lockout_reset(&self) -> bool {
-        self.failed_login_attempts > 0 || self.locked_until.is_some()
+        self.failed_login_attempts > 0
+            || self.first_failed_login_at.is_some()
+            || self.locked_until.is_some()
+            || self.consecutive_lockouts > 0
+            || self.first_lockout_at.is_some()
     }
 }
 
@@ -118,6 +232,11 @@ mod tests {
             updated_at: now,
             failed_login_attempts: 0,
             locked_until: None,
+            first_failed_login_at: None,
+            consecutive_lockouts: 0,
+            first_lockout_at: None,
+            permanently_locked: false,
+            permanently_locked_at: None,
             locale: None,
             federation_provider_id: None,
         }
@@ -134,6 +253,7 @@ mod tests {
         let mut user = make_user();
         user.locked_until = Some(Utc::now() + Duration::seconds(900));
         assert!(user.is_locked(Utc::now()));
+        assert!(user.is_temporarily_locked(Utc::now()));
     }
 
     #[test]
@@ -141,6 +261,46 @@ mod tests {
         let mut user = make_user();
         user.locked_until = Some(Utc::now() - Duration::seconds(1));
         assert!(!user.is_locked(Utc::now()));
+        assert!(!user.is_temporarily_locked(Utc::now()));
+    }
+
+    #[test]
+    fn locked_when_permanently_locked_even_without_locked_until() {
+        let mut user = make_user();
+        user.permanently_locked = true;
+        user.permanently_locked_at = Some(Utc::now() - Duration::days(30));
+        user.locked_until = None;
+        assert!(user.is_locked(Utc::now()));
+        assert!(!user.is_temporarily_locked(Utc::now()));
+    }
+
+    #[test]
+    fn lockout_policy_wait_grows_linearly_and_respects_ceiling() {
+        let policy = LockoutPolicy {
+            threshold: 3,
+            duration_seconds: 60,
+            wait_increment_seconds: 60,
+            max_wait_seconds: Some(1800),
+            failure_window_seconds: Some(600),
+            permanent_lockout_after: 0,
+            lock_window_seconds: None,
+        };
+        assert_eq!(policy.wait_seconds_for(0), 60);
+        assert_eq!(policy.wait_seconds_for(1), 120);
+        assert_eq!(policy.wait_seconds_for(2), 180);
+        assert_eq!(policy.wait_seconds_for(29), 1800);
+        assert_eq!(policy.wait_seconds_for(30), 1800);
+        assert_eq!(policy.effective_lock_window_seconds(), Some(600));
+    }
+
+    #[test]
+    fn lockout_policy_lock_window_overrides_failure_window() {
+        let policy = LockoutPolicy {
+            failure_window_seconds: Some(600),
+            lock_window_seconds: Some(3600),
+            ..LockoutPolicy::default()
+        };
+        assert_eq!(policy.effective_lock_window_seconds(), Some(3600));
     }
 
     fn make_config() -> UserConfig {
@@ -197,6 +357,18 @@ mod tests {
 
         user.failed_login_attempts = 0;
         user.locked_until = Some(Utc::now());
+        assert!(user.needs_lockout_reset());
+
+        user.locked_until = None;
+        user.consecutive_lockouts = 2;
+        assert!(user.needs_lockout_reset());
+
+        user.consecutive_lockouts = 0;
+        user.first_failed_login_at = Some(Utc::now());
+        assert!(user.needs_lockout_reset());
+
+        user.first_failed_login_at = None;
+        user.first_lockout_at = Some(Utc::now());
         assert!(user.needs_lockout_reset());
     }
 }
@@ -298,6 +470,11 @@ impl User {
             updated_at: now,
             failed_login_attempts: 0,
             locked_until: None,
+            first_failed_login_at: None,
+            consecutive_lockouts: 0,
+            first_lockout_at: None,
+            permanently_locked: false,
+            permanently_locked_at: None,
             locale: None,
             federation_provider_id: None,
         }

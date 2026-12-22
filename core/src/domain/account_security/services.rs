@@ -44,13 +44,16 @@ use crate::domain::trident::ports::OtpEnrollmentRepository;
 use crate::domain::trident::services::{
     build_webauthn_client, generate_otpauth_uri, generate_secret, verify,
 };
+use crate::domain::user::entities::LockoutPolicy;
+use crate::domain::user::lockout::record_failed_login_and_notify;
+use crate::domain::webhook::ports::WebhookRepository;
 
 pub const ELEVATION_TTL_MINUTES: i64 = 5;
 pub const OTP_ENROLLMENT_TTL_MINUTES: i64 = 10;
 pub const PASSKEY_REGISTRATION_TTL_MINUTES: i64 = 5;
 
 #[derive(Clone, Debug)]
-pub struct AccountSecurityServiceImpl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER>
+pub struct AccountSecurityServiceImpl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER, WR>
 where
     CR: CredentialRepository,
     H: HasherRepository,
@@ -64,6 +67,7 @@ where
     URA: UserRequiredActionRepository,
     PRR: PasskeyRegistrationRepository,
     SER: SecurityEventRepository,
+    WR: WebhookRepository,
 {
     pub(crate) credential_repository: Arc<CR>,
     pub(crate) hasher_repository: Arc<H>,
@@ -77,10 +81,11 @@ where
     pub(crate) user_required_action_repository: Arc<URA>,
     pub(crate) passkey_registration_repository: Arc<PRR>,
     pub(crate) security_event_repository: Arc<SER>,
+    pub(crate) webhook_repository: Arc<WR>,
 }
 
-impl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER>
-    AccountSecurityServiceImpl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER>
+impl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER, WR>
+    AccountSecurityServiceImpl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER, WR>
 where
     CR: CredentialRepository,
     H: HasherRepository,
@@ -94,6 +99,7 @@ where
     URA: UserRequiredActionRepository,
     PRR: PasskeyRegistrationRepository,
     SER: SecurityEventRepository,
+    WR: WebhookRepository,
 {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -109,6 +115,7 @@ where
         user_required_action_repository: Arc<URA>,
         passkey_registration_repository: Arc<PRR>,
         security_event_repository: Arc<SER>,
+        webhook_repository: Arc<WR>,
     ) -> Self {
         Self {
             credential_repository,
@@ -123,6 +130,7 @@ where
             user_required_action_repository,
             passkey_registration_repository,
             security_event_repository,
+            webhook_repository,
         }
     }
 
@@ -147,11 +155,7 @@ where
             return Err(CoreError::UserDisabled);
         }
 
-        if user
-            .get()
-            .locked_until
-            .is_some_and(|until| until > Utc::now())
-        {
+        if user.get().is_locked(Utc::now()) {
             warn!(
                 user_id = %user.get().id,
                 "Refused an account security operation: the account is locked"
@@ -213,14 +217,17 @@ where
             return;
         };
 
-        if let Err(e) = self
-            .user_repository
-            .increment_failed_login_attempts(
-                user.get().id,
-                settings.lockout_threshold,
-                Utc::now() + chrono::Duration::seconds(settings.lockout_duration_seconds as i64),
-            )
-            .await
+        let policy = LockoutPolicy::from_realm_settings(Some(&settings));
+        if let Err(e) = record_failed_login_and_notify(
+            self.user_repository.as_ref(),
+            self.security_event_repository.as_ref(),
+            self.webhook_repository.as_ref(),
+            scope.id(),
+            user.get().id,
+            Utc::now(),
+            policy,
+        )
+        .await
         {
             warn!(user_id = %user.get().id, "Failed to record a failed elevation proof: {e:?}");
         }
@@ -299,8 +306,8 @@ where
     }
 }
 
-impl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER> AccountSecurityService
-    for AccountSecurityServiceImpl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER>
+impl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER, WR> AccountSecurityService
+    for AccountSecurityServiceImpl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER, WR>
 where
     CR: CredentialRepository,
     H: HasherRepository,
@@ -314,6 +321,7 @@ where
     URA: UserRequiredActionRepository,
     PRR: PasskeyRegistrationRepository,
     SER: SecurityEventRepository,
+    WR: WebhookRepository,
 {
     async fn request_elevation(
         &self,
@@ -809,9 +817,11 @@ mod tests {
     use crate::domain::trident::ports::{
         MockOtpEnrollmentRepository, OtpEnrollment, WebAuthnRpInfo,
     };
+    use crate::domain::user::entities::FailedLoginOutcome;
     use crate::domain::user::ports::{
         MockUserRepository, MockUserRequiredActionRepository, MockUserRoleRepository,
     };
+    use crate::domain::webhook::ports::MockWebhookRepository;
     use ferriskey_domain::credential::entities::CredentialData;
     use ferriskey_domain::crypto::HashResult;
     use ferriskey_domain::elevation::entities::Elevation;
@@ -833,6 +843,7 @@ mod tests {
         MockUserRequiredActionRepository,
         MockPasskeyRegistrationRepository,
         MockSecurityEventRepository,
+        MockWebhookRepository,
     >;
 
     const SECRET: &str = "JBSWY3DPEHPK3PXP";
@@ -850,6 +861,7 @@ mod tests {
         required_actions: MockUserRequiredActionRepository,
         passkey_registrations: MockPasskeyRegistrationRepository,
         events: MockSecurityEventRepository,
+        webhooks: MockWebhookRepository,
     }
 
     impl Harness {
@@ -867,6 +879,7 @@ mod tests {
                 required_actions: MockUserRequiredActionRepository::new(),
                 passkey_registrations: MockPasskeyRegistrationRepository::new(),
                 events: MockSecurityEventRepository::new(),
+                webhooks: MockWebhookRepository::new(),
             }
         }
 
@@ -884,6 +897,7 @@ mod tests {
                 Arc::new(self.required_actions),
                 Arc::new(self.passkey_registrations),
                 Arc::new(self.events),
+                Arc::new(self.webhooks),
             )
         }
 
@@ -1421,6 +1435,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_permanently_locked_account_cannot_reach_the_account_security_surface() {
+        let (realm, mut user, _) = actors();
+        user.permanently_locked = true;
+        user.permanently_locked_at = Some(Utc::now());
+        let identity = Identity::User(user.clone());
+
+        let mut harness = Harness::new();
+        harness.resolving(&realm, &user);
+        harness.credentials.expect_get_password_credential().never();
+        harness.auditing("account_locked");
+
+        let refused = harness
+            .build()
+            .request_elevation(
+                identity,
+                RequestElevationInput {
+                    realm_name: "acme".into(),
+                    session_id: Uuid::now_v7(),
+                    proof: ElevationProof::Password("hunter2".into()),
+                },
+            )
+            .await;
+
+        assert!(matches!(refused, Err(CoreError::AccountLocked)));
+    }
+
+    #[tokio::test]
     async fn a_disabled_account_cannot_reach_the_account_security_surface() {
         let realm = create_test_realm_with_name("acme");
         let user = create_test_user_with_params_and_realm(
@@ -1459,7 +1500,13 @@ mod tests {
             .users
             .expect_increment_failed_login_attempts()
             .times(1)
-            .returning(|_, _, _| Box::pin(async move { Ok(()) }));
+            .returning(|_, _, _| {
+                Box::pin(async move {
+                    Ok(FailedLoginOutcome::Recorded {
+                        failed_login_attempts: 1,
+                    })
+                })
+            });
         harness.elevations.expect_start().never();
 
         let refused = harness
@@ -1490,13 +1537,17 @@ mod tests {
         harness
             .users
             .expect_increment_failed_login_attempts()
-            .withf(move |id, threshold, locked_until| {
-                *id == user_id
-                    && *threshold == 10
-                    && (*locked_until - Utc::now()).num_seconds() > 890
+            .withf(move |id, _now, policy| {
+                *id == user_id && policy.threshold == 10 && policy.duration_seconds == 900
             })
             .times(1)
-            .returning(|_, _, _| Box::pin(async move { Ok(()) }));
+            .returning(|_, _, _| {
+                Box::pin(async move {
+                    Ok(FailedLoginOutcome::Recorded {
+                        failed_login_attempts: 1,
+                    })
+                })
+            });
         harness.elevations.expect_start().never();
 
         let refused = harness
@@ -1578,7 +1629,13 @@ mod tests {
             .users
             .expect_increment_failed_login_attempts()
             .times(1)
-            .returning(|_, _, _| Box::pin(async move { Ok(()) }));
+            .returning(|_, _, _| {
+                Box::pin(async move {
+                    Ok(FailedLoginOutcome::Recorded {
+                        failed_login_attempts: 1,
+                    })
+                })
+            });
         harness.elevations.expect_start().never();
 
         let refused = harness

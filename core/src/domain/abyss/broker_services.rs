@@ -289,6 +289,14 @@ where
                 .map_err(|_| CoreError::UserNotFound)?
                 .in_realm(scope)?;
 
+            if scoped_user.get().is_locked(Utc::now()) {
+                warn!(
+                    user_id = %scoped_user.get().id,
+                    "Refusing brokered login: the linked account is locked"
+                );
+                return Err(CoreError::AccountLocked);
+            }
+
             // Update token if store_token is enabled
             if idp.get().store_token
                 && let Some(token) = access_token
@@ -321,6 +329,14 @@ where
                 user.email_verified,
             )
         {
+            if user.is_locked(Utc::now()) {
+                warn!(
+                    user_id = %user.id,
+                    "Refusing brokered email-link login: the account is locked"
+                );
+                return Err(CoreError::AccountLocked);
+            }
+
             self.create_idp_link(&user, idp, user_info, access_token)
                 .await?;
             return Ok(ResolvedUser {
@@ -1207,6 +1223,14 @@ where
 
         if !user.enabled {
             return Err(CoreError::UserDisabled);
+        }
+
+        if user.is_locked(Utc::now()) {
+            warn!(
+                user_id = %user.id,
+                "Refusing brokered login: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
         }
 
         apply_identity_provider_mappers(
@@ -3830,6 +3854,90 @@ mod mapper_step_tests {
 
         assert!(!resolved.is_new);
         assert_eq!(resolved.first_contact, FirstContact::No);
+    }
+
+    #[tokio::test]
+    async fn a_locked_linked_user_is_refused_before_email_or_token_mutation() {
+        let scope = scope();
+        let mut idp_inner = provider(&scope, false).into_inner();
+        idp_inner.store_token = true;
+        let idp = Unscoped::new(idp_inner).in_realm(&scope).unwrap();
+        let mut local = create_test_user_with_realm(scope.realm());
+        local.locked_until = Some(Utc::now() + chrono::Duration::minutes(10));
+        let link = link_for(&local, &idp);
+
+        let mut links = MockIdentityProviderLinkRepository::new();
+        links
+            .expect_get_by_provider_and_external_id()
+            .returning(move |_, _| {
+                let link = link.clone();
+                Box::pin(async move { Ok(Some(link)) })
+            });
+        links.expect_update_token().never();
+
+        let mut users = MockUserRepository::new();
+        let found = local.clone();
+        users.expect_get_by_id().returning(move |_| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Unscoped::new(found)) })
+        });
+        users.expect_reconcile_email().never();
+
+        let info = BrokeredUserInfo {
+            subject: "42".to_string(),
+            email: Some("new@example.com".to_string()),
+            email_verified: Some(true),
+            ..Default::default()
+        };
+
+        let result = broker(users, links)
+            .find_or_create_user(&scope, &idp, &info, Some("upstream-token"))
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::AccountLocked)),
+            "a locked linked user must be rejected before mutating IdP tokens or email"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_permanently_locked_user_is_refused_before_email_auto_linking() {
+        let scope = scope();
+        let idp = provider(&scope, true);
+        let mut local = create_test_user_with_realm(scope.realm());
+        local.email = Some("locked@example.com".to_string());
+        local.email_verified = true;
+        local.permanently_locked = true;
+        local.permanently_locked_at = Some(Utc::now());
+
+        let mut links = MockIdentityProviderLinkRepository::new();
+        links
+            .expect_get_by_provider_and_external_id()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        links.expect_create().never();
+
+        let mut users = MockUserRepository::new();
+        let found = local.clone();
+        users.expect_get_by_email().returning(move |_, _| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        });
+
+        let info = BrokeredUserInfo {
+            subject: "42".to_string(),
+            email: Some("locked@example.com".to_string()),
+            email_verified: Some(true),
+            ..Default::default()
+        };
+
+        let result = broker(users, links)
+            .find_or_create_user(&scope, &idp, &info, Some("upstream-token"))
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::AccountLocked)),
+            "a permanently locked account must be rejected before linking a new IdP"
+        );
     }
 
     struct StubOAuth {

@@ -31,5 +31,5 @@ pub use sessions::CachedUserSessionRepository;
 pub use state::TokenState;
 pub use users::{
     CachedUserAttributeRepository, CachedUserRepository, CachedUserRoleRepository,
-    InvalidatingUserRequiredActionRepository,
+    InvalidatingUserRepository, InvalidatingUserRequiredActionRepository,
 };

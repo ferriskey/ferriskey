@@ -155,6 +155,28 @@ where
         }
     }
 
+    async fn validate_lockout_setting_update(
+        &self,
+        scope: &RealmScope,
+        input: &UpdateRealmSettingInput,
+    ) -> Result<(), CoreError> {
+        let needs_stored = (matches!(input.lockout_max_wait_seconds, Some(Some(_)))
+            && input.lockout_duration_seconds.is_none())
+            || (input.lockout_duration_seconds.is_some()
+                && input.lockout_max_wait_seconds.is_none());
+
+        let stored = if needs_stored {
+            match scope.realm().settings.clone() {
+                Some(settings) => Some(settings),
+                None => self.realm_repository.get_realm_settings(scope.id()).await?,
+            }
+        } else {
+            None
+        };
+
+        validate_lockout_policy_values(input, stored.as_ref())
+    }
+
     async fn seed_default_scopes_for_client(
         &self,
         realm_id: RealmId,
@@ -856,6 +878,8 @@ where
             "insufficient permissions",
         )?;
 
+        self.validate_lockout_setting_update(&scope, &input).await?;
+
         let realm_setting = self
             .realm_repository
             .update_realm_setting(
@@ -879,6 +903,11 @@ where
                 input.email_verification_ttl_hours,
                 input.lockout_threshold,
                 input.lockout_duration_seconds,
+                input.lockout_wait_increment_seconds,
+                input.lockout_max_wait_seconds,
+                input.failure_window_seconds,
+                input.permanent_lockout_after,
+                input.lock_window_seconds,
                 input.login_aliases,
                 input.locales,
                 input.seawatch_pii_mode,
@@ -1114,6 +1143,92 @@ where
             .delete_by_realm_id(scope.id())
             .await
     }
+}
+
+fn validate_lockout_policy_values(
+    input: &UpdateRealmSettingInput,
+    stored: Option<&RealmSetting>,
+) -> Result<(), CoreError> {
+    if let Some(threshold) = input.lockout_threshold
+        && !(1..=100).contains(&threshold)
+    {
+        return Err(CoreError::InvalidLockoutPolicy(
+            "lockout_threshold must be between 1 and 100".to_string(),
+        ));
+    }
+
+    if let Some(duration) = input.lockout_duration_seconds
+        && duration < 0
+    {
+        return Err(CoreError::InvalidLockoutPolicy(
+            "lockout_duration_seconds must be 0 or greater".to_string(),
+        ));
+    }
+
+    if let Some(increment) = input.lockout_wait_increment_seconds
+        && increment < 0
+    {
+        return Err(CoreError::InvalidLockoutPolicy(
+            "lockout_wait_increment_seconds must be 0 or greater".to_string(),
+        ));
+    }
+
+    if let Some(permanent_after) = input.permanent_lockout_after
+        && permanent_after < 0
+    {
+        return Err(CoreError::InvalidLockoutPolicy(
+            "permanent_lockout_after must be 0 or greater".to_string(),
+        ));
+    }
+
+    if let Some(Some(window)) = input.failure_window_seconds
+        && window < 1
+    {
+        return Err(CoreError::InvalidLockoutPolicy(
+            "failure_window_seconds must be greater than 0".to_string(),
+        ));
+    }
+
+    if let Some(Some(window)) = input.lock_window_seconds
+        && window < 1
+    {
+        return Err(CoreError::InvalidLockoutPolicy(
+            "lock_window_seconds must be greater than 0".to_string(),
+        ));
+    }
+
+    if let Some(Some(max_wait)) = input.lockout_max_wait_seconds
+        && max_wait < 0
+    {
+        return Err(CoreError::InvalidLockoutPolicy(
+            "lockout_max_wait_seconds must be 0 or greater".to_string(),
+        ));
+    }
+
+    let needs_ceiling_check = matches!(input.lockout_max_wait_seconds, Some(Some(_)))
+        || (input.lockout_duration_seconds.is_some() && input.lockout_max_wait_seconds.is_none());
+
+    if needs_ceiling_check {
+        let effective_duration = input
+            .lockout_duration_seconds
+            .or_else(|| stored.map(|s| s.lockout_duration_seconds))
+            .unwrap_or(900);
+        let effective_max_wait = match input.lockout_max_wait_seconds {
+            Some(explicit) => explicit,
+            None => stored.and_then(|s| s.lockout_max_wait_seconds),
+        };
+
+        if let Some(max_wait) = effective_max_wait
+            && max_wait < effective_duration
+        {
+            return Err(CoreError::InvalidLockoutPolicy(
+                "lockout_max_wait_seconds must be greater than or equal to lockout_duration_seconds"
+                    .to_string(),
+            ));
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2007,5 +2122,124 @@ mod tests {
             .await;
 
         assert!(result.is_err(), "got {result:?}");
+    }
+
+    #[test]
+    fn validate_lockout_setting_update_enforces_bounds_and_ceiling_across_partial_updates() {
+        let mut current = RealmSetting::new(RealmId::default(), None);
+        current.lockout_duration_seconds = 300;
+        current.lockout_max_wait_seconds = Some(900);
+
+        let base_input = || UpdateRealmSettingInput {
+            realm_name: "acme".to_string(),
+            algorithm: None,
+            forgot_password_enabled: None,
+            remember_me_enabled: None,
+            user_registration_enabled: None,
+            magic_link_enabled: None,
+            magic_link_ttl: None,
+            passkey_enabled: None,
+            compass_enabled: None,
+            access_token_lifetime: None,
+            refresh_token_lifetime: None,
+            id_token_lifetime: None,
+            temporary_token_lifetime: None,
+            reset_password_template_id: None,
+            magic_link_template_id: None,
+            email_verification_template_id: None,
+            email_verification_enabled: None,
+            email_verification_ttl_hours: None,
+            lockout_threshold: None,
+            lockout_duration_seconds: None,
+            lockout_wait_increment_seconds: None,
+            lockout_max_wait_seconds: None,
+            failure_window_seconds: None,
+            permanent_lockout_after: None,
+            lock_window_seconds: None,
+            login_aliases: None,
+            locales: None,
+            seawatch_pii_mode: None,
+            seawatch_pseudo_key: None,
+            require_mfa: None,
+            edit_username_enabled: None,
+            webhook_retry_max_attempts: None,
+            webhook_retry_base_delay_ms: None,
+            webhook_retry_max_delay_ms: None,
+            webhook_retry_max_total_delay_ms: None,
+            cimd_enabled: None,
+            dcr_enabled: None,
+            cimd_allowed_hosts: None,
+            allowed_resources: None,
+            account_chooser_enabled: None,
+            account_chooser_show_email: None,
+            require_pushed_authorization_requests: None,
+            require_client_certificate_authentication: None,
+            require_certificate_bound_access_tokens: None,
+            acr_loa_map: None,
+        };
+
+        // Negative wait increment rejected
+        let mut input = base_input();
+        input.lockout_wait_increment_seconds = Some(-1);
+        assert!(matches!(
+            validate_lockout_policy_values(&input, Some(&current)),
+            Err(CoreError::InvalidLockoutPolicy(_))
+        ));
+
+        // Negative permanent_lockout_after rejected
+        let mut input = base_input();
+        input.permanent_lockout_after = Some(-1);
+        assert!(matches!(
+            validate_lockout_policy_values(&input, Some(&current)),
+            Err(CoreError::InvalidLockoutPolicy(_))
+        ));
+
+        // Zero failure_window_seconds rejected
+        let mut input = base_input();
+        input.failure_window_seconds = Some(Some(0));
+        assert!(matches!(
+            validate_lockout_policy_values(&input, Some(&current)),
+            Err(CoreError::InvalidLockoutPolicy(_))
+        ));
+
+        // Zero lock_window_seconds rejected
+        let mut input = base_input();
+        input.lock_window_seconds = Some(Some(0));
+        assert!(matches!(
+            validate_lockout_policy_values(&input, Some(&current)),
+            Err(CoreError::InvalidLockoutPolicy(_))
+        ));
+
+        // Direct max_wait < duration rejected
+        let mut input = base_input();
+        input.lockout_max_wait_seconds = Some(Some(120));
+        assert!(matches!(
+            validate_lockout_policy_values(&input, Some(&current)),
+            Err(CoreError::InvalidLockoutPolicy(_))
+        ));
+
+        // Partial update raising duration above existing max_wait rejected
+        let mut input = base_input();
+        input.lockout_duration_seconds = Some(1200);
+        assert!(matches!(
+            validate_lockout_policy_values(&input, Some(&current)),
+            Err(CoreError::InvalidLockoutPolicy(_))
+        ));
+
+        // Raising duration while clearing max_wait succeeds
+        let mut input = base_input();
+        input.lockout_duration_seconds = Some(1200);
+        input.lockout_max_wait_seconds = Some(None);
+        assert!(validate_lockout_policy_values(&input, Some(&current)).is_ok());
+
+        // Valid progressive + permanent policy succeeds
+        let mut input = base_input();
+        input.lockout_duration_seconds = Some(60);
+        input.lockout_wait_increment_seconds = Some(60);
+        input.lockout_max_wait_seconds = Some(Some(1800));
+        input.failure_window_seconds = Some(Some(600));
+        input.permanent_lockout_after = Some(3);
+        input.lock_window_seconds = Some(Some(86400));
+        assert!(validate_lockout_policy_values(&input, Some(&current)).is_ok());
     }
 }
