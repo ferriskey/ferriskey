@@ -1332,7 +1332,15 @@ export type UpdateRealmSettingValidator = Partial<{
   magic_link_template_id: (string | null);
   magic_link_ttl: (number | null);
   passkey_enabled: (boolean | null);
+  /**
+   * Whether users may sign in with a password (or magic link). Turning this
+   * off requires at least one enabled identity provider in the realm.
+   */
   password_login_enabled: (boolean | null);
+  /**
+   * Optional realm or client role whose holders may still use password login
+   * when `password_login_enabled` is false (break-glass accounts).
+   */
   password_login_exempt_role_id: (string | null);
   refresh_token_lifetime: (number | null);
   remember_me_enabled: (boolean | null);
@@ -4185,6 +4193,7 @@ export type post_Identify = {
 400: Schemas.ApiErrorResponse,
 401: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
+404: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
@@ -4272,6 +4281,7 @@ export type post_Reset_password_with_token = {
           }
       responses: {200: Schemas.CompletePasswordResetResponse,
 400: Schemas.ApiErrorResponse,
+403: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
@@ -4376,6 +4386,7 @@ export type get_Verify_magic_link = {
       responses: {200: Schemas.AuthenticateResponse,
 400: unknown,
 401: unknown,
+403: unknown,
 404: unknown,
 500: unknown,
 },
