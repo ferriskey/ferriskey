@@ -116,11 +116,27 @@ pub fn user_agent(headers: &HeaderMap) -> Option<String> {
     Some(truncate_utf8(raw, MAX_USER_AGENT_BYTES))
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct RequestContext {
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
     pub trace_id: Option<String>,
+}
+
+impl std::fmt::Debug for RequestContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestContext")
+            .field(
+                "ip_address",
+                &self.ip_address.as_ref().map(|_| "[redacted]"),
+            )
+            .field(
+                "user_agent",
+                &self.user_agent.as_ref().map(|_| "[redacted]"),
+            )
+            .field("trace_id", &self.trace_id)
+            .finish()
+    }
 }
 
 impl RequestContext {

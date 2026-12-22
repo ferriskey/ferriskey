@@ -943,6 +943,7 @@ export type Paginated_SecurityEvent = {
   data: Array<{
     actor_id?: (string | null);
     actor_type?: (ActorType | null);
+    client_id?: (string | null);
     details?: unknown;
     /**
      * SHA-256 of the canonical preimage (hex). `None` for legacy rows without hashes.

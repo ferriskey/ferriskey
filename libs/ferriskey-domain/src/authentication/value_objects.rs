@@ -63,11 +63,27 @@ pub struct CreateAuthSessionRequest {
     pub code_challenge_method: Option<CodeChallengeMethod>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionOrigin {
     pub user_agent: Option<String>,
     pub ip_address: Option<String>,
     pub trace_id: Option<String>,
+}
+
+impl std::fmt::Debug for SessionOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionOrigin")
+            .field(
+                "user_agent",
+                &self.user_agent.as_ref().map(|_| "[redacted]"),
+            )
+            .field(
+                "ip_address",
+                &self.ip_address.as_ref().map(|_| "[redacted]"),
+            )
+            .field("trace_id", &self.trace_id)
+            .finish()
+    }
 }
 
 pub struct GrantTypeParams {

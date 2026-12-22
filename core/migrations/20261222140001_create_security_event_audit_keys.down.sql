@@ -1,3 +1,5 @@
+LOCK TABLE security_event_audit_keys IN ACCESS EXCLUSIVE MODE;
+
 DO $$
 BEGIN
     IF EXISTS (

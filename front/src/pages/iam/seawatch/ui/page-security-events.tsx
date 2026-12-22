@@ -307,7 +307,9 @@ export default function PageSecurityEvents({
   const topFailure = dominant(failures.events.map((e) => eventLabel(e)))
   const topErrorCode = dominant(failures.events.map((e) => eventReason(e)?.errorCode))
   const topFailingResource = dominant(
-    failures.events.map((e) => e.resource ?? (e.target_type === 'client' ? e.target_id : null))
+    failures.events.map(
+      (e) => e.resource ?? e.client_id ?? (e.target_type === 'client' ? e.target_id : null)
+    )
   )
 
   const buckets = useMemo(() => {
