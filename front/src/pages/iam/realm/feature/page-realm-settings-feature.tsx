@@ -12,7 +12,9 @@ import {
   useUpdateRealmSettings,
 } from '@/api/realm.api'
 import { useGetClients } from '@/api/client.api'
+import { useIdentityProviderCount } from '@/api/identity-providers.api'
 import { useGetResourceOwners, useUpdateResourceOwners } from '@/api/resource-owners.api'
+import { useGetUsers } from '@/api/user.api'
 import {
   useGetSigningKeys,
   useRevokeSigningKey,
@@ -96,6 +98,8 @@ const DEFAULT_LOGIN: LoginDraft = {
   magicLinkTtl: 15,
   accountChooser: false,
   accountChooserShowEmail: false,
+  passwordLoginEnabled: true,
+  passwordLoginExemptRoleId: null,
   loginAliases: ['username'],
 }
 
@@ -205,15 +209,53 @@ export default function PageRealmSettingsFeature() {
         magicLinkTtl: loginSettings.magic_link_ttl,
         accountChooser: settings?.account_chooser_enabled ?? loginSettings.account_chooser_enabled,
         accountChooserShowEmail: settings?.account_chooser_show_email ?? false,
+        passwordLoginEnabled:
+          settings?.password_login_enabled ?? loginSettings.password_login_enabled,
+        passwordLoginExemptRoleId: settings?.password_login_exempt_role_id ?? null,
         loginAliases:
           loginSettings.login_aliases.length > 0
             ? loginSettings.login_aliases
             : (['username'] as LoginAlias[]),
       }
-    : DEFAULT_LOGIN
+    : {
+        ...DEFAULT_LOGIN,
+        accountChooser: settings?.account_chooser_enabled ?? DEFAULT_LOGIN.accountChooser,
+        accountChooserShowEmail:
+          settings?.account_chooser_show_email ?? DEFAULT_LOGIN.accountChooserShowEmail,
+        passwordLoginEnabled:
+          settings?.password_login_enabled ?? DEFAULT_LOGIN.passwordLoginEnabled,
+        passwordLoginExemptRoleId:
+          settings?.password_login_exempt_role_id ?? DEFAULT_LOGIN.passwordLoginExemptRoleId,
+      }
   const login = useDraft(
-    loginSettings ? `${loginSettings.name}:${settings?.updated_at ?? ''}` : '',
+    loginSettings
+      ? `${loginSettings.name}:${settings?.updated_at ?? ''}`
+      : `realm:${realmData?.id ?? ''}:${settings?.updated_at ?? ''}`,
     pristineLogin
+  )
+
+  const { count: enabledIdpCount, isLoading: enabledIdpLoading } = useIdentityProviderCount({
+    realm,
+    filter: { enabled: true },
+  })
+  const hasEnabledIdentityProvider = enabledIdpLoading || enabledIdpCount > 0
+
+  const exemptRoleId = login.value.passwordLoginExemptRoleId
+  const {
+    data: exemptRoleUsers,
+    isLoading: exemptRoleUsersLoading,
+    isError: exemptRoleUsersError,
+  } = useGetUsers({
+    realm,
+    query: { role_id: exemptRoleId ?? undefined, limit: 1 },
+    enabled: Boolean(exemptRoleId),
+  })
+  const exemptRoleHasNoUsers = Boolean(
+    exemptRoleId &&
+      !exemptRoleUsersLoading &&
+      !exemptRoleUsersError &&
+      exemptRoleUsers !== undefined &&
+      exemptRoleUsers.metadata.total === 0
   )
 
   const pristineTokens: TokensDraft = settings
@@ -317,16 +359,19 @@ export default function PageRealmSettingsFeature() {
 
   const generalDirty = general.value.displayName !== pristineGeneral.displayName
   const loginDirty =
-    login.value.userRegistration !== pristineLogin.userRegistration ||
-    login.value.emailVerification !== pristineLogin.emailVerification ||
-    login.value.forgotPassword !== pristineLogin.forgotPassword ||
-    login.value.rememberMe !== pristineLogin.rememberMe ||
-    login.value.passkey !== pristineLogin.passkey ||
-    login.value.magicLink !== pristineLogin.magicLink ||
-    login.value.magicLinkTtl !== pristineLogin.magicLinkTtl ||
-    login.value.accountChooser !== pristineLogin.accountChooser ||
-    login.value.accountChooserShowEmail !== pristineLogin.accountChooserShowEmail ||
-    login.value.loginAliases.join() !== pristineLogin.loginAliases.join()
+    Boolean(loginSettings) &&
+    (login.value.userRegistration !== pristineLogin.userRegistration ||
+      login.value.emailVerification !== pristineLogin.emailVerification ||
+      login.value.forgotPassword !== pristineLogin.forgotPassword ||
+      login.value.rememberMe !== pristineLogin.rememberMe ||
+      login.value.passkey !== pristineLogin.passkey ||
+      login.value.magicLink !== pristineLogin.magicLink ||
+      login.value.magicLinkTtl !== pristineLogin.magicLinkTtl ||
+      login.value.accountChooser !== pristineLogin.accountChooser ||
+      login.value.accountChooserShowEmail !== pristineLogin.accountChooserShowEmail ||
+      login.value.passwordLoginEnabled !== pristineLogin.passwordLoginEnabled ||
+      login.value.passwordLoginExemptRoleId !== pristineLogin.passwordLoginExemptRoleId ||
+      login.value.loginAliases.join() !== pristineLogin.loginAliases.join())
   const tokensDirty =
     tokensDraft.value.accessTokenLifetime !== pristineTokens.accessTokenLifetime ||
     tokensDraft.value.refreshTokenLifetime !== pristineTokens.refreshTokenLifetime ||
@@ -414,6 +459,8 @@ export default function PageRealmSettingsFeature() {
                 magic_link_ttl: login.value.magicLinkTtl,
                 account_chooser_enabled: login.value.accountChooser,
                 account_chooser_show_email: login.value.accountChooserShowEmail,
+                password_login_enabled: login.value.passwordLoginEnabled,
+                password_login_exempt_role_id: login.value.passwordLoginExemptRoleId,
                 login_aliases: login.value.loginAliases,
               }
             : {}),
@@ -441,6 +488,8 @@ export default function PageRealmSettingsFeature() {
         onSuccess: () => {
           if (mcpOwnersDirty) saveOwners()
         },
+        onError: (error: Error) =>
+          toast.error(apiErrorMessage(error, t('settings.toast.settings_failed'))),
       })
     }
 
@@ -559,6 +608,8 @@ export default function PageRealmSettingsFeature() {
       isMaster={realm_name === 'master'}
       login={login.value}
       loginAliasesError={loginAliasesError}
+      hasEnabledIdentityProvider={hasEnabledIdentityProvider}
+      exemptRoleHasNoUsers={exemptRoleHasNoUsers}
       tokensValue={tokensDraft.value}
       mcp={mcp.value}
       mcpOwnerClients={ownerClientOptions(ownerClientsData?.data ?? [])}
