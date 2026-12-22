@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use thiserror::Error;
 use utoipa::ToSchema;
 
@@ -15,6 +15,11 @@ pub const DEFAULT_CLIENT_NAME: &str = "Dynamic client";
 pub const GRANT_AUTHORIZATION_CODE: &str = "authorization_code";
 pub const GRANT_REFRESH_TOKEN: &str = "refresh_token";
 pub const RESPONSE_TYPE_CODE: &str = "code";
+
+fn mark_present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    IgnoredAny::deserialize(deserializer)?;
+    Ok(true)
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
 pub struct ClientRegistrationRequest {
@@ -38,6 +43,22 @@ pub struct ClientRegistrationRequest {
     pub tls_client_auth: TlsClientAuthSubject,
     #[serde(default)]
     pub tls_client_certificate_bound_access_tokens: Option<bool>,
+    #[serde(default, rename = "id", deserialize_with = "mark_present")]
+    #[schema(ignore)]
+    pub(crate) supplied_id: bool,
+    #[serde(
+        default,
+        rename = "service_account_user_id",
+        deserialize_with = "mark_present"
+    )]
+    #[schema(ignore)]
+    pub(crate) supplied_service_account_user_id: bool,
+    #[serde(default, rename = "secret", deserialize_with = "mark_present")]
+    #[schema(ignore)]
+    pub(crate) supplied_secret: bool,
+    #[serde(default, rename = "client_secret", deserialize_with = "mark_present")]
+    #[schema(ignore)]
+    pub(crate) supplied_client_secret: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

@@ -1247,6 +1247,7 @@ mod tests {
             .client_repository
             .create_client(
                 ferriskey_domain::client::value_objects::CreateClientRequest {
+                    id: None,
                     client_id: "ferriskey-account".to_string(),
                     client_type: ferriskey_domain::client::entities::ClientType::Public,
                     direct_access_grants_enabled: false,
@@ -1327,14 +1328,17 @@ mod tests {
             .create_client(
                 identity,
                 CreateClientInput {
+                    id: None,
                     client_id: format!("client-{}", Uuid::new_v4().simple()),
                     client_type: ClientType::Public,
                     public_client: true,
+                    secret: None,
                     realm_name: realm_name.clone(),
                     enabled: true,
                     name: "Test Client".to_string(),
                     protocol: AuthProtocol::OpenIdConnect,
                     service_account_enabled: false,
+                    service_account_user_id: None,
                     direct_access_grants_enabled: false,
                     oauth_device_code_grant_enabled: false,
                     token_exchange_enabled: false,

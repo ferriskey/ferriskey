@@ -230,6 +230,18 @@ impl From<CoreError> for ApiError {
             CoreError::ClientIdAlreadyExists(client_id) => {
                         Self::Conflict(CoreError::ClientIdAlreadyExists(client_id).to_string().into())
                     }
+            CoreError::ClientUuidAlreadyExists => {
+                        Self::Conflict("A client already exists with this id".into())
+                    }
+            CoreError::InvalidInitialClientSecret(detail) => {
+                        Self::BadRequest(ApiErrorBody::new(detail, reason))
+                    }
+            CoreError::InvalidSuppliedId(detail) => {
+                        Self::BadRequest(ApiErrorBody::new(detail, reason))
+                    }
+            CoreError::ServiceAccountUserIdNotAllowed => {
+                        Self::BadRequest(ApiErrorBody::new(error.to_string(), reason))
+                    }
             CoreError::ServiceUnavailable(msg) => Self::ServiceUnavailable(msg.into()),
             CoreError::RecoveryCodeGenError(msg) => Self::BadRequest(msg.into()),
             CoreError::RecoveryCodeBurnError(msg) => Self::BadRequest(msg.into()),
@@ -892,6 +904,12 @@ mod tests {
             CoreError::ClientUnderMaintenance("Scheduled maintenance".to_string()),
             CoreError::Forbidden("You cannot do that".to_string()),
             CoreError::ServiceUnavailable("Try again later".to_string()),
+            CoreError::ClientUuidAlreadyExists,
+            CoreError::InvalidInitialClientSecret(
+                "client secret must be at least 32 characters".to_string(),
+            ),
+            CoreError::InvalidSuppliedId("id cannot be the nil UUID".to_string()),
+            CoreError::ServiceAccountUserIdNotAllowed,
         ];
 
         for error in errors {
@@ -906,5 +924,42 @@ mod tests {
                 "reason {reason} renders an empty message: {message:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn client_migration_errors_map_to_expected_http_statuses_and_reasons() {
+        let conflict = ApiError::from(CoreError::ClientUuidAlreadyExists).into_response();
+        assert_eq!(conflict.status(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(
+            serialized_error(conflict).await["reason"],
+            json!("client_uuid_already_exists")
+        );
+
+        let bad_secret = ApiError::from(CoreError::InvalidInitialClientSecret(
+            "a public client cannot have a secret".to_string(),
+        ))
+        .into_response();
+        assert_eq!(bad_secret.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serialized_error(bad_secret).await["reason"],
+            json!("invalid_initial_client_secret")
+        );
+
+        let bad_sa = ApiError::from(CoreError::ServiceAccountUserIdNotAllowed).into_response();
+        assert_eq!(bad_sa.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serialized_error(bad_sa).await["reason"],
+            json!("service_account_user_id_not_allowed")
+        );
+
+        let bad_id = ApiError::from(CoreError::InvalidSuppliedId(
+            "id cannot be the nil UUID".to_string(),
+        ))
+        .into_response();
+        assert_eq!(bad_id.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serialized_error(bad_id).await["reason"],
+            json!("invalid_supplied_id")
+        );
     }
 }

@@ -7,9 +7,10 @@ use aws_lc_rs::rand::fill;
 use base64::{
     Engine as _, engine::general_purpose::STANDARD, engine::general_purpose::URL_SAFE_NO_PAD,
 };
+use ferriskey_domain::client::commands::RESERVED_SECRET_ENVELOPE_PREFIX;
 use thiserror::Error;
 
-const ENVELOPE_PREFIX: &str = "fk1:";
+const ENVELOPE_PREFIX: &str = RESERVED_SECRET_ENVELOPE_PREFIX;
 const KEY_LEN: usize = 32;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -398,5 +399,31 @@ mod tests {
 
         assert!(!shown.contains("AAECAwQF"));
         assert!(shown.contains("kid-a"));
+    }
+
+    #[test]
+    fn max_supplied_client_secret_sealed_with_long_key_id_fits_in_varchar_255() {
+        use ferriskey_domain::client::commands::MAX_SUPPLIED_CLIENT_SECRET_LEN;
+
+        let long_key_id = "k".repeat(84);
+        let key_material = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        let ring = SecretCipher::from_config(&format!("{long_key_id}:{key_material}"))
+            .expect("84-char key id is valid");
+        let plaintext = "s".repeat(MAX_SUPPLIED_CLIENT_SECRET_LEN);
+        let sealed = ring
+            .seal(
+                "clients.secret",
+                "01950000-0000-7000-8000-000000000001",
+                &plaintext,
+            )
+            .expect("seal succeeds");
+
+        assert!(sealed.starts_with(RESERVED_SECRET_ENVELOPE_PREFIX));
+        assert!(
+            sealed.len() <= 255,
+            "sealed envelope ({} chars) must fit in clients.secret VARCHAR(255)",
+            sealed.len()
+        );
+        assert_eq!(sealed.len(), 255);
     }
 }

@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::domain::client::entities::ExpiredClientSecret;
 use crate::domain::realm::entities::{RealmId, RealmScope, Scoped, Unscoped};
+use crate::domain::user::value_objects::CreateUserRequest;
 use crate::domain::{
     client::{
         entities::{
@@ -38,7 +39,9 @@ use crate::domain::{
 };
 use crate::entity::{clients, redirect_uris};
 use crate::infrastructure::pagination::{SortColumn, contains, paginate, within_naive};
+use crate::infrastructure::user::repository::insert_user;
 use ferriskey_domain::client::commands::SecretRotation;
+use sea_orm::SqlErr;
 
 impl SortColumn<clients::Entity> for ClientSortField {
     fn column(&self) -> clients::Column {
@@ -171,6 +174,49 @@ pub struct PostgresClientRepository {
     cipher: SecretCipher,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientUniqueViolation {
+    Id,
+    ClientId,
+}
+
+fn classify_client_unique_violation_message(message: &str) -> Option<ClientUniqueViolation> {
+    let err_str = message.to_lowercase();
+
+    if err_str.contains("clients_pkey") || err_str.contains("key (id)") {
+        Some(ClientUniqueViolation::Id)
+    } else if err_str.contains("unique_client_id_per_realm_id")
+        || err_str.contains("key (client_id")
+    {
+        Some(ClientUniqueViolation::ClientId)
+    } else {
+        None
+    }
+}
+
+fn map_client_insert_error(error: sea_orm::DbErr, client_id: String) -> CoreError {
+    if let Some(SqlErr::UniqueConstraintViolation(message)) = error.sql_err()
+        && let Some(violation) = classify_client_unique_violation_message(&message)
+    {
+        return match violation {
+            ClientUniqueViolation::Id => CoreError::ClientUuidAlreadyExists,
+            ClientUniqueViolation::ClientId => CoreError::ClientIdAlreadyExists(client_id),
+        };
+    }
+
+    if is_unique_violation(&error) {
+        return match classify_client_unique_violation_message(&error.to_string()) {
+            Some(ClientUniqueViolation::Id) => CoreError::ClientUuidAlreadyExists,
+            Some(ClientUniqueViolation::ClientId) | None => {
+                CoreError::ClientIdAlreadyExists(client_id)
+            }
+        };
+    }
+
+    tracing::error!("Failed to insert client: {}", error);
+    CoreError::InternalServerError
+}
+
 impl PostgresClientRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self::with_cipher(db, SecretCipher::disabled())
@@ -178,6 +224,66 @@ impl PostgresClientRepository {
 
     pub fn with_cipher(db: DatabaseConnection, cipher: SecretCipher) -> Self {
         Self { db, cipher }
+    }
+
+    fn build_client_active_model(
+        &self,
+        data: CreateClientRequest,
+    ) -> Result<(Uuid, String, ActiveModel), CoreError> {
+        let (now, _) = generate_timestamp();
+        let client_id_for_error = data.client_id.clone();
+
+        let id = data.id.unwrap_or_else(generate_uuid_v7);
+        let payload = ActiveModel {
+            id: Set(id),
+            realm_id: Set(data.realm_id.into()),
+            name: Set(data.name),
+            client_id: Set(data.client_id),
+            secret: Set(self.seal_secret(id, data.secret)?),
+            enabled: Set(data.enabled),
+            protocol: Set(data.protocol.to_string()),
+            public_client: Set(data.public_client),
+            service_account_enabled: Set(data.service_account_enabled),
+            direct_access_grants_enabled: Set(Some(data.direct_access_grants_enabled)),
+            oauth_device_code_grant_enabled: Set(Some(data.oauth_device_code_grant_enabled)),
+            client_type: Set(data.client_type.to_string()),
+            access_token_lifetime_secs: Set(None),
+            refresh_token_lifetime_secs: Set(None),
+            id_token_lifetime_secs: Set(None),
+            temporary_token_lifetime_secs: Set(None),
+            maintenance_enabled: Set(Some(false)),
+            maintenance_reason: Set(None),
+            maintenance_session_strategy: Set(None),
+            require_pkce: Set(Some(data.require_pkce)),
+            require_pushed_authorization_requests: Set(false),
+            token_exchange_enabled: Set(data.token_exchange_enabled),
+            backchannel_logout_uri: Set(None),
+            backchannel_logout_session_required: Set(true),
+            consent_required: Set(data.consent_required),
+            registration_source: Set(data.registration_source.to_string()),
+            token_endpoint_auth_method: Set(data.auth.method.to_string()),
+            jwks: Set(data.auth.jwks.map(|jwks| jwks.0)),
+            jwks_uri: Set(data.auth.jwks_uri),
+            certificate_subject_kind: Set(data
+                .auth
+                .certificate_subject
+                .as_ref()
+                .map(|subject| subject.kind().to_string())),
+            certificate_subject_value: Set(data
+                .auth
+                .certificate_subject
+                .as_ref()
+                .map(CertificateSubject::value)),
+            tls_client_certificate_bound_access_tokens: Set(
+                data.tls_client_certificate_bound_access_tokens
+            ),
+            previous_secret: Set(None),
+            previous_secret_expires_at: Set(None),
+            created_at: Set(now.naive_utc()),
+            updated_at: Set(now.naive_local()),
+        };
+
+        Ok((id, client_id_for_error, payload))
     }
 
     fn seal_secret(&self, id: Uuid, secret: Option<String>) -> Result<Option<String>, CoreError> {
@@ -241,64 +347,44 @@ impl PostgresClientRepository {
 
 impl ClientRepository for PostgresClientRepository {
     async fn create_client(&self, data: CreateClientRequest) -> Result<Client, CoreError> {
-        let (now, _) = generate_timestamp();
-        let client_id_for_error = data.client_id.clone();
+        let (_, client_id_for_error, payload) = self.build_client_active_model(data)?;
 
-        let id = generate_uuid_v7();
-        let payload = ActiveModel {
-            id: Set(id),
-            realm_id: Set(data.realm_id.into()),
-            name: Set(data.name),
-            client_id: Set(data.client_id),
-            secret: Set(self.seal_secret(id, data.secret)?),
-            enabled: Set(data.enabled),
-            protocol: Set(data.protocol.to_string()),
-            public_client: Set(data.public_client),
-            service_account_enabled: Set(data.service_account_enabled),
-            direct_access_grants_enabled: Set(Some(data.direct_access_grants_enabled)),
-            oauth_device_code_grant_enabled: Set(Some(data.oauth_device_code_grant_enabled)),
-            client_type: Set(data.client_type.to_string()),
-            access_token_lifetime_secs: Set(None),
-            refresh_token_lifetime_secs: Set(None),
-            id_token_lifetime_secs: Set(None),
-            temporary_token_lifetime_secs: Set(None),
-            maintenance_enabled: Set(Some(false)),
-            maintenance_reason: Set(None),
-            maintenance_session_strategy: Set(None),
-            require_pkce: Set(Some(data.require_pkce)),
-            require_pushed_authorization_requests: Set(false),
-            token_exchange_enabled: Set(data.token_exchange_enabled),
-            backchannel_logout_uri: Set(None),
-            backchannel_logout_session_required: Set(true),
-            consent_required: Set(data.consent_required),
-            registration_source: Set(data.registration_source.to_string()),
-            token_endpoint_auth_method: Set(data.auth.method.to_string()),
-            jwks: Set(data.auth.jwks.map(|jwks| jwks.0)),
-            jwks_uri: Set(data.auth.jwks_uri),
-            certificate_subject_kind: Set(data
-                .auth
-                .certificate_subject
-                .as_ref()
-                .map(|subject| subject.kind().to_string())),
-            certificate_subject_value: Set(data
-                .auth
-                .certificate_subject
-                .as_ref()
-                .map(CertificateSubject::value)),
-            tls_client_certificate_bound_access_tokens: Set(
-                data.tls_client_certificate_bound_access_tokens
-            ),
-            previous_secret: Set(None),
-            previous_secret_expires_at: Set(None),
-            created_at: Set(now.naive_utc()),
-            updated_at: Set(now.naive_local()),
-        };
+        let client = payload
+            .insert(&self.db)
+            .await
+            .map_err(|e| map_client_insert_error(e, client_id_for_error))?;
 
-        let client = payload.insert(&self.db).await.map_err(|e| {
-            if is_unique_violation(&e) {
-                return CoreError::ClientIdAlreadyExists(client_id_for_error);
-            }
-            tracing::error!("Failed to insert client: {}", e);
+        self.client_of(client)
+    }
+
+    async fn create_client_with_service_account(
+        &self,
+        data: CreateClientRequest,
+        mut service_account: CreateUserRequest,
+    ) -> Result<Client, CoreError> {
+        let (id, client_id_for_error, payload) = self.build_client_active_model(data)?;
+        service_account.client_id = Some(id);
+
+        let transaction = self.db.begin().await.map_err(|e| {
+            error!(
+                "Failed to begin transaction for client creation with service account: {}",
+                e
+            );
+            CoreError::InternalServerError
+        })?;
+
+        let client = payload
+            .insert(&transaction)
+            .await
+            .map_err(|e| map_client_insert_error(e, client_id_for_error))?;
+
+        insert_user(&transaction, service_account).await?;
+
+        transaction.commit().await.map_err(|e| {
+            error!(
+                "Failed to commit transaction for client creation with service account: {}",
+                e
+            );
             CoreError::InternalServerError
         })?;
 
@@ -1011,6 +1097,7 @@ mod sealed_secret_tests {
 
     fn confidential(realm_id: RealmId, client_id: &str, secret: &str) -> CreateClientRequest {
         CreateClientRequest {
+            id: None,
             realm_id,
             name: client_id.to_string(),
             client_id: client_id.to_string(),
@@ -1222,6 +1309,7 @@ mod secret_rotation_tests {
 
     fn confidential(realm_id: RealmId, client_id: &str) -> CreateClientRequest {
         CreateClientRequest {
+            id: None,
             realm_id,
             name: client_id.to_string(),
             client_id: client_id.to_string(),
@@ -1700,5 +1788,33 @@ mod secret_rotation_tests {
             .await;
 
         assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn classifies_client_id_and_uuid_unique_violations() {
+        assert_eq!(
+            classify_client_unique_violation_message(
+                "duplicate key value violates unique constraint \"clients_pkey\""
+            ),
+            Some(ClientUniqueViolation::Id)
+        );
+        assert_eq!(
+            classify_client_unique_violation_message(
+                "Key (id)=(01950000-0000-7000-8000-000000000001) already exists."
+            ),
+            Some(ClientUniqueViolation::Id)
+        );
+        assert_eq!(
+            classify_client_unique_violation_message(
+                "duplicate key value violates unique constraint \"unique_client_id_per_realm_id\""
+            ),
+            Some(ClientUniqueViolation::ClientId)
+        );
+        assert_eq!(
+            classify_client_unique_violation_message(
+                "duplicate key value violates unique constraint \"clients_other_unique\""
+            ),
+            None
+        );
     }
 }

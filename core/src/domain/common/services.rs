@@ -217,6 +217,7 @@ where
                 let client = self
                     .client_repository
                     .create_client(CreateClientRequest {
+                        id: None,
                         realm_id: realm.id,
                         name: config.default_client_id.clone(),
                         client_id: config.default_client_id.clone(),
@@ -265,6 +266,7 @@ where
                 let client = self
                     .client_repository
                     .create_client(CreateClientRequest {
+                        id: None,
                         realm_id: realm.id,
                         name: master_realm_client_id.clone(),
                         client_id: master_realm_client_id.clone(),
@@ -305,6 +307,7 @@ where
                 tracing::info!("creating client admin-cli");
                 self.client_repository
                     .create_client(CreateClientRequest {
+                        id: None,
                         realm_id: realm.id,
                         name: "admin-cli".to_string(),
                         client_id: "admin-cli".to_string(),
@@ -491,6 +494,7 @@ where
                     match self
                         .client_repository
                         .create_client(CreateClientRequest {
+                            id: None,
                             realm_id: r.id,
                             name: config.default_client_id.clone(),
                             client_id: config.default_client_id.clone(),

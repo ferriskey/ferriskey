@@ -171,6 +171,7 @@ where
         let client = self
             .client_repository
             .create_client(CreateClientRequest {
+                id: None,
                 realm_id: scope.id(),
                 name,
                 client_id: client_id.to_string(),

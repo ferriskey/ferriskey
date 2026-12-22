@@ -435,6 +435,7 @@ where
         // Clients in the new realm
         self.client_repository
             .create_client(CreateClientRequest {
+                id: None,
                 client_id: "admin-cli".to_string(),
                 client_type: ClientType::Public,
                 direct_access_grants_enabled: true,
@@ -459,6 +460,7 @@ where
         let account_client = self
             .client_repository
             .create_client(CreateClientRequest {
+                id: None,
                 client_id: "ferriskey-account".to_string(),
                 client_type: ClientType::Public,
                 direct_access_grants_enabled: false,
@@ -492,6 +494,7 @@ where
         let console_client = self
             .client_repository
             .create_client(CreateClientRequest {
+                id: None,
                 client_id: "security-admin-console".to_string(),
                 client_type: ClientType::Public,
                 direct_access_grants_enabled: false,
@@ -583,6 +586,7 @@ where
         let client = self
             .client_repository
             .create_client(CreateClientRequest {
+                id: None,
                 realm_id: master_scope.id(),
                 name: client_id.clone(),
                 client_id,

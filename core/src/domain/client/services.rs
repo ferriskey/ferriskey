@@ -65,6 +65,7 @@ use crate::domain::{
 };
 use ferriskey_aegis::ports::{ClientScopeMappingRepository, ClientScopeRepository};
 use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
+use ferriskey_domain::client::commands::{validate_supplied_client_secret, validate_supplied_uuid};
 use tracing::warn;
 
 #[derive(Clone, Debug)]
@@ -339,32 +340,73 @@ where
             })
             .map_err(|violation| CoreError::InvalidClientAuthentication(violation.to_string()))?;
 
-        let secret = (!input.public_client).then(generate_random_string);
+        if let Some(id) = input.id {
+            validate_supplied_uuid("id", id)?;
+        }
 
-        let client = self
-            .client_repository
-            .create_client(CreateClientRequest {
+        if input.service_account_user_id.is_some() && !input.service_account_enabled {
+            return Err(CoreError::ServiceAccountUserIdNotAllowed);
+        }
+
+        if let Some(service_account_user_id) = input.service_account_user_id {
+            validate_supplied_uuid("service_account_user_id", service_account_user_id)?;
+        }
+
+        let secret = match (input.public_client, input.secret) {
+            (true, Some(_)) => {
+                return Err(CoreError::InvalidInitialClientSecret(
+                    "a public client cannot have a secret".to_string(),
+                ));
+            }
+            (true, None) => None,
+            (false, Some(secret)) => {
+                validate_supplied_client_secret(&secret)?;
+                Some(secret)
+            }
+            (false, None) => Some(generate_random_string()),
+        };
+
+        let client_request = CreateClientRequest {
+            id: input.id,
+            realm_id,
+            name: input.name,
+            client_id: input.client_id.clone(),
+            secret,
+            enabled: input.enabled,
+            protocol: input.protocol,
+            public_client: input.public_client,
+            service_account_enabled: input.service_account_enabled,
+            direct_access_grants_enabled: input.direct_access_grants_enabled,
+            oauth_device_code_grant_enabled: input.oauth_device_code_grant_enabled,
+            token_exchange_enabled: input.token_exchange_enabled,
+            client_type: input.client_type,
+            require_pkce: input.require_pkce,
+            consent_required: input.consent_required,
+            registration_source: crate::domain::client::entities::ClientRegistrationSource::Admin,
+            auth,
+            tls_client_certificate_bound_access_tokens: input
+                .tls_client_certificate_bound_access_tokens,
+        };
+
+        let client = if input.service_account_enabled {
+            let service_account = CreateUserRequest {
+                id: input.service_account_user_id,
                 realm_id,
-                name: input.name,
-                client_id: input.client_id.clone(),
-                secret,
-                enabled: input.enabled,
-                protocol: input.protocol,
-                public_client: input.public_client,
-                service_account_enabled: input.service_account_enabled,
-                direct_access_grants_enabled: input.direct_access_grants_enabled,
-                oauth_device_code_grant_enabled: input.oauth_device_code_grant_enabled,
-                token_exchange_enabled: input.token_exchange_enabled,
-                client_type: input.client_type,
-                require_pkce: input.require_pkce,
-                consent_required: input.consent_required,
-                registration_source:
-                    crate::domain::client::entities::ClientRegistrationSource::Admin,
-                auth,
-                tls_client_certificate_bound_access_tokens: input
-                    .tls_client_certificate_bound_access_tokens,
-            })
-            .await?;
+                client_id: None,
+                username: format!("service-account-{}", input.client_id),
+                firstname: Some("Service".to_string()),
+                lastname: Some("Account".to_string()),
+                email: Some(format!("{}@serviceaccount.local", input.client_id)),
+                email_verified: true,
+                enabled: true,
+            };
+
+            self.client_repository
+                .create_client_with_service_account(client_request, service_account)
+                .await?
+        } else {
+            self.client_repository.create_client(client_request).await?
+        };
 
         let realm_scopes = self
             .client_scope_repository
@@ -378,26 +420,6 @@ where
             self.scope_mapping_repository
                 .assign_scope_to_client(client.id, scope.id, true, false)
                 .await?;
-        }
-
-        if input.service_account_enabled {
-            let service_account_username = format!("service-account-{}", input.client_id);
-            let service_account_email = format!("{}@serviceaccount.local", input.client_id);
-
-            self.user_repository
-                .create_user(CreateUserRequest {
-                    id: None,
-                    realm_id,
-                    client_id: Some(client.id),
-                    username: service_account_username,
-                    firstname: Some("Service".to_string()),
-                    lastname: Some("Account".to_string()),
-                    email: Some(service_account_email),
-                    email_verified: true,
-                    enabled: true,
-                })
-                .await
-                .map_err(|_| CoreError::InternalServerError)?;
         }
 
         self.webhook_repository
@@ -1770,12 +1792,15 @@ mod tests {
             .create_client(
                 identity,
                 CreateClientInput {
+                    id: None,
                     realm_name: "acme".to_string(),
                     name: "api".to_string(),
                     client_id: "api".to_string(),
                     client_type: ClientType::Confidential,
                     service_account_enabled: false,
+                    service_account_user_id: None,
                     public_client: false,
+                    secret: None,
                     protocol: AuthProtocol::OpenIdConnect,
                     enabled: true,
                     direct_access_grants_enabled: false,
@@ -2789,12 +2814,15 @@ mod tests {
             client_type: ClientType,
         ) -> CreateClientInput {
             CreateClientInput {
+                id: None,
                 realm_name: realm_name.to_string(),
                 name: client_id.to_string(),
                 client_id: client_id.to_string(),
                 client_type,
                 service_account_enabled: false,
+                service_account_user_id: None,
                 public_client: false,
+                secret: None,
                 protocol: AuthProtocol::OpenIdConnect,
                 enabled: true,
                 direct_access_grants_enabled: false,
@@ -2972,6 +3000,283 @@ mod tests {
                 )
                 .await
                 .expect("the suffix only carries authority in master");
+        }
+    }
+
+    mod supplied_creation_fields {
+        use super::*;
+
+        fn base_input() -> CreateClientInput {
+            CreateClientInput {
+                id: None,
+                realm_name: "acme".to_string(),
+                name: "migrated-app".to_string(),
+                client_id: "migrated-app".to_string(),
+                client_type: ClientType::Confidential,
+                service_account_enabled: false,
+                service_account_user_id: None,
+                public_client: false,
+                secret: None,
+                protocol: AuthProtocol::OpenIdConnect,
+                enabled: true,
+                direct_access_grants_enabled: false,
+                oauth_device_code_grant_enabled: false,
+                token_exchange_enabled: false,
+                consent_required: false,
+                require_pkce: true,
+                token_endpoint_auth_method: None,
+                jwks: None,
+                jwks_uri: None,
+                certificate_subject: None,
+                tls_client_certificate_bound_access_tokens: false,
+            }
+        }
+
+        fn expect_post_create_hooks(mocks: &mut Mocks) {
+            mocks
+                .client_scope
+                .expect_find_by_realm_id()
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(vec![]) }));
+            mocks
+                .security_event
+                .expect_store_event()
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(()) }));
+        }
+
+        #[tokio::test]
+        async fn forwards_supplied_id_service_account_user_id_and_secret_atomically() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+
+            let chosen_id = Uuid::new_v4();
+            let chosen_sa_id = Uuid::new_v4();
+            let chosen_secret = "migrated-client-secret-with-32-plus-chars".to_string();
+
+            let expected_secret = chosen_secret.clone();
+            let created_in = realm.clone();
+            mocks.client.expect_create_client().never();
+            mocks.user.expect_create_user().never();
+            mocks
+                .client
+                .expect_create_client_with_service_account()
+                .withf(move |req, sa| {
+                    req.id == Some(chosen_id)
+                        && req.secret.as_deref() == Some(expected_secret.as_str())
+                        && sa.id == Some(chosen_sa_id)
+                        && sa.username == "service-account-migrated-app"
+                })
+                .times(1)
+                .returning(move |req, _| {
+                    let mut client = stored_client(&created_in, false);
+                    client.id = req.id.expect("id forwarded");
+                    client.service_account_enabled = true;
+                    Box::pin(async move { Ok(client) })
+                });
+            expect_post_create_hooks(&mut mocks);
+
+            let mut input = base_input();
+            input.id = Some(chosen_id);
+            input.service_account_enabled = true;
+            input.service_account_user_id = Some(chosen_sa_id);
+            input.secret = Some(chosen_secret);
+
+            let client = mocks
+                .build()
+                .create_client(identity, input)
+                .await
+                .expect("client created with supplied migration fields");
+
+            assert_eq!(client.id, chosen_id);
+        }
+
+        #[tokio::test]
+        async fn omitting_supplied_fields_generates_secret_and_passes_none_ids() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+
+            let created_in = realm.clone();
+            mocks
+                .client
+                .expect_create_client_with_service_account()
+                .withf(|req, sa| {
+                    req.id.is_none()
+                        && req.secret.as_ref().is_some_and(|s| !s.is_empty())
+                        && sa.id.is_none()
+                })
+                .times(1)
+                .returning(move |_, _| {
+                    let client = stored_client(&created_in, false);
+                    Box::pin(async move { Ok(client) })
+                });
+            expect_post_create_hooks(&mut mocks);
+
+            let mut input = base_input();
+            input.service_account_enabled = true;
+
+            mocks
+                .build()
+                .create_client(identity, input)
+                .await
+                .expect("default creation succeeds");
+        }
+
+        #[tokio::test]
+        async fn rejects_service_account_user_id_when_service_account_disabled() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            mocks.client.expect_create_client().never();
+            mocks
+                .client
+                .expect_create_client_with_service_account()
+                .never();
+
+            let mut input = base_input();
+            input.service_account_enabled = false;
+            input.service_account_user_id = Some(Uuid::new_v4());
+
+            let err = mocks
+                .build()
+                .create_client(identity, input)
+                .await
+                .expect_err("service_account_user_id without service_account_enabled must fail");
+
+            assert!(matches!(err, CoreError::ServiceAccountUserIdNotAllowed));
+        }
+
+        #[tokio::test]
+        async fn rejects_secret_on_public_client() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            mocks.client.expect_create_client().never();
+
+            let mut input = base_input();
+            input.public_client = true;
+            input.client_type = ClientType::Public;
+            input.secret = Some("a".repeat(32));
+
+            let err = mocks
+                .build()
+                .create_client(identity, input)
+                .await
+                .expect_err("public client must refuse initial secret");
+
+            assert!(matches!(err, CoreError::InvalidInitialClientSecret(_)));
+        }
+
+        #[tokio::test]
+        async fn rejects_short_prefix_or_non_printable_initial_secret() {
+            for bad in [
+                "too-short".to_string(),
+                format!("fk1:{}", "a".repeat(32)),
+                format!("{}\n", "a".repeat(32)),
+            ] {
+                let realm = create_test_realm_with_name("acme");
+                let identity = create_test_user_identity_with_realm(&realm);
+                let mut mocks = Mocks::for_admin_of(&realm, &identity);
+                mocks.client.expect_create_client().never();
+
+                let mut input = base_input();
+                input.secret = Some(bad);
+
+                let err = mocks
+                    .build()
+                    .create_client(identity, input)
+                    .await
+                    .expect_err("invalid secret must fail");
+
+                assert!(matches!(err, CoreError::InvalidInitialClientSecret(_)));
+            }
+        }
+
+        #[tokio::test]
+        async fn rejects_nil_client_id_and_nil_service_account_user_id() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            mocks.client.expect_create_client().never();
+            let mut nil_client_id = base_input();
+            nil_client_id.id = Some(Uuid::nil());
+            let err = mocks
+                .build()
+                .create_client(identity.clone(), nil_client_id)
+                .await
+                .expect_err("nil client id must fail");
+            assert!(matches!(err, CoreError::InvalidSuppliedId(_)));
+
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            mocks
+                .client
+                .expect_create_client_with_service_account()
+                .never();
+            let mut nil_sa_id = base_input();
+            nil_sa_id.service_account_enabled = true;
+            nil_sa_id.service_account_user_id = Some(Uuid::nil());
+            let err = mocks
+                .build()
+                .create_client(identity, nil_sa_id)
+                .await
+                .expect_err("nil service_account_user_id must fail");
+            assert!(matches!(err, CoreError::InvalidSuppliedId(_)));
+        }
+
+        #[tokio::test]
+        async fn permission_gate_runs_before_validation_and_repository_calls() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::holding(&realm, &identity, &[]);
+            mocks.client.expect_create_client().never();
+            mocks
+                .client
+                .expect_create_client_with_service_account()
+                .never();
+
+            let mut input = base_input();
+            input.id = Some(Uuid::new_v4());
+            input.service_account_enabled = false;
+            input.service_account_user_id = Some(Uuid::new_v4());
+            input.secret = Some("short".to_string());
+
+            let err = mocks
+                .build()
+                .create_client(identity, input)
+                .await
+                .expect_err("unprivileged caller must get Forbidden");
+
+            assert!(matches!(err, CoreError::Forbidden(_)));
+        }
+
+        #[tokio::test]
+        async fn conflict_on_atomic_insert_skips_scopes_and_events() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+
+            mocks
+                .client
+                .expect_create_client_with_service_account()
+                .times(1)
+                .returning(|_, _| Box::pin(async { Err(CoreError::UserIdAlreadyExists) }));
+            mocks.client_scope.expect_find_by_realm_id().never();
+            mocks.security_event.expect_store_event().never();
+
+            let mut input = base_input();
+            input.service_account_enabled = true;
+            input.service_account_user_id = Some(Uuid::new_v4());
+
+            let err = mocks
+                .build()
+                .create_client(identity, input)
+                .await
+                .expect_err("conflict must propagate");
+
+            assert!(matches!(err, CoreError::UserIdAlreadyExists));
         }
     }
 }

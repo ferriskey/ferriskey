@@ -35,6 +35,7 @@ pub struct CreatedClientResponse {
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),
+        (status = 409, description = "Conflict — a client or service account user with the supplied identifier already exists", body = ApiErrorResponse),
     ),
     params(
         ("realm_name" = String, Path, description = "Realm name"),
@@ -59,14 +60,17 @@ pub async fn create_client(
         .create_client(
             identity,
             CreateClientInput {
+                id: payload.id,
                 client_id: payload.client_id,
                 client_type: payload.client_type,
                 public_client: payload.public_client,
+                secret: payload.secret,
                 realm_name,
                 enabled: payload.enabled,
                 name: payload.name,
                 protocol: payload.protocol,
                 service_account_enabled: payload.service_account_enabled,
+                service_account_user_id: payload.service_account_user_id,
                 direct_access_grants_enabled: payload.direct_access_grants_enabled,
                 oauth_device_code_grant_enabled: payload.oauth_device_code_grant_enabled,
                 token_exchange_enabled: payload.token_exchange_enabled,
