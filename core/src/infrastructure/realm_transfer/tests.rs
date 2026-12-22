@@ -817,6 +817,26 @@ async fn password_login_settings_and_exempt_role_round_trip() {
     let target = instance(RING_B).await;
     let seeded = seed(&source, "acme").await;
 
+    let provider_id = Uuid::new_v4();
+    let provider_secret = source
+        .cipher
+        .seal(
+            IDENTITY_PROVIDER_SECRET_PURPOSE,
+            &provider_id.to_string(),
+            "provider-secret",
+        )
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO identity_providers (id, realm_id, alias, provider_id, enabled, config) \
+         VALUES ($1, $2, 'upstream', 'oidc', true, jsonb_build_object('client_id', 'fk', 'client_secret', $3::text))",
+    )
+    .bind(provider_id)
+    .bind(seeded.realm.id)
+    .bind(provider_secret)
+    .execute(&source.pool)
+    .await
+    .expect("insert enabled idp");
+
     sqlx::query(
         "UPDATE realm_settings \
          SET password_login_enabled = false, password_login_exempt_role_id = $1 \
@@ -842,6 +862,32 @@ async fn password_login_settings_and_exempt_role_round_trip() {
 
     assert!(!enabled);
     assert_eq!(exempt_role_id, Some(seeded.role_id));
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn importing_password_login_disabled_without_enabled_idp_is_refused() {
+    let source = instance(RING_A).await;
+    let target = instance(RING_B).await;
+    let seeded = seed(&source, "acme").await;
+    let mut rows = export(&source, &seeded.realm).await;
+
+    let settings = rows
+        .iter_mut()
+        .find(|row| row.table == "realm_settings")
+        .expect("realm_settings row");
+    settings
+        .row
+        .insert("password_login_enabled".to_string(), false.into());
+
+    let refused = import(&target, &seeded.realm, rows).await;
+    assert!(
+        matches!(
+            refused,
+            Err(CoreError::PasswordLoginRequiresIdentityProvider)
+        ),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test]
