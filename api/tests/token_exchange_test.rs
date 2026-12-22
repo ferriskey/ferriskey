@@ -42,6 +42,7 @@ mod tests {
     const USERNAME: &str = "alice";
     const PASSWORD: &str = "Exchange-Passw0rd!";
     const ACCESS_TOKEN_URN: &str = "urn:ietf:params:oauth:token-type:access_token";
+    const REFRESH_TOKEN_URN: &str = "urn:ietf:params:oauth:token-type:refresh_token";
 
     fn env_or(key: &str, default: &str) -> String {
         env::var(key).unwrap_or_else(|_| default.to_string())
@@ -56,7 +57,9 @@ mod tests {
 
     struct SharedContext {
         app: std::sync::Mutex<Router>,
+        opaque_app: std::sync::Mutex<Router>,
         service: ApplicationService,
+        pool: sqlx::PgPool,
     }
 
     static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
@@ -119,6 +122,18 @@ mod tests {
             .await
             .expect("run migrations");
 
+        let db_config = DatabaseConfig {
+            host: db_host,
+            port: db_port,
+            username: db_user,
+            password: db_password,
+            name: db_name,
+            schema: schema.clone(),
+            max_connections: 100,
+            min_connections: 5,
+            statement_timeout: None,
+        };
+
         let service = create_service(FerriskeyConfig {
             webhook_allow_private_endpoints: false,
             client_metadata_allow_private_endpoints: false,
@@ -128,17 +143,7 @@ mod tests {
             refresh_token_format: Default::default(),
             refresh_token_commit: Default::default(),
             webapp_url: WEBAPP_URL.to_string(),
-            database: DatabaseConfig {
-                host: db_host,
-                port: db_port,
-                username: db_user,
-                password: db_password,
-                name: db_name,
-                schema: schema.clone(),
-                max_connections: 100,
-                min_connections: 5,
-                statement_timeout: None,
-            },
+            database: db_config.clone(),
         })
         .await
         .expect("create service");
@@ -155,12 +160,30 @@ mod tests {
             .await
             .expect("initialize application");
 
+        let opaque_service = create_service(FerriskeyConfig {
+            webhook_allow_private_endpoints: false,
+            client_metadata_allow_private_endpoints: false,
+            revocation_allow_private_endpoints: false,
+            config_cache_ttl_seconds: 0,
+            password_hashing: PasswordHashingCost::default(),
+            refresh_token_format: ferriskey_core::domain::common::RefreshTokenFormat::Opaque,
+            refresh_token_commit: Default::default(),
+            webapp_url: WEBAPP_URL.to_string(),
+            database: db_config,
+        })
+        .await
+        .expect("create opaque service");
+
         let state = AppState::new(Arc::new(Args::default()), service.clone());
         let app = router(state).expect("build router");
+        let opaque_state = AppState::new(Arc::new(Args::default()), opaque_service);
+        let opaque_app = router(opaque_state).expect("build opaque router");
 
         let ctx = SharedContext {
             app: std::sync::Mutex::new(app),
+            opaque_app: std::sync::Mutex::new(opaque_app),
             service,
+            pool,
         };
 
         seed(&ctx).await;
@@ -224,6 +247,15 @@ mod tests {
             .expect("router mutex poisoned")
             .clone();
         TestServer::new(app).expect("create test server")
+    }
+
+    fn make_opaque_server() -> TestServer {
+        let app = shared_ctx()
+            .opaque_app
+            .lock()
+            .expect("opaque router mutex poisoned")
+            .clone();
+        TestServer::new(app).expect("create opaque test server")
     }
 
     fn auth_header(token: &str) -> HeaderValue {
@@ -683,7 +715,20 @@ mod tests {
             let variants = schemas["TokenResponse"]["oneOf"].to_string();
             assert!(variants.contains("JwtToken"), "{variants}");
             assert!(variants.contains("TokenExchangeOutput"), "{variants}");
-            assert!(schemas.get("TokenExchangeOutput").is_some());
+            let output_props = &schemas["TokenExchangeOutput"]["properties"];
+            assert!(output_props.get("refresh_token").is_some());
+            assert!(output_props.get("refresh_expires_in").is_some());
+
+            assert!(
+                schemas["TokenExchangePolicy"]["properties"]
+                    .get("allow_refresh_token")
+                    .is_some()
+            );
+            assert!(
+                schemas["CreateTokenExchangePolicyValidator"]["properties"]
+                    .get("allow_refresh_token")
+                    .is_some()
+            );
 
             let unauthorized = schemas["TokenUnauthorizedResponse"]["oneOf"].to_string();
             assert!(unauthorized.contains("ApiErrorResponse"), "{unauthorized}");
@@ -1130,6 +1175,1407 @@ mod tests {
             let mut expected = link.clone();
             expected["act"] = link;
             assert_eq!(issued["act"], expected);
+        });
+    }
+
+    async fn create_policy_with_refresh(
+        server: &TestServer,
+        client: &TestClient,
+        audience: &TestClient,
+        allowed_scopes: &[&str],
+        allow_impersonation: bool,
+        allow_delegation: bool,
+        allow_refresh_token: bool,
+    ) -> String {
+        let master = master_token(server).await;
+        let response = server
+            .post(&format!(
+                "/realms/{REALM}/clients/{}/token-exchange-policies",
+                client.uuid
+            ))
+            .add_header("Authorization", auth_header(&master))
+            .json(&json!({
+                "target_audience": audience.client_id,
+                "allowed_scopes": allowed_scopes,
+                "allow_impersonation": allow_impersonation,
+                "allow_delegation": allow_delegation,
+                "allow_refresh_token": allow_refresh_token,
+            }))
+            .await;
+        assert_eq!(response.status_code(), 201, "{}", response.text());
+        response.json::<Value>()["id"]
+            .as_str()
+            .expect("policy id")
+            .to_string()
+    }
+
+    async fn create_test_user(server: &TestServer, prefix: &str) -> (String, String, String) {
+        let master = master_token(server).await;
+        let username = format!("{prefix}-{}", Uuid::new_v4().simple());
+        let password = format!("Pass-{prefix}-123!");
+
+        let response = server
+            .post(&format!("/realms/{REALM}/users"))
+            .add_header("Authorization", auth_header(&master))
+            .json(&json!({
+                "username": username,
+                "firstname": prefix,
+                "lastname": "Exchange",
+                "email": format!("{username}@exchange.local"),
+                "email_verified": true,
+            }))
+            .await;
+        assert_eq!(response.status_code(), 200, "{}", response.text());
+        let user_id = response.json::<Value>()["data"]["id"]
+            .as_str()
+            .expect("user id")
+            .to_string();
+
+        let response = server
+            .put(&format!("/realms/{REALM}/users/{user_id}/reset-password"))
+            .add_header("Authorization", auth_header(&master))
+            .json(&json!({
+                "value": password,
+                "temporary": false,
+                "credential_type": "password",
+            }))
+            .await;
+        assert_eq!(response.status_code(), 200, "{}", response.text());
+
+        (user_id, username, password)
+    }
+
+    async fn exchange_for_refresh(
+        server: &TestServer,
+        client: &TestClient,
+        subject_token: &str,
+        audience: Option<&TestClient>,
+        scope: Option<&str>,
+        actor_token: Option<&str>,
+    ) -> axum_test::TestResponse {
+        let mut form = vec![
+            ("grant_type", TOKEN_EXCHANGE_GRANT),
+            ("client_id", client.client_id.as_str()),
+            ("client_secret", client.secret.as_str()),
+            ("subject_token", subject_token),
+            ("subject_token_type", ACCESS_TOKEN_URN),
+            ("requested_token_type", REFRESH_TOKEN_URN),
+        ];
+        if let Some(audience) = audience {
+            form.push(("audience", audience.client_id.as_str()));
+        }
+        if let Some(scope) = scope {
+            form.push(("scope", scope));
+        }
+        if let Some(actor_token) = actor_token {
+            form.push(("actor_token", actor_token));
+            form.push(("actor_token_type", ACCESS_TOKEN_URN));
+        }
+        server.post(&token_path()).form(&form).await
+    }
+
+    async fn refresh_grant(
+        server: &TestServer,
+        client: &TestClient,
+        refresh_token: &str,
+        scope: Option<&str>,
+        resource: Option<&str>,
+    ) -> axum_test::TestResponse {
+        let mut form = vec![
+            ("grant_type", "refresh_token"),
+            ("client_id", client.client_id.as_str()),
+            ("client_secret", client.secret.as_str()),
+            ("refresh_token", refresh_token),
+        ];
+        if let Some(scope) = scope {
+            form.push(("scope", scope));
+        }
+        if let Some(resource) = resource {
+            form.push(("resource", resource));
+        }
+        server.post(&token_path()).form(&form).await
+    }
+
+    async fn list_security_events(server: &TestServer, event_type: &str) -> Vec<Value> {
+        let master = master_token(server).await;
+        let response = server
+            .get(&format!(
+                "/realms/{REALM}/seawatch/v1/security-events?event_types={event_type}&limit=100"
+            ))
+            .add_header("Authorization", auth_header(&master))
+            .await;
+        assert_eq!(response.status_code(), 200, "{}", response.text());
+        response.json::<Value>()["data"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn refresh_token_exchange_is_refused_by_default_and_without_audience() {
+        rt().block_on(async {
+            let server = make_server();
+            let gateway = create_client(&server, "gateway", true).await;
+            let orders = create_client(&server, "orders", false).await;
+            create_policy(&server, &gateway, &orders, &["profile"], true, false).await;
+            let subject_token = subject_token_for(&server, &gateway).await;
+
+            // Policy has allow_refresh_token = false (default).
+            let refused_by_policy = exchange_for_refresh(
+                &server,
+                &gateway,
+                &subject_token,
+                Some(&orders),
+                Some("profile"),
+                None,
+            )
+            .await;
+            assert_oauth_error(&refused_by_policy, 400, "unsupported_token_type");
+
+            // Downscoping without an audience cannot obtain a refresh token.
+            let refused_no_aud = exchange_for_refresh(
+                &server,
+                &gateway,
+                &subject_token,
+                None,
+                Some("profile"),
+                None,
+            )
+            .await;
+            assert_oauth_error(&refused_no_aud, 400, "unsupported_token_type");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn exchanged_refresh_token_outlives_short_subject_token_is_capped_by_session_and_rotates() {
+        rt().block_on(async {
+            for server in [make_server(), make_opaque_server()] {
+                let gateway = create_client(&server, "gateway", true).await;
+                let orders = create_client(&server, "orders", false).await;
+                let other = create_client(&server, "other", true).await;
+                let master = master_token(&server).await;
+
+                // Make gateway's access tokens short-lived (30s) while its refresh token
+                // lifetime is long (7200s), so the SSO session cap is exercised.
+                let updated = server
+                    .patch(&format!("/realms/{REALM}/clients/{}", gateway.uuid))
+                    .add_header("Authorization", auth_header(&master))
+                    .json(&json!({
+                        "access_token_lifetime": 30,
+                        "refresh_token_lifetime": 7200,
+                    }))
+                    .await;
+                assert_eq!(updated.status_code(), 200, "{}", updated.text());
+
+                let policy_id = create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &orders,
+                    &["openid", "profile", "email"],
+                    true,
+                    false,
+                    true,
+                )
+                .await;
+
+                let subject_token = subject_token_for(&server, &gateway).await;
+                let subject_claims = claims(&subject_token);
+                let sid = Uuid::parse_str(subject_claims["sid"].as_str().expect("sid"))
+                    .expect("sid uuid");
+
+                // Cap the SSO session to 1200s from now (< 7200s refresh_token_lifetime,
+                // >> 30s subject access_token_lifetime).
+                sqlx::query(
+                    "UPDATE user_sessions SET expires_at = (NOW() AT TIME ZONE 'UTC') + INTERVAL '1200 seconds' WHERE id = $1",
+                )
+                .bind(sid)
+                .execute(&shared_ctx().pool)
+                .await
+                .expect("cap user session expiry");
+
+                let exchanged = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&orders),
+                    Some("openid profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
+                let body: Value = exchanged.json();
+
+                assert_eq!(body["issued_token_type"], json!(REFRESH_TOKEN_URN));
+                assert_eq!(body["token_type"], json!("Bearer"));
+                let expires_in = body["expires_in"].as_i64().expect("expires_in");
+                let refresh_expires_in = body["refresh_expires_in"]
+                    .as_i64()
+                    .expect("refresh_expires_in");
+                assert!(expires_in <= 30, "initial access token capped by subject: {expires_in}");
+                assert!(
+                    refresh_expires_in > 600 && refresh_expires_in <= 1205,
+                    "refresh token outlives 30s subject token and is capped by 1200s session: {refresh_expires_in}"
+                );
+                let rt1 = body["refresh_token"]
+                    .as_str()
+                    .expect("refresh_token")
+                    .to_string();
+
+                // Another client cannot refresh it.
+                let wrong_client = refresh_grant(&server, &other, &rt1, None, None).await;
+                assert_oauth_error(&wrong_client, 400, "invalid_grant");
+
+                // Scope widening beyond the exchanged grant is refused without killing rt1.
+                let widened = refresh_grant(&server, &gateway, &rt1, Some("openid email"), None).await;
+                assert_oauth_error(&widened, 400, "invalid_grant");
+
+                // offline_access on refresh is refused.
+                let offline =
+                    refresh_grant(&server, &gateway, &rt1, Some("openid offline_access"), None)
+                        .await;
+                assert_oauth_error(&offline, 400, "invalid_grant");
+
+                // Adding resource on refresh of an exchanged token is refused.
+                let with_resource = refresh_grant(
+                    &server,
+                    &gateway,
+                    &rt1,
+                    None,
+                    Some("https://orders.example.com"),
+                )
+                .await;
+                assert_oauth_error(&with_resource, 400, "invalid_grant");
+
+                // Narrowing scope on refresh succeeds and mints an access token for the
+                // target audience with the narrower scope and a rotated refresh token.
+                let refreshed =
+                    refresh_grant(&server, &gateway, &rt1, Some("profile"), None).await;
+                assert_eq!(refreshed.status_code(), 200, "{}", refreshed.text());
+                let refreshed_body: Value = refreshed.json();
+                let access2 = claims(
+                    refreshed_body["access_token"]
+                        .as_str()
+                        .expect("refreshed access_token"),
+                );
+                assert_eq!(access2["aud"], json!([orders.client_id]));
+                assert_eq!(access2["azp"], json!(gateway.client_id));
+                assert_eq!(access2["sub"], subject_claims["sub"]);
+                assert_eq!(access2["sid"], subject_claims["sid"]);
+                assert_eq!(access2["scope"], json!("profile"));
+                assert!(access2.get("email").is_none(), "narrowed scope drops email: {access2}");
+                assert_eq!(access2["preferred_username"], json!(USERNAME));
+                assert!(
+                    refreshed_body.get("id_token").is_none(),
+                    "exchanged refresh must not mint an id_token"
+                );
+                let rt2 = refreshed_body["refresh_token"]
+                    .as_str()
+                    .expect("rotated refresh_token")
+                    .to_string();
+                assert_ne!(rt2, rt1);
+                let rotated_refresh_expires_in = refreshed_body["refresh_expires_in"]
+                    .as_i64()
+                    .expect("rotated refresh_expires_in");
+                assert!(
+                    rotated_refresh_expires_in <= 1205,
+                    "rotated refresh token stays capped by session: {rotated_refresh_expires_in}"
+                );
+
+                // Replaying rt1 triggers reuse detection and revokes the whole family (including rt2).
+                let replay = refresh_grant(&server, &gateway, &rt1, None, None).await;
+                assert_oauth_error(&replay, 400, "invalid_grant");
+                let revoked_successor = refresh_grant(&server, &gateway, &rt2, None, None).await;
+                assert_oauth_error(&revoked_successor, 400, "invalid_grant");
+
+                // Verify SeaWatch audit events record refresh_token_issued and exchanged_token_refreshed.
+                let exchange_events = list_security_events(&server, "token_exchanged").await;
+                assert!(
+                    exchange_events.iter().any(|ev| {
+                        ev["status"] == "success"
+                            && ev["details"]["policy_id"] == policy_id
+                            && ev["details"]["refresh_token_issued"] == json!(true)
+                    }),
+                    "expected TokenExchanged event with refresh_token_issued=true for policy {policy_id}"
+                );
+
+                let refresh_events =
+                    list_security_events(&server, "exchanged_token_refreshed").await;
+                assert!(
+                    refresh_events.iter().any(|ev| {
+                        ev["status"] == "success"
+                            && ev["details"]["policy_id"] == policy_id
+                            && ev["details"]["audience"] == orders.client_id
+                            && ev["details"]["scope"] == "profile"
+                    }),
+                    "expected ExchangedTokenRefreshed event for policy {policy_id}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn delegated_exchanged_refresh_token_preserves_act_claim_across_rotations() {
+        rt().block_on(async {
+            for server in [make_server(), make_opaque_server()] {
+                let gateway = create_client_with(&server, "gateway", true, true).await;
+                let orders = create_client(&server, "orders", false).await;
+                create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &orders,
+                    &["openid", "profile"],
+                    false,
+                    true,
+                    true,
+                )
+                .await;
+
+                let subject_token = subject_token_for(&server, &gateway).await;
+                let actor_token = service_token(&server, &gateway).await;
+                let expected_act = json!({
+                    "sub": claims(&actor_token)["sub"],
+                    "client_id": gateway.client_id,
+                });
+
+                let exchanged = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&orders),
+                    Some("profile"),
+                    Some(&actor_token),
+                )
+                .await;
+                assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
+                let body: Value = exchanged.json();
+                assert_eq!(
+                    claims(body["access_token"].as_str().expect("access_token"))["act"],
+                    expected_act
+                );
+                let rt1 = body["refresh_token"].as_str().expect("rt1").to_string();
+
+                let r1 = refresh_grant(&server, &gateway, &rt1, None, None).await;
+                assert_eq!(r1.status_code(), 200, "{}", r1.text());
+                let r1_body: Value = r1.json();
+                assert_eq!(
+                    claims(r1_body["access_token"].as_str().expect("at2"))["act"],
+                    expected_act
+                );
+                let rt2 = r1_body["refresh_token"].as_str().expect("rt2").to_string();
+
+                let r2 = refresh_grant(&server, &gateway, &rt2, None, None).await;
+                assert_eq!(r2.status_code(), 200, "{}", r2.text());
+                let r2_body: Value = r2.json();
+                let at3 = claims(r2_body["access_token"].as_str().expect("at3"));
+                assert_eq!(at3["act"], expected_act);
+                assert_eq!(at3["aud"], json!([orders.client_id]));
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn client_credentials_subject_fails_refresh_request_but_still_exchanges_access_token() {
+        rt().block_on(async {
+            let server = make_server();
+            let gateway = create_client_with(&server, "gateway", true, true).await;
+            let orders = create_client(&server, "orders", false).await;
+            create_policy_with_refresh(
+                &server,
+                &gateway,
+                &orders,
+                &["openid", "profile"],
+                true,
+                false,
+                true,
+            )
+            .await;
+
+            let cc_token = service_token(&server, &gateway).await;
+            assert!(claims(&cc_token).get("sid").is_none());
+
+            // Requesting a refresh token with a session-less client_credentials subject fails.
+            let refused =
+                exchange_for_refresh(&server, &gateway, &cc_token, Some(&orders), None, None).await;
+            assert_oauth_error(&refused, 400, "invalid_request");
+
+            // Plain access-token exchange with client_credentials keeps working unchanged.
+            let allowed = exchange_for_audience(&server, &gateway, &cc_token, &orders).await;
+            assert_eq!(allowed.status_code(), 200, "{}", allowed.text());
+            let body: Value = allowed.json();
+            assert_eq!(body["issued_token_type"], json!(ACCESS_TOKEN_URN));
+            assert!(body.get("refresh_token").is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn offline_access_is_still_refused_when_allow_refresh_token_is_true() {
+        rt().block_on(async {
+            let server = make_server();
+            let gateway = create_client(&server, "gateway", true).await;
+            let orders = create_client(&server, "orders", false).await;
+            create_policy_with_refresh(
+                &server,
+                &gateway,
+                &orders,
+                &["openid", "offline_access"],
+                true,
+                false,
+                true,
+            )
+            .await;
+            let subject_token = subject_token_for(&server, &gateway).await;
+
+            let refused = exchange_for_refresh(
+                &server,
+                &gateway,
+                &subject_token,
+                Some(&orders),
+                Some("offline_access"),
+                None,
+            )
+            .await;
+            assert_oauth_error(&refused, 400, "invalid_scope");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn deleting_or_disabling_policy_stops_exchanged_refresh() {
+        rt().block_on(async {
+            for server in [make_server(), make_opaque_server()] {
+                let master = master_token(&server).await;
+                let gateway = create_client(&server, "gateway", true).await;
+                let orders = create_client(&server, "orders", false).await;
+                let billing = create_client(&server, "billing", false).await;
+
+                let orders_policy = create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &orders,
+                    &["profile"],
+                    true,
+                    false,
+                    true,
+                )
+                .await;
+                let billing_policy = create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &billing,
+                    &["profile"],
+                    true,
+                    false,
+                    true,
+                )
+                .await;
+
+                let subject_token = subject_token_for(&server, &gateway).await;
+
+                // 1) Deleting the policy immediately invalidates the exchanged refresh token.
+                let ex1 = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&orders),
+                    Some("profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(ex1.status_code(), 200, "{}", ex1.text());
+                let rt_deleted_policy = ex1.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt")
+                    .to_string();
+
+                let deleted = server
+                    .delete(&format!(
+                        "/realms/{REALM}/clients/{}/token-exchange-policies/{orders_policy}",
+                        gateway.uuid
+                    ))
+                    .add_header("Authorization", auth_header(&master))
+                    .await;
+                assert!(deleted.status_code().is_success(), "{}", deleted.text());
+
+                let refused_deleted =
+                    refresh_grant(&server, &gateway, &rt_deleted_policy, None, None).await;
+                assert_oauth_error(&refused_deleted, 400, "invalid_grant");
+
+                // 2) Turning allow_refresh_token off invalidates the exchanged refresh token.
+                let ex2 = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&billing),
+                    Some("profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(ex2.status_code(), 200, "{}", ex2.text());
+                let rt_disabled_flag = ex2.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt")
+                    .to_string();
+
+                let billing_policy_uuid = Uuid::parse_str(&billing_policy).expect("policy uuid");
+                sqlx::query(
+                    "UPDATE token_exchange_policies SET allow_refresh_token = FALSE WHERE id = $1",
+                )
+                .bind(billing_policy_uuid)
+                .execute(&shared_ctx().pool)
+                .await
+                .expect("disable allow_refresh_token");
+
+                let refused_disabled =
+                    refresh_grant(&server, &gateway, &rt_disabled_flag, None, None).await;
+                assert_oauth_error(&refused_disabled, 400, "invalid_grant");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn session_logout_revocation_password_reset_and_user_disable_cut_off_exchanged_refresh() {
+        rt().block_on(async {
+            for server in [make_server(), make_opaque_server()] {
+                let master = master_token(&server).await;
+                let gateway = create_client(&server, "gateway", true).await;
+                let orders = create_client(&server, "orders", false).await;
+                create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &orders,
+                    &["openid", "profile"],
+                    true,
+                    false,
+                    true,
+                )
+                .await;
+
+                // 1) OIDC logout cuts off the exchanged refresh token.
+                let grant = password_grant(&server, &gateway).await;
+                let access = grant["access_token"].as_str().expect("access");
+                let id_token = grant["id_token"].as_str().expect("id_token");
+                let ex = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    access,
+                    Some(&orders),
+                    Some("profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(ex.status_code(), 200, "{}", ex.text());
+                let rt_logout = ex.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt")
+                    .to_string();
+
+                let logout = server
+                    .post(&format!("/realms/{REALM}/protocol/openid-connect/logout"))
+                    .form(&[("id_token_hint", id_token)])
+                    .await;
+                assert!(
+                    logout.status_code().is_success() || logout.status_code().is_redirection(),
+                    "logout failed: {}",
+                    logout.text()
+                );
+                let after_logout = refresh_grant(&server, &gateway, &rt_logout, None, None).await;
+                assert_oauth_error(&after_logout, 400, "invalid_grant");
+
+                // 2) Admin session revocation cuts off the exchanged refresh token.
+                let (user_id, username, password) = create_test_user(&server, "revoke").await;
+                let subject_token = password_token(
+                    &server,
+                    REALM,
+                    &gateway.client_id,
+                    Some(&gateway.secret),
+                    &username,
+                    &password,
+                )
+                .await;
+                let sid = claims(&subject_token)["sid"]
+                    .as_str()
+                    .expect("sid")
+                    .to_string();
+                let ex = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&orders),
+                    Some("profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(ex.status_code(), 200, "{}", ex.text());
+                let rt_admin_revoke = ex.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt")
+                    .to_string();
+
+                let revoked = server
+                    .delete(&format!("/realms/{REALM}/users/{user_id}/sessions/{sid}"))
+                    .add_header("Authorization", auth_header(&master))
+                    .await;
+                assert!(revoked.status_code().is_success(), "{}", revoked.text());
+                let after_revoke =
+                    refresh_grant(&server, &gateway, &rt_admin_revoke, None, None).await;
+                assert_oauth_error(&after_revoke, 400, "invalid_grant");
+
+                // 3) Password reset revokes the user's sessions and cuts off the exchanged refresh token.
+                let subject_token = password_token(
+                    &server,
+                    REALM,
+                    &gateway.client_id,
+                    Some(&gateway.secret),
+                    &username,
+                    &password,
+                )
+                .await;
+                let ex = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&orders),
+                    Some("profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(ex.status_code(), 200, "{}", ex.text());
+                let rt_pw_reset = ex.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt")
+                    .to_string();
+
+                let new_password = "New-Password-456!";
+                let reset = server
+                    .put(&format!("/realms/{REALM}/users/{user_id}/reset-password"))
+                    .add_header("Authorization", auth_header(&master))
+                    .json(&json!({
+                        "value": new_password,
+                        "temporary": false,
+                        "credential_type": "password",
+                    }))
+                    .await;
+                assert_eq!(reset.status_code(), 200, "{}", reset.text());
+                let after_reset = refresh_grant(&server, &gateway, &rt_pw_reset, None, None).await;
+                assert_oauth_error(&after_reset, 400, "invalid_grant");
+
+                // 4) Disabling the account cuts off the exchanged refresh token.
+                let subject_token = password_token(
+                    &server,
+                    REALM,
+                    &gateway.client_id,
+                    Some(&gateway.secret),
+                    &username,
+                    new_password,
+                )
+                .await;
+                let ex = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&orders),
+                    Some("profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(ex.status_code(), 200, "{}", ex.text());
+                let rt_disabled_user = ex.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt")
+                    .to_string();
+
+                let disable = server
+                    .put(&format!("/realms/{REALM}/users/{user_id}"))
+                    .add_header("Authorization", auth_header(&master))
+                    .json(&json!({
+                        "firstname": "revoke",
+                        "lastname": "Exchange",
+                        "email": format!("{username}@exchange.local"),
+                        "email_verified": true,
+                        "enabled": false,
+                    }))
+                    .await;
+                assert_eq!(disable.status_code(), 200, "{}", disable.text());
+                let after_disable =
+                    refresh_grant(&server, &gateway, &rt_disabled_user, None, None).await;
+                assert_oauth_error(&after_disable, 400, "invalid_grant");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn scope_narrowing_persists_irreversibly_across_exchanged_rotations() {
+        rt().block_on(async {
+            for server in [make_server(), make_opaque_server()] {
+                let gateway = create_client(&server, "gateway", true).await;
+                let orders = create_client(&server, "orders", false).await;
+                create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &orders,
+                    &["openid", "profile", "email"],
+                    true,
+                    false,
+                    true,
+                )
+                .await;
+
+                let subject_token = subject_token_for(&server, &gateway).await;
+                let exchanged = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&orders),
+                    Some("openid profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
+                let rt1 = exchanged.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt1")
+                    .to_string();
+
+                // Rotation 1: narrow from "openid profile" to "profile".
+                let r1 = refresh_grant(&server, &gateway, &rt1, Some("profile"), None).await;
+                assert_eq!(r1.status_code(), 200, "{}", r1.text());
+                let r1_body: Value = r1.json();
+                assert_eq!(
+                    claims(r1_body["access_token"].as_str().expect("at2"))["scope"],
+                    json!("profile")
+                );
+                let rt2 = r1_body["refresh_token"].as_str().expect("rt2").to_string();
+
+                // Trying to widen back to "openid profile" on rt2 must fail.
+                let widen =
+                    refresh_grant(&server, &gateway, &rt2, Some("openid profile"), None).await;
+                assert_oauth_error(&widen, 400, "invalid_grant");
+
+                // Rotation 2 without explicit scope must keep only "profile", not widen back.
+                let r2 = refresh_grant(&server, &gateway, &rt2, None, None).await;
+                assert_eq!(r2.status_code(), 200, "{}", r2.text());
+                let r2_body: Value = r2.json();
+                assert_eq!(
+                    claims(r2_body["access_token"].as_str().expect("at3"))["scope"],
+                    json!("profile")
+                );
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn disabling_delegation_or_impersonation_on_policy_blocks_existing_exchanged_refresh() {
+        rt().block_on(async {
+            for server in [make_server(), make_opaque_server()] {
+                let gateway = create_client_with(&server, "gateway", true, true).await;
+                let orders = create_client(&server, "orders", false).await;
+                let billing = create_client(&server, "billing", false).await;
+
+                let imp_policy = create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &orders,
+                    &["profile"],
+                    true,
+                    true,
+                    true,
+                )
+                .await;
+                let del_policy = create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &billing,
+                    &["profile"],
+                    true,
+                    true,
+                    true,
+                )
+                .await;
+
+                let subject_token = subject_token_for(&server, &gateway).await;
+                let actor_token = service_token(&server, &gateway).await;
+
+                // 1) Impersonation refresh token stops working once allow_impersonation = FALSE,
+                // even though allow_refresh_token and allow_delegation remain TRUE.
+                let ex_imp = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&orders),
+                    Some("profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(ex_imp.status_code(), 200, "{}", ex_imp.text());
+                let rt_imp = ex_imp.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt_imp")
+                    .to_string();
+
+                sqlx::query(
+                    "UPDATE token_exchange_policies SET allow_impersonation = FALSE WHERE id = $1",
+                )
+                .bind(Uuid::parse_str(&imp_policy).expect("uuid"))
+                .execute(&shared_ctx().pool)
+                .await
+                .expect("disable impersonation");
+
+                let refused_imp = refresh_grant(&server, &gateway, &rt_imp, None, None).await;
+                assert_oauth_error(&refused_imp, 400, "invalid_grant");
+
+                // 2) Delegation refresh token stops working once allow_delegation = FALSE,
+                // even though allow_refresh_token and allow_impersonation remain TRUE.
+                let ex_del = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&billing),
+                    Some("profile"),
+                    Some(&actor_token),
+                )
+                .await;
+                assert_eq!(ex_del.status_code(), 200, "{}", ex_del.text());
+                let rt_del = ex_del.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt_del")
+                    .to_string();
+
+                sqlx::query(
+                    "UPDATE token_exchange_policies SET allow_delegation = FALSE WHERE id = $1",
+                )
+                .bind(Uuid::parse_str(&del_policy).expect("uuid"))
+                .execute(&shared_ctx().pool)
+                .await
+                .expect("disable delegation");
+
+                let refused_del = refresh_grant(&server, &gateway, &rt_del, None, None).await;
+                assert_oauth_error(&refused_del, 400, "invalid_grant");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn initial_exchanged_access_token_is_capped_by_session_expiry_and_recreated_target_client_is_rejected()
+     {
+        rt().block_on(async {
+            for server in [make_server(), make_opaque_server()] {
+                let master = master_token(&server).await;
+                let gateway = create_client(&server, "gateway", true).await;
+                let target_client_id = format!("recreated-target-{}", Uuid::new_v4().simple());
+
+                let create_target = |cid: &str| {
+                    let server = &server;
+                    let master = &master;
+                    let cid = cid.to_string();
+                    async move {
+                        let resp = server
+                            .post(&format!("/realms/{REALM}/clients"))
+                            .add_header("Authorization", auth_header(master))
+                            .json(&json!({
+                                "client_id": cid,
+                                "name": "target",
+                                "client_type": "confidential",
+                                "protocol": "openid-connect",
+                                "public_client": false,
+                                "service_account_enabled": false,
+                                "direct_access_grants_enabled": true,
+                                "enabled": true,
+                                "oauth_device_code_grant_enabled": false,
+                                "token_exchange_enabled": false,
+                            }))
+                            .await;
+                        assert_eq!(resp.status_code(), 201, "{}", resp.text());
+                        let body: Value = resp.json();
+                        TestClient {
+                            uuid: body["id"].as_str().expect("id").to_string(),
+                            client_id: cid,
+                            secret: body["client_secret"].as_str().expect("secret").to_string(),
+                        }
+                    }
+                };
+
+                let target_v1 = create_target(&target_client_id).await;
+                create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &target_v1,
+                    &["profile"],
+                    true,
+                    false,
+                    true,
+                )
+                .await;
+
+                // Cap the SSO session to 20s (< 300s default access token lifetime)
+                // before the initial exchange to verify initial access_token exp is capped.
+                let subject_token = subject_token_for(&server, &gateway).await;
+                let sid = Uuid::parse_str(claims(&subject_token)["sid"].as_str().expect("sid"))
+                    .expect("sid uuid");
+                sqlx::query(
+                    "UPDATE user_sessions SET expires_at = (NOW() AT TIME ZONE 'UTC') + INTERVAL '20 seconds' WHERE id = $1",
+                )
+                .bind(sid)
+                .execute(&shared_ctx().pool)
+                .await
+                .expect("shorten session expiry");
+
+                let exchanged = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    &subject_token,
+                    Some(&target_v1),
+                    Some("profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
+                let body: Value = exchanged.json();
+                let expires_in = body["expires_in"].as_i64().expect("expires_in");
+                assert!(
+                    expires_in > 0 && expires_in <= 20,
+                    "initial exchanged access token must be capped by SSO session: {expires_in}"
+                );
+                let rt1 = body["refresh_token"].as_str().expect("rt1").to_string();
+
+                // Delete target_v1 and recreate a brand new client with the exact same client_id.
+                let deleted = server
+                    .delete(&format!("/realms/{REALM}/clients/{}", target_v1.uuid))
+                    .add_header("Authorization", auth_header(&master))
+                    .await;
+                assert!(deleted.status_code().is_success(), "{}", deleted.text());
+
+                let target_v2 = create_target(&target_client_id).await;
+                assert_ne!(target_v2.uuid, target_v1.uuid);
+
+                // Refreshing the old exchanged refresh token must fail because target UUID changed.
+                let refused = refresh_grant(&server, &gateway, &rt1, None, None).await;
+                assert_oauth_error(&refused, 400, "invalid_grant");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn cross_realm_opaque_refresh_with_same_client_id_neither_mutates_nor_audits() {
+        rt().block_on(async {
+            let server = make_opaque_server();
+            let master = master_token(&server).await;
+
+            // Create a second realm and create a client with the exact same client_id in both realms.
+            let other_realm = format!("other-realm-{}", Uuid::new_v4().simple());
+            let created_realm = server
+                .post("/realms")
+                .add_header("Authorization", auth_header(&master))
+                .json(&json!({ "name": other_realm, "display_name": other_realm }))
+                .await;
+            assert_eq!(created_realm.status_code(), 201, "{}", created_realm.text());
+
+            let shared_client_id = format!("shared-gw-{}", Uuid::new_v4().simple());
+            let create_in = |realm: &str, cid: &str, token_exchange: bool| {
+                let server = &server;
+                let master = &master;
+                let realm = realm.to_string();
+                let cid = cid.to_string();
+                async move {
+                    let resp = server
+                        .post(&format!("/realms/{realm}/clients"))
+                        .add_header("Authorization", auth_header(master))
+                        .json(&json!({
+                            "client_id": cid,
+                            "name": cid,
+                            "client_type": "confidential",
+                            "protocol": "openid-connect",
+                            "public_client": false,
+                            "service_account_enabled": false,
+                            "direct_access_grants_enabled": true,
+                            "enabled": true,
+                            "oauth_device_code_grant_enabled": false,
+                            "token_exchange_enabled": token_exchange,
+                        }))
+                        .await;
+                    assert_eq!(resp.status_code(), 201, "{}", resp.text());
+                    let body: Value = resp.json();
+                    TestClient {
+                        uuid: body["id"].as_str().expect("id").to_string(),
+                        client_id: cid,
+                        secret: body["client_secret"].as_str().expect("secret").to_string(),
+                    }
+                }
+            };
+
+            let gw_a = create_in(REALM, &shared_client_id, true).await;
+            let gw_b = create_in(&other_realm, &shared_client_id, true).await;
+            let orders_a = create_client(&server, "orders-a", false).await;
+            create_policy_with_refresh(
+                &server,
+                &gw_a,
+                &orders_a,
+                &["openid", "profile"],
+                true,
+                false,
+                true,
+            )
+            .await;
+
+            let subject_token = subject_token_for(&server, &gw_a).await;
+            let exchanged = exchange_for_refresh(
+                &server,
+                &gw_a,
+                &subject_token,
+                Some(&orders_a),
+                Some("openid profile"),
+                None,
+            )
+            .await;
+            assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
+            let rt_a = exchanged.json::<Value>()["refresh_token"]
+                .as_str()
+                .expect("rt_a")
+                .to_string();
+            assert!(rt_a.starts_with("fkrx_"), "{rt_a}");
+
+            // Present realm A's opaque refresh token to realm B (plain, with scope, and with resource).
+            for extra in [
+                vec![],
+                vec![("scope", "profile")],
+                vec![("scope", "admin")],
+                vec![("resource", "https://evil.example")],
+            ] {
+                let mut form = vec![
+                    ("grant_type", "refresh_token"),
+                    ("client_id", gw_b.client_id.as_str()),
+                    ("client_secret", gw_b.secret.as_str()),
+                    ("refresh_token", rt_a.as_str()),
+                ];
+                form.extend(extra);
+                let cross = server
+                    .post(&format!("/realms/{other_realm}/protocol/openid-connect/token"))
+                    .form(&form)
+                    .await;
+                assert_oauth_error(&cross, 400, "invalid_grant");
+            }
+
+            // Realm B must NOT have any exchanged_token_refreshed audit events leaked from realm A.
+            let b_events = server
+                .get(&format!(
+                    "/realms/{other_realm}/seawatch/v1/security-events?event_types=exchanged_token_refreshed&limit=50"
+                ))
+                .add_header("Authorization", auth_header(&master))
+                .await;
+            assert_eq!(b_events.status_code(), 200, "{}", b_events.text());
+            assert!(
+                b_events.json::<Value>()["data"]
+                    .as_array()
+                    .expect("events array")
+                    .is_empty(),
+                "realm B must not receive audit events for realm A's refresh token"
+            );
+
+            // Realm A's opaque refresh token must still be unconsumed and valid in realm A.
+            let ok_a = refresh_grant(&server, &gw_a, &rt_a, None, None).await;
+            assert_eq!(ok_a.status_code(), 200, "{}", ok_a.text());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn exchanged_refresh_token_uses_distinct_wire_format_and_rejects_mismatches() {
+        use ferriskey_core::domain::jwt::OpaqueRefreshToken;
+
+        rt().block_on(async {
+            // 1) JWT format: typ = "ExchangedRefresh", preserved on rotation, rejects mismatch.
+            {
+                let server = make_server();
+                let gateway = create_client(&server, "gateway", true).await;
+                let orders = create_client(&server, "orders", false).await;
+                let policy_id = create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &orders,
+                    &["openid", "profile"],
+                    true,
+                    false,
+                    true,
+                )
+                .await;
+
+                let grant = password_grant(&server, &gateway).await;
+                let ordinary_rt = grant["refresh_token"]
+                    .as_str()
+                    .expect("ordinary refresh_token")
+                    .to_string();
+                assert_eq!(claims(&ordinary_rt)["typ"], json!("Refresh"));
+
+                let subject_token = grant["access_token"].as_str().expect("access_token");
+                let exchanged = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    subject_token,
+                    Some(&orders),
+                    Some("profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
+                let rt1 = exchanged.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt1")
+                    .to_string();
+                assert_eq!(claims(&rt1)["typ"], json!("ExchangedRefresh"));
+
+                let r1 = refresh_grant(&server, &gateway, &rt1, None, None).await;
+                assert_eq!(r1.status_code(), 200, "{}", r1.text());
+                let rt2 = r1.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt2")
+                    .to_string();
+                assert_eq!(claims(&rt2)["typ"], json!("ExchangedRefresh"));
+
+                // Mismatch A: ExchangedRefresh JWT whose DB row has no exchange context -> invalid_grant.
+                let rt2_jti =
+                    Uuid::parse_str(claims(&rt2)["jti"].as_str().expect("jti")).expect("uuid");
+                sqlx::query(
+                    "UPDATE refresh_tokens \
+                     SET exchange_policy_id = NULL, exchange_audience = NULL, \
+                         exchange_target_client_id = NULL, exchange_mode = NULL, exchange_act = NULL \
+                     WHERE jti = $1",
+                )
+                .bind(rt2_jti)
+                .execute(&shared_ctx().pool)
+                .await
+                .expect("clear exchange context");
+                let mismatched_exchanged = refresh_grant(&server, &gateway, &rt2, None, None).await;
+                assert_oauth_error(&mismatched_exchanged, 400, "invalid_grant");
+
+                // Mismatch B: Ordinary Refresh JWT whose DB row has exchange context -> invalid_grant.
+                let ordinary_jti =
+                    Uuid::parse_str(claims(&ordinary_rt)["jti"].as_str().expect("jti"))
+                        .expect("uuid");
+                sqlx::query(
+                    "UPDATE refresh_tokens \
+                     SET exchange_policy_id = $2, exchange_audience = $3, \
+                         exchange_target_client_id = $4, exchange_mode = 'impersonation' \
+                     WHERE jti = $1",
+                )
+                .bind(ordinary_jti)
+                .bind(Uuid::parse_str(&policy_id).expect("policy uuid"))
+                .bind(&orders.client_id)
+                .bind(Uuid::parse_str(&orders.uuid).expect("orders uuid"))
+                .execute(&shared_ctx().pool)
+                .await
+                .expect("inject exchange context on ordinary jwt");
+                let mismatched_ordinary =
+                    refresh_grant(&server, &gateway, &ordinary_rt, None, None).await;
+                assert_oauth_error(&mismatched_ordinary, 400, "invalid_grant");
+            }
+
+            // 2) Opaque format: "fkrx_" prefix, preserved on rotation, rejects prefix/row mismatch.
+            {
+                let server = make_opaque_server();
+                let gateway = create_client(&server, "gateway", true).await;
+                let orders = create_client(&server, "orders", false).await;
+                create_policy_with_refresh(
+                    &server,
+                    &gateway,
+                    &orders,
+                    &["openid", "profile"],
+                    true,
+                    false,
+                    true,
+                )
+                .await;
+
+                let grant = password_grant(&server, &gateway).await;
+                let ordinary_rt = grant["refresh_token"]
+                    .as_str()
+                    .expect("ordinary opaque refresh_token")
+                    .to_string();
+                assert!(ordinary_rt.starts_with("fkr_"), "{ordinary_rt}");
+
+                let subject_token = grant["access_token"].as_str().expect("access_token");
+                let exchanged = exchange_for_refresh(
+                    &server,
+                    &gateway,
+                    subject_token,
+                    Some(&orders),
+                    Some("profile"),
+                    None,
+                )
+                .await;
+                assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
+                let rt1 = exchanged.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt1")
+                    .to_string();
+                assert!(rt1.starts_with("fkrx_"), "{rt1}");
+
+                let r1 = refresh_grant(&server, &gateway, &rt1, None, None).await;
+                assert_eq!(r1.status_code(), 200, "{}", r1.text());
+                let rt2 = r1.json::<Value>()["refresh_token"]
+                    .as_str()
+                    .expect("rt2")
+                    .to_string();
+                assert!(rt2.starts_with("fkrx_"), "{rt2}");
+
+                // Mismatch A: fkr_ token pointing to an exchanged row -> invalid_grant.
+                let fake_ordinary = OpaqueRefreshToken::generate();
+                let rt2_hash = OpaqueRefreshToken::try_from(rt2.as_str())
+                    .expect("parse rt2")
+                    .hash();
+                sqlx::query("UPDATE refresh_tokens SET token_hash = $1 WHERE token_hash = $2")
+                    .bind(fake_ordinary.hash().as_bytes())
+                    .bind(rt2_hash.as_bytes())
+                    .execute(&shared_ctx().pool)
+                    .await
+                    .expect("rebind exchanged row to fkr_ hash");
+                let mismatch_a =
+                    refresh_grant(&server, &gateway, fake_ordinary.as_str(), None, None).await;
+                assert_oauth_error(&mismatch_a, 400, "invalid_grant");
+
+                // Mismatch B: fkrx_ token pointing to an ordinary row -> invalid_grant.
+                let fake_exchanged = OpaqueRefreshToken::generate_exchanged();
+                let ordinary_hash = OpaqueRefreshToken::try_from(ordinary_rt.as_str())
+                    .expect("parse ordinary")
+                    .hash();
+                sqlx::query("UPDATE refresh_tokens SET token_hash = $1 WHERE token_hash = $2")
+                    .bind(fake_exchanged.hash().as_bytes())
+                    .bind(ordinary_hash.as_bytes())
+                    .execute(&shared_ctx().pool)
+                    .await
+                    .expect("rebind ordinary row to fkrx_ hash");
+                let mismatch_b =
+                    refresh_grant(&server, &gateway, fake_exchanged.as_str(), None, None).await;
+                assert_oauth_error(&mismatch_b, 400, "invalid_grant");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
+    fn opaque_policy_scope_narrowing_persists_without_scope_param_and_empty_intersection_fails() {
+        rt().block_on(async {
+            let server = make_opaque_server();
+            let gateway = create_client(&server, "gateway", true).await;
+            let orders = create_client(&server, "orders", false).await;
+            let policy_id = create_policy_with_refresh(
+                &server,
+                &gateway,
+                &orders,
+                &["openid", "profile"],
+                true,
+                false,
+                true,
+            )
+            .await;
+            let policy_uuid = Uuid::parse_str(&policy_id).expect("policy uuid");
+
+            let subject_token = subject_token_for(&server, &gateway).await;
+            let exchanged = exchange_for_refresh(
+                &server,
+                &gateway,
+                &subject_token,
+                Some(&orders),
+                Some("openid profile"),
+                None,
+            )
+            .await;
+            assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
+            let rt1 = exchanged.json::<Value>()["refresh_token"]
+                .as_str()
+                .expect("rt1")
+                .to_string();
+            assert!(rt1.starts_with("fkrx_"), "{rt1}");
+
+            // Admin narrows policy allowed_scopes from "openid profile" to "profile".
+            sqlx::query(
+                "UPDATE token_exchange_policies SET allowed_scopes = 'profile' WHERE id = $1",
+            )
+            .bind(policy_uuid)
+            .execute(&shared_ctx().pool)
+            .await
+            .expect("narrow policy scopes");
+
+            // Refresh WITHOUT passing a scope parameter: must narrow to "profile" and persist it.
+            let r1 = refresh_grant(&server, &gateway, &rt1, None, None).await;
+            assert_eq!(r1.status_code(), 200, "{}", r1.text());
+            let r1_body: Value = r1.json();
+            assert_eq!(
+                claims(r1_body["access_token"].as_str().expect("at2"))["scope"],
+                json!("profile")
+            );
+            let rt2 = r1_body["refresh_token"].as_str().expect("rt2").to_string();
+            assert!(rt2.starts_with("fkrx_"), "{rt2}");
+
+            // Admin widens policy allowed_scopes back to "openid profile".
+            sqlx::query(
+                "UPDATE token_exchange_policies SET allowed_scopes = 'openid profile' WHERE id = $1",
+            )
+            .bind(policy_uuid)
+            .execute(&shared_ctx().pool)
+            .await
+            .expect("re-widen policy scopes");
+
+            // Subsequent refresh without scope MUST stay narrowed to "profile" (never restore "openid").
+            let r2 = refresh_grant(&server, &gateway, &rt2, None, None).await;
+            assert_eq!(r2.status_code(), 200, "{}", r2.text());
+            let r2_body: Value = r2.json();
+            assert_eq!(
+                claims(r2_body["access_token"].as_str().expect("at3"))["scope"],
+                json!("profile")
+            );
+            let rt3 = r2_body["refresh_token"].as_str().expect("rt3").to_string();
+            assert!(rt3.starts_with("fkrx_"), "{rt3}");
+
+            // Explicitly requesting "openid profile" on rt3 must fail.
+            let widen = refresh_grant(&server, &gateway, &rt3, Some("openid profile"), None).await;
+            assert_oauth_error(&widen, 400, "invalid_grant");
+
+            // Narrow policy allowed_scopes to a disjoint set "email" -> empty intersection fails
+            // with invalid_grant and logs an audit failure without consuming rt3.
+            sqlx::query(
+                "UPDATE token_exchange_policies SET allowed_scopes = 'email' WHERE id = $1",
+            )
+            .bind(policy_uuid)
+            .execute(&shared_ctx().pool)
+            .await
+            .expect("disjoint policy scopes");
+
+            let empty_intersection = refresh_grant(&server, &gateway, &rt3, None, None).await;
+            assert_oauth_error(&empty_intersection, 400, "invalid_grant");
+
+            let events = list_security_events(&server, "exchanged_token_refreshed").await;
+            assert!(
+                events.iter().any(|ev| {
+                    ev["status"] == "failure"
+                        && ev["details"]["policy_id"] == policy_id
+                        && ev["details"]["reason"] == "invalid_scope"
+                }),
+                "expected failed ExchangedTokenRefreshed audit event for empty scope intersection"
+            );
+
+            // Confirm rt3 was not consumed when refused for empty intersection.
+            sqlx::query(
+                "UPDATE token_exchange_policies SET allowed_scopes = 'profile' WHERE id = $1",
+            )
+            .bind(policy_uuid)
+            .execute(&shared_ctx().pool)
+            .await
+            .expect("restore profile scope");
+            let recovered = refresh_grant(&server, &gateway, &rt3, None, None).await;
+            assert_eq!(recovered.status_code(), 200, "{}", recovered.text());
+            assert_eq!(
+                claims(recovered.json::<Value>()["access_token"].as_str().expect("at4"))["scope"],
+                json!("profile")
+            );
         });
     }
 }

@@ -292,6 +292,8 @@ pub struct CreateTokenExchangePolicyValidator {
     pub allow_impersonation: bool,
     #[serde(default)]
     pub allow_delegation: bool,
+    #[serde(default)]
+    pub allow_refresh_token: bool,
 }
 
 fn assertions_are_signed_by_default() -> bool {
@@ -410,6 +412,24 @@ mod tests {
                 .expect("valid payload");
 
         assert_eq!(payload.consent_required, Some(true));
+    }
+
+    #[test]
+    fn token_exchange_policy_refresh_token_defaults_to_false() {
+        let omitted: CreateTokenExchangePolicyValidator =
+            serde_json::from_value(serde_json::json!({
+                "target_audience": "orders-api",
+            }))
+            .expect("valid payload");
+        assert!(!omitted.allow_refresh_token);
+
+        let enabled: CreateTokenExchangePolicyValidator =
+            serde_json::from_value(serde_json::json!({
+                "target_audience": "orders-api",
+                "allow_refresh_token": true,
+            }))
+            .expect("valid payload");
+        assert!(enabled.allow_refresh_token);
     }
 
     #[test]
