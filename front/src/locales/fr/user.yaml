@@ -173,6 +173,39 @@ detail:
         configure_passkey:
           label: Enregistrer une clé d'accès
           hint: Une clé WebAuthn est demandée à la prochaine connexion.
+    execute_actions_email:
+      trigger: Envoyer un e-mail d'actions
+      dialog:
+        title: Envoyer un e-mail d'actions à exécuter
+        description: 'Envoyer un lien à usage unique à {{username}} pour effectuer dans l''ordre les actions de compte sélectionnées.'
+        cancel: Annuler
+        submit: Envoyer l'e-mail
+        sending: Envoi…
+      blocked:
+        disabled: Ce compte est désactivé. Activez l'utilisateur avant d'envoyer un e-mail d'actions.
+        no_email: Cet utilisateur n'a aucune adresse e-mail enregistrée. Ajoutez une adresse e-mail avant d'envoyer un e-mail d'actions.
+      fields:
+        actions:
+          label: Actions à effectuer
+          description: Sélectionnez une ou plusieurs actions dans l'ordre dans lequel l'utilisateur doit les réaliser. Les actions déjà satisfaites sont ignorées automatiquement.
+        client:
+          label: Application de retour (facultatif)
+          description: Rediriger l'utilisateur vers une application après la configuration au lieu de la page de compte.
+          none: Page de compte (par défaut)
+        redirect_uri:
+          label: URI de redirection
+          placeholder: https://app.example.com/callback
+        lifespan:
+          label: Durée de vie du lien (facultatif)
+          description: 'Laissez vide pour utiliser la valeur par défaut du realm ({{defaultSeconds}} s). Maximum autorisé : {{maxSeconds}} s.'
+      validation:
+        actions_required: Sélectionnez au moins une action.
+        redirect_required: Saisissez ou choisissez une URI de redirection enregistrée pour le client sélectionné.
+        lifespan_min: La durée de vie doit être d'au moins 60 secondes.
+        lifespan_max: 'La durée de vie ne peut pas dépasser le maximum du realm ({{max}} s).'
+      toast:
+        sent: 'E-mail d''actions mis en file d''attente pour {{email}}.'
+        failed: Impossible d'envoyer l'e-mail d'actions.
     danger:
       label: Supprimer cet utilisateur
       description: Une fois supprimé, toutes les sessions, tous les identifiants et toutes les attributions de rôles associés seront définitivement supprimés.

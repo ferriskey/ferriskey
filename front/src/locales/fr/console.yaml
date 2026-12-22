@@ -153,6 +153,7 @@ activity:
       magic_link: Lien magique
       verify_email: Vérification de l'e-mail
       reset_password: Réinitialisation du mot de passe
+      required_actions: Actions de configuration du compte
     metrics:
       delivered: E-mails remis
       failed: Envois échoués

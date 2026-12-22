@@ -2,6 +2,7 @@ import { Route, Routes } from 'react-router-dom'
 import PageLoginFeature from './feature/page-login-feature'
 import PageCallbackFeature from './feature/page-callback-feature'
 import PageRequiredActionFeature from './feature/page-required-action-feature'
+import PageExecuteActionsFeature from './feature/page-execute-actions-feature'
 import PageOtpChallengeFeature from './feature/page-otp-challenge-feature'
 import PageAccountChooserFeature from './feature/page-account-chooser-feature'
 import PageRegisterFeature from './feature/page-register-feature'
@@ -129,6 +130,7 @@ export default function PageAuthentication() {
       {/* Routes without a portal page type render bare. */}
       <Route path='/callback' element={<PageCallbackFeature />} />
       <Route path='/required-action' element={<PageRequiredActionFeature />} />
+      <Route path='/execute-actions' element={<PageExecuteActionsFeature />} />
       {/* RFC 8628 §3.3 device verification page. Wrapped in <Portal> so realm
           admins can customise the code-entry screen via the theme builder
           (`device_verify` page type); `PageDeviceVerifyFeature` is the React

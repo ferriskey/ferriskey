@@ -47,4 +47,5 @@ export const emailTemplateRelationSources: Record<Schemas.EmailType, RelationSou
   reset_password: sourceFor('reset_password'),
   magic_link: sourceFor('magic_link'),
   email_verification: sourceFor('email_verification'),
+  required_actions: sourceFor('required_actions'),
 }

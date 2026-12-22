@@ -160,6 +160,7 @@ activity:
       magic_link: 魔法链接
       verify_email: 邮箱验证
       reset_password: 密码重置
+      required_actions: 账户设置操作
     metrics:
       delivered: 已投递的邮件
       failed: 投递失败

@@ -259,6 +259,24 @@ required_action:
   loading: Chargement ...
   none: Aucune action requise
 
+execute_actions:
+  title: Configurer votre compte
+  loading: Vérification de votre lien de configuration…
+  progress_label: Étapes de configuration du compte
+  otp_failed: Impossible de vérifier le code à usage unique. Veuillez réessayer.
+  actions:
+    verify_email: Vérifier l'e-mail
+    update_password: Définir le mot de passe
+    configure_otp: Configurer l'authentificateur
+    configure_passkey: Enregistrer une clé d'accès
+  completing:
+    title: Configuration du compte terminée
+    description: Toutes les actions requises sont terminées. Redirection…
+  expired:
+    title: Lien expiré ou invalide
+    description: Ce lien de configuration de compte a expiré ou a déjà été utilisé. Demandez un nouveau lien à votre administrateur.
+    back_to_login: Retourner à la connexion
+
 password:
   rules:
     min_length_one: Au moins {{count}} caractère

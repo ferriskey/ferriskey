@@ -166,6 +166,39 @@ detail:
         configure_passkey:
           label: Register a passkey
           hint: A WebAuthn key is requested at the next sign-in.
+    execute_actions_email:
+      trigger: Send actions email
+      dialog:
+        title: Send execute-actions email
+        description: 'Send a single-use link to {{username}} to complete the selected account actions in order.'
+        cancel: Cancel
+        submit: Send email
+        sending: Sending…
+      blocked:
+        disabled: This account is disabled. Enable the user before sending an actions email.
+        no_email: This user has no email address recorded. Add an email address before sending an actions email.
+      fields:
+        actions:
+          label: Actions to complete
+          description: Select one or more actions in the order the user should complete them. Already-satisfied actions are skipped automatically.
+        client:
+          label: Return application (optional)
+          description: Redirect the user back to an application after setup instead of the account page.
+          none: Account page (default)
+        redirect_uri:
+          label: Redirect URI
+          placeholder: https://app.example.com/callback
+        lifespan:
+          label: Link lifespan (optional)
+          description: 'Leave blank to use the realm default ({{defaultSeconds}}s). Maximum allowed: {{maxSeconds}}s.'
+      validation:
+        actions_required: Select at least one action.
+        redirect_required: Enter or choose a registered redirect URI for the selected client.
+        lifespan_min: Lifespan must be at least 60 seconds.
+        lifespan_max: 'Lifespan cannot exceed the realm maximum ({{max}}s).'
+      toast:
+        sent: 'Actions email queued for {{email}}.'
+        failed: Could not send the actions email.
     danger:
       label: Delete this user
       description: Once deleted, all associated sessions, credentials, and role assignments will be permanently removed.

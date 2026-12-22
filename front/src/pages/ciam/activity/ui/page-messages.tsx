@@ -48,7 +48,7 @@ export interface PageMessagesProps {
   directory: RealmDirectory
 }
 
-const EMAIL_TYPES = ['magic_link', 'verify_email', 'reset_password'] as const
+const EMAIL_TYPES = ['magic_link', 'verify_email', 'reset_password', 'required_actions'] as const
 
 const TEMPLATE_ID_DETAIL = 'template_id'
 
