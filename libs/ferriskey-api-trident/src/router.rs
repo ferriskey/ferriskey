@@ -7,6 +7,14 @@ use utoipa::OpenApi;
 use crate::handlers::{
     burn_recovery_code::{__path_burn_recovery_code, burn_recovery_code},
     challenge_otp::{__path_challenge_otp, challenge_otp},
+    execute_actions::{
+        __path_execute_action_setup_otp, __path_execute_action_update_password,
+        __path_execute_action_verify_otp, __path_execute_action_webauthn_create,
+        __path_execute_action_webauthn_create_options, __path_get_execute_actions_status,
+        __path_start_execute_actions, execute_action_setup_otp, execute_action_update_password,
+        execute_action_verify_otp, execute_action_webauthn_create,
+        execute_action_webauthn_create_options, get_execute_actions_status, start_execute_actions,
+    },
     forgot_password::{__path_forgot_password, forgot_password},
     generate_recovery_codes::{__path_generate_recovery_codes, generate_recovery_codes},
     magic_link::{
@@ -54,6 +62,13 @@ use ferriskey_api_core::auth::{auth, auth_login_actions};
     forgot_password,
     reset_password_with_token,
     verify_reset_token,
+    start_execute_actions,
+    get_execute_actions_status,
+    execute_action_update_password,
+    execute_action_setup_otp,
+    execute_action_verify_otp,
+    execute_action_webauthn_create_options,
+    execute_action_webauthn_create,
 ))]
 pub struct TridentApiDoc;
 
@@ -108,6 +123,55 @@ pub fn trident_routes(state: AppState) -> Router<AppState> {
                 state.args.server.root_path
             ),
             post(passkey_authenticate),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/login-actions/execute-actions/start",
+                state.args.server.root_path
+            ),
+            post(start_execute_actions),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/login-actions/execute-actions/status",
+                state.args.server.root_path
+            ),
+            get(get_execute_actions_status),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/login-actions/execute-actions/update-password",
+                state.args.server.root_path
+            ),
+            post(execute_action_update_password),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/login-actions/execute-actions/setup-otp",
+                state.args.server.root_path
+            ),
+            get(execute_action_setup_otp),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/login-actions/execute-actions/verify-otp",
+                state.args.server.root_path
+            ),
+            post(execute_action_verify_otp),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/login-actions/execute-actions/webauthn-create-options",
+                state.args.server.root_path
+            ),
+            post(execute_action_webauthn_create_options),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/login-actions/execute-actions/webauthn-create",
+                state.args.server.root_path
+            ),
+            post(execute_action_webauthn_create),
         );
 
     // Login action routes (protected by temporary token)

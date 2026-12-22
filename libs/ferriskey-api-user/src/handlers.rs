@@ -4,6 +4,7 @@ pub mod create_user;
 pub mod delete_credential;
 pub mod delete_user;
 pub mod delete_user_attribute;
+pub mod execute_actions_email;
 pub mod get_credentials;
 pub mod get_user;
 pub mod get_user_attributes;
