@@ -1038,26 +1038,6 @@ async fn verify_otp_replaces_existing_otp_credential_with_canonical_format() {
         expires_at: Utc::now() + Duration::minutes(5),
         created_at: Utc::now(),
     };
-    let existing_otp_id = Uuid::now_v7();
-    let existing_otp = Credential {
-        id: existing_otp_id,
-        salt: None,
-        credential_type: CredentialType::Otp,
-        user_id: user.id,
-        user_label: Some("Old Phone".to_string()),
-        secret_data: "OLDSECRET".to_string(),
-        credential_data: CredentialData::Hash {
-            hash_iterations: 0,
-            algorithm: "HmacSha256".to_string(),
-        },
-        webauthn_credential_id: None,
-        temporary: false,
-        created_at: Utc::now() - Duration::days(30),
-        updated_at: Utc::now() - Duration::days(30),
-    };
-
-    let deleted_ids: Arc<Mutex<Vec<Uuid>>> = Arc::new(Mutex::new(Vec::new()));
-    let deleted_ids_slot = Arc::clone(&deleted_ids);
     let saved_data: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
     let saved_data_slot = Arc::clone(&saved_data);
 
@@ -1094,24 +1074,9 @@ async fn verify_otp_replaces_existing_otp_credential_with_canonical_format() {
         .withf(move |id, _| *id == enrollment_id)
         .returning(|_, _| Box::pin(async { Ok(true) }));
     h.credential_repo
-        .expect_get_credentials_by_user_id()
+        .expect_replace_otp_credential()
         .times(1)
-        .returning(move |_| {
-            let c = existing_otp.clone();
-            Box::pin(async move { Ok(vec![c]) })
-        });
-    h.credential_repo
-        .expect_delete_by_id()
-        .times(1)
-        .returning(move |_, cred_id| {
-            deleted_ids_slot.lock().unwrap().push(cred_id);
-            Box::pin(async { Ok(()) })
-        });
-    h.credential_repo
-        .expect_create_custom_credential()
-        .times(1)
-        .returning(move |user_id, cred_type, secret_data, label, data| {
-            assert_eq!(cred_type, "otp");
+        .returning(move |user_id, secret_data, label, data| {
             *saved_data_slot.lock().unwrap() = Some(data);
             Box::pin(async move {
                 Ok(Credential {
@@ -1171,7 +1136,6 @@ async fn verify_otp_replaces_existing_otp_credential_with_canonical_format() {
         .expect("re-enrollment succeeds");
 
     assert!(matches!(progress, ExecuteActionsProgress::Completed { .. }));
-    assert_eq!(*deleted_ids.lock().unwrap(), vec![existing_otp_id]);
     assert_eq!(
         *saved_data.lock().unwrap(),
         Some(serde_json::json!({
@@ -1253,13 +1217,9 @@ async fn verify_otp_wrong_code_returns_401_and_allows_retry_without_burning_enro
         .withf(move |id, _| *id == enrollment_id)
         .returning(|_, _| Box::pin(async { Ok(true) }));
     h.credential_repo
-        .expect_get_credentials_by_user_id()
+        .expect_replace_otp_credential()
         .times(1)
-        .returning(|_| Box::pin(async { Ok(vec![]) }));
-    h.credential_repo
-        .expect_create_custom_credential()
-        .times(1)
-        .returning(|user_id, _, secret_data, label, _| {
+        .returning(|user_id, secret_data, label, _| {
             Box::pin(async move {
                 Ok(Credential {
                     id: Uuid::now_v7(),
@@ -1706,11 +1666,7 @@ async fn verify_otp_rejects_overlong_label_before_mutating_enrollment_or_credent
     h.otp_enrollment_repo
         .expect_consume_enrollment_by_id()
         .never();
-    h.credential_repo
-        .expect_get_credentials_by_user_id()
-        .never();
-    h.credential_repo.expect_delete_by_id().never();
-    h.credential_repo.expect_create_custom_credential().never();
+    h.credential_repo.expect_replace_otp_credential().never();
 
     let err = h
         .build()
@@ -2310,4 +2266,112 @@ async fn sso_session_failure_leaves_action_token_uncompleted_for_retry() {
         .expect_err("SSO session failure must bubble before completing action token");
 
     assert!(matches!(err, CoreError::InternalServerError));
+}
+
+#[tokio::test]
+async fn send_rejects_update_password_for_federated_user() {
+    let realm = realm_with_settings(false);
+    let admin = create_test_user_identity_with_realm(&realm);
+    let mut target = create_test_user_with_params_and_realm(
+        &realm,
+        "alice",
+        "alice@example.com".to_string(),
+        true,
+    );
+    target.federation_provider_id = Some(Uuid::now_v7());
+
+    let mut h = Harness::new();
+    let realm_clone = realm.clone();
+    h.realm_repo.expect_get_by_name().returning(move |_| {
+        let r = realm_clone.clone();
+        Box::pin(async move { Ok(Some(r)) })
+    });
+    let target_clone = target.clone();
+    h.user_repo.expect_get_by_id().returning(move |_| {
+        let u = target_clone.clone();
+        Box::pin(async move { Ok(Unscoped::new(u)) })
+    });
+    h.action_token_repo.expect_create().never();
+    h.outbox.expect_enqueue().never();
+
+    let err = h
+        .build()
+        .send_execute_actions_email(
+            admin,
+            SendExecuteActionsEmailInput {
+                realm_name: "acme".to_string(),
+                user_id: target.id,
+                actions: vec![RequiredAction::UpdatePassword],
+                client_id: None,
+                redirect_uri: None,
+                lifespan_seconds: None,
+                base_url: "https://auth.example.com".to_string(),
+                user_agent: None,
+            },
+        )
+        .await
+        .expect_err("federated user must not receive update_password action email");
+
+    assert!(matches!(err, CoreError::InvalidActionEmailRequest(_)));
+}
+
+#[tokio::test]
+async fn execute_action_update_password_rejects_federated_user() {
+    let realm = realm_with_settings(false);
+    let mut user = create_test_user_with_params_and_realm(
+        &realm,
+        "alice",
+        "alice@example.com".to_string(),
+        true,
+    );
+    user.federation_provider_id = Some(Uuid::now_v7());
+
+    let token_id = Uuid::now_v7();
+    let active_token = make_active_token(
+        user.id,
+        realm.id,
+        token_id,
+        vec![RequiredAction::UpdatePassword],
+        None,
+        None,
+    );
+
+    let mut h = Harness::new();
+    let realm_clone = realm.clone();
+    h.realm_repo.expect_get_by_name().returning(move |_| {
+        let r = realm_clone.clone();
+        Box::pin(async move { Ok(Some(r)) })
+    });
+    h.action_token_repo
+        .expect_get_by_token_id()
+        .returning(move |_| {
+            let t = active_token.clone();
+            Box::pin(async move { Ok(Some(t)) })
+        });
+    h.hasher
+        .expect_verify_magic_token()
+        .returning(|_, _| Box::pin(async { Ok(true) }));
+    let user_clone = user.clone();
+    h.user_repo.expect_get_by_id().returning(move |_| {
+        let u = user_clone.clone();
+        Box::pin(async move { Ok(Unscoped::new(u)) })
+    });
+    h.credential_repo.expect_set_password_credential().never();
+    h.credential_repo
+        .expect_update_password_credential()
+        .never();
+
+    let err = h
+        .build()
+        .execute_action_update_password(ExecuteActionUpdatePasswordInput {
+            realm_name: "acme".to_string(),
+            token_id,
+            execution_token: "exec-tok".to_string(),
+            new_password: "Correct-Horse-Battery-Staple-99!".to_string(),
+            webapp_base_url: "https://auth.example.com".to_string(),
+        })
+        .await
+        .expect_err("federated user must not update local password via execute-actions");
+
+    assert!(matches!(err, CoreError::InvalidActionEmailRequest(_)));
 }
