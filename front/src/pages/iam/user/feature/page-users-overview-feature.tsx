@@ -36,21 +36,25 @@ export default function PageUsersOverviewFeature() {
     query: listing.apiQuery as UsersQuery,
     keepPrevious: true,
   })
-  const { mutate: unlockUser } = useUnlockUser()
-  const [unlockingUserId, setUnlockingUserId] = useState<string | null>(null)
+  const { mutateAsync: unlockUserAsync } = useUnlockUser()
+  const [unlockingUserIds, setUnlockingUserIds] = useState<ReadonlySet<string>>(() => new Set())
 
-  const handleUnlock = (user: User) => {
-    if (unlockingUserId === user.id) return
-    setUnlockingUserId(user.id)
-    unlockUser(
-      { path: { realm_name: realm, user_id: user.id } },
-      {
-        onSuccess: () => toast.success(t('detail.toast.unlocked')),
-        onError: (error) =>
-          toast.error(apiErrorMessage(error, t('detail.toast.unlock_failed'))),
-        onSettled: () => setUnlockingUserId((current) => (current === user.id ? null : current)),
-      }
-    )
+  const handleUnlock = async (user: User) => {
+    if (unlockingUserIds.has(user.id)) return
+    setUnlockingUserIds((prev) => new Set(prev).add(user.id))
+    try {
+      await unlockUserAsync({ path: { realm_name: realm, user_id: user.id } })
+      toast.success(t('detail.toast.unlocked'))
+    } catch (error) {
+      toast.error(apiErrorMessage(error, t('detail.toast.unlock_failed')))
+    } finally {
+      setUnlockingUserIds((prev) => {
+        if (!prev.has(user.id)) return prev
+        const next = new Set(prev)
+        next.delete(user.id)
+        return next
+      })
+    }
   }
 
   const total = useUserCount({ realm })
@@ -81,7 +85,7 @@ export default function PageUsersOverviewFeature() {
       userHref={(user: User) => `${USERS_URL(realm)}/${user.id}/overview`}
       onCreate={() => navigate(`${USERS_URL(realm)}/create`)}
       onUnlock={handleUnlock}
-      unlockingUserId={unlockingUserId}
+      unlockingUserIds={unlockingUserIds}
     />
   )
 }

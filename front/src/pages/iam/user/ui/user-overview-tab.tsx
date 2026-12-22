@@ -7,7 +7,7 @@ import { DangerZone } from '@/components/kit/danger-zone'
 import { cn } from '@/lib/utils'
 import { formatTimestamp } from '@/utils/format-date'
 import type { Schemas } from '@/api/api.client'
-import { getUserLockoutState } from '../lockout'
+import { getUserLockoutState, useLockoutNow } from '../lockout'
 
 type User = Schemas.User
 type RequiredAction = Schemas.RequiredAction
@@ -61,7 +61,8 @@ export default function UserOverviewTab({
   onDelete,
 }: UserOverviewTabProps) {
   const { t } = useTranslation('user')
-  const lockout = getUserLockoutState(user)
+  const lockoutNow = useLockoutNow([user])
+  const lockout = getUserLockoutState(user, lockoutNow)
 
   const toggleAction = (action: RequiredAction) =>
     onRequiredActionsChange(

@@ -12,7 +12,7 @@ import { isServiceAccount } from '@/utils'
 import { formatDateTime, formatRelative } from '@/utils/format-date'
 import { roleRelationSource } from '@/api/role.relation'
 import type { Schemas } from '@/api/api.client'
-import { getUserLockoutState } from '../lockout'
+import { getUserLockoutState, useLockoutNow } from '../lockout'
 
 type User = Schemas.User
 
@@ -33,7 +33,7 @@ export interface PageUsersOverviewProps {
   userHref: (user: User) => string
   onCreate: () => void
   onUnlock: (user: User) => void
-  unlockingUserId?: string | null
+  unlockingUserIds?: ReadonlySet<string>
 }
 
 const NAME_SEPARATOR = ', '
@@ -51,9 +51,10 @@ export default function PageUsersOverview({
   userHref,
   onCreate,
   onUnlock,
-  unlockingUserId,
+  unlockingUserIds,
 }: PageUsersOverviewProps) {
   const { t } = useTranslation('user')
+  const lockoutNow = useLockoutNow(users)
 
   const displayName = (user: User) => {
     if (isServiceAccount(user)) return t('list.service_account_name')
@@ -142,7 +143,7 @@ export default function PageUsersOverview({
       key: 'status',
       header: t('list.columns.status'),
       render: (u) => {
-        const lockout = getUserLockoutState(u)
+        const lockout = getUserLockoutState(u, lockoutNow)
         return (
           <span className='inline-flex flex-wrap items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-400'>
             <span className='inline-flex items-center gap-1.5'>
@@ -166,7 +167,7 @@ export default function PageUsersOverview({
                 variant='ghost'
                 size='sm'
                 className='h-6 px-1.5 text-xs'
-                disabled={unlockingUserId === u.id}
+                disabled={unlockingUserIds?.has(u.id) ?? false}
                 onClick={() => onUnlock(u)}
               >
                 <Unlock className='size-3' strokeWidth={2} />
@@ -221,7 +222,7 @@ export default function PageUsersOverview({
     title: (u) => displayName(u),
     subtitle: (u) => u.email || u.username,
     badges: (u) => {
-      const lockout = getUserLockoutState(u)
+      const lockout = getUserLockoutState(u, lockoutNow)
       return (
         <>
           <Pill tone={u.enabled ? 'success' : 'neutral'}>

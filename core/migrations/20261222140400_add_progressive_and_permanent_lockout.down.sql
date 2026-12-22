@@ -3,7 +3,7 @@ LOCK TABLE users IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM users WHERE permanently_locked = TRUE) THEN
-        RAISE EXCEPTION 'Cannot roll back progressive/permanent lockout migration while permanently locked users exist; unlock or disable those accounts first';
+        RAISE EXCEPTION 'Cannot roll back progressive/permanent lockout migration while permanently locked users exist; unlock all permanently locked accounts first';
     END IF;
 END
 $$;

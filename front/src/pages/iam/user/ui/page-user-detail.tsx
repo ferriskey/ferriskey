@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 import { isServiceAccount } from '@/utils'
 import type { Schemas } from '@/api/api.client'
 import { tokens } from '@/styles/style-tokens'
-import { getUserLockoutState } from '../lockout'
+import { getUserLockoutState, useLockoutNow } from '../lockout'
 import UserOverviewTab from './user-overview-tab'
 
 type User = Schemas.User
@@ -73,6 +73,7 @@ export default function PageUserDetail({
   children,
 }: PageUserDetailProps) {
   const { t } = useTranslation('user')
+  const lockoutNow = useLockoutNow([user])
 
   if (isLoading) {
     return (
@@ -110,7 +111,7 @@ export default function PageUserDetail({
 
   const serviceAccount = isServiceAccount(user)
   const fullName = [user.firstname, user.lastname].filter(Boolean).join(' ')
-  const lockout = getUserLockoutState(user)
+  const lockout = getUserLockoutState(user, lockoutNow)
 
   return (
     <PageShell>
