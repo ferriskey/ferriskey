@@ -36,10 +36,22 @@ impl std::str::FromStr for AuditPiiMode {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PiiConfig {
     pub mode: AuditPiiMode,
     pub pseudo_key: Option<String>,
+}
+
+impl std::fmt::Debug for PiiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PiiConfig")
+            .field("mode", &self.mode)
+            .field(
+                "pseudo_key",
+                &self.pseudo_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl Default for PiiConfig {

@@ -124,6 +124,7 @@ pub async fn verify_magic_link(
     State(state): State<AppState>,
     FullUrl(_, base_url): FullUrl,
     WebappUrl(webapp_url): WebappUrl,
+    context: RequestContext,
     cookie: CookieManager,
     Query(query): Query<VerifyMagicLinkQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -138,6 +139,7 @@ pub async fn verify_magic_link(
             browser_session: cookie
                 .get("FERRISKEY_SESSION")
                 .and_then(|cookie| Uuid::parse_str(cookie.value()).ok()),
+            origin: context.into(),
         })
         .await?;
 

@@ -324,6 +324,7 @@ where
                         scope: session.scope.clone(),
                         confirmation: params.confirmation,
                         browser_login_completed: true,
+                        origin: params.origin,
                     })
                     .await
                     .map_err(|err| match err {
@@ -755,6 +756,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .expect("poll should issue a token");
@@ -789,6 +791,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -822,6 +825,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -858,6 +862,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -906,6 +911,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -937,6 +943,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -963,6 +970,7 @@ mod tests {
                 client_id: Uuid::new_v4(),
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -992,6 +1000,7 @@ mod tests {
                 client_id: Uuid::new_v4(), // different client
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -1070,6 +1079,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -1107,6 +1117,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -1141,6 +1152,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -1215,6 +1227,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err();
@@ -1256,6 +1269,7 @@ mod tests {
                 client_id,
                 base_url: "https://auth.example.com".to_string(),
                 confirmation: None,
+                origin: Default::default(),
             })
             .await
             .unwrap_err()

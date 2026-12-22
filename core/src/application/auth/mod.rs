@@ -127,7 +127,11 @@ impl AuthService for ApplicationService {
         &self,
         realm_name: String,
         cookie: String,
+        client_id: Option<uuid::Uuid>,
+        origin: crate::domain::authentication::ports::SessionOrigin,
     ) -> Result<User, CoreError> {
-        self.auth_service.resolve_sso_user(realm_name, cookie).await
+        self.auth_service
+            .resolve_sso_user(realm_name, cookie, client_id, origin)
+            .await
     }
 }

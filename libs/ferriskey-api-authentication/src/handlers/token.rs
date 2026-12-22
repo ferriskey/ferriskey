@@ -333,6 +333,7 @@ async fn token_response(
         redirect_uri: payload.redirect_uri,
         ip_address: context.ip_address,
         user_agent: context.user_agent,
+        trace_id: context.trace_id,
         resource: payload.resource,
     };
 
@@ -397,6 +398,7 @@ async fn exchange_subject_token(
     let RequestContext {
         ip_address,
         user_agent,
+        ..
     } = context;
 
     let (Some(subject_token), Some(subject_token_type)) =

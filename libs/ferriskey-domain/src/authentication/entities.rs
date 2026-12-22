@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::auth::Identity;
-use crate::authentication::value_objects::CodeChallengeMethod;
+use crate::authentication::value_objects::{CodeChallengeMethod, SessionOrigin};
 use crate::realm::scope::{RealmScope, Scoped};
 use crate::session::entities::UserSession;
 use crate::user::entities::RequiredAction;
@@ -480,7 +480,18 @@ pub struct ExchangeTokenInput {
     pub redirect_uri: Option<String>,
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
+    pub trace_id: Option<String>,
     pub resource: Option<String>,
+}
+
+impl ExchangeTokenInput {
+    pub fn origin(&self) -> SessionOrigin {
+        SessionOrigin {
+            user_agent: self.user_agent.clone(),
+            ip_address: self.ip_address.clone(),
+            trace_id: self.trace_id.clone(),
+        }
+    }
 }
 
 pub struct AuthorizeRequestOutput {

@@ -4,6 +4,7 @@ use chrono::Utc;
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::authentication::value_objects::SessionOrigin;
 use crate::common::app_errors::CoreError;
 use crate::device_session::entities::{
     AccountEntry, DeviceAttachment, DeviceSession, DeviceSessionError, ResumeRequirements,
@@ -223,6 +224,7 @@ where
         active_sso_token: Option<&str>,
         requirements: ResumeRequirements,
         client_id: Uuid,
+        origin: &SessionOrigin,
     ) -> Result<Vec<AccountEntry>, CoreError> {
         let settings = self
             .realm_repository
@@ -304,7 +306,7 @@ where
 
             let requires_reauthentication = match self
                 .resumption
-                .resumable_session(scope, session, requirements.clone(), client_id)
+                .resumable_session(scope, session, requirements.clone(), client_id, origin)
                 .await
             {
                 Ok((_, user)) => user.is_locked(Utc::now()),
@@ -359,6 +361,7 @@ where
         session_id: Uuid,
         requirements: ResumeRequirements,
         client_id: Uuid,
+        origin: &SessionOrigin,
     ) -> Result<SelectedAccount, CoreError> {
         let (device_id, session) = self
             .attached_session(device_token, scope, session_id)
@@ -372,7 +375,7 @@ where
 
         let (session, user) = self
             .resumption
-            .resumable_session(scope, session, requirements, client_id)
+            .resumable_session(scope, session, requirements, client_id, origin)
             .await?;
 
         if user.is_locked(Utc::now()) {
@@ -502,7 +505,7 @@ mod tests {
     fn resumption_passing() -> MockSessionResumptionPort {
         let mut port = resumption();
         port.expect_resumable_session()
-            .returning(|scope, session, _, _| {
+            .returning(|scope, session, _, _, _| {
                 let realm = scope.id();
                 let mut user = user_in(realm);
                 user.id = session.get().user_id;
@@ -611,6 +614,7 @@ mod tests {
                 None,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await
             .expect("listing must not fail")
@@ -791,6 +795,7 @@ mod tests {
                 Some("active-secret"),
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await
             .expect("listing must not fail");
@@ -856,6 +861,7 @@ mod tests {
                 Some("active-secret"),
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await
             .expect("listing must not fail");
@@ -886,7 +892,7 @@ mod tests {
         let mut port = resumption();
         let returned = user.clone();
         port.expect_resumable_session()
-            .returning(move |_, session, _, _| {
+            .returning(move |_, session, _, _, _| {
                 let user = returned.clone();
                 let guard = guard.clone();
                 Box::pin(async move { guard.map(|()| (session, user)) })
@@ -935,7 +941,7 @@ mod tests {
         let live = session(&scope, user.id);
         let mut port = resumption();
         port.expect_resumable_session()
-            .returning(|_, _, _, _| Box::pin(async { Err(CoreError::InvalidClient) }));
+            .returning(|_, _, _, _, _| Box::pin(async { Err(CoreError::InvalidClient) }));
         let service = service(
             devices_resolving(device(&scope)),
             sessions_of(MockUserSessionRepository::new(), vec![live]),
@@ -951,6 +957,7 @@ mod tests {
                 None,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await;
 
@@ -975,7 +982,7 @@ mod tests {
     ) -> Service {
         let mut port = resumption();
         port.expect_resumable_session()
-            .returning(move |_, session, _, _| {
+            .returning(move |_, session, _, _, _| {
                 let mut user = user.clone();
                 user.id = session.get().user_id;
                 let guard = guard.clone();
@@ -1022,6 +1029,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await
             .expect("a resumable entry must be selectable");
@@ -1053,6 +1061,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await
             .expect("a resumable entry must be selectable");
@@ -1075,6 +1084,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::new(Some(60), Default::default()),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await
             .expect_err("a refused selection must not succeed")
@@ -1119,16 +1129,25 @@ mod tests {
         let target = session(&scope, Uuid::new_v4());
         let target_id = target.id;
         let client_id = Uuid::new_v4();
+        let expected_origin = SessionOrigin {
+            ip_address: Some("198.51.100.77".to_string()),
+            user_agent: Some("ChooserBrowser/1.0".to_string()),
+            trace_id: Some("trace-chooser".to_string()),
+        };
+        let checked_origin = expected_origin.clone();
         let mut port = resumption();
         port.expect_resumable_session()
             .times(1)
-            .withf(move |_, session, requirements, client| {
+            .withf(move |_, session, requirements, client, origin| {
                 session.get().id == target_id
                     && *requirements
                         == ResumeRequirements::new(Some(30), AcrRequest::parse(Some("2")))
                     && *client == client_id
+                    && *origin == checked_origin
             })
-            .returning(|_, _, _, _| Box::pin(async { Err(CoreError::ReauthenticationRequired) }));
+            .returning(|_, _, _, _, _| {
+                Box::pin(async { Err(CoreError::ReauthenticationRequired) })
+            });
         let service = service(
             devices_resolving(device(&scope)),
             sessions_holding(MockUserSessionRepository::new(), target),
@@ -1144,6 +1163,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::new(Some(30), AcrRequest::parse(Some("2"))),
                 client_id,
+                &expected_origin,
             )
             .await;
 
@@ -1167,6 +1187,7 @@ mod tests {
                 Uuid::new_v4(),
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await;
 
@@ -1187,6 +1208,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await;
         let absent = service
@@ -1196,6 +1218,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await;
 
@@ -1226,6 +1249,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await;
 
@@ -1306,7 +1330,7 @@ mod tests {
             .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
         let mut port = resumption();
         port.expect_resumable_session()
-            .returning(|scope, session, _, _| {
+            .returning(|scope, session, _, _, _| {
                 let mut user = user_in(scope.id());
                 user.id = session.get().user_id;
                 Box::pin(async move { Ok((session, user)) })
@@ -1326,6 +1350,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await
             .expect("selection must succeed");
@@ -1350,6 +1375,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await;
 
@@ -1370,7 +1396,7 @@ mod tests {
         port.expect_hash_secret().returning(hashed);
         port.expect_generate_secret().never();
         port.expect_resumable_session()
-            .returning(move |_, session, _, _| {
+            .returning(move |_, session, _, _, _| {
                 let mut user = locked.clone();
                 user.id = session.get().user_id;
                 Box::pin(async move { Ok((session, user)) })
@@ -1390,6 +1416,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await;
 
@@ -1425,6 +1452,7 @@ mod tests {
                     None,
                     ResumeRequirements::default(),
                     Uuid::new_v4(),
+                    &SessionOrigin::default(),
                 )
                 .await;
 
@@ -1479,7 +1507,7 @@ mod tests {
         let mut port = resumption();
         port.expect_resumable_session()
             .times(2)
-            .returning(|scope, session, _, _| {
+            .returning(|scope, session, _, _, _| {
                 let mut user = user_in(scope.id());
                 user.id = session.get().user_id;
                 Box::pin(async move { Ok((session, user)) })
@@ -1534,6 +1562,7 @@ mod tests {
                 Some("active-secret"),
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await
             .expect("listing must not fail");
@@ -1575,6 +1604,7 @@ mod tests {
                 target_id,
                 ResumeRequirements::default(),
                 Uuid::new_v4(),
+                &SessionOrigin::default(),
             )
             .await
             .expect("select must succeed");
@@ -1609,6 +1639,7 @@ mod tests {
                     target_id,
                     ResumeRequirements::default(),
                     Uuid::new_v4(),
+                    &SessionOrigin::default(),
                 )
                 .await;
             let detached = service.detach_entry(Some(TOKEN), &scope, target_id).await;

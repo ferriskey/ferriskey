@@ -5,7 +5,7 @@
 //! ```text
 //! {id}|{realm_id}|{actor_id}|{actor_type}|{event_type}|{status}|
 //! {target_type}|{target_id}|{resource}|{timestamp}|{trace_id}|
-//! {ip_address}|{user_agent}|{details}
+//! {ip_address}|{user_agent}|{details}[|{client_id}]
 //! ```
 //!
 //! Fields use their `Display` representation. Optional fields that are `None`
@@ -13,6 +13,11 @@
 //! serialised with [`serde_json::to_string`] (compact) after sorting object
 //! keys recursively, so the hash does not depend on key order (`serde_json`'s
 //! `preserve_order` feature, or JSONB reordering keys on read).
+//!
+//! When `client_id` is `Some`, `|{client_id}` is appended after `{details}`.
+//! Omitting the suffix when `client_id` is `None` keeps hashes of existing
+//! pre-migration rows identical while remaining unambiguous because neither
+//! `NONE` nor compact JSON can end with `|{uuid}`.
 //!
 //! The 32-byte `prev_hash` is appended as raw bytes after the UTF-8 encoded
 //! preimage text, with no separator.
@@ -133,6 +138,7 @@ pub fn export_chain_jsonl(events: &[SecurityEvent]) -> String {
                 "status": e.status.to_string(),
                 "target_type": e.target_type,
                 "target_id": e.target_id,
+                "client_id": e.client_id,
                 "resource": e.resource,
                 "timestamp": e.timestamp.to_rfc3339(),
                 "trace_id": e.trace_id,
@@ -174,11 +180,16 @@ pub fn canonical_preimage(event: &SecurityEvent) -> String {
             .and_then(|v| serde_json::to_string(&with_sorted_keys(v)).ok()),
     );
 
-    format!(
+    let mut preimage = format!(
         "{id}|{realm_id}|{actor_id}|{actor_type}|{event_type}|{status}|\
          {target_type}|{target_id}|{resource}|{timestamp}|{trace_id}|\
          {ip_address}|{user_agent}|{details}"
-    )
+    );
+    if let Some(client_id) = event.client_id {
+        preimage.push('|');
+        preimage.push_str(&client_id.to_string());
+    }
+    preimage
 }
 
 fn with_sorted_keys(value: &serde_json::Value) -> serde_json::Value {
@@ -223,6 +234,7 @@ mod tests {
             status: EventStatus::Success,
             target_type: None,
             target_id: None,
+            client_id: None,
             resource: None,
             timestamp: Utc::now(),
             trace_id: None,
@@ -389,5 +401,42 @@ mod tests {
             compute_event_hash(&written, &GENESIS_PREV_HASH),
             compute_event_hash(&read_back, &GENESIS_PREV_HASH)
         );
+    }
+
+    #[test]
+    fn mutating_client_id_breaks_chain_verification() {
+        let client_a = Uuid::new_v4();
+        let client_b = Uuid::new_v4();
+
+        // Adding a client_id to an event hashed without one is detected as tamper.
+        let mut events = chain_events(2);
+        events[1].client_id = Some(client_a);
+        assert_eq!(verify_chain(&events), VerifyResult::Tampered { index: 1 });
+
+        // Chain with client_id set verifies ok, and clearing or changing it is detected.
+        let realm_id = RealmId::new(Uuid::new_v4());
+        let mut e = make_event(realm_id).with_client(client_a);
+        let hash = compute_event_hash(&e, &GENESIS_PREV_HASH);
+        e.prev_hash = Some(GENESIS_PREV_HASH);
+        e.event_hash = Some(hash);
+        assert_eq!(verify_chain(std::slice::from_ref(&e)), VerifyResult::Ok);
+
+        let mut cleared = e.clone();
+        cleared.client_id = None;
+        assert_eq!(
+            verify_chain(std::slice::from_ref(&cleared)),
+            VerifyResult::Tampered { index: 0 }
+        );
+
+        let mut swapped = e.clone();
+        swapped.client_id = Some(client_b);
+        assert_eq!(
+            verify_chain(std::slice::from_ref(&swapped)),
+            VerifyResult::Tampered { index: 0 }
+        );
+
+        let exported = export_chain_jsonl(std::slice::from_ref(&e));
+        let v: serde_json::Value = serde_json::from_str(&exported).expect("valid JSON");
+        assert_eq!(v["client_id"].as_str(), Some(client_a.to_string().as_str()));
     }
 }

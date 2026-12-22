@@ -12,6 +12,7 @@ use ferriskey_api_core::{
     app_state::AppState,
     device_cookie::device_token,
     login_step::LoginStepReply,
+    request_context::RequestContext,
     url::{FullUrl, WebappUrl},
 };
 use ferriskey_core::domain::authentication::value_objects::Identity;
@@ -61,12 +62,14 @@ fn challenge_error(error: CoreError) -> ApiError {
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn challenge_otp(
     Path(realm_name): Path<String>,
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
     FullUrl(_, base_url): FullUrl,
     WebappUrl(webapp_url): WebappUrl,
+    context: RequestContext,
     cookie: CookieManager,
     ValidateJson(payload): ValidateJson<ChallengeOtpRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -84,6 +87,7 @@ pub async fn challenge_otp(
                 code: payload.code,
                 session_code,
                 webapp_base_url: webapp_url,
+                origin: context.into(),
             },
         )
         .await

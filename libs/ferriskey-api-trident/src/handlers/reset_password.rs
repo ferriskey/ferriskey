@@ -22,6 +22,7 @@ use ferriskey_api_core::{
     },
     app_state::AppState,
     device_cookie::{attach_login, device_token},
+    request_context::RequestContext,
     sso_cookie,
     url::{FullUrl, WebappUrl},
 };
@@ -106,6 +107,7 @@ pub async fn reset_password_with_token(
     State(state): State<AppState>,
     FullUrl(_, base_url): FullUrl,
     WebappUrl(webapp_url): WebappUrl,
+    context: RequestContext,
     cookie: CookieManager,
     ValidateJson(payload): ValidateJson<ResetPasswordRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -114,6 +116,7 @@ pub async fn reset_password_with_token(
         .validate_password_policy(realm_name.clone(), &payload.new_password)
         .await?;
 
+    let origin = context.session_origin();
     let result = state
         .service
         .complete_password_reset(CompletePasswordResetInput {
@@ -124,6 +127,7 @@ pub async fn reset_password_with_token(
             browser_session: cookie
                 .get("FERRISKEY_SESSION")
                 .and_then(|cookie| Uuid::parse_str(cookie.value()).ok()),
+            origin: origin.clone(),
         })
         .await?;
 
@@ -139,6 +143,7 @@ pub async fn reset_password_with_token(
             client_id: None,
             scope: None,
             browser_login_completed: false,
+            origin,
         })
         .await?;
 

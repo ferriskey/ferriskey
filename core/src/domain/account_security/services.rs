@@ -182,7 +182,13 @@ where
         .await
     }
 
-    async fn record_login_failure(&self, realm_id: RealmId, user_id: Uuid, reason: &str) {
+    async fn record_login_failure(
+        &self,
+        realm_id: RealmId,
+        user_id: Uuid,
+        origin: &crate::domain::authentication::ports::SessionOrigin,
+        reason: &str,
+    ) {
         let event = SecurityEvent::new(
             realm_id,
             SecurityEventType::LoginFailure,
@@ -190,6 +196,11 @@ where
             user_id,
         )
         .with_actor(user_id, ActorType::User)
+        .with_context(
+            origin.ip_address.clone(),
+            origin.user_agent.clone(),
+            origin.trace_id.clone(),
+        )
         .with_details(serde_json::json!({ "reason": reason }));
 
         if let Err(e) = self.security_event_repository.store_event(event).await {
@@ -197,8 +208,13 @@ where
         }
     }
 
-    async fn record_failed_proof(&self, scope: &RealmScope, user: &Scoped<User>) {
-        self.record_login_failure(scope.id(), user.get().id, "invalid_elevation_proof")
+    async fn record_failed_proof(
+        &self,
+        scope: &RealmScope,
+        user: &Scoped<User>,
+        origin: &crate::domain::authentication::ports::SessionOrigin,
+    ) {
+        self.record_login_failure(scope.id(), user.get().id, origin, "invalid_elevation_proof")
             .await;
 
         let settings = match self.realm_repository.get_realm_settings(scope.id()).await {
@@ -325,8 +341,13 @@ where
                 if let Ok(scope) =
                     RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await
                 {
-                    self.record_login_failure(scope.id(), identity.id(), "account_locked")
-                        .await;
+                    self.record_login_failure(
+                        scope.id(),
+                        identity.id(),
+                        &input.origin,
+                        "account_locked",
+                    )
+                    .await;
                 }
                 return Err(CoreError::AccountLocked);
             }
@@ -365,7 +386,7 @@ where
         };
 
         if !accepted {
-            self.record_failed_proof(&scope, &user).await;
+            self.record_failed_proof(&scope, &user, &input.origin).await;
             warn!(user_id = %user_id, "Refused an elevation request: the proof did not check out");
             return Err(CoreError::InvalidPassword);
         }
@@ -964,6 +985,27 @@ mod tests {
                 .returning(|_| Box::pin(async { Ok(()) }));
         }
 
+        fn auditing_with_context(
+            &mut self,
+            reason: &'static str,
+            ip: Option<&'static str>,
+            ua: Option<&'static str>,
+            trace_id: Option<&'static str>,
+        ) {
+            self.events
+                .expect_store_event()
+                .withf(move |event| {
+                    event.event_type == SecurityEventType::LoginFailure
+                        && event.status == EventStatus::Failure
+                        && event.ip_address.as_deref() == ip
+                        && event.user_agent.as_deref() == ua
+                        && event.trace_id.as_deref() == trace_id
+                        && event.details.as_ref().and_then(|d| d["reason"].as_str()) == Some(reason)
+                })
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(()) }));
+        }
+
         fn counting_failures(&mut self, realm_id: RealmId, threshold: i32) {
             self.realms.expect_get_realm_settings().returning(move |_| {
                 let mut settings = RealmSetting::new(realm_id, None);
@@ -1403,7 +1445,12 @@ mod tests {
         let mut harness = Harness::new();
         harness.resolving(&realm, &user);
         harness.credentials.expect_get_password_credential().never();
-        harness.auditing("account_locked");
+        harness.auditing_with_context(
+            "account_locked",
+            Some("203.0.113.10"),
+            Some("FerrisClient/1.0"),
+            Some("trace-locked-1"),
+        );
 
         let refused = harness
             .build()
@@ -1413,6 +1460,11 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: Uuid::now_v7(),
                     proof: ElevationProof::Password("hunter2".into()),
+                    origin: crate::domain::authentication::ports::SessionOrigin {
+                        ip_address: Some("203.0.113.10".into()),
+                        user_agent: Some("FerrisClient/1.0".into()),
+                        trace_id: Some("trace-locked-1".into()),
+                    },
                 },
             )
             .await;
@@ -1454,7 +1506,12 @@ mod tests {
         harness.resolving(&realm, &user);
         harness.with_password(user.id, false);
         harness.counting_failures(realm.id, 10);
-        harness.auditing("invalid_elevation_proof");
+        harness.auditing_with_context(
+            "invalid_elevation_proof",
+            Some("198.51.100.22"),
+            Some("FerrisClient/2.0"),
+            Some("trace-elev-2"),
+        );
         harness
             .users
             .expect_increment_failed_login_attempts()
@@ -1470,6 +1527,11 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: Uuid::now_v7(),
                     proof: ElevationProof::Password("wrong".into()),
+                    origin: crate::domain::authentication::ports::SessionOrigin {
+                        ip_address: Some("198.51.100.22".into()),
+                        user_agent: Some("FerrisClient/2.0".into()),
+                        trace_id: Some("trace-elev-2".into()),
+                    },
                 },
             )
             .await;
@@ -1507,6 +1569,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: Uuid::now_v7(),
                     proof: ElevationProof::Password("wrong".into()),
+                    origin: Default::default(),
                 },
             )
             .await;
@@ -1555,6 +1618,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: session,
                     proof: ElevationProof::Password("hunter2".into()),
+                    origin: Default::default(),
                 },
             )
             .await
@@ -1589,6 +1653,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: Uuid::now_v7(),
                     proof: ElevationProof::Otp("123456".into()),
+                    origin: Default::default(),
                 },
             )
             .await;
@@ -1671,6 +1736,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: session,
                     proof: ElevationProof::Password("hunter2".into()),
+                    origin: Default::default(),
                 },
             )
             .await;
@@ -1711,6 +1777,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: Uuid::now_v7(),
                     proof: ElevationProof::Password("directory-secret".into()),
+                    origin: Default::default(),
                 },
             )
             .await;

@@ -9,6 +9,7 @@ use ferriskey_api_core::{
     },
     app_state::AppState,
     device_cookie::LoginDevice,
+    request_context::RequestContext,
 };
 use ferriskey_core::domain::authentication::value_objects::Identity;
 use ferriskey_core::domain::trident::ports::{
@@ -73,12 +74,14 @@ pub struct ValidatePublicKeyResponse {
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn webauthn_public_key_create(
     State(state): State<AppState>,
     FullUrl(_, base_url): FullUrl,
     WebappUrl(webapp_url): WebappUrl,
     Extension(identity): Extension<Identity>,
     Extension(step): Extension<LoginActionStep>,
+    context: RequestContext,
     device: LoginDevice,
     ValidateJson(payload): ValidateJson<ValidatePublicKeyRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -94,6 +97,7 @@ pub async fn webauthn_public_key_create(
         webapp_base_url: webapp_url,
         second_factor_verified: step.second_factor_verified,
         credential: payload.0,
+        origin: context.into(),
     };
 
     let result = state

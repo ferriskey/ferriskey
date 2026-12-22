@@ -120,9 +120,13 @@ impl RealmService for ApplicationService {
         identity: Identity,
         input: UpdateRealmSettingInput,
     ) -> Result<Realm, CoreError> {
-        self.realm_service
+        let realm = self
+            .realm_service
             .update_realm_setting(identity, input)
-            .await
+            .await?;
+        self.security_event_repository
+            .invalidate_pii_config(realm.id.into());
+        Ok(realm)
     }
 
     async fn seed_default_scopes(&self, realm_id: RealmId) -> Result<(), CoreError> {

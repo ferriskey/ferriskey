@@ -143,7 +143,7 @@ pub async fn registration_handler(
                 realm_name: realm_name.clone(),
                 username: req.username,
                 session_code,
-                user_agent: request_context.user_agent,
+                origin: request_context.into(),
             },
         )
         .await?;
