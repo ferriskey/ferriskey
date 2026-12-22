@@ -12,11 +12,20 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button, ConfirmDestructiveDialog, EmptyState, Pill, Section } from '@/components/kit'
 import type { PillTone } from '@/components/kit'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import type { Schemas } from '@/api/api.client'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import { formatTimestamp } from '@/utils/format-date'
 import { REALM_NAMESPACE } from '../realm-namespace'
+import { SIGNING_ALGORITHMS, type SigningAlgorithm } from '../signing-algorithms'
 
 type SigningKey = Schemas.SigningKey
 type SigningKeyStatus = Schemas.SigningKeyStatus
@@ -40,11 +49,12 @@ const shortKid = (kid: string) => kid.slice(0, SHORT_KID_LENGTH)
 
 export interface RealmSigningKeysTabProps {
   keys: SigningKey[]
+  realmAlgorithm: SigningAlgorithm
   isLoading: boolean
   isError: boolean
   isRotating: boolean
   isRevoking: boolean
-  onRotate: () => void
+  onRotate: (algorithm: SigningAlgorithm) => void
   onRevoke: (kid: string) => void
 }
 
@@ -72,6 +82,7 @@ function CopyKid({ kid, label }: { kid: string; label: string }) {
 
 export default function RealmSigningKeysTab({
   keys,
+  realmAlgorithm,
   isLoading,
   isError,
   isRotating,
@@ -83,11 +94,22 @@ export default function RealmSigningKeysTab({
   const [rotateOpen, setRotateOpen] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<SigningKey | null>(null)
 
+  const [rotateAlgorithm, setRotateAlgorithm] = useState(realmAlgorithm)
+
+  const activeAlgorithms = SIGNING_ALGORITHMS.filter((algorithm) =>
+    keys.some((key) => key.algorithm === algorithm && key.status === 'active')
+  )
+
   const dash = t('keys.table.none')
+
+  const openRotate = () => {
+    setRotateAlgorithm(realmAlgorithm)
+    setRotateOpen(true)
+  }
 
   const confirmRotate = () => {
     setRotateOpen(false)
-    onRotate()
+    onRotate(rotateAlgorithm)
   }
 
   const confirmRevoke = () => {
@@ -210,8 +232,8 @@ export default function RealmSigningKeysTab({
           <Button
             type='button'
             size='sm'
-            disabled={isRotating}
-            onClick={() => setRotateOpen(true)}
+            disabled={isRotating || activeAlgorithms.length === 0}
+            onClick={openRotate}
           >
             <RefreshCw />
             {t('keys.rotate.button')}
@@ -238,6 +260,24 @@ export default function RealmSigningKeysTab({
             <AlertDialogTitle className='text-base'>{t('keys.rotate.confirm_title')}</AlertDialogTitle>
             <AlertDialogDescription>{t('keys.rotate.confirm_description')}</AlertDialogDescription>
           </AlertDialogHeader>
+          <div className='space-y-1.5'>
+            <Label htmlFor='rotate-algorithm'>{t('keys.table.algorithm')}</Label>
+            <Select
+              value={rotateAlgorithm}
+              onValueChange={(v) => setRotateAlgorithm(v as SigningAlgorithm)}
+            >
+              <SelectTrigger id='rotate-algorithm' className='w-full'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position='popper'>
+                {activeAlgorithms.map((algorithm) => (
+                  <SelectItem key={algorithm} value={algorithm}>
+                    {algorithm}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel className='outline-none cursor-pointer'>
               {t('keys.dialog.cancel')}

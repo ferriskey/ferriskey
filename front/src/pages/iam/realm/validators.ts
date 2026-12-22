@@ -1,4 +1,3 @@
-import { SigningAlgorithm } from '@/api/core.interface'
 import { translate } from '@/lib/i18n'
 import { z } from 'zod'
 
@@ -13,7 +12,6 @@ export const updateRealmValidator = z.object({
         translate('realm:validation.display_name_max', { max: DISPLAY_NAME_MAX_LENGTH }),
     })
     .optional(),
-  default_signing_algorithm: z.nativeEnum(SigningAlgorithm),
 })
 
 export const createWebhookValidator = z.object({

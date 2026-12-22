@@ -70,14 +70,8 @@ export interface Realm {
 export interface RealmSettings {
   id: string
   realm_id: string
-  default_signing_algorithm: SigningAlgorithm
+  default_signing_algorithm: string
   updated_at: Date
-}
-
-export enum SigningAlgorithm {
-  HS256 = 'HS256',
-  RS256 = 'RS256',
-  ES256 = 'ES256',
 }
 
 export interface Role {

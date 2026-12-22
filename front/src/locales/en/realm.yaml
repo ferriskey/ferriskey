@@ -48,7 +48,7 @@ general:
   signing_algorithm:
     label: Default signing algorithm
     description: Algorithm used to sign the tokens issued by this realm.
-    note: 'Read-only: the console never sends this setting, and the OpenID discovery document of this realm announces one algorithm only.'
+    note: Applies to new tokens. Tokens already signed stay valid until they expire. SAML documents are always signed with the RS256 key.
   danger:
     label: Delete this realm
     description: Once deleted, every client, account, role and session of this realm is permanently removed.
@@ -221,7 +221,7 @@ maintenance:
 
 keys:
   title: Signing keys
-  description: Keys this realm uses to sign tokens and SAML documents. A rotated key stays published until it retires, so the tokens it already signed keep verifying.
+  description: Keys this realm uses to sign tokens and SAML documents, one active key per algorithm. A rotated key stays published until it retires, so the tokens it already signed keep verifying.
   error:
     title: Failed to load signing keys
     description: The console could not read the signing keys of this realm.
@@ -241,7 +241,7 @@ keys:
   status:
     active:
       label: Active
-      description: Signs the new tokens of this realm.
+      description: Signs new tokens or SAML documents, depending on its algorithm.
     passive:
       label: Passive
       description: Rotated out but still published, so tokens it signed keep verifying until it retires.
@@ -256,12 +256,12 @@ keys:
   rotate:
     button: Rotate key
     confirm_title: Rotate the signing key?
-    confirm_description: A new key becomes active and signs every new token. The previous key stays published until it retires, so the tokens it already signed keep verifying.
+    confirm_description: A new key replaces the active key of the chosen algorithm. The previous key stays published until it retires, so the tokens it already signed keep verifying.
     confirm_action: Rotate
   revoke:
     button: Revoke
     confirm_title: Revoke this signing key?
-    confirm_description_active: This is the active key. Revoking it installs a new active key, and the tokens signed by the revoked one stop working immediately.
+    confirm_description_active: This key is active. Revoking it installs a new active key of the same algorithm, and the tokens signed by the revoked one stop working immediately.
     confirm_description_passive: Tokens signed by this key stop working immediately, even though it was still published.
     consequence_tokens: Every token signed by this key is rejected at once.
     consequence_irreversible: A revoked key cannot be restored.

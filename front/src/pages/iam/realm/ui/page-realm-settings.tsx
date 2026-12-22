@@ -13,6 +13,7 @@ import type { OwnerClientOption } from '../resource-owners'
 import RealmPasswordPolicyTab, { type PolicyDraft } from './realm-password-policy-tab'
 import RealmMaintenanceTab from './realm-maintenance-tab'
 import RealmCertificatesTab, { type RealmCertificatesTabProps } from './realm-certificates-tab'
+import type { SigningAlgorithm } from '../signing-algorithms'
 import RealmSigningKeysTab, { type RealmSigningKeysTabProps } from './realm-signing-keys-tab'
 import { REALM_NAMESPACE } from '../realm-namespace'
 
@@ -25,7 +26,7 @@ export interface PageRealmSettingsProps {
   tabs: TabItem[]
   displayName: string
   displayNameError?: string
-  signingAlgorithm: string
+  signingAlgorithm: SigningAlgorithm
   isMaster: boolean
   login: LoginDraft
   loginAliasesError?: string
@@ -49,6 +50,7 @@ export interface PageRealmSettingsProps {
   dirtyCount: number
   canSave: boolean
   onDisplayNameChange: (v: string) => void
+  onSigningAlgorithmChange: (v: SigningAlgorithm) => void
   onLoginChange: (patch: Partial<LoginDraft>) => void
   onTokensChange: (patch: Partial<TokensDraft>) => void
   onMcpChange: (patch: Partial<McpDraft>) => void
@@ -91,6 +93,7 @@ export default function PageRealmSettings({
   dirtyCount,
   canSave,
   onDisplayNameChange,
+  onSigningAlgorithmChange,
   onLoginChange,
   onTokensChange,
   onMcpChange,
@@ -157,6 +160,7 @@ export default function PageRealmSettings({
               signingAlgorithm={signingAlgorithm}
               isMaster={isMaster}
               onDisplayNameChange={onDisplayNameChange}
+              onSigningAlgorithmChange={onSigningAlgorithmChange}
               onDelete={onDeleteRealm}
             />
           )}
