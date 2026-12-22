@@ -375,7 +375,7 @@ credentials:
   rotate:
     action: Rotate secret
     title: Rotate the client secret?
-    description: A new secret is generated. Applications still using the current one keep working for the grace period you choose, then stop.
+    description: A new secret is generated. Applications still using the current one keep working for the grace period you choose (capped by the current and new secret's expiry when a lifetime policy applies), then stop.
     grace:
       label: Keep the current secret working for
       realm_default: Realm default ({{duration}})

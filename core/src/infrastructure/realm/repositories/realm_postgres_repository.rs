@@ -484,6 +484,8 @@ impl RealmRepository for PostgresRealmRepository {
             realm_setting.client_secret_default_grace_secs = Set(grace_secs);
         }
 
+        realm_setting.updated_at = Set(Utc::now().naive_utc());
+
         let realm_setting = realm_setting
             .update(&txn)
             .await

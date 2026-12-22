@@ -389,7 +389,7 @@ credentials:
   rotate:
     action: 轮换密钥
     title: 轮换客户端密钥？
-    description: 将生成新的密钥。仍在使用当前密钥的应用在您选择的宽限期内可继续使用，之后将失效。
+    description: 将生成新的密钥。仍在使用当前密钥的应用在您选择的宽限期内可继续使用（如启用了有效期策略，则不超过当前密钥与新密钥的过期时间），之后将失效。
     grace:
       label: 当前密钥继续有效的时长
       realm_default: 域默认值（{{duration}}）

@@ -381,7 +381,7 @@ credentials:
   rotate:
     action: Renouveler le secret
     title: Renouveler le secret client ?
-    description: Un nouveau secret est généré. Les applications qui utilisent encore l'actuel continuent de fonctionner pendant la période de grâce choisie, puis sont refusées.
+    description: Un nouveau secret est généré. Les applications qui utilisent encore l'actuel continuent de fonctionner pendant la période de grâce choisie (plafonnée par l'échéance du secret actuel et du nouveau lorsqu'une durée de vie s'applique), puis sont refusées.
     grace:
       label: Garder le secret actuel valide pendant
       realm_default: Valeur par défaut du realm ({{duration}})
