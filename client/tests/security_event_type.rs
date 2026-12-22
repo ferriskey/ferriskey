@@ -1,6 +1,6 @@
 use ferriskey_client::models::{GetSecurityEventsResponse, SecurityEventType};
 
-const WIRE_NAMES: [&str; 35] = [
+const WIRE_NAMES: [&str; 36] = [
     "login_success",
     "login_failure",
     "password_reset",
@@ -32,6 +32,7 @@ const WIRE_NAMES: [&str; 35] = [
     "identity_provider_link_removed",
     "webhook_delivery_exhausted",
     "token_exchanged",
+    "exchanged_token_refreshed",
     "account_selected",
     "account_selection_denied",
     "device_session_created",

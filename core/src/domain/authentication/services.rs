@@ -3034,7 +3034,7 @@ where
             return Err(CoreError::SessionRevoked);
         }
 
-        if session.expires_at <= Utc::now() {
+        if session.expires_at <= Utc::now() || session.sso_token_hash.is_none() {
             return Err(CoreError::SessionRevoked);
         }
 
@@ -4348,6 +4348,48 @@ where
         .await;
     }
 
+    async fn resolve_exchanged_target_client(
+        &self,
+        realm: &RealmScope,
+        client: &Client,
+        user_id: Option<Uuid>,
+        exchange_ctx: &RefreshTokenExchangeContext,
+    ) -> Result<Client, CoreError> {
+        let target_client = match self
+            .client_repository
+            .get_by_id(realm.id(), exchange_ctx.target_client_id)
+            .await
+        {
+            Ok(found) => found
+                .in_realm(realm)
+                .ok()
+                .map(Scoped::into_inner)
+                .filter(|target| {
+                    target.enabled
+                        && target.id == exchange_ctx.target_client_id
+                        && target.client_id == exchange_ctx.audience
+                }),
+            Err(CoreError::NotFound) => None,
+            Err(_) => return Err(CoreError::InternalServerError),
+        };
+
+        let Some(target_client) = target_client else {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                user_id,
+                exchange_ctx,
+                "target_unavailable",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The target audience client is no longer available.".to_string(),
+            ));
+        };
+
+        Ok(target_client)
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn validate_exchanged_refresh(
         &self,
@@ -4359,6 +4401,7 @@ where
         original_scope: Option<&str>,
         requested_scope: Option<&str>,
         requested_resource: Option<&str>,
+        preloaded_target: Option<Client>,
     ) -> Result<(Client, Option<String>, UserSession), CoreError> {
         let Some(session) = session else {
             self.audit_exchanged_refresh_failure(
@@ -4374,6 +4417,21 @@ where
                     .to_string(),
             ));
         };
+
+        if session.sso_token_hash.is_none() || session.expires_at <= Utc::now() {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                Some(user.id),
+                exchange_ctx,
+                "session_revoked",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The session backing this refresh token has been revoked or has expired."
+                    .to_string(),
+            ));
+        }
 
         if session.realm_id != Uuid::from(realm.id()) || session.user_id != user.id {
             self.audit_exchanged_refresh_failure(
@@ -4479,31 +4537,12 @@ where
             ));
         }
 
-        let target_client = self
-            .client_repository
-            .get_by_id(realm.id(), exchange_ctx.target_client_id)
-            .await
-            .ok()
-            .and_then(|found| found.in_realm(realm).ok())
-            .map(Scoped::into_inner)
-            .filter(|target| {
-                target.enabled
-                    && target.id == exchange_ctx.target_client_id
-                    && target.client_id == exchange_ctx.audience
-            });
-
-        let Some(target_client) = target_client else {
-            self.audit_exchanged_refresh_failure(
-                realm,
-                client,
-                Some(user.id),
-                exchange_ctx,
-                "target_unavailable",
-            )
-            .await;
-            return Err(CoreError::InvalidGrant(
-                "The target audience client is no longer available.".to_string(),
-            ));
+        let target_client = match preloaded_target {
+            Some(target) => target,
+            None => {
+                self.resolve_exchanged_target_client(realm, client, Some(user.id), exchange_ctx)
+                    .await?
+            }
         };
 
         let Ok(effective_scope) = resolve_exchanged_scope(
@@ -4679,6 +4718,7 @@ where
 
         let binding = refresh_binding(&client, params.presented_certificate.as_ref());
         let mut successor_scope = None;
+        let mut preloaded_target = None;
 
         // Only pre-read for exchanged (`fkrx_`) tokens or resource-bearing requests,
         // keeping ordinary (`fkr_`) refreshes within the 1-statement budget.
@@ -4777,6 +4817,16 @@ where
                                     .to_string(),
                             ));
                         }
+
+                        preloaded_target = Some(
+                            self.resolve_exchanged_target_client(
+                                &params.realm,
+                                &client,
+                                Some(stored.user_id),
+                                exchange_ctx,
+                            )
+                            .await?,
+                        );
 
                         successor_scope = effective;
                     }
@@ -4892,10 +4942,12 @@ where
                     consumed.scope.as_deref(),
                     params.scope.as_deref(),
                     params.resource.as_deref(),
+                    preloaded_target,
                 )
                 .await
             {
                 Ok(validated) => validated,
+                Err(error @ CoreError::InternalServerError) => return Err(error),
                 Err(error) => return Err(self.revoke_family_then(family_id, error).await),
             };
 
@@ -5073,6 +5125,7 @@ where
                     stored.scope.as_deref(),
                     params.scope.as_deref(),
                     params.resource.as_deref(),
+                    None,
                 )
                 .await?;
 
