@@ -22,8 +22,8 @@ use crate::domain::realm::entities::{RealmId, RealmOwned};
 pub use ferriskey_domain::authentication::entities::{
     AuthCompletion, AuthInput, AuthProtocol, AuthenticateInput, AuthenticateOutput,
     AuthenticationError, AuthenticationMethod, AuthenticationStepStatus, AuthorizeRequestOutput,
-    CredentialsAuthParams, ExchangeTokenInput, GrantType, JwtToken, RefreshClaims,
-    SsoSessionBinding, TokenIntrospectionResponse,
+    CredentialsAuthParams, ExchangeTokenInput, GrantType, IntrospectionAudience, JwtToken,
+    RefreshClaims, SsoSessionBinding, TokenIntrospectionResponse,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

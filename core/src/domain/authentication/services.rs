@@ -64,10 +64,10 @@ use crate::domain::{
             AuthCompletion, AuthInput, AuthOutput, AuthProtocol, AuthSession, AuthSessionParams,
             AuthenticateOutput, AuthenticationMethod, AuthenticationStepStatus,
             AuthorizeRequestInput, AuthorizeRequestOutput, CredentialsAuthParams,
-            ExchangeTokenInput, GrantType, JwtToken, SsoSessionBinding, TokenIntrospectionResponse,
-            TokenUsage,
+            ExchangeTokenInput, GrantType, IntrospectionAudience, JwtToken, SsoSessionBinding,
+            TokenIntrospectionResponse, TokenUsage,
         },
-        mapper_engine::{MapperContext, MapperEngine, TokenType},
+        mapper_engine::{MapperContext, MapperEngine, TokenType, filter_claims_for_introspection},
         ports::{
             AdmitLoginInput, AuthService, AuthSessionRepository, ConsentRedirect, LoginActionGrant,
             LoginActionToken, LoginActionTokenRepository, LoginAdmission, LoginAdmissionPort,
@@ -307,6 +307,242 @@ fn ensure_issued_for_management(
             Ok(())
         }
         _ => Err(CoreError::InvalidToken),
+    }
+}
+
+const INTROSPECTION_RESERVED_CLAIMS: &[&str] = &[
+    "active",
+    "scope",
+    "client_id",
+    "azp",
+    "username",
+    "preferred_username",
+    "email",
+    "sub",
+    "sid",
+    "token_type",
+    "cnf",
+    "exp",
+    "iat",
+    "nbf",
+    "aud",
+    "iss",
+    "jti",
+    "realm",
+];
+
+enum IntrospectionMapperClient {
+    Resolved {
+        client_id: Uuid,
+        only_token_scopes: bool,
+    },
+    /// The client whose mappers shaped the token could not be resolved in this
+    /// Token was issued without an associated client (e.g. registration or
+    /// password reset where `azp` is empty); no client protocol mappers apply.
+    Clientless,
+    /// Issuing or target client could not be resolved within the current
+    /// realm (deleted or cross-realm). Callers must fail closed on mapped claims.
+    Unavailable,
+}
+
+fn clear_unverified_introspection_claims(claims: &mut JwtClaim) {
+    claims.additional_claims.clear();
+    claims.preferred_username = None;
+    claims.email = None;
+}
+
+/// Resolve the client whose protocol mappers shaped `claims`, along with
+/// whether only scopes named in `claims.scope` ran at issuance.
+///
+/// - Normal grants carry `[<realm>-realm, "account", ...]` in `aud` (len >= 2)
+///   or an RFC 8707 `allowed_resources` URI (len == 1), and use `azp`'s mappers.
+/// - RFC 8693 token exchange with an `audience` (delegation with `act` or
+///   impersonation without `act`) runs the target client's mappers with
+///   `only_token_scopes = true` while keeping the requester in `azp` and
+///   setting `aud = [target.client_id]`.
+///
+/// Repository/DB errors are propagated (`Err`). A missing (`NotFound`) or
+/// cross-realm client returns `Unavailable` so introspection fails closed.
+async fn resolve_introspection_mapper_client<C: ClientRepository>(
+    client_repository: &C,
+    scope: &RealmScope,
+    caller: &Client,
+    claims: &JwtClaim,
+) -> Result<IntrospectionMapperClient, CoreError> {
+    let has_act = claims.additional_claims.contains_key("act");
+
+    if claims.aud.len() == 1 {
+        let aud = claims.aud[0].as_str();
+        let is_allowed_resource = scope
+            .realm()
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.allowed_resources.iter().any(|r| r == aud));
+
+        if !aud.is_empty() && aud != claims.azp && (has_act || !is_allowed_resource) {
+            if aud == caller.client_id {
+                return Ok(IntrospectionMapperClient::Resolved {
+                    client_id: caller.id,
+                    only_token_scopes: true,
+                });
+            }
+            match client_repository
+                .get_by_client_id(aud.to_string(), scope.id())
+                .await
+            {
+                Ok(target) => {
+                    return match target.in_realm(scope) {
+                        Ok(target) => Ok(IntrospectionMapperClient::Resolved {
+                            client_id: target.into_inner().id,
+                            only_token_scopes: true,
+                        }),
+                        Err(_) => Ok(IntrospectionMapperClient::Unavailable),
+                    };
+                }
+                Err(CoreError::NotFound) if has_act => {
+                    return Ok(IntrospectionMapperClient::Unavailable);
+                }
+                Err(CoreError::NotFound) => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    if claims.azp.is_empty() {
+        return Ok(IntrospectionMapperClient::Clientless);
+    }
+
+    if claims.azp == caller.client_id {
+        return Ok(IntrospectionMapperClient::Resolved {
+            client_id: caller.id,
+            only_token_scopes: has_act,
+        });
+    }
+
+    match client_repository
+        .get_by_client_id(claims.azp.clone(), scope.id())
+        .await
+    {
+        Ok(issuing_client) => match issuing_client.in_realm(scope) {
+            Ok(issuing_client) => Ok(IntrospectionMapperClient::Resolved {
+                client_id: issuing_client.into_inner().id,
+                only_token_scopes: has_act,
+            }),
+            Err(_) => Ok(IntrospectionMapperClient::Unavailable),
+        },
+        Err(CoreError::NotFound) => Ok(IntrospectionMapperClient::Unavailable),
+        Err(err) => Err(err),
+    }
+}
+
+async fn filter_introspection_claims_with<C, CSM, PM>(
+    client_repository: &C,
+    scope_mapping_repository: &CSM,
+    protocol_mapper_repository: &PM,
+    scope: &RealmScope,
+    caller: &Client,
+    claims: &mut JwtClaim,
+) -> Result<(), CoreError>
+where
+    C: ClientRepository,
+    CSM: ClientScopeMappingRepository,
+    PM: ProtocolMapperRepository,
+{
+    if claims.typ != ClaimsTyp::Bearer {
+        return Ok(());
+    }
+
+    let (mapper_client_id, only_token_scopes) = match resolve_introspection_mapper_client(
+        client_repository,
+        scope,
+        caller,
+        claims,
+    )
+    .await?
+    {
+        IntrospectionMapperClient::Resolved {
+            client_id,
+            only_token_scopes,
+        } => (client_id, only_token_scopes),
+        IntrospectionMapperClient::Clientless => {
+            return Ok(());
+        }
+        IntrospectionMapperClient::Unavailable => {
+            clear_unverified_introspection_claims(claims);
+            return Ok(());
+        }
+    };
+
+    let client_scopes = scope_mapping_repository
+        .get_scope_set(mapper_client_id)
+        .await?;
+    let applicable_scopes = client_scopes.applicable(claims.scope.as_deref(), only_token_scopes);
+    let scope_ids: Vec<Uuid> = applicable_scopes.iter().map(|s| s.id).collect();
+    if scope_ids.is_empty() {
+        return Ok(());
+    }
+
+    let mut mappers_by_scope = protocol_mapper_repository
+        .get_by_scope_ids(&scope_ids)
+        .await?;
+    let all_mappers: Vec<ProtocolMapper> = applicable_scopes
+        .iter()
+        .flat_map(|s| mappers_by_scope.remove(&s.id).unwrap_or_default())
+        .collect();
+
+    filter_claims_for_introspection(&all_mappers, claims);
+    Ok(())
+}
+
+fn claims_to_introspection_response(
+    mut claims: JwtClaim,
+    realm_name: String,
+) -> TokenIntrospectionResponse {
+    let preferred_username = claims.preferred_username.or_else(|| {
+        claims
+            .additional_claims
+            .remove("preferred_username")
+            .and_then(|v| v.as_str().map(str::to_string))
+    });
+    let email = claims.email.or_else(|| {
+        claims
+            .additional_claims
+            .remove("email")
+            .and_then(|v| v.as_str().map(str::to_string))
+    });
+
+    for reserved in INTROSPECTION_RESERVED_CLAIMS {
+        claims.additional_claims.remove(*reserved);
+    }
+
+    let azp = (!claims.azp.is_empty()).then(|| claims.azp.clone());
+    let client_id = claims.client_id.or_else(|| azp.clone());
+
+    TokenIntrospectionResponse {
+        active: true,
+        scope: claims.scope,
+        client_id,
+        azp,
+        username: preferred_username.clone(),
+        preferred_username,
+        email,
+        sub: Some(claims.sub.to_string()),
+        sid: claims.sid.map(|sid| sid.to_string()),
+        cnf: claims.cnf,
+        token_type: Some(match claims.typ {
+            ClaimsTyp::Bearer => "Bearer".to_string(),
+            ClaimsTyp::Refresh => "Refresh".to_string(),
+            ClaimsTyp::Temporary => "Temporary".to_string(),
+            ClaimsTyp::Id => "ID".to_string(),
+        }),
+        exp: claims.exp,
+        iat: Some(claims.iat),
+        nbf: Some(claims.iat),
+        aud: IntrospectionAudience::from_audiences(claims.aud),
+        iss: Some(claims.iss),
+        jti: Some(claims.jti.to_string()),
+        realm: Some(realm_name),
+        additional_claims: claims.additional_claims,
     }
 }
 
@@ -5326,31 +5562,28 @@ where
         })
     }
 
+    async fn filter_introspection_claims(
+        &self,
+        scope: &RealmScope,
+        caller: &Client,
+        claims: &mut JwtClaim,
+    ) -> Result<(), CoreError> {
+        filter_introspection_claims_with(
+            self.client_repository.as_ref(),
+            self.scope_mapping_repository.as_ref(),
+            self.protocol_mapper_repository.as_ref(),
+            scope,
+            caller,
+            claims,
+        )
+        .await
+    }
+
     fn claims_to_introspection_response(
         claims: JwtClaim,
         realm_name: String,
     ) -> TokenIntrospectionResponse {
-        TokenIntrospectionResponse {
-            active: true,
-            scope: claims.scope,
-            client_id: Some(claims.azp),
-            username: claims.preferred_username,
-            sub: Some(claims.sub.to_string()),
-            cnf: claims.cnf,
-            token_type: Some(match claims.typ {
-                ClaimsTyp::Bearer => "Bearer".to_string(),
-                ClaimsTyp::Refresh => "Refresh".to_string(),
-                ClaimsTyp::Temporary => "Temporary".to_string(),
-                ClaimsTyp::Id => "ID".to_string(),
-            }),
-            exp: claims.exp,
-            iat: Some(claims.iat),
-            nbf: Some(claims.iat),
-            aud: Some(claims.aud.join(" ")),
-            iss: Some(claims.iss),
-            jti: Some(claims.jti.to_string()),
-            realm: Some(realm_name),
-        }
+        claims_to_introspection_response(claims, realm_name)
     }
 
     async fn verify_id_token_hint(
@@ -6589,7 +6822,7 @@ where
                 return Ok(inactive);
             }
 
-            let claims: JwtClaim = serde_json::from_value(stored.claims)
+            let mut claims: JwtClaim = serde_json::from_value(stored.claims)
                 .map_err(|_| CoreError::InternalServerError)?;
 
             match self.ensure_session_binding(claims.sid, scope.id()).await {
@@ -6597,6 +6830,9 @@ where
                 Err(CoreError::SessionRevoked) => return Ok(inactive),
                 Err(error) => return Err(error),
             }
+
+            self.filter_introspection_claims(&scope, &client, &mut claims)
+                .await?;
 
             return Ok(Self::claims_to_introspection_response(
                 claims,
@@ -6632,6 +6868,9 @@ where
                 _ => return Ok(inactive),
             };
         }
+
+        self.filter_introspection_claims(&scope, &client, &mut claims)
+            .await?;
 
         Ok(Self::claims_to_introspection_response(
             claims,
@@ -9671,5 +9910,883 @@ mod refresh_plan_tests {
         assert_eq!(claims.azp, "web");
         assert_eq!(claims.scope.as_deref(), Some("openid"));
         assert_eq!(claims.typ, ClaimsTyp::Refresh);
+    }
+}
+
+#[cfg(test)]
+mod introspection_response_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn active_access_token_exposes_mapped_and_standard_claims_with_array_aud() {
+        let sid = Uuid::new_v4();
+        let sub = Uuid::new_v4();
+        let mut claims = JwtClaim::new(
+            sub,
+            "service-account-orders".to_string(),
+            "https://auth.example/realms/acme".to_string(),
+            vec!["acme-realm".to_string(), "account".to_string()],
+            ClaimsTyp::Bearer,
+            "orders-service".to_string(),
+            Some("orders@example.com".to_string()),
+            Some("openid profile email roles".to_string()),
+            300,
+        )
+        .with_session(sid);
+        claims.additional_claims.insert(
+            "realm_access".to_string(),
+            json!({ "roles": ["service-admin", "reader"] }),
+        );
+        claims.additional_claims.insert(
+            "resource_access".to_string(),
+            json!({ "billing-api": { "roles": ["charge"] } }),
+        );
+        claims
+            .additional_claims
+            .insert("groups".to_string(), json!(["/engineering/platform"]));
+        claims
+            .additional_claims
+            .insert("tenant".to_string(), json!("acme-prod"));
+
+        let response = claims_to_introspection_response(claims, "acme".to_string());
+        let body = serde_json::to_value(&response).expect("serialize introspection response");
+
+        assert_eq!(body["active"], json!(true));
+        assert_eq!(body["client_id"], json!("orders-service"));
+        assert_eq!(body["azp"], json!("orders-service"));
+        assert_eq!(body["username"], json!("service-account-orders"));
+        assert_eq!(body["preferred_username"], json!("service-account-orders"));
+        assert_eq!(body["email"], json!("orders@example.com"));
+        assert_eq!(body["sub"], json!(sub.to_string()));
+        assert_eq!(body["sid"], json!(sid.to_string()));
+        assert_eq!(body["token_type"], json!("Bearer"));
+        assert_eq!(body["aud"], json!(["acme-realm", "account"]));
+        assert_eq!(body["realm"], json!("acme"));
+        assert_eq!(
+            body["realm_access"]["roles"],
+            json!(["service-admin", "reader"])
+        );
+        assert_eq!(
+            body["resource_access"]["billing-api"]["roles"],
+            json!(["charge"])
+        );
+        assert_eq!(body["groups"], json!(["/engineering/platform"]));
+        assert_eq!(body["tenant"], json!("acme-prod"));
+        assert!(body.get("additional_claims").is_none());
+    }
+
+    #[test]
+    fn single_audience_serializes_as_string_and_empty_omits_aud() {
+        let single = JwtClaim::new(
+            Uuid::new_v4(),
+            "alice".to_string(),
+            "https://auth.example/realms/acme".to_string(),
+            vec!["https://api.example.com".to_string()],
+            ClaimsTyp::Bearer,
+            "web".to_string(),
+            None,
+            Some("openid".to_string()),
+            300,
+        );
+        let body =
+            serde_json::to_value(claims_to_introspection_response(single, "acme".to_string()))
+                .expect("serialize single aud");
+        assert_eq!(body["aud"], json!("https://api.example.com"));
+
+        let empty = JwtClaim::new(
+            Uuid::new_v4(),
+            "alice".to_string(),
+            "https://auth.example/realms/acme".to_string(),
+            vec![],
+            ClaimsTyp::Bearer,
+            "web".to_string(),
+            None,
+            None,
+            300,
+        );
+        let body =
+            serde_json::to_value(claims_to_introspection_response(empty, "acme".to_string()))
+                .expect("serialize empty aud");
+        assert!(body.get("aud").is_none());
+    }
+
+    #[test]
+    fn additional_claims_cannot_override_standard_rfc7662_fields() {
+        let sub = Uuid::new_v4();
+        let mut claims = JwtClaim::new(
+            sub,
+            "alice".to_string(),
+            "https://auth.example/realms/acme".to_string(),
+            vec!["acme-realm".to_string()],
+            ClaimsTyp::Bearer,
+            "web".to_string(),
+            Some("alice@example.com".to_string()),
+            Some("openid".to_string()),
+            300,
+        );
+        for (k, v) in [
+            ("active", json!(false)),
+            ("sub", json!("forged-sub")),
+            ("client_id", json!("forged-client")),
+            ("azp", json!("forged-azp")),
+            ("username", json!("forged-user")),
+            ("preferred_username", json!("forged-preferred")),
+            ("email", json!("forged@example.com")),
+            ("token_type", json!("Forged")),
+            ("aud", json!("forged-aud")),
+            ("nbf", json!(0)),
+            ("realm", json!("forged-realm")),
+            ("custom_ok", json!("kept")),
+        ] {
+            claims.additional_claims.insert(k.to_string(), v);
+        }
+
+        let response = claims_to_introspection_response(claims, "acme".to_string());
+        let body = serde_json::to_value(&response).expect("serialize");
+
+        assert_eq!(body["active"], json!(true));
+        assert_eq!(body["sub"], json!(sub.to_string()));
+        assert_eq!(body["client_id"], json!("web"));
+        assert_eq!(body["azp"], json!("web"));
+        assert_eq!(body["username"], json!("alice"));
+        assert_eq!(body["preferred_username"], json!("alice"));
+        assert_eq!(body["email"], json!("alice@example.com"));
+        assert_eq!(body["token_type"], json!("Bearer"));
+        assert_eq!(body["aud"], json!("acme-realm"));
+        assert_eq!(body["realm"], json!("acme"));
+        assert_eq!(body["custom_ok"], json!("kept"));
+    }
+
+    #[test]
+    fn claims_with_identity_in_additional_claims_promote_to_declared_fields() {
+        let mut claims = JwtClaim::new(
+            Uuid::new_v4(),
+            "ignored".to_string(),
+            "https://auth.example/realms/acme".to_string(),
+            vec!["acme-realm".to_string()],
+            ClaimsTyp::Bearer,
+            "web".to_string(),
+            None,
+            Some("profile email".to_string()),
+            300,
+        );
+        claims.preferred_username = None;
+        claims.email = None;
+        claims
+            .additional_claims
+            .insert("preferred_username".to_string(), json!("bob"));
+        claims
+            .additional_claims
+            .insert("email".to_string(), json!("bob@example.com"));
+
+        let response = claims_to_introspection_response(claims, "acme".to_string());
+        assert_eq!(response.username.as_deref(), Some("bob"));
+        assert_eq!(response.preferred_username.as_deref(), Some("bob"));
+        assert_eq!(response.email.as_deref(), Some("bob@example.com"));
+        assert!(
+            !response
+                .additional_claims
+                .contains_key("preferred_username")
+        );
+        assert!(!response.additional_claims.contains_key("email"));
+    }
+
+    #[test]
+    fn introspection_disabled_mapper_is_excluded_from_response_but_kept_in_jwt() {
+        let engine = MapperEngine::new();
+        let context = MapperContext {
+            user_id: Uuid::new_v4(),
+            username: "service-account-api".to_string(),
+            email: "svc@example.com".to_string(),
+            email_verified: true,
+            firstname: String::new(),
+            lastname: String::new(),
+            realm_roles: vec!["admin".to_string()],
+            client_roles: HashMap::new(),
+            client_id: "api-client".to_string(),
+            client_uuid: Uuid::new_v4(),
+            realm_name: "acme".to_string(),
+            realm_id: RealmId::new(Uuid::new_v4()),
+            user_attributes: HashMap::new(),
+            organizations: vec![],
+            groups: vec![],
+        };
+
+        let mappers = vec![
+            ProtocolMapper {
+                id: Uuid::new_v4(),
+                client_scope_id: Uuid::new_v4(),
+                name: "realm-roles".to_string(),
+                mapper_type: "oidc-usermodel-realm-role-mapper".to_string(),
+                config: json!({
+                    "claim.name": "realm_access.roles",
+                    "access.token.claim": "true",
+                }),
+                created_at: Utc::now(),
+            },
+            ProtocolMapper {
+                id: Uuid::new_v4(),
+                client_scope_id: Uuid::new_v4(),
+                name: "hardcoded-public".to_string(),
+                mapper_type: "oidc-hardcoded-claim-mapper".to_string(),
+                config: json!({
+                    "claim.name": "env",
+                    "claim.value": "prod",
+                    "access.token.claim": "true",
+                }),
+                created_at: Utc::now(),
+            },
+            ProtocolMapper {
+                id: Uuid::new_v4(),
+                client_scope_id: Uuid::new_v4(),
+                name: "hardcoded-jwt-only".to_string(),
+                mapper_type: "oidc-hardcoded-claim-mapper".to_string(),
+                config: json!({
+                    "claim.name": "internal_flag",
+                    "claim.value": "jwt-only",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+                created_at: Utc::now(),
+            },
+        ];
+
+        let access_output = engine
+            .apply_mappers(&mappers, &context, TokenType::AccessToken)
+            .expect("apply access mappers");
+        let mut jwt_claims = JwtClaim::new(
+            context.user_id,
+            context.username.clone(),
+            "https://auth.example/realms/acme".to_string(),
+            vec!["acme-realm".to_string(), "account".to_string()],
+            ClaimsTyp::Bearer,
+            context.client_id.clone(),
+            Some(context.email.clone()),
+            Some("openid profile".to_string()),
+            300,
+        );
+        jwt_claims.additional_claims = access_output.claims;
+
+        // JWT access token carries all three mapped claims.
+        assert_eq!(
+            jwt_claims.additional_claims.get("internal_flag"),
+            Some(&json!("jwt-only"))
+        );
+        assert_eq!(
+            jwt_claims.additional_claims.get("env"),
+            Some(&json!("prod"))
+        );
+        assert_eq!(
+            jwt_claims.additional_claims.get("realm_access"),
+            Some(&json!({ "roles": ["admin"] }))
+        );
+
+        // Introspection excludes only the mapper with introspection.token.claim = "false".
+        let mut introspected_claims = jwt_claims.clone();
+        filter_claims_for_introspection(&mappers, &mut introspected_claims);
+        let body = serde_json::to_value(claims_to_introspection_response(
+            introspected_claims,
+            "acme".to_string(),
+        ))
+        .expect("serialize");
+
+        assert_eq!(body["active"], json!(true));
+        assert_eq!(body["azp"], json!("api-client"));
+        assert_eq!(body["preferred_username"], json!("service-account-api"));
+        assert_eq!(body["username"], json!("service-account-api"));
+        assert_eq!(body["realm_access"]["roles"], json!(["admin"]));
+        assert_eq!(body["env"], json!("prod"));
+        assert!(body.get("internal_flag").is_none());
+        assert_eq!(body["aud"], json!(["acme-realm", "account"]));
+    }
+
+    #[tokio::test]
+    async fn exchanged_token_with_act_does_not_apply_omitted_default_scopes_at_introspection() {
+        use crate::domain::aegis::mocks::{
+            MockClientScopeMappingRepository, MockProtocolMapperRepository,
+        };
+        use crate::domain::client::ports::MockClientRepository;
+        use ferriskey_domain::realm::Realm;
+
+        let realm_id = RealmId::new(Uuid::new_v4());
+        let mut realm = Realm::new("acme".to_string());
+        realm.id = realm_id;
+        let realm_scope = RealmScope::from_realm(realm);
+        let gateway = Client::from_realm_and_client_id(realm_id, "gateway".to_string());
+
+        let omitted_default = ClientScope::new(
+            realm_id,
+            "default-hidden".to_string(),
+            None,
+            "openid-connect".to_string(),
+        );
+        let active_optional = ClientScope::new(
+            realm_id,
+            "active-scope".to_string(),
+            None,
+            "openid-connect".to_string(),
+        );
+        let client_scopes = ClientScopeSet {
+            default: vec![omitted_default.clone()],
+            optional: vec![active_optional.clone()],
+        };
+
+        let mappers_by_scope: HashMap<Uuid, Vec<ProtocolMapper>> = HashMap::from([
+            (
+                omitted_default.id,
+                vec![ProtocolMapper {
+                    id: Uuid::new_v4(),
+                    client_scope_id: omitted_default.id,
+                    name: "default-hides-tenant".to_string(),
+                    mapper_type: "oidc-hardcoded-claim-mapper".to_string(),
+                    config: json!({
+                        "claim.name": "tenant",
+                        "claim.value": "from-default",
+                        "access.token.claim": "true",
+                        "introspection.token.claim": "false",
+                    }),
+                    created_at: Utc::now(),
+                }],
+            ),
+            (
+                active_optional.id,
+                vec![ProtocolMapper {
+                    id: Uuid::new_v4(),
+                    client_scope_id: active_optional.id,
+                    name: "active-other".to_string(),
+                    mapper_type: "oidc-hardcoded-claim-mapper".to_string(),
+                    config: json!({
+                        "claim.name": "tier",
+                        "claim.value": "gold",
+                        "access.token.claim": "true",
+                    }),
+                    created_at: Utc::now(),
+                }],
+            ),
+        ]);
+
+        async fn run_filter(
+            client_scopes: &ClientScopeSet,
+            mappers_by_scope: &HashMap<Uuid, Vec<ProtocolMapper>>,
+            realm_scope: &RealmScope,
+            gateway: &Client,
+            claims: &mut JwtClaim,
+        ) {
+            let client_scopes = client_scopes.clone();
+            let mappers_by_scope = mappers_by_scope.clone();
+            let clients = MockClientRepository::new();
+            let mut scope_mappings = MockClientScopeMappingRepository::new();
+            scope_mappings
+                .expect_get_scope_set()
+                .times(1)
+                .returning(move |_| {
+                    let cs = client_scopes.clone();
+                    Box::pin(async move { Ok(cs) })
+                });
+            let mut protocol_mappers = MockProtocolMapperRepository::new();
+            protocol_mappers
+                .expect_get_by_scope_ids()
+                .times(1)
+                .returning(move |ids| {
+                    let filtered = ids
+                        .iter()
+                        .filter_map(|id| mappers_by_scope.get(id).map(|m| (*id, m.clone())))
+                        .collect();
+                    Box::pin(async move { Ok(filtered) })
+                });
+
+            filter_introspection_claims_with(
+                &clients,
+                &scope_mappings,
+                &protocol_mappers,
+                realm_scope,
+                gateway,
+                claims,
+            )
+            .await
+            .expect("filter succeeds");
+        }
+
+        // 1. Delegated (RFC 8693) token narrowed to "active-scope" excludes "default-hidden".
+        let mut exchanged = JwtClaim::new(
+            Uuid::new_v4(),
+            "alice".to_string(),
+            "https://auth.example/realms/acme".to_string(),
+            vec!["gateway".to_string()],
+            ClaimsTyp::Bearer,
+            "gateway".to_string(),
+            None,
+            Some("active-scope".to_string()),
+            300,
+        );
+        exchanged.additional_claims.insert(
+            "act".to_string(),
+            json!({ "sub": "actor-1", "client_id": "gateway" }),
+        );
+        exchanged
+            .additional_claims
+            .insert("tenant".to_string(), json!("acme"));
+        exchanged
+            .additional_claims
+            .insert("tier".to_string(), json!("gold"));
+
+        run_filter(
+            &client_scopes,
+            &mappers_by_scope,
+            &realm_scope,
+            &gateway,
+            &mut exchanged,
+        )
+        .await;
+        assert_eq!(
+            exchanged.additional_claims.get("tenant"),
+            Some(&json!("acme"))
+        );
+        assert_eq!(
+            exchanged.additional_claims.get("tier"),
+            Some(&json!("gold"))
+        );
+
+        // 2. Delegated token that explicitly retained "default-hidden" still filters it.
+        let mut exchanged_with_default = exchanged.clone();
+        exchanged_with_default.scope = Some("active-scope default-hidden".to_string());
+        run_filter(
+            &client_scopes,
+            &mappers_by_scope,
+            &realm_scope,
+            &gateway,
+            &mut exchanged_with_default,
+        )
+        .await;
+        assert!(
+            !exchanged_with_default
+                .additional_claims
+                .contains_key("tenant")
+        );
+        assert_eq!(
+            exchanged_with_default.additional_claims.get("tier"),
+            Some(&json!("gold"))
+        );
+
+        // 3. Regular (non-exchanged) token still applies default scopes even when omitted from `scope`.
+        let mut regular = exchanged.clone();
+        regular.additional_claims.remove("act");
+        regular.aud = vec!["acme-realm".to_string(), "account".to_string()];
+        run_filter(
+            &client_scopes,
+            &mappers_by_scope,
+            &realm_scope,
+            &gateway,
+            &mut regular,
+        )
+        .await;
+        assert!(!regular.additional_claims.contains_key("tenant"));
+        assert_eq!(regular.additional_claims.get("tier"), Some(&json!("gold")));
+    }
+
+    #[tokio::test]
+    async fn token_exchange_introspection_applies_target_client_mappers_with_and_without_act() {
+        use crate::domain::aegis::mocks::{
+            MockClientScopeMappingRepository, MockProtocolMapperRepository,
+        };
+        use crate::domain::client::ports::MockClientRepository;
+        use ferriskey_domain::realm::Realm;
+        use ferriskey_domain::realm::scope::Unscoped;
+
+        let realm_id = RealmId::new(Uuid::new_v4());
+        let mut realm = Realm::new("acme".to_string());
+        realm.id = realm_id;
+        let realm_scope = RealmScope::from_realm(realm);
+
+        let gateway = Client::from_realm_and_client_id(realm_id, "gateway".to_string());
+        let billing_api = Client::from_realm_and_client_id(realm_id, "billing-api".to_string());
+        let billing_id = billing_api.id;
+
+        let billing_scope = ClientScope::new(
+            realm_id,
+            "billing".to_string(),
+            None,
+            "openid-connect".to_string(),
+        );
+        let billing_scope_id = billing_scope.id;
+        let billing_scopes = ClientScopeSet {
+            default: vec![billing_scope],
+            optional: vec![],
+        };
+
+        let billing_mappers = vec![
+            ProtocolMapper {
+                id: Uuid::new_v4(),
+                client_scope_id: billing_scope_id,
+                name: "billing-secret".to_string(),
+                mapper_type: "oidc-hardcoded-claim-mapper".to_string(),
+                config: json!({
+                    "claim.name": "billing_secret",
+                    "claim.value": "top-secret",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+                created_at: Utc::now(),
+            },
+            ProtocolMapper {
+                id: Uuid::new_v4(),
+                client_scope_id: billing_scope_id,
+                name: "billing-tier".to_string(),
+                mapper_type: "oidc-hardcoded-claim-mapper".to_string(),
+                config: json!({
+                    "claim.name": "billing_tier",
+                    "claim.value": "enterprise",
+                    "access.token.claim": "true",
+                }),
+                created_at: Utc::now(),
+            },
+        ];
+
+        for with_act in [false, true] {
+            for caller in [&gateway, &billing_api] {
+                let mut claims = JwtClaim::new(
+                    Uuid::new_v4(),
+                    "alice".to_string(),
+                    "https://auth.example/realms/acme".to_string(),
+                    vec!["billing-api".to_string()],
+                    ClaimsTyp::Bearer,
+                    "gateway".to_string(),
+                    None,
+                    Some("billing".to_string()),
+                    300,
+                );
+                claims
+                    .additional_claims
+                    .insert("billing_secret".to_string(), json!("top-secret"));
+                claims
+                    .additional_claims
+                    .insert("billing_tier".to_string(), json!("enterprise"));
+                if with_act {
+                    claims.additional_claims.insert(
+                        "act".to_string(),
+                        json!({ "sub": "actor-1", "client_id": "gateway" }),
+                    );
+                }
+
+                let mut clients = MockClientRepository::new();
+                if caller.client_id != "billing-api" {
+                    let target = billing_api.clone();
+                    clients
+                        .expect_get_by_client_id()
+                        .times(1)
+                        .withf(move |cid, rid| cid == "billing-api" && *rid == realm_id)
+                        .returning(move |_, _| {
+                            let target = target.clone();
+                            Box::pin(async move { Ok(Unscoped::new(target)) })
+                        });
+                }
+
+                let mut scope_mappings = MockClientScopeMappingRepository::new();
+                let scopes = billing_scopes.clone();
+                scope_mappings
+                    .expect_get_scope_set()
+                    .times(1)
+                    .withf(move |cid| *cid == billing_id)
+                    .returning(move |_| {
+                        let scopes = scopes.clone();
+                        Box::pin(async move { Ok(scopes) })
+                    });
+
+                let mut protocol_mappers = MockProtocolMapperRepository::new();
+                let mappers = billing_mappers.clone();
+                protocol_mappers
+                    .expect_get_by_scope_ids()
+                    .times(1)
+                    .returning(move |_| {
+                        let map = HashMap::from([(billing_scope_id, mappers.clone())]);
+                        Box::pin(async move { Ok(map) })
+                    });
+
+                filter_introspection_claims_with(
+                    &clients,
+                    &scope_mappings,
+                    &protocol_mappers,
+                    &realm_scope,
+                    caller,
+                    &mut claims,
+                )
+                .await
+                .expect("filter exchanged token");
+
+                assert!(
+                    !claims.additional_claims.contains_key("billing_secret"),
+                    "target client exclusion must filter billing_secret (with_act={with_act}, caller={})",
+                    caller.client_id
+                );
+                assert_eq!(
+                    claims.additional_claims.get("billing_tier"),
+                    Some(&json!("enterprise"))
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn filter_introspection_claims_propagates_db_errors_and_fails_closed_when_client_missing()
+    {
+        use crate::domain::aegis::mocks::{
+            MockClientScopeMappingRepository, MockProtocolMapperRepository,
+        };
+        use crate::domain::client::ports::MockClientRepository;
+        use ferriskey_domain::realm::Realm;
+        use ferriskey_domain::realm::scope::Unscoped;
+
+        let realm_id = RealmId::new(Uuid::new_v4());
+        let other_realm_id = RealmId::new(Uuid::new_v4());
+        let mut realm = Realm::new("acme".to_string());
+        realm.id = realm_id;
+        let realm_scope = RealmScope::from_realm(realm);
+
+        let caller = Client::from_realm_and_client_id(realm_id, "introspecting-client".to_string());
+
+        let make_claims = || {
+            let mut claims = JwtClaim::new(
+                Uuid::new_v4(),
+                "alice".to_string(),
+                "https://auth.example/realms/acme".to_string(),
+                vec!["acme-realm".to_string(), "account".to_string()],
+                ClaimsTyp::Bearer,
+                "deleted-issuer".to_string(),
+                Some("alice@example.com".to_string()),
+                Some("openid profile email".to_string()),
+                300,
+            );
+            claims
+                .additional_claims
+                .insert("secret_claim".to_string(), json!("must-not-leak"));
+            claims
+        };
+
+        // 1. DB error on client lookup must propagate instead of failing open.
+        {
+            let mut claims = make_claims();
+            let mut clients = MockClientRepository::new();
+            clients
+                .expect_get_by_client_id()
+                .times(1)
+                .returning(|_, _| Box::pin(async { Err(CoreError::InternalServerError) }));
+            let scope_mappings = MockClientScopeMappingRepository::new();
+            let protocol_mappers = MockProtocolMapperRepository::new();
+
+            let err = filter_introspection_claims_with(
+                &clients,
+                &scope_mappings,
+                &protocol_mappers,
+                &realm_scope,
+                &caller,
+                &mut claims,
+            )
+            .await
+            .expect_err("DB error must propagate");
+            assert!(matches!(err, CoreError::InternalServerError));
+        }
+
+        // 2. Deleted issuing client (NotFound) must fail closed on mapped claims.
+        {
+            let mut claims = make_claims();
+            let mut clients = MockClientRepository::new();
+            clients
+                .expect_get_by_client_id()
+                .times(1)
+                .returning(|_, _| Box::pin(async { Err(CoreError::NotFound) }));
+            let scope_mappings = MockClientScopeMappingRepository::new();
+            let protocol_mappers = MockProtocolMapperRepository::new();
+
+            filter_introspection_claims_with(
+                &clients,
+                &scope_mappings,
+                &protocol_mappers,
+                &realm_scope,
+                &caller,
+                &mut claims,
+            )
+            .await
+            .expect("missing client succeeds fail-closed");
+
+            assert!(claims.additional_claims.is_empty());
+            assert!(claims.preferred_username.is_none());
+            assert!(claims.email.is_none());
+        }
+
+        // 3. Cross-realm issuing client must fail closed on mapped claims.
+        {
+            let mut claims = make_claims();
+            let foreign_client =
+                Client::from_realm_and_client_id(other_realm_id, "deleted-issuer".to_string());
+            let mut clients = MockClientRepository::new();
+            clients
+                .expect_get_by_client_id()
+                .times(1)
+                .returning(move |_, _| {
+                    let c = foreign_client.clone();
+                    Box::pin(async move { Ok(Unscoped::new(c)) })
+                });
+            let scope_mappings = MockClientScopeMappingRepository::new();
+            let protocol_mappers = MockProtocolMapperRepository::new();
+
+            filter_introspection_claims_with(
+                &clients,
+                &scope_mappings,
+                &protocol_mappers,
+                &realm_scope,
+                &caller,
+                &mut claims,
+            )
+            .await
+            .expect("cross-realm client succeeds fail-closed");
+
+            assert!(claims.additional_claims.is_empty());
+            assert!(claims.preferred_username.is_none());
+            assert!(claims.email.is_none());
+        }
+
+        // 4. Deleted delegated target client (act + single aud) must fail closed.
+        {
+            let mut claims = make_claims();
+            claims.azp = caller.client_id.clone();
+            claims.aud = vec!["deleted-target".to_string()];
+            claims.additional_claims.insert(
+                "act".to_string(),
+                json!({ "sub": "actor-1", "client_id": caller.client_id }),
+            );
+            let mut clients = MockClientRepository::new();
+            clients
+                .expect_get_by_client_id()
+                .times(1)
+                .returning(|_, _| Box::pin(async { Err(CoreError::NotFound) }));
+            let scope_mappings = MockClientScopeMappingRepository::new();
+            let protocol_mappers = MockProtocolMapperRepository::new();
+
+            filter_introspection_claims_with(
+                &clients,
+                &scope_mappings,
+                &protocol_mappers,
+                &realm_scope,
+                &caller,
+                &mut claims,
+            )
+            .await
+            .expect("deleted delegated target succeeds fail-closed");
+
+            assert!(claims.additional_claims.is_empty());
+            assert!(claims.preferred_username.is_none());
+            assert!(claims.email.is_none());
+        }
+
+        // 5. Clientless tokens (empty azp, e.g. registration / password reset) have no
+        // client mappers and must keep their standard preferred_username claim.
+        {
+            let mut claims = make_claims();
+            claims.azp = String::new();
+            let clients = MockClientRepository::new();
+            let scope_mappings = MockClientScopeMappingRepository::new();
+            let protocol_mappers = MockProtocolMapperRepository::new();
+
+            filter_introspection_claims_with(
+                &clients,
+                &scope_mappings,
+                &protocol_mappers,
+                &realm_scope,
+                &caller,
+                &mut claims,
+            )
+            .await
+            .expect("clientless token succeeds");
+
+            assert_eq!(claims.preferred_username.as_deref(), Some("alice"));
+            assert_eq!(claims.email.as_deref(), Some("alice@example.com"));
+        }
+
+        // 6. Delegated tokens (has act) still resolve their target client even if the
+        // target client_id also appears in realm.settings.allowed_resources.
+        {
+            let mut realm_with_resource = realm_scope.realm().clone();
+            let mut settings = RealmSetting::new(realm_id, Some("RS256".to_string()));
+            settings.allowed_resources = vec!["billing-api".to_string()];
+            realm_with_resource.settings = Some(settings);
+            let scope_with_resource = RealmScope::from_realm(realm_with_resource);
+
+            let target = Client::from_realm_and_client_id(realm_id, "billing-api".to_string());
+            let target_id = target.id;
+            let billing_scope = ClientScope::new(
+                realm_id,
+                "billing".to_string(),
+                None,
+                "openid-connect".to_string(),
+            );
+            let scope_id = billing_scope.id;
+            let hidden_mapper = ProtocolMapper {
+                id: Uuid::new_v4(),
+                client_scope_id: scope_id,
+                name: "billing-secret".to_string(),
+                mapper_type: "oidc-hardcoded-claim-mapper".to_string(),
+                config: json!({
+                    "claim.name": "secret_claim",
+                    "claim.value": "top-secret",
+                    "introspection.token.claim": "false"
+                }),
+                created_at: Utc::now(),
+            };
+
+            let mut claims = make_claims();
+            claims.azp = caller.client_id.clone();
+            claims.aud = vec!["billing-api".to_string()];
+            claims.scope = Some("billing".to_string());
+            claims.additional_claims.insert(
+                "act".to_string(),
+                json!({ "sub": "actor-1", "client_id": caller.client_id }),
+            );
+
+            let mut clients = MockClientRepository::new();
+            clients
+                .expect_get_by_client_id()
+                .withf(move |cid, rid| cid == "billing-api" && *rid == realm_id)
+                .times(1)
+                .returning(move |_, _| {
+                    let t = target.clone();
+                    Box::pin(async move { Ok(Unscoped::new(t)) })
+                });
+            let mut scope_mappings = MockClientScopeMappingRepository::new();
+            scope_mappings
+                .expect_get_scope_set()
+                .withf(move |cid| *cid == target_id)
+                .times(1)
+                .returning(move |_| {
+                    let s = billing_scope.clone();
+                    Box::pin(async move {
+                        Ok(ClientScopeSet {
+                            default: vec![],
+                            optional: vec![s],
+                        })
+                    })
+                });
+            let mut protocol_mappers = MockProtocolMapperRepository::new();
+            protocol_mappers
+                .expect_get_by_scope_ids()
+                .times(1)
+                .returning(move |_| {
+                    let m = hidden_mapper.clone();
+                    Box::pin(async move { Ok(HashMap::from([(scope_id, vec![m])])) })
+                });
+
+            filter_introspection_claims_with(
+                &clients,
+                &scope_mappings,
+                &protocol_mappers,
+                &scope_with_resource,
+                &caller,
+                &mut claims,
+            )
+            .await
+            .expect("delegated target resolved despite allowed_resources overlap");
+
+            assert!(!claims.additional_claims.contains_key("secret_claim"));
+        }
     }
 }

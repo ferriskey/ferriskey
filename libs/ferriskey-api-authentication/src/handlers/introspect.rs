@@ -102,3 +102,58 @@ pub async fn introspect_token(
 
     Ok(Response::OK(response))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::router::AuthenticationApiDoc;
+    use serde_json::Value;
+    use utoipa::OpenApi;
+
+    #[test]
+    fn openapi_registers_introspection_response_and_audience_schema() {
+        let doc: Value =
+            serde_json::to_value(AuthenticationApiDoc::openapi()).expect("serialize OpenAPI doc");
+        let schemas = doc["components"]["schemas"]
+            .as_object()
+            .expect("components.schemas");
+
+        let response = schemas
+            .get("TokenIntrospectionResponse")
+            .expect("TokenIntrospectionResponse schema registered");
+        let props = response["properties"]
+            .as_object()
+            .expect("TokenIntrospectionResponse properties");
+
+        for field in [
+            "active",
+            "azp",
+            "preferred_username",
+            "username",
+            "email",
+            "sid",
+            "aud",
+        ] {
+            assert!(
+                props.contains_key(field),
+                "missing {field} in TokenIntrospectionResponse schema: {response}"
+            );
+        }
+
+        let audience = schemas
+            .get("IntrospectionAudience")
+            .expect("IntrospectionAudience schema registered (no dangling $ref)");
+        let variants = audience["oneOf"]
+            .as_array()
+            .expect("IntrospectionAudience oneOf variants");
+        assert!(
+            variants.iter().any(|v| v["type"] == "string"),
+            "IntrospectionAudience must allow string: {audience}"
+        );
+        assert!(
+            variants
+                .iter()
+                .any(|v| v["type"] == "array" && v["items"]["type"] == "string"),
+            "IntrospectionAudience must allow string array: {audience}"
+        );
+    }
+}

@@ -1,4 +1,5 @@
 use crate::certificate::Confirmation;
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -79,6 +80,26 @@ impl RefreshClaims {
     }
 }
 
+/// Audience (`aud`) claim for RFC 7662 §2.2 / RFC 7519 §4.1.3 token introspection.
+/// Serializes as a JSON string for a single audience and as a JSON array of
+/// strings for multiple audiences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum IntrospectionAudience {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl IntrospectionAudience {
+    pub fn from_audiences(mut audiences: Vec<String>) -> Option<Self> {
+        match audiences.len() {
+            0 => None,
+            1 => audiences.pop().map(Self::Single),
+            _ => Some(Self::Multiple(audiences)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema, Default)]
 pub struct TokenIntrospectionResponse {
     pub active: bool,
@@ -90,10 +111,22 @@ pub struct TokenIntrospectionResponse {
     pub client_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub azp: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_username: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sub: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sid: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_type: Option<String>,
@@ -111,7 +144,7 @@ pub struct TokenIntrospectionResponse {
     pub nbf: Option<i64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub aud: Option<String>,
+    pub aud: Option<IntrospectionAudience>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub iss: Option<String>,
@@ -121,12 +154,19 @@ pub struct TokenIntrospectionResponse {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub realm: Option<String>,
+
+    /// Additional mapped claims (such as `realm_access`, `resource_access`,
+    /// `groups`, or custom protocol mapper outputs) flattened at the top level.
+    #[serde(flatten, default)]
+    pub additional_claims: HashMap<String, serde_json::Value>,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::TokenIntrospectionResponse;
+    use super::{IntrospectionAudience, TokenIntrospectionResponse};
     use serde_json::json;
+    use std::collections::HashMap;
+    use utoipa::PartialSchema;
 
     #[test]
     fn inactive_serializes_to_rfc7662_minimal_shape() {
@@ -137,6 +177,114 @@ mod tests {
 
         let v = serde_json::to_value(body).unwrap();
         assert_eq!(v, json!({ "active": false }));
+    }
+
+    #[test]
+    fn single_audience_serializes_as_json_string() {
+        let body = TokenIntrospectionResponse {
+            active: true,
+            aud: IntrospectionAudience::from_audiences(vec!["billing-api".to_string()]),
+            ..Default::default()
+        };
+
+        let v = serde_json::to_value(&body).unwrap();
+        assert_eq!(v["aud"], json!("billing-api"));
+
+        let round_trip: TokenIntrospectionResponse = serde_json::from_value(v).unwrap();
+        assert_eq!(round_trip, body);
+    }
+
+    #[test]
+    fn multiple_audiences_serialize_as_json_array() {
+        let body = TokenIntrospectionResponse {
+            active: true,
+            aud: IntrospectionAudience::from_audiences(vec![
+                "master-realm".to_string(),
+                "account".to_string(),
+            ]),
+            ..Default::default()
+        };
+
+        let v = serde_json::to_value(&body).unwrap();
+        assert_eq!(v["aud"], json!(["master-realm", "account"]));
+
+        let round_trip: TokenIntrospectionResponse = serde_json::from_value(v).unwrap();
+        assert_eq!(round_trip, body);
+    }
+
+    #[test]
+    fn empty_audiences_omit_aud_field() {
+        assert_eq!(IntrospectionAudience::from_audiences(vec![]), None);
+
+        let body = TokenIntrospectionResponse {
+            active: true,
+            aud: IntrospectionAudience::from_audiences(vec![]),
+            ..Default::default()
+        };
+
+        let v = serde_json::to_value(body).unwrap();
+        assert!(v.get("aud").is_none());
+    }
+
+    #[test]
+    fn active_response_flattens_additional_claims_alongside_standard_fields() {
+        let mut additional_claims = HashMap::new();
+        additional_claims.insert(
+            "realm_access".to_string(),
+            json!({ "roles": ["admin", "ops"] }),
+        );
+        additional_claims.insert("tenant".to_string(), json!("acme"));
+
+        let body = TokenIntrospectionResponse {
+            active: true,
+            client_id: Some("svc-client".to_string()),
+            azp: Some("svc-client".to_string()),
+            username: Some("service-account-svc-client".to_string()),
+            preferred_username: Some("service-account-svc-client".to_string()),
+            email: Some("svc@example.com".to_string()),
+            sid: Some("session-123".to_string()),
+            additional_claims,
+            ..Default::default()
+        };
+
+        let v = serde_json::to_value(&body).unwrap();
+        assert_eq!(v["active"], json!(true));
+        assert_eq!(v["client_id"], json!("svc-client"));
+        assert_eq!(v["azp"], json!("svc-client"));
+        assert_eq!(v["username"], json!("service-account-svc-client"));
+        assert_eq!(v["preferred_username"], json!("service-account-svc-client"));
+        assert_eq!(v["email"], json!("svc@example.com"));
+        assert_eq!(v["sid"], json!("session-123"));
+        assert_eq!(v["realm_access"]["roles"], json!(["admin", "ops"]));
+        assert_eq!(v["tenant"], json!("acme"));
+        assert!(v.get("additional_claims").is_none());
+
+        let round_trip: TokenIntrospectionResponse = serde_json::from_value(v).unwrap();
+        assert_eq!(round_trip, body);
+    }
+
+    #[test]
+    fn openapi_schema_exposes_new_fields_and_additional_properties() {
+        let schema = serde_json::to_value(TokenIntrospectionResponse::schema()).unwrap();
+        let props = schema["properties"].as_object().expect("object properties");
+        for field in [
+            "active",
+            "azp",
+            "preferred_username",
+            "username",
+            "email",
+            "sid",
+            "aud",
+        ] {
+            assert!(
+                props.contains_key(field),
+                "missing schema property {field} in {schema}"
+            );
+        }
+        assert!(
+            !props.contains_key("additional_claims"),
+            "flattened additional_claims must not appear as a literal property: {schema}"
+        );
     }
 }
 
