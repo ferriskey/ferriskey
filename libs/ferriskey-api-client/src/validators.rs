@@ -76,6 +76,13 @@ pub struct CreateClientValidator {
     pub certificate_subject: Option<CertificateSubject>,
     #[serde(default)]
     pub tls_client_certificate_bound_access_tokens: bool,
+    /// Per-client secret lifetime override in seconds. Absent inherits the
+    /// realm policy; `0` disables secret expiration for this client; a
+    /// positive value (`1..=315_360_000`) sets a custom lifetime. Rejected on
+    /// public clients.
+    #[serde(default)]
+    #[schema(minimum = 0, maximum = 315_360_000)]
+    pub secret_lifetime_secs: Option<i64>,
 }
 
 impl fmt::Debug for CreateClientValidator {
@@ -113,6 +120,7 @@ impl fmt::Debug for CreateClientValidator {
                 "tls_client_certificate_bound_access_tokens",
                 &self.tls_client_certificate_bound_access_tokens,
             )
+            .field("secret_lifetime_secs", &self.secret_lifetime_secs)
             .finish()
     }
 }
@@ -153,17 +161,29 @@ pub struct UpdateClientValidator {
     #[serde(default)]
     pub require_pushed_authorization_requests: Option<bool>,
 
-    #[serde(default)]
-    pub access_token_lifetime: Option<i64>,
+    /// Access token lifetime override in seconds. Absent keeps the current
+    /// value, `null` clears it to inherit the realm default.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>)]
+    pub access_token_lifetime: Option<Option<i64>>,
 
-    #[serde(default)]
-    pub refresh_token_lifetime: Option<i64>,
+    /// Refresh token lifetime override in seconds. Absent keeps the current
+    /// value, `null` clears it to inherit the realm default.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>)]
+    pub refresh_token_lifetime: Option<Option<i64>>,
 
-    #[serde(default)]
-    pub id_token_lifetime: Option<i64>,
+    /// ID token lifetime override in seconds. Absent keeps the current value,
+    /// `null` clears it to inherit the realm default.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>)]
+    pub id_token_lifetime: Option<Option<i64>>,
 
-    #[serde(default)]
-    pub temporary_token_lifetime: Option<i64>,
+    /// Temporary token lifetime override in seconds. Absent keeps the current
+    /// value, `null` clears it to inherit the realm default.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>)]
+    pub temporary_token_lifetime: Option<Option<i64>>,
 
     /// OIDC Back-Channel Logout endpoint of the client. Absent keeps the
     /// current value, `null` clears it.
@@ -197,6 +217,14 @@ pub struct UpdateClientValidator {
 
     #[serde(default)]
     pub tls_client_certificate_bound_access_tokens: Option<bool>,
+
+    /// Per-client secret lifetime override in seconds. Absent keeps the
+    /// current value, `null` inherits the realm policy, `0` disables secret
+    /// expiration, and a positive value (`1..=315_360_000`) sets a custom
+    /// lifetime. Rejected on public clients.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>, minimum = 0, maximum = 315_360_000)]
+    pub secret_lifetime_secs: Option<Option<i64>>,
 
     #[serde(
         default,
@@ -555,5 +583,47 @@ mod tests {
                 "UpdateClientValidator schema must not expose {field}"
             );
         }
+    }
+
+    #[test]
+    fn update_secret_lifetime_distinguishes_absent_null_zero_and_positive() {
+        let absent: UpdateClientValidator =
+            serde_json::from_value(serde_json::json!({})).expect("absent");
+        assert_eq!(absent.secret_lifetime_secs, None);
+
+        let cleared: UpdateClientValidator =
+            serde_json::from_value(serde_json::json!({ "secret_lifetime_secs": null }))
+                .expect("null");
+        assert_eq!(cleared.secret_lifetime_secs, Some(None));
+
+        let never_expires: UpdateClientValidator =
+            serde_json::from_value(serde_json::json!({ "secret_lifetime_secs": 0 })).expect("zero");
+        assert_eq!(never_expires.secret_lifetime_secs, Some(Some(0)));
+
+        let custom: UpdateClientValidator =
+            serde_json::from_value(serde_json::json!({ "secret_lifetime_secs": 86_400 }))
+                .expect("custom");
+        assert_eq!(custom.secret_lifetime_secs, Some(Some(86_400)));
+    }
+
+    #[test]
+    fn update_token_lifetimes_distinguish_absent_null_and_value() {
+        let absent: UpdateClientValidator =
+            serde_json::from_value(serde_json::json!({ "secret_lifetime_secs": 86_400 }))
+                .expect("absent");
+        assert_eq!(absent.access_token_lifetime, None);
+        assert_eq!(absent.refresh_token_lifetime, None);
+        assert_eq!(absent.id_token_lifetime, None);
+        assert_eq!(absent.temporary_token_lifetime, None);
+
+        let cleared: UpdateClientValidator = serde_json::from_value(serde_json::json!({
+            "access_token_lifetime": null,
+            "refresh_token_lifetime": 3_600,
+        }))
+        .expect("cleared");
+        assert_eq!(cleared.access_token_lifetime, Some(None));
+        assert_eq!(cleared.refresh_token_lifetime, Some(Some(3_600)));
+        assert_eq!(cleared.id_token_lifetime, None);
+        assert_eq!(cleared.temporary_token_lifetime, None);
     }
 }

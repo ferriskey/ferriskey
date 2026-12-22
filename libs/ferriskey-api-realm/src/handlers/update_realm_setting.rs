@@ -213,8 +213,8 @@ pub async fn update_realm_setting(
                 require_certificate_bound_access_tokens: payload
                     .require_certificate_bound_access_tokens,
                 acr_loa_map: payload.acr_loa_map,
-                client_secret_lifetime_secs: None,
-                client_secret_default_grace_secs: None,
+                client_secret_lifetime_secs: payload.client_secret_lifetime_secs,
+                client_secret_default_grace_secs: payload.client_secret_default_grace_secs,
             },
         )
         .await
