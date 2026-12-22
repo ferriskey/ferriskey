@@ -418,7 +418,17 @@ pub fn filter_claims_for_introspection(protocol_mappers: &[ProtocolMapper], clai
                 remove_claim_at_path(claims, path);
             }
             MapperClaimTarget::Audience(aud) => {
-                claims.aud.retain(|existing| existing != aud);
+                // Preserve index 0, which holds the token's primary grant, RFC 8707
+                // resource, or token-exchange audience; `oidc-audience-mapper` only
+                // appends additional audiences after it.
+                let mut index = 1;
+                while index < claims.aud.len() {
+                    if claims.aud[index] == *aud {
+                        claims.aud.remove(index);
+                    } else {
+                        index += 1;
+                    }
+                }
             }
             MapperClaimTarget::ClientRole(client_id) => {
                 remove_client_roles(claims, client_id.as_deref());
@@ -1176,6 +1186,34 @@ mod tests {
         });
         assert!(!should_apply_to_token(&included, TokenType::AccessToken));
         assert!(should_apply_to_token(&included, TokenType::Introspection));
+    }
+
+    #[test]
+    fn filter_claims_for_introspection_preserves_primary_grant_audience() {
+        let mut claims = sample_access_claims();
+        claims.aud = vec!["billing-api".to_string(), "extra-excluded-api".to_string()];
+
+        let mappers = vec![
+            mapper_with_config(
+                "oidc-audience-mapper",
+                json!({
+                    "included.client.audience": "billing-api",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+            mapper_with_config(
+                "oidc-audience-mapper",
+                json!({
+                    "included.client.audience": "extra-excluded-api",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+        ];
+
+        filter_claims_for_introspection(&mappers, &mut claims);
+        assert_eq!(claims.aud, vec!["billing-api".to_string()]);
     }
 
     #[test]
