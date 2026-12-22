@@ -181,7 +181,7 @@ RETURNING id",
 struct PiiCacheState {
     generation: u64,
     entries: HashMap<Uuid, (PiiConfig, Instant)>,
-    audit_keys: HashMap<Uuid, String>,
+    audit_keys: HashMap<Uuid, (String, Instant)>,
 }
 
 #[derive(Clone)]
@@ -348,8 +348,23 @@ impl PostgresSecurityEventRepository {
             })
     }
 
+    async fn effective_pii_config(&self, realm_id: Uuid) -> Result<PiiConfig, CoreError> {
+        let mut pii_cfg = self.pii_config(realm_id).await?;
+        if pii_cfg.mode == AuditPiiMode::Pseudonymise
+            && pii_cfg
+                .pseudo_key
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+        {
+            pii_cfg.pseudo_key = Some(self.realm_audit_key(realm_id).await?);
+        }
+        Ok(pii_cfg)
+    }
+
     /// Load or lazily create the per-realm HMAC key used for unknown-account
-    /// login failure hashes under `off` and `mask` PII modes.
+    /// login failure hashes under `off` and `mask` PII modes, and as the
+    /// fallback key when `pseudonymise` mode has no custom `seawatch_pseudo_key`.
     ///
     /// Consistent with every other realm secret (`jwt_keys`, `clients`,
     /// `webhooks`, `smtp_configs`), `SecretCipher` seals the key at rest when
@@ -359,8 +374,11 @@ impl PostgresSecurityEventRepository {
     /// `AUDIT_KEY_PURPOSE` and `realm_id` as AAD context.
     async fn realm_audit_key(&self, realm_id: Uuid) -> Result<String, CoreError> {
         let read_generation = if let Ok(state) = self.pii_configs.state.lock() {
-            if let Some(cached) = state.audit_keys.get(&realm_id).cloned() {
-                return Ok(cached);
+            if !self.pii_config_ttl.is_zero()
+                && let Some((cached, loaded_at)) = state.audit_keys.get(&realm_id)
+                && loaded_at.elapsed() < self.pii_config_ttl
+            {
+                return Ok(cached.clone());
             }
             Some(state.generation)
         } else {
@@ -440,10 +458,13 @@ impl PostgresSecurityEventRepository {
             })?;
 
         if let Some(read_generation) = read_generation
+            && !self.pii_config_ttl.is_zero()
             && let Ok(mut state) = self.pii_configs.state.lock()
             && state.generation == read_generation
         {
-            state.audit_keys.insert(realm_id, plain.clone());
+            state
+                .audit_keys
+                .insert(realm_id, (plain.clone(), Instant::now()));
         }
 
         Ok(plain)
@@ -471,16 +492,23 @@ impl PostgresSecurityEventRepository {
             .one(&self.db)
             .await?;
 
-        Ok(model.map(|model| {
-            let mode = model
-                .seawatch_pii_mode
-                .parse::<AuditPiiMode>()
-                .unwrap_or_default();
-            PiiConfig {
-                mode,
-                pseudo_key: model.seawatch_pseudo_key,
-            }
-        }))
+        model
+            .map(|model| {
+                let mode = model
+                    .seawatch_pii_mode
+                    .parse::<AuditPiiMode>()
+                    .map_err(|_| {
+                        DbErr::Custom(format!(
+                            "Invalid seawatch_pii_mode '{}' for realm {}",
+                            model.seawatch_pii_mode, realm_id
+                        ))
+                    })?;
+                Ok(PiiConfig {
+                    mode,
+                    pseudo_key: model.seawatch_pseudo_key,
+                })
+            })
+            .transpose()
     }
 }
 
@@ -568,8 +596,11 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
     /// locked, so concurrent writers chain linearly instead of forking.
     async fn store_event(&self, event: SecurityEvent) -> Result<(), CoreError> {
         let realm_id: Uuid = event.realm_id.into();
-        let pii_cfg = self.pii_config(realm_id).await?;
-        let event = apply_to_event(event, &pii_cfg);
+        let pii_cfg = self.effective_pii_config(realm_id).await?;
+        let event = apply_to_event(event, &pii_cfg).map_err(|err| {
+            error!(%realm_id, error = err, "Failed to apply PII policy to security event");
+            CoreError::InternalServerError
+        })?;
         let preimage = canonical_preimage(&event).into_bytes();
 
         for _ in 0..CHAIN_ATTEMPTS {
@@ -605,11 +636,16 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
             return Ok(());
         }
 
-        let pii_cfg = self.pii_config(realm_id).await?;
+        let pii_cfg = self.effective_pii_config(realm_id).await?;
         let events: Vec<SecurityEvent> = events
             .into_iter()
-            .map(|event| apply_to_event(event, &pii_cfg))
-            .collect();
+            .map(|event| {
+                apply_to_event(event, &pii_cfg).map_err(|err| {
+                    error!(%realm_id, error = err, "Failed to apply PII policy to security event");
+                    CoreError::InternalServerError
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let preimages: Vec<Vec<u8>> = events
             .iter()
             .map(|event| canonical_preimage(event).into_bytes())
@@ -709,12 +745,12 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
         identifier: String,
     ) -> Result<String, CoreError> {
         let realm_uuid: Uuid = realm_id.into();
-        let pii = self.pii_config(realm_uuid).await?;
+        let pii = self.effective_pii_config(realm_uuid).await?;
         let key = match pii.mode {
-            AuditPiiMode::Pseudonymise => match pii.pseudo_key.filter(|k| !k.is_empty()) {
-                Some(pseudo_key) => pseudo_key,
-                None => self.realm_audit_key(realm_uuid).await?,
-            },
+            AuditPiiMode::Pseudonymise => pii
+                .pseudo_key
+                .filter(|k| !k.trim().is_empty())
+                .ok_or(CoreError::InternalServerError)?,
             AuditPiiMode::Off | AuditPiiMode::Mask => self.realm_audit_key(realm_uuid).await?,
         };
 
@@ -949,12 +985,13 @@ mod tests {
         assert_eq!(recovered.mode, AuditPiiMode::Pseudonymise);
 
         // Populate cached audit key and verify manual Debug redacts both caches.
-        repo.pii_configs
-            .state
-            .lock()
-            .unwrap()
-            .audit_keys
-            .insert(realm_id, "super-secret-audit-key".to_string());
+        repo.pii_configs.state.lock().unwrap().audit_keys.insert(
+            realm_id,
+            (
+                "super-secret-audit-key".to_string(),
+                std::time::Instant::now(),
+            ),
+        );
         let repo_debug = format!("{repo:?}");
         assert!(
             !repo_debug.contains("super-secret-pseudo-key"),
@@ -1219,8 +1256,9 @@ mod tests {
 
         {
             let mut state = cache.state.lock().unwrap();
-            state.audit_keys.insert(realm_a, "key-a".to_string());
-            state.audit_keys.insert(realm_b, "key-b".to_string());
+            let now = std::time::Instant::now();
+            state.audit_keys.insert(realm_a, ("key-a".to_string(), now));
+            state.audit_keys.insert(realm_b, ("key-b".to_string(), now));
         }
 
         cache.invalidate(realm_a);
@@ -1228,7 +1266,7 @@ mod tests {
             let state = cache.state.lock().unwrap();
             assert!(!state.audit_keys.contains_key(&realm_a));
             assert_eq!(
-                state.audit_keys.get(&realm_b).map(String::as_str),
+                state.audit_keys.get(&realm_b).map(|(k, _)| k.as_str()),
                 Some("key-b")
             );
         }

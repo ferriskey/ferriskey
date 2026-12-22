@@ -58,6 +58,13 @@ fn parse_traceparent(raw: &str) -> Option<String> {
     Some(trace_id.to_ascii_lowercase())
 }
 
+fn is_valid_opaque_trace_id(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 pub fn trace_id(headers: &HeaderMap) -> Option<String> {
     if let Some(trace_id) = headers
         .get("traceparent")
@@ -72,7 +79,7 @@ pub fn trace_id(headers: &HeaderMap) -> Option<String> {
             .get(header_name)
             .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
             .map(str::trim)
-            .filter(|value| !value.is_empty())
+            .filter(|value| is_valid_opaque_trace_id(value))
         {
             return Some(truncate_utf8(raw, MAX_TRACE_ID_BYTES));
         }
@@ -134,7 +141,7 @@ impl std::fmt::Debug for RequestContext {
                 "user_agent",
                 &self.user_agent.as_ref().map(|_| "[redacted]"),
             )
-            .field("trace_id", &self.trace_id)
+            .field("trace_id", &self.trace_id.as_ref().map(|_| "[redacted]"))
             .finish()
     }
 }
@@ -379,5 +386,31 @@ mod tests {
         let headers = headers_with("x-request-id", &long_id);
         let result = trace_id(&headers).expect("truncated trace id");
         assert_eq!(result.len(), 255);
+    }
+
+    #[test]
+    fn non_opaque_fallback_trace_headers_are_rejected_and_debug_redacts_trace_id() {
+        for rejected in [
+            "alice@example.com",
+            "trace with spaces",
+            "trace/with/slash",
+            "req:123",
+        ] {
+            let headers = headers_with("x-trace-id", rejected);
+            assert_eq!(trace_id(&headers), None, "{rejected}");
+        }
+
+        let mut headers = headers_with("x-trace-id", "alice@example.com");
+        headers.insert("x-request-id", HeaderValue::from_static("req_123.abc-9"));
+        assert_eq!(trace_id(&headers), Some("req_123.abc-9".to_string()));
+
+        let ctx = super::RequestContext {
+            ip_address: Some("192.0.2.1".to_string()),
+            user_agent: Some("curl/8.0".to_string()),
+            trace_id: Some("req_secret_token".to_string()),
+        };
+        let rendered = format!("{ctx:?}");
+        assert!(!rendered.contains("req_secret_token"));
+        assert!(!rendered.contains("192.0.2.1"));
     }
 }
