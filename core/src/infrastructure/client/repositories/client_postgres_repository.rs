@@ -412,15 +412,18 @@ impl ClientRepository for PostgresClientRepository {
             error!("failed to begin client creation transaction: {:?}", e);
             CoreError::InternalServerError
         })?;
-        let (now, _) = generate_timestamp();
 
-        let secret_expires_at = if !data.public_client && data.secret.is_some() {
+        let (now, secret_expires_at) = if !data.public_client && data.secret.is_some() {
             let (realm_lifetime, _) =
                 Self::lock_realm_secret_policy(&transaction, data.realm_id).await?;
-            effective_secret_lifetime_secs(data.secret_lifetime_secs, realm_lifetime)
-                .map(|secs| now + chrono::Duration::seconds(secs))
+            let (now, _) = generate_timestamp();
+            let secret_expires_at =
+                effective_secret_lifetime_secs(data.secret_lifetime_secs, realm_lifetime)
+                    .map(|secs| now + chrono::Duration::seconds(secs));
+            (now, secret_expires_at)
         } else {
-            None
+            let (now, _) = generate_timestamp();
+            (now, None)
         };
 
         let (_, client_id_for_error, payload) =
@@ -451,15 +454,18 @@ impl ClientRepository for PostgresClientRepository {
             );
             CoreError::InternalServerError
         })?;
-        let (now, _) = generate_timestamp();
 
-        let secret_expires_at = if !data.public_client && data.secret.is_some() {
+        let (now, secret_expires_at) = if !data.public_client && data.secret.is_some() {
             let (realm_lifetime, _) =
                 Self::lock_realm_secret_policy(&transaction, data.realm_id).await?;
-            effective_secret_lifetime_secs(data.secret_lifetime_secs, realm_lifetime)
-                .map(|secs| now + chrono::Duration::seconds(secs))
+            let (now, _) = generate_timestamp();
+            let secret_expires_at =
+                effective_secret_lifetime_secs(data.secret_lifetime_secs, realm_lifetime)
+                    .map(|secs| now + chrono::Duration::seconds(secs));
+            (now, secret_expires_at)
         } else {
-            None
+            let (now, _) = generate_timestamp();
+            (now, None)
         };
 
         let (id, client_id_for_error, payload) =
