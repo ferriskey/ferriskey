@@ -53,6 +53,7 @@ invalid_key: La clé de signature n'est pas valide.
 invalid_magic_link: Ce lien magique n'est pas valide.
 invalid_or_expired_token: Ce lien de vérification d'e-mail n'est pas valide ou a expiré.
 invalid_password: Ce mot de passe est incorrect.
+invalid_password_login_exempt_role: Le rôle d'exception sélectionné n'appartient pas à ce realm.
 invalid_provider_url: L'URL du fournisseur d'identité n'est pas valide.
 invalid_realm: Ce realm n'est pas valide.
 invalid_redirect_uri: Cette URI de redirection n'est pas autorisée pour ce client.
@@ -63,6 +64,7 @@ invalid_state: Le paramètre state ne correspond pas. Veuillez recommencer.
 invalid_token: Ce jeton n'est pas valide.
 invalid_totp_secret_format: Le secret de l'application d'authentification n'est pas dans un format lisible.
 invalid_user: Cet utilisateur n'est pas valide.
+last_identity_provider_required_for_password_login: Impossible de désactiver ou de supprimer le dernier fournisseur d'identité actif tant que la connexion par mot de passe est désactivée. Réactivez d'abord la connexion par mot de passe ou activez un autre fournisseur d'identité.
 link_not_found: Aucun lien de fournisseur d'identité n'a été trouvé pour ce compte.
 link_only_user_not_found: Aucun compte local ne correspond à cette identité. Demandez à un administrateur d'en créer un au préalable.
 magic_link_already_used: Ce lien magique a déjà été utilisé.
@@ -74,6 +76,8 @@ missing_number: Le mot de passe doit contenir au moins un chiffre.
 missing_special: Le mot de passe doit contenir au moins un caractère spécial.
 missing_uppercase: Le mot de passe doit contenir au moins une lettre majuscule.
 not_found: Cette ressource est introuvable.
+password_login_disabled: Connectez-vous avec le fournisseur de votre organisation.
+password_login_requires_identity_provider: Activez au moins un fournisseur d'identité avant de désactiver la connexion par mot de passe.
 portal_layout_default: Cette mise en page du portail est celle par défaut du realm et ne peut pas être supprimée.
 portal_layout_in_use: Cette mise en page du portail est utilisée par un ou plusieurs thèmes et ne peut pas être supprimée.
 portal_theme_active: Ce thème du portail est actif et ne peut pas être supprimé.
@@ -84,6 +88,7 @@ provider_not_found: Ce fournisseur d'identité est introuvable.
 realm_already_exists: Un realm portant ce nom existe déjà.
 realm_key_not_found: Aucune clé de signature n'a été trouvée pour ce realm.
 redirect_uri_not_found: Aucune URI de redirection n'est enregistrée pour ce client.
+role_in_use_as_password_login_exempt: Ce rôle est configuré comme exception d'urgence pour la connexion par mot de passe et ne peut pas être supprimé tant que la connexion par mot de passe est désactivée.
 saml_attribute_mapper_not_found: Aucun mapper d'attributs SAML n'est enregistré sous cet identifiant.
 saml_config_not_found: Aucune configuration SAML n'est enregistrée pour ce client.
 service_account_not_found: Le compte de service de ce client est introuvable.

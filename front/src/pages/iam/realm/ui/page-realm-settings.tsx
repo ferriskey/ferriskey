@@ -29,6 +29,8 @@ export interface PageRealmSettingsProps {
   isMaster: boolean
   login: LoginDraft
   loginAliasesError?: string
+  hasEnabledIdentityProvider: boolean
+  exemptRoleHasNoUsers: boolean
   tokensValue: TokensDraft
   mcp: McpDraft
   mcpOwnerClients: OwnerClientOption[]
@@ -71,6 +73,8 @@ export default function PageRealmSettings({
   isMaster,
   login,
   loginAliasesError,
+  hasEnabledIdentityProvider,
+  exemptRoleHasNoUsers,
   tokensValue,
   mcp,
   mcpOwnerClients,
@@ -165,6 +169,8 @@ export default function PageRealmSettings({
             <RealmLoginTab
               value={login}
               aliasesError={loginAliasesError}
+              hasEnabledIdentityProvider={hasEnabledIdentityProvider}
+              exemptRoleHasNoUsers={exemptRoleHasNoUsers}
               onChange={onLoginChange}
             />
           )}

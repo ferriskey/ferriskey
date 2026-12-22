@@ -1,8 +1,10 @@
 import { useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useIdentityProviderCount } from '@/api/identity-providers.api'
 import { useGetRealm, useUpdateRealmSettings } from '@/api/realm.api'
 import { useGetSmtpConfig } from '@/api/smtp.api'
+import { useGetUsers } from '@/api/user.api'
 import type { RouterParams } from '@/routes/router'
 import type { Schemas } from '@/api/api.client'
 import { useDraft } from '@/pages/iam/realm/feature/use-draft'
@@ -26,6 +28,8 @@ const DEFAULT_DRAFT: SignInDraft = {
   rememberMe: false,
   accountChooser: false,
   accountChooserShowEmail: false,
+  passwordLoginEnabled: true,
+  passwordLoginExemptRoleId: null,
   lockoutThreshold: 0,
   lockoutDuration: 0,
 }
@@ -57,6 +61,8 @@ export default function PageSignInMethodsFeature() {
         rememberMe: settings.remember_me_enabled,
         accountChooser: settings.account_chooser_enabled,
         accountChooserShowEmail: settings.account_chooser_show_email,
+        passwordLoginEnabled: settings.password_login_enabled,
+        passwordLoginExemptRoleId: settings.password_login_exempt_role_id ?? null,
         lockoutThreshold: settings.lockout_threshold,
         lockoutDuration: settings.lockout_duration_seconds,
       }
@@ -64,6 +70,30 @@ export default function PageSignInMethodsFeature() {
 
   const draft = useDraft(settings ? `${settings.id}:${settings.updated_at}` : '', pristine)
   const value = draft.value
+
+  const { count: enabledIdpCount, isLoading: enabledIdpLoading } = useIdentityProviderCount({
+    realm,
+    filter: { enabled: true },
+  })
+  const hasEnabledIdentityProvider = enabledIdpLoading || enabledIdpCount > 0
+
+  const exemptRoleId = value.passwordLoginExemptRoleId
+  const {
+    data: exemptRoleUsers,
+    isLoading: exemptRoleUsersLoading,
+    isError: exemptRoleUsersError,
+  } = useGetUsers({
+    realm,
+    query: { role_id: exemptRoleId ?? undefined, limit: 1 },
+    enabled: Boolean(exemptRoleId),
+  })
+  const exemptRoleHasNoUsers = Boolean(
+    exemptRoleId &&
+      !exemptRoleUsersLoading &&
+      !exemptRoleUsersError &&
+      exemptRoleUsers !== undefined &&
+      exemptRoleUsers.metadata.total === 0
+  )
 
   const errors: SignInErrors = {}
   if (value.loginAliases.length === 0) {
@@ -108,6 +138,8 @@ export default function PageSignInMethodsFeature() {
           remember_me_enabled: value.rememberMe,
           account_chooser_enabled: value.accountChooser,
           account_chooser_show_email: value.accountChooserShowEmail,
+          password_login_enabled: value.passwordLoginEnabled,
+          password_login_exempt_role_id: value.passwordLoginExemptRoleId,
           lockout_threshold: value.lockoutThreshold,
           lockout_duration_seconds: value.lockoutDuration,
         },
@@ -127,6 +159,8 @@ export default function PageSignInMethodsFeature() {
       isLoading={isLoading}
       notFound={!isLoading && !settings}
       smtpConfigured={Boolean(smtpConfig) && !smtpFailed}
+      hasEnabledIdentityProvider={hasEnabledIdentityProvider}
+      exemptRoleHasNoUsers={exemptRoleHasNoUsers}
       dirtyCount={changed.length}
       canSave={canSave}
       isSaving={isPending}

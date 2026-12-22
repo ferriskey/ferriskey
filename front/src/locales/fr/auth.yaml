@@ -19,6 +19,11 @@ login:
   remember_me: Se souvenir de moi
   forgot_password: Mot de passe oublié  ?
   submit: Se connecter
+  continue: Continuer
+  continuing: Vérification…
+  change_account: Changer de compte
+  # Séparateur entre les fournisseurs SSO et le formulaire par identifiant.
+  break_glass_separator: Ou se connecter avec un compte
   # Séparateur entre le formulaire de mot de passe et les autres moyens de se connecter.
   separator: ou
   passkey: Se connecter avec une clé d'accès

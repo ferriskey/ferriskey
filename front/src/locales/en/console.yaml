@@ -483,6 +483,17 @@ authentication:
       title: Sign-in methods unavailable
       description: This realm carries no settings the console can read.
     smtp_warning: 'Magic link, email verification and password recovery all send a message, and this realm has no SMTP configuration recorded. Every one of them fails silently for the person signing in until a server is configured under Branding, in the SMTP tab of Email templates.'
+    password_login:
+      title: Password login
+      description: Turn off passwords once single sign-on is in place, with an optional break-glass role that keeps password access.
+      enabled_label: Allow password login
+      enabled_description: When turned off, regular accounts sign in through an identity provider or a passkey. Only holders of the break-glass role below can still enter a password.
+      no_idp_warning: Enable at least one identity provider before disabling password login.
+      exempt_role_label: Break-glass exempt role
+      exempt_role_description: Holders of this realm or client role may still sign in with a password when password login is disabled.
+      exempt_role_select_label: Role
+      exempt_role_none: None
+      exempt_role_empty_warning: No user currently holds this role. Assign it to at least one break-glass account so administrators are not locked out.
     identifiers:
       title: Identifiers
       description: What the person types on the sign-in page to name their account.

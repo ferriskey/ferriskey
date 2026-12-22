@@ -13,6 +13,7 @@ type IdentityProviderPresentation = Schemas.IdentityProviderPresentation
 
 export type LoginProvidersProps = {
   providers: IdentityProviderPresentation[]
+  showSeparator?: boolean
 }
 
 /**
@@ -21,18 +22,20 @@ export type LoginProvidersProps = {
  * `buildProviderLoginUrl` and navigates to it; a failure (typically no
  * `crypto.subtle` outside HTTPS) surfaces as a toast instead of a dead click.
  */
-export function LoginProviders({ providers }: LoginProvidersProps) {
+export function LoginProviders({ providers, showSeparator = true }: LoginProvidersProps) {
   const { t } = useTranslation(AUTH_NAMESPACE)
 
   if (providers.length === 0) return null
 
   return (
     <>
-      <div className='relative text-center text-xs after:absolute after:inset-0 after:top-1/2 after:z-0 after:flex after:items-center after:border-t after:border-border'>
-        <span className='relative z-10 bg-card px-2 text-muted-foreground'>
-          {t('providers.separator')}
-        </span>
-      </div>
+      {showSeparator && (
+        <div className='relative text-center text-xs after:absolute after:inset-0 after:top-1/2 after:z-0 after:flex after:items-center after:border-t after:border-border'>
+          <span className='relative z-10 bg-card px-2 text-muted-foreground'>
+            {t('providers.separator')}
+          </span>
+        </div>
+      )}
       <div className='grid gap-2'>
         {providers.map((provider) => {
           const iconKey = provider.icon?.toLowerCase()

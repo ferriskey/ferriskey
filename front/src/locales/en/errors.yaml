@@ -47,6 +47,7 @@ invalid_key: The signing key is invalid.
 invalid_magic_link: This magic link is invalid.
 invalid_or_expired_token: This email verification link is invalid or has expired.
 invalid_password: This password is incorrect.
+invalid_password_login_exempt_role: The selected break-glass role does not belong to this realm.
 invalid_provider_url: The identity provider URL is invalid.
 invalid_realm: This realm is invalid.
 invalid_redirect_uri: This redirect URI is not allowed for this client.
@@ -57,6 +58,7 @@ invalid_state: The state parameter does not match. Please start again.
 invalid_token: This token is invalid.
 invalid_totp_secret_format: The authenticator secret is not in a readable format.
 invalid_user: This user is invalid.
+last_identity_provider_required_for_password_login: Cannot disable or delete the last enabled identity provider while password login is disabled. Re-enable password login or enable another identity provider first.
 link_not_found: No identity provider link was found for this account.
 link_only_user_not_found: No local account matches this identity. Ask an administrator to create one first.
 magic_link_already_used: This magic link has already been used.
@@ -68,6 +70,8 @@ missing_number: The password must contain at least one number.
 missing_special: The password must contain at least one special character.
 missing_uppercase: The password must contain at least one uppercase letter.
 not_found: This resource could not be found.
+password_login_disabled: Sign in with your organisation's provider.
+password_login_requires_identity_provider: Enable at least one identity provider before disabling password login.
 portal_layout_default: This portal layout is the realm default and cannot be deleted.
 portal_layout_in_use: This portal layout is used by one or more themes and cannot be deleted.
 portal_theme_active: This portal theme is active and cannot be deleted.
@@ -78,6 +82,7 @@ provider_not_found: This identity provider could not be found.
 realm_already_exists: A realm with this name already exists.
 realm_key_not_found: No signing key was found for this realm.
 redirect_uri_not_found: No redirect URI is registered for this client.
+role_in_use_as_password_login_exempt: This role is configured as the password login break-glass exemption and cannot be deleted while password login is disabled.
 saml_attribute_mapper_not_found: No SAML attribute mapper is registered under this identifier.
 saml_config_not_found: No SAML configuration is registered for this client.
 service_account_not_found: The service account for this client could not be found.

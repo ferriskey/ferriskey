@@ -29,6 +29,11 @@ login:
   remember_me: 记住我
   forgot_password: 忘记密码？
   submit: 登录
+  continue: 继续
+  continuing: 正在验证…
+  change_account: 切换账户
+  # Divider between SSO providers and the identifier-first break-glass form.
+  break_glass_separator: 或使用账户登录
   # Divider between the password form and the other ways to sign in.
   separator: 或
   passkey: 使用通行密钥登录
