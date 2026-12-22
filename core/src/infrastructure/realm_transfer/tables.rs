@@ -87,14 +87,6 @@ pub(super) const TABLES: &[TableSpec] = &[
         "portal_themes",
         "{a}.realm_id = {realm} AND ({a}.layout_id IS NULL OR {a}.layout_id IN (SELECT id FROM portal_layouts WHERE realm_id = {realm}))",
     ),
-    TableSpec::new(
-        "realm_settings",
-        "{a}.realm_id = {realm} \
-         AND ({a}.reset_password_template_id IS NULL OR {a}.reset_password_template_id IN (SELECT id FROM email_templates WHERE realm_id = {realm})) \
-         AND ({a}.magic_link_template_id IS NULL OR {a}.magic_link_template_id IN (SELECT id FROM email_templates WHERE realm_id = {realm})) \
-         AND ({a}.email_verification_template_id IS NULL OR {a}.email_verification_template_id IN (SELECT id FROM email_templates WHERE realm_id = {realm})) \
-         AND ({a}.portal_theme_id IS NULL OR {a}.portal_theme_id IN (SELECT id FROM portal_themes WHERE realm_id = {realm}))",
-    ),
     TableSpec::new("password_policy", IN_REALM),
     TableSpec::new("smtp_configs", IN_REALM),
     TableSpec::new("realm_trust_anchors", IN_REALM),
@@ -129,6 +121,15 @@ pub(super) const TABLES: &[TableSpec] = &[
     TableSpec::new(
         "roles",
         "{a}.realm_id = {realm} AND ({a}.client_id IS NULL OR {a}.client_id IN (SELECT id FROM clients WHERE realm_id = {realm}))",
+    ),
+    TableSpec::new(
+        "realm_settings",
+        "{a}.realm_id = {realm} \
+         AND ({a}.reset_password_template_id IS NULL OR {a}.reset_password_template_id IN (SELECT id FROM email_templates WHERE realm_id = {realm})) \
+         AND ({a}.magic_link_template_id IS NULL OR {a}.magic_link_template_id IN (SELECT id FROM email_templates WHERE realm_id = {realm})) \
+         AND ({a}.email_verification_template_id IS NULL OR {a}.email_verification_template_id IN (SELECT id FROM email_templates WHERE realm_id = {realm})) \
+         AND ({a}.portal_theme_id IS NULL OR {a}.portal_theme_id IN (SELECT id FROM portal_themes WHERE realm_id = {realm})) \
+         AND ({a}.password_login_exempt_role_id IS NULL OR {a}.password_login_exempt_role_id IN (SELECT id FROM roles WHERE realm_id = {realm}))",
     ),
     TableSpec::new("client_scopes", IN_REALM),
     TableSpec::new(

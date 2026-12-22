@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::authentication::assurance::AcrLoaMap;
 use crate::common::locale::Locale;
+use crate::role::entities::Role;
 use crate::{generate_timestamp, generate_uuid_v7};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Ord, PartialOrd, ToSchema)]
@@ -257,6 +258,8 @@ pub struct RealmSetting {
     pub require_client_certificate_authentication: bool,
     pub require_certificate_bound_access_tokens: bool,
     pub acr_loa_map: AcrLoaMap,
+    pub password_login_enabled: bool,
+    pub password_login_exempt_role_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -313,7 +316,21 @@ impl RealmSetting {
             require_client_certificate_authentication: false,
             require_certificate_bound_access_tokens: false,
             acr_loa_map: AcrLoaMap::default(),
+            password_login_enabled: true,
+            password_login_exempt_role_id: None,
         }
+    }
+
+    /// Returns whether a user holding `user_roles` may authenticate with a
+    /// local/federated password or magic link under this realm's settings.
+    pub fn allows_password_login_for(&self, user_roles: &[Role]) -> bool {
+        if self.password_login_enabled {
+            return true;
+        }
+        let Some(exempt_role_id) = self.password_login_exempt_role_id else {
+            return false;
+        };
+        user_roles.iter().any(|role| role.id == exempt_role_id)
     }
 }
 
@@ -407,5 +424,66 @@ mod login_alias_tests {
             &[LoginAlias::Email, LoginAlias::Username]
         );
         assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+    }
+}
+
+#[cfg(test)]
+mod password_login_setting_tests {
+    use super::*;
+
+    fn role(realm_id: RealmId, client_id: Option<Uuid>) -> Role {
+        let now = Utc::now();
+        Role {
+            id: Uuid::now_v7(),
+            name: "break-glass".to_string(),
+            description: None,
+            permissions: vec![],
+            realm_id,
+            client_id,
+            client: None,
+            require_mfa: false,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn defaults_allow_password_login() {
+        let realm_id = RealmId::default();
+        let settings = RealmSetting::new(realm_id, None);
+        assert!(settings.password_login_enabled);
+        assert_eq!(settings.password_login_exempt_role_id, None);
+        assert!(settings.allows_password_login_for(&[]));
+    }
+
+    #[test]
+    fn disabled_without_exempt_role_refuses_everyone() {
+        let realm_id = RealmId::default();
+        let mut settings = RealmSetting::new(realm_id, None);
+        settings.password_login_enabled = false;
+        let other = role(realm_id, None);
+
+        assert!(!settings.allows_password_login_for(&[]));
+        assert!(!settings.allows_password_login_for(&[other]));
+    }
+
+    #[test]
+    fn disabled_with_exempt_realm_or_client_role_allows_only_holders() {
+        let realm_id = RealmId::default();
+        let realm_role = role(realm_id, None);
+        let client_role = role(realm_id, Some(Uuid::now_v7()));
+        let other_role = role(realm_id, None);
+
+        let mut settings = RealmSetting::new(realm_id, None);
+        settings.password_login_enabled = false;
+        settings.password_login_exempt_role_id = Some(realm_role.id);
+
+        assert!(settings.allows_password_login_for(std::slice::from_ref(&realm_role)));
+        assert!(!settings.allows_password_login_for(std::slice::from_ref(&other_role)));
+        assert!(!settings.allows_password_login_for(&[]));
+
+        settings.password_login_exempt_role_id = Some(client_role.id);
+        assert!(settings.allows_password_login_for(std::slice::from_ref(&client_role)));
+        assert!(!settings.allows_password_login_for(std::slice::from_ref(&realm_role)));
     }
 }

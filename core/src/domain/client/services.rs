@@ -942,6 +942,21 @@ where
             self.ensure_manages_master(&identity, &realm).await?;
         }
 
+        let settings = match scope.settings() {
+            Some(settings) => Some(settings.clone()),
+            None => self.realm_repository.get_realm_settings(scope.id()).await?,
+        };
+        if let Some(settings) = settings.as_ref()
+            && !settings.password_login_enabled
+            && let Some(exempt_role_id) = settings.password_login_exempt_role_id
+            && let Some(exempt_role) = self.role_repository.get_by_id(exempt_role_id).await?
+            && exempt_role
+                .in_realm(&scope)
+                .is_ok_and(|role| role.get().client_id == Some(client.get().id))
+        {
+            return Err(CoreError::RoleInUseAsPasswordLoginExempt);
+        }
+
         self.client_repository.delete_by_id(&client).await?;
 
         self.webhook_repository
@@ -1703,6 +1718,7 @@ mod tests {
         user: MockUserRepository,
         user_role: MockUserRoleRepository,
         webhook: MockWebhookRepository,
+        role: MockRoleRepository,
         security_event: MockSecurityEventRepository,
         client_scope: MockClientScopeRepository,
     }
@@ -1756,6 +1772,7 @@ mod tests {
                 user: MockUserRepository::new(),
                 user_role,
                 webhook,
+                role: MockRoleRepository::new(),
                 security_event: MockSecurityEventRepository::new(),
                 client_scope: MockClientScopeRepository::new(),
             }
@@ -1780,7 +1797,7 @@ mod tests {
                 Arc::new(MockPostLogoutRedirectUriRepository::new()),
                 Arc::new(MockWebOriginRepository::new()),
                 Arc::new(MockClientSamlRepository::new()),
-                Arc::new(MockRoleRepository::new()),
+                Arc::new(self.role),
                 Arc::new(self.security_event),
                 Arc::new(self.client_scope),
                 Arc::new(MockClientScopeMappingRepository::new()),
@@ -3373,6 +3390,171 @@ mod tests {
                 .expect_err("scope lookup failure must propagate after cleanup");
 
             assert!(matches!(err, CoreError::InternalServerError));
+        }
+    }
+
+    mod delete_client_password_login_exempt_guard {
+        use super::*;
+        use crate::domain::realm::entities::{RealmSetting, Unscoped};
+
+        fn role_for(realm: &Realm, client_id: Option<Uuid>) -> Role {
+            let now = Utc::now();
+            Role {
+                id: Uuid::now_v7(),
+                name: "break-glass".to_string(),
+                description: None,
+                permissions: vec![],
+                realm_id: realm.id,
+                client_id,
+                client: None,
+                require_mfa: false,
+                created_at: now,
+                updated_at: now,
+            }
+        }
+
+        #[tokio::test]
+        async fn refuses_deleting_client_owning_exempt_role_while_password_login_disabled() {
+            let mut realm = create_test_realm_with_name("acme");
+            let client = stored_client(&realm, false);
+            let exempt_role = role_for(&realm, Some(client.id));
+            let mut settings = RealmSetting::new(realm.id, None);
+            settings.password_login_enabled = false;
+            settings.password_login_exempt_role_id = Some(exempt_role.id);
+            realm.settings = Some(settings);
+
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            let client_clone = client.clone();
+            mocks
+                .client
+                .expect_get_by_id()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(Unscoped::new(client_clone)) }));
+            mocks
+                .role
+                .expect_get_by_id()
+                .with(mockall::predicate::eq(exempt_role.id))
+                .times(1)
+                .return_once(move |_| {
+                    Box::pin(async move { Ok(Some(Unscoped::new(exempt_role))) })
+                });
+            mocks.client.expect_delete_by_id().never();
+
+            let err = mocks
+                .build()
+                .delete_client(
+                    identity,
+                    DeleteClientInput {
+                        realm_name: "acme".to_string(),
+                        client_id: client.id,
+                    },
+                )
+                .await
+                .expect_err("deleting client owning exempt role must be refused");
+
+            assert!(matches!(err, CoreError::RoleInUseAsPasswordLoginExempt));
+        }
+
+        #[tokio::test]
+        async fn allows_deleting_client_when_exempt_role_belongs_to_another_client_or_realm() {
+            let mut realm = create_test_realm_with_name("acme");
+            let client = stored_client(&realm, false);
+            let other_role = role_for(&realm, None);
+            let mut settings = RealmSetting::new(realm.id, None);
+            settings.password_login_enabled = false;
+            settings.password_login_exempt_role_id = Some(other_role.id);
+            realm.settings = Some(settings);
+
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            let client_clone = client.clone();
+            mocks
+                .client
+                .expect_get_by_id()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(Unscoped::new(client_clone)) }));
+            mocks
+                .role
+                .expect_get_by_id()
+                .with(mockall::predicate::eq(other_role.id))
+                .times(1)
+                .return_once(move |_| Box::pin(async move { Ok(Some(Unscoped::new(other_role))) }));
+            mocks
+                .client
+                .expect_delete_by_id()
+                .times(1)
+                .return_once(|_| Box::pin(async { Ok(()) }));
+            mocks
+                .webhook
+                .expect_notify::<Uuid>()
+                .times(1)
+                .return_once(|_, _| Box::pin(async { Ok(()) }));
+            mocks
+                .security_event
+                .expect_store_event()
+                .times(1)
+                .return_once(|_| Box::pin(async { Ok(()) }));
+
+            mocks
+                .build()
+                .delete_client(
+                    identity,
+                    DeleteClientInput {
+                        realm_name: "acme".to_string(),
+                        client_id: client.id,
+                    },
+                )
+                .await
+                .expect("unrelated client may be deleted");
+        }
+
+        #[tokio::test]
+        async fn allows_deleting_client_owning_exempt_role_while_password_login_enabled() {
+            let mut realm = create_test_realm_with_name("acme");
+            let client = stored_client(&realm, false);
+            let exempt_role = role_for(&realm, Some(client.id));
+            let mut settings = RealmSetting::new(realm.id, None);
+            settings.password_login_enabled = true;
+            settings.password_login_exempt_role_id = Some(exempt_role.id);
+            realm.settings = Some(settings);
+
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            let client_clone = client.clone();
+            mocks
+                .client
+                .expect_get_by_id()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(Unscoped::new(client_clone)) }));
+            mocks.role.expect_get_by_id().never();
+            mocks
+                .client
+                .expect_delete_by_id()
+                .times(1)
+                .return_once(|_| Box::pin(async { Ok(()) }));
+            mocks
+                .webhook
+                .expect_notify::<Uuid>()
+                .times(1)
+                .return_once(|_, _| Box::pin(async { Ok(()) }));
+            mocks
+                .security_event
+                .expect_store_event()
+                .times(1)
+                .return_once(|_| Box::pin(async { Ok(()) }));
+
+            mocks
+                .build()
+                .delete_client(
+                    identity,
+                    DeleteClientInput {
+                        realm_name: "acme".to_string(),
+                        client_id: client.id,
+                    },
+                )
+                .await
+                .expect("client may be deleted when password login is enabled");
         }
     }
 }

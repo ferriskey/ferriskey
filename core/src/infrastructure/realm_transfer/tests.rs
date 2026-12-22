@@ -809,3 +809,66 @@ async fn client_and_identity_provider_secrets_are_sealed_again_for_the_target() 
         "provider-secret"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn password_login_settings_and_exempt_role_round_trip() {
+    let source = instance(RING_A).await;
+    let target = instance(RING_B).await;
+    let seeded = seed(&source, "acme").await;
+
+    sqlx::query(
+        "UPDATE realm_settings \
+         SET password_login_enabled = false, password_login_exempt_role_id = $1 \
+         WHERE realm_id = $2",
+    )
+    .bind(seeded.role_id)
+    .bind(seeded.realm.id)
+    .execute(&source.pool)
+    .await
+    .expect("update realm_settings");
+
+    let rows = export(&source, &seeded.realm).await;
+    import(&target, &seeded.realm, rows).await.expect("import");
+
+    let (enabled, exempt_role_id): (bool, Option<Uuid>) = sqlx::query_as(
+        "SELECT password_login_enabled, password_login_exempt_role_id \
+         FROM realm_settings WHERE realm_id = $1",
+    )
+    .bind(seeded.realm.id)
+    .fetch_one(&target.pool)
+    .await
+    .expect("fetch imported realm_settings");
+
+    assert!(!enabled);
+    assert_eq!(exempt_role_id, Some(seeded.role_id));
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_realm_settings_referencing_another_realms_exempt_role_fails_import() {
+    let source = instance(RING_A).await;
+    let target = instance(RING_B).await;
+    let seeded = seed(&source, "acme").await;
+    let elsewhere = seed(&target, "elsewhere").await;
+    let mut rows = export(&source, &seeded.realm).await;
+
+    let settings = rows
+        .iter_mut()
+        .find(|row| row.table == "realm_settings")
+        .expect("realm_settings row");
+    settings
+        .row
+        .insert("password_login_enabled".to_string(), false.into());
+    settings.row.insert(
+        "password_login_exempt_role_id".to_string(),
+        elsewhere.role_id.to_string().into(),
+    );
+
+    let refused = import(&target, &seeded.realm, rows).await;
+
+    assert!(
+        matches!(refused, Err(CoreError::RealmBundleConflict(_))),
+        "{refused:?}"
+    );
+}

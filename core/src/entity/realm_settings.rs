@@ -58,6 +58,8 @@ pub struct Model {
     pub require_client_certificate_authentication: bool,
     pub require_certificate_bound_access_tokens: bool,
     pub acr_loa_map: Json,
+    pub password_login_enabled: bool,
+    pub password_login_exempt_role_id: Option<Uuid>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -107,6 +109,8 @@ pub enum Column {
     RequireClientCertificateAuthentication,
     RequireCertificateBoundAccessTokens,
     AcrLoaMap,
+    PasswordLoginEnabled,
+    PasswordLoginExemptRoleId,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -128,6 +132,7 @@ pub enum Relation {
     EmailTemplates1,
     PortalThemes,
     Realms,
+    Roles,
 }
 
 impl ColumnTrait for Column {
@@ -179,6 +184,8 @@ impl ColumnTrait for Column {
             Self::RequireClientCertificateAuthentication => ColumnType::Boolean.def(),
             Self::RequireCertificateBoundAccessTokens => ColumnType::Boolean.def(),
             Self::AcrLoaMap => ColumnType::JsonBinary.def(),
+            Self::PasswordLoginEnabled => ColumnType::Boolean.def(),
+            Self::PasswordLoginExemptRoleId => ColumnType::Uuid.def().null(),
         }
     }
 }
@@ -206,6 +213,10 @@ impl RelationTrait for Relation {
                 .from(Column::RealmId)
                 .to(super::realms::Column::Id)
                 .into(),
+            Self::Roles => Entity::belongs_to(super::roles::Entity)
+                .from(Column::PasswordLoginExemptRoleId)
+                .to(super::roles::Column::Id)
+                .into(),
         }
     }
 }
@@ -219,6 +230,12 @@ impl Related<super::portal_themes::Entity> for Entity {
 impl Related<super::realms::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::Realms.def()
+    }
+}
+
+impl Related<super::roles::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Roles.def()
     }
 }
 

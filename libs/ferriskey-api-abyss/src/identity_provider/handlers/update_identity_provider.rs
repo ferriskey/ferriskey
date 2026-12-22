@@ -32,6 +32,7 @@ pub struct UpdateIdentityProviderResponse {
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Identity provider or realm not found"),
+        (status = 409, description = "Cannot disable the last enabled identity provider while password login is disabled"),
     ),
     params(
         ("realm_name" = String, Path, description = "The name of the realm"),

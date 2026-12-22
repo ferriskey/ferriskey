@@ -501,6 +501,25 @@ pub enum CoreError {
 
     #[error("The master realm cannot be exported or imported")]
     MasterRealmNotTransferable,
+
+    #[error("Password login cannot be disabled without at least one enabled identity provider")]
+    PasswordLoginRequiresIdentityProvider,
+
+    #[error("The password login exempt role must belong to this realm")]
+    InvalidPasswordLoginExemptRole,
+
+    #[error(
+        "This role is configured as the password login break-glass exception while password login is disabled"
+    )]
+    RoleInUseAsPasswordLoginExempt,
+
+    #[error(
+        "Cannot disable or delete the last enabled identity provider while password login is disabled"
+    )]
+    LastIdentityProviderRequiredForPasswordLogin,
+
+    #[error("Sign in with your organisation's provider")]
+    PasswordLoginDisabled,
 }
 
 /// One problem a policy engine found in a realm's authorization rules.
@@ -683,6 +702,15 @@ impl CoreError {
             CoreError::RealmBundleWithoutKeys => "realm_bundle_without_keys",
             CoreError::InvalidBundlePassphrase => "invalid_bundle_passphrase",
             CoreError::MasterRealmNotTransferable => "master_realm_not_transferable",
+            CoreError::PasswordLoginRequiresIdentityProvider => {
+                "password_login_requires_identity_provider"
+            }
+            CoreError::InvalidPasswordLoginExemptRole => "invalid_password_login_exempt_role",
+            CoreError::RoleInUseAsPasswordLoginExempt => "role_in_use_as_password_login_exempt",
+            CoreError::LastIdentityProviderRequiredForPasswordLogin => {
+                "last_identity_provider_required_for_password_login"
+            }
+            CoreError::PasswordLoginDisabled => "password_login_disabled",
         }
     }
 }
@@ -1115,6 +1143,23 @@ mod tests {
                 CoreError::MasterRealmNotTransferable,
                 "master_realm_not_transferable",
             ),
+            (
+                CoreError::PasswordLoginRequiresIdentityProvider,
+                "password_login_requires_identity_provider",
+            ),
+            (
+                CoreError::InvalidPasswordLoginExemptRole,
+                "invalid_password_login_exempt_role",
+            ),
+            (
+                CoreError::RoleInUseAsPasswordLoginExempt,
+                "role_in_use_as_password_login_exempt",
+            ),
+            (
+                CoreError::LastIdentityProviderRequiredForPasswordLogin,
+                "last_identity_provider_required_for_password_login",
+            ),
+            (CoreError::PasswordLoginDisabled, "password_login_disabled"),
         ]
     }
 
@@ -1146,7 +1191,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 155);
+        assert_eq!(every_variant_with_expected_reason().len(), 160);
     }
 
     #[test]

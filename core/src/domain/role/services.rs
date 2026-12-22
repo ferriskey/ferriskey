@@ -173,6 +173,18 @@ where
         )?;
 
         let role = self.load_role_in_realm(role_id, &scope).await?;
+
+        let settings = match scope.settings() {
+            Some(settings) => Some(settings.clone()),
+            None => self.realm_repository.get_realm_settings(realm_id).await?,
+        };
+        if let Some(settings) = settings
+            && !settings.password_login_enabled
+            && settings.password_login_exempt_role_id == Some(role_id)
+        {
+            return Err(CoreError::RoleInUseAsPasswordLoginExempt);
+        }
+
         self.role_repository.delete_by_id(&role).await?;
 
         self.security_event_repository
@@ -1155,5 +1167,116 @@ mod tests {
 
         assert_eq!(page.metadata().total, 1);
         assert_eq!(page.data()[0].id, expected_id);
+    }
+
+    #[tokio::test]
+    async fn delete_role_rejects_exempt_role_while_password_login_is_disabled() {
+        let mut realm = create_test_realm();
+        let exempt_role = create_test_role(realm.id);
+        let mut settings = crate::domain::realm::entities::RealmSetting::new(realm.id, None);
+        settings.password_login_enabled = false;
+        settings.password_login_exempt_role_id = Some(exempt_role.id);
+        realm.settings = Some(settings);
+
+        let admin = create_test_user_with_realm(&realm);
+        let identity = Identity::User(admin.clone());
+        let admin_role = create_test_role_with_params(
+            realm.id,
+            "role-manager",
+            vec![Permissions::ManageRoles.name()],
+            None,
+        );
+
+        let mut builder = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_user_roles(admin.id, vec![admin_role])
+            .with_successful_role_lookup(exempt_role.id, exempt_role.clone());
+        Arc::get_mut(&mut builder.role_repo)
+            .unwrap()
+            .expect_delete_by_id()
+            .never();
+
+        let service = builder.build();
+        let err = service
+            .delete_role(identity, realm.name.clone(), exempt_role.id)
+            .await
+            .expect_err("deleting exempt role while password login is disabled must conflict");
+
+        assert!(matches!(err, CoreError::RoleInUseAsPasswordLoginExempt));
+    }
+
+    #[tokio::test]
+    async fn delete_role_allows_exempt_role_when_password_login_is_enabled() {
+        let mut realm = create_test_realm();
+        let exempt_role = create_test_role(realm.id);
+        let mut settings = crate::domain::realm::entities::RealmSetting::new(realm.id, None);
+        settings.password_login_enabled = true;
+        settings.password_login_exempt_role_id = Some(exempt_role.id);
+        realm.settings = Some(settings);
+
+        let admin = create_test_user_with_realm(&realm);
+        let identity = Identity::User(admin.clone());
+        let admin_role = create_test_role_with_params(
+            realm.id,
+            "role-manager",
+            vec![Permissions::ManageRoles.name()],
+            None,
+        );
+
+        let mut builder = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_user_roles(admin.id, vec![admin_role])
+            .with_successful_role_lookup(exempt_role.id, exempt_role.clone())
+            .with_security_event_store()
+            .with_role_webhook_notify();
+        Arc::get_mut(&mut builder.role_repo)
+            .unwrap()
+            .expect_delete_by_id()
+            .times(1)
+            .return_once(|_| Box::pin(async move { Ok(()) }));
+
+        let service = builder.build();
+        service
+            .delete_role(identity, realm.name.clone(), exempt_role.id)
+            .await
+            .expect("deleting exempt role when password login is enabled should succeed");
+    }
+
+    #[tokio::test]
+    async fn delete_role_allows_non_exempt_role_while_password_login_is_disabled() {
+        let mut realm = create_test_realm();
+        let exempt_role = create_test_role(realm.id);
+        let other_role = create_test_role(realm.id);
+        let mut settings = crate::domain::realm::entities::RealmSetting::new(realm.id, None);
+        settings.password_login_enabled = false;
+        settings.password_login_exempt_role_id = Some(exempt_role.id);
+        realm.settings = Some(settings);
+
+        let admin = create_test_user_with_realm(&realm);
+        let identity = Identity::User(admin.clone());
+        let admin_role = create_test_role_with_params(
+            realm.id,
+            "role-manager",
+            vec![Permissions::ManageRoles.name()],
+            None,
+        );
+
+        let mut builder = RoleServiceTestBuilder::new()
+            .with_successful_realm_lookup(&realm.name, realm.clone())
+            .with_user_roles(admin.id, vec![admin_role])
+            .with_successful_role_lookup(other_role.id, other_role.clone())
+            .with_security_event_store()
+            .with_role_webhook_notify();
+        Arc::get_mut(&mut builder.role_repo)
+            .unwrap()
+            .expect_delete_by_id()
+            .times(1)
+            .return_once(|_| Box::pin(async move { Ok(()) }));
+
+        let service = builder.build();
+        service
+            .delete_role(identity, realm.name.clone(), other_role.id)
+            .await
+            .expect("deleting unrelated role while password login is disabled should succeed");
     }
 }

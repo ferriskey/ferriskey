@@ -116,6 +116,8 @@ pub trait RealmRepository: Send + Sync {
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
+        password_login_enabled: Option<bool>,
+        password_login_exempt_role_id: Option<Option<Uuid>>,
     ) -> impl Future<Output = Result<RealmSetting, CoreError>> + Send;
 
     fn get_realm_settings(

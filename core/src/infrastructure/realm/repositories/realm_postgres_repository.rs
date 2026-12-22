@@ -294,6 +294,8 @@ impl RealmRepository for PostgresRealmRepository {
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
+        password_login_enabled: Option<bool>,
+        password_login_exempt_role_id: Option<Option<Uuid>>,
     ) -> Result<RealmSetting, CoreError> {
         let realm_setting = crate::entity::realm_settings::Entity::find()
             .filter(crate::entity::realm_settings::Column::RealmId.eq::<Uuid>(realm_id.into()))
@@ -467,6 +469,12 @@ impl RealmRepository for PostgresRealmRepository {
             realm_setting.acr_loa_map =
                 Set(serde_json::to_value(&acr_loa_map)
                     .map_err(|_| CoreError::InternalServerError)?);
+        }
+        if let Some(enabled) = password_login_enabled {
+            realm_setting.password_login_enabled = Set(enabled);
+        }
+        if let Some(exempt_role_id) = password_login_exempt_role_id {
+            realm_setting.password_login_exempt_role_id = Set(exempt_role_id);
         }
 
         let txn = self

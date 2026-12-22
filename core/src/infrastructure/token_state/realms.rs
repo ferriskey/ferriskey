@@ -124,6 +124,8 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
+        password_login_enabled: Option<bool>,
+        password_login_exempt_role_id: Option<Option<Uuid>>,
     ) -> Result<RealmSetting, CoreError> {
         let updated = self
             .inner
@@ -168,6 +170,8 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
                 require_client_certificate_authentication,
                 require_certificate_bound_access_tokens,
                 acr_loa_map,
+                password_login_enabled,
+                password_login_exempt_role_id,
             )
             .await;
         self.state.changed(Change::Everything).await;
@@ -264,6 +268,8 @@ mod tests {
              _,
              _,
              _,
+             _,
+             _,
              _| {
                 let settings = RealmSetting::new(realm_id, None);
                 Box::pin(async move { Ok(settings) })
@@ -274,6 +280,8 @@ mod tests {
         repository
             .update_realm_setting(
                 RealmId::default(),
+                None,
+                None,
                 None,
                 None,
                 None,
