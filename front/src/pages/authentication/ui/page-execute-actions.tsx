@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
+import { toast } from 'sonner'
 import {
   AlertTriangle,
   Check,
@@ -35,7 +36,7 @@ type RequiredAction = Schemas.RequiredAction
 const QR_BACKGROUND_COLOR = 'transparent'
 const QR_FOREGROUND_COLOR = 'currentColor'
 
-export type ExecuteActionsPhase = 'loading' | 'active' | 'completing' | 'expired'
+export type ExecuteActionsPhase = 'loading' | 'active' | 'completing' | 'expired' | 'error'
 
 export interface PageExecuteActionsProps {
   realmName: string
@@ -55,6 +56,7 @@ export interface PageExecuteActionsProps {
   isOtpPending: boolean
   onRegisterPasskey: () => void
   isPasskeyLoading: boolean
+  onRetry?: () => void
 }
 
 export default function PageExecuteActions({
@@ -75,17 +77,22 @@ export default function PageExecuteActions({
   isOtpPending,
   onRegisterPasskey,
   isPasskeyLoading,
+  onRetry,
 }: PageExecuteActionsProps) {
   const { t } = useTranslation(AUTH_NAMESPACE)
   const [secretCopied, setSecretCopied] = useState(false)
 
   const orderedSteps = [...completedActions, ...remainingActions]
 
-  const copySecret = () => {
+  const copySecret = async () => {
     if (!otpSecret) return
-    void navigator.clipboard.writeText(otpSecret)
-    setSecretCopied(true)
-    setTimeout(() => setSecretCopied(false), 2000)
+    try {
+      await navigator.clipboard.writeText(otpSecret)
+      setSecretCopied(true)
+      setTimeout(() => setSecretCopied(false), 2000)
+    } catch {
+      toast.error(t('configure_otp.copy_failed'))
+    }
   }
 
   if (phase === 'loading') {
@@ -111,6 +118,32 @@ export default function PageExecuteActions({
           <p className='text-center text-sm text-muted-foreground'>
             {t('execute_actions.completing.description')}
           </p>
+        </div>
+      </AuthShell>
+    )
+  }
+
+  if (phase === 'error') {
+    return (
+      <AuthShell title={t('execute_actions.error.title')}>
+        <div className='flex flex-col items-center gap-4 py-4'>
+          <div className='flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10'>
+            <AlertTriangle className='h-6 w-6 text-destructive' />
+          </div>
+          <p className='text-center text-sm text-muted-foreground'>
+            {errorMessage ?? t('execute_actions.error.description')}
+          </p>
+          {onRetry && (
+            <Button type='button' onClick={onRetry}>
+              {t('execute_actions.error.retry')}
+            </Button>
+          )}
+          <Link
+            to={`/realms/${realmName}/authentication/login`}
+            className='text-sm font-semibold text-foreground underline underline-offset-4'
+          >
+            {t('execute_actions.expired.back_to_login')}
+          </Link>
         </div>
       </AuthShell>
     )
@@ -289,7 +322,9 @@ export default function PageExecuteActions({
                         type='button'
                         variant='outline'
                         size='sm'
-                        onClick={copySecret}
+                        onClick={() => {
+                          void copySecret()
+                        }}
                         className='shrink-0'
                       >
                         {secretCopied ? (

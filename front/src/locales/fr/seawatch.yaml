@@ -59,7 +59,7 @@ event:
   account_selected: Compte sélectionné
   account_selection_denied: Sélection du compte refusée
   device_session_created: Appareil mémorisé
-  required_actions_email_sent: E-mail d'actions envoyé
+  required_actions_email_sent: E-mail d'actions mis en file d'attente
   required_actions_completed: Actions requises terminées
   unknown: Événement non reconnu
 

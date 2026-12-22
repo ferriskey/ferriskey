@@ -85,7 +85,12 @@ WITH held AS (
 )
 UPDATE action_tokens
 SET token_id = $1, token_hash = $5
-WHERE token_id = $3 AND user_id = $6 AND realm_id = $7 AND EXISTS (SELECT 1 FROM held)
+WHERE token_id = $3
+  AND user_id = $6
+  AND realm_id = $7
+  AND consumed_at IS NULL
+  AND completed_at IS NULL
+  AND EXISTS (SELECT 1 FROM held)
 "#;
 
 const RETRY_SQL: &str = r#"

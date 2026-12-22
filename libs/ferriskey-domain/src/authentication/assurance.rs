@@ -211,6 +211,29 @@ pub enum AcrLoaMapError {
 pub struct AcrLoaMap(BTreeMap<String, LevelOfAssurance>);
 
 impl AcrLoaMap {
+    /// Reconstructs an [`AcrLoaMap`] from persisted realm settings.
+    ///
+    /// Unlike [`TryFrom`], this accepts legacy `"0"` mappings written before
+    /// `"0"` was reserved for email-link sessions so existing realms keep
+    /// enforcing their stored ACR policy until reconfigured.
+    pub fn from_stored(value: BTreeMap<String, LevelOfAssurance>) -> Result<Self, AcrLoaMapError> {
+        if let Some(acr) = value
+            .keys()
+            .find(|acr| acr.is_empty() || acr.chars().any(char::is_whitespace))
+        {
+            return Err(AcrLoaMapError::InvalidAcr(acr.clone()));
+        }
+
+        if let Some(acr) = value
+            .keys()
+            .find(|acr| LevelOfAssurance::from_builtin_acr(acr).is_some())
+        {
+            return Err(AcrLoaMapError::BuiltinAcr(acr.clone()));
+        }
+
+        Ok(Self(value))
+    }
+
     pub fn level_of(&self, acr: &str) -> Option<LevelOfAssurance> {
         self.0
             .get(acr)
@@ -652,5 +675,34 @@ mod tests {
         );
         assert_eq!(AcrLoaMap::default().level_of("0"), None);
         assert_eq!(AcrLoaMap::default().supported_values(), vec!["1", "2"]);
+    }
+
+    #[test]
+    fn from_stored_preserves_legacy_zero_mapping_without_weakening_writes() {
+        let mut entries = BTreeMap::new();
+        entries.insert("0".to_string(), LevelOfAssurance::MultiFactor);
+        entries.insert("silver".to_string(), LevelOfAssurance::SingleFactor);
+
+        let stored = AcrLoaMap::from_stored(entries).expect("legacy stored 0 is preserved");
+        assert_eq!(stored.level_of("0"), Some(LevelOfAssurance::MultiFactor));
+        assert_eq!(
+            stored.level_of("silver"),
+            Some(LevelOfAssurance::SingleFactor)
+        );
+        assert!(
+            !AcrRequest::parse(Some("0"))
+                .is_satisfied_by(&stored, Some(LevelOfAssurance::EmailLink))
+        );
+        assert!(
+            AcrRequest::parse(Some("0"))
+                .is_satisfied_by(&stored, Some(LevelOfAssurance::MultiFactor))
+        );
+
+        let mut invalid = BTreeMap::new();
+        invalid.insert("1".to_string(), LevelOfAssurance::MultiFactor);
+        assert_eq!(
+            AcrLoaMap::from_stored(invalid),
+            Err(AcrLoaMapError::BuiltinAcr("1".to_string()))
+        );
     }
 }

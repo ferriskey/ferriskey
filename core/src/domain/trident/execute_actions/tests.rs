@@ -843,6 +843,7 @@ async fn reusing_consumed_or_expired_link_fails_and_mutates_nothing() {
         // Must NOT mutate anything!
         h.action_token_repo.expect_consume_link().never();
         h.action_token_repo.expect_complete_execution().never();
+        h.user_repo.expect_reconcile_email().never();
         h.user_repo.expect_update_user().never();
         h.sso_session.expect_open_for_action_link().never();
 
@@ -1804,6 +1805,7 @@ async fn start_defers_verify_email_behind_update_password_and_completes_it_in_or
             })
             .returning(|_, _, _, _| Box::pin(async { Ok(true) }));
         // Crucial: email must NOT be verified during `start` while UpdatePassword is ahead of it!
+        h.user_repo.expect_reconcile_email().never();
         h.user_repo.expect_update_user().never();
 
         let progress = h
@@ -1913,9 +1915,15 @@ async fn start_defers_verify_email_behind_update_password_and_completes_it_in_or
         let mut verified_user = user.clone();
         verified_user.email_verified = true;
         h.user_repo
-            .expect_update_user()
+            .expect_reconcile_email()
             .times(1)
-            .withf(|_, req| req.email_verified)
+            .withf(|_, plan| {
+                matches!(
+                    plan,
+                    crate::domain::user::value_objects::EmailReconciliation::VerifyEnabledMatching { email }
+                        if email == "alice@example.com"
+                )
+            })
             .returning(move |_, _| {
                 let u = verified_user.clone();
                 Box::pin(async move { Ok(u) })
@@ -2010,6 +2018,7 @@ async fn start_clears_stale_verify_email_required_action_when_email_already_veri
         .times(1)
         .returning(|_, _, _, _| Box::pin(async { Ok(true) }));
     // Should not rewrite the user row when already verified, but MUST remove the stale action.
+    h.user_repo.expect_reconcile_email().never();
     h.user_repo.expect_update_user().never();
     let user_id = user.id;
     h.required_action_repo
@@ -2127,7 +2136,7 @@ async fn advance_after_step_does_not_complete_token_when_verify_email_update_fai
         .times(1)
         .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
     h.user_repo
-        .expect_update_user()
+        .expect_reconcile_email()
         .times(1)
         .returning(|_, _| Box::pin(async { Err(CoreError::InternalServerError) }));
     // Must NOT mark the action token completed or advance remaining_actions when update_user fails.

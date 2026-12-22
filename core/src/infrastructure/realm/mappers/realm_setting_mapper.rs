@@ -29,17 +29,26 @@ fn stored_locales(default_locale: &str, supported_locales: &[String]) -> Support
     SupportedLocales::new(default, all).unwrap_or_else(|_| english_only())
 }
 
-fn stored_acr_loa_map(mut raw: serde_json::Value) -> AcrLoaMap {
-    if let Some(map) = raw.as_object_mut()
-        && map.remove("0").is_some()
-    {
+fn stored_acr_loa_map(raw: serde_json::Value) -> AcrLoaMap {
+    let parsed: std::collections::BTreeMap<
+        String,
+        ferriskey_domain::authentication::assurance::LevelOfAssurance,
+    > = match serde_json::from_value(raw) {
+        Ok(map) => map,
+        Err(e) => {
+            tracing::warn!(error = %e, "Ignoring an unreadable acr_loa_map");
+            return AcrLoaMap::default();
+        }
+    };
+
+    if parsed.contains_key("0") {
         tracing::warn!(
-            "Ignoring legacy built-in ACR \"0\" entry in stored acr_loa_map while preserving other mappings"
+            "Preserving legacy stored ACR \"0\" mapping in acr_loa_map; migrate this realm to a custom ACR name"
         );
     }
 
-    serde_json::from_value(raw).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "Ignoring an unreadable acr_loa_map");
+    AcrLoaMap::from_stored(parsed).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "Ignoring an invalid stored acr_loa_map");
         AcrLoaMap::default()
     })
 }
@@ -313,21 +322,24 @@ mod tests {
     }
 
     #[test]
-    fn stored_acr_loa_map_drops_legacy_zero_while_preserving_other_mappings() {
+    fn stored_acr_loa_map_preserves_legacy_zero_and_other_mappings() {
         use ferriskey_domain::authentication::assurance::LevelOfAssurance;
 
         let mut model = base_model();
         model.acr_loa_map = serde_json::json!({
-            "0": 1,
-            "silver": 2,
+            "0": 2,
+            "silver": 1,
         });
 
         let setting = RealmSetting::from(model);
 
-        assert_eq!(setting.acr_loa_map.level_of("0"), None);
+        assert_eq!(
+            setting.acr_loa_map.level_of("0"),
+            Some(LevelOfAssurance::MultiFactor)
+        );
         assert_eq!(
             setting.acr_loa_map.level_of("silver"),
-            Some(LevelOfAssurance::MultiFactor)
+            Some(LevelOfAssurance::SingleFactor)
         );
     }
 }

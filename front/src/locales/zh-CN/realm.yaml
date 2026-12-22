@@ -154,6 +154,7 @@ tokens:
       label: 密码重置链接 TTL
       description: 自助密码重置链接保持有效的时长。
     validation:
+      whole_seconds: 必须为整数秒。
       min_seconds: 必须至少为 60 秒。
       exceeds_max: 不能超过操作令牌最大有效期。
 

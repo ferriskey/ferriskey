@@ -141,6 +141,7 @@ tokens:
       label: Password Reset Link TTL
       description: How long self-service password reset links remain valid.
     validation:
+      whole_seconds: Must be a whole number of seconds.
       min_seconds: Must be at least 60 seconds.
       exceeds_max: Cannot exceed the maximum action token lifespan.
 

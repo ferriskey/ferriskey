@@ -186,6 +186,15 @@ fn reconcile_email_update(
             .filter(
                 Expr::expr(Func::lower(Expr::col(users::Column::Email))).eq(email.to_lowercase()),
             ),
+        EmailReconciliation::VerifyEnabledMatching { email } => users::Entity::update_many()
+            .col_expr(users::Column::EmailVerified, Expr::value(true))
+            .col_expr(users::Column::UpdatedAt, Expr::value(now))
+            .filter(users::Column::Id.eq(user_id))
+            .filter(users::Column::Enabled.eq(true))
+            .filter(users::Column::EmailVerified.eq(false))
+            .filter(
+                Expr::expr(Func::lower(Expr::col(users::Column::Email))).eq(email.to_lowercase()),
+            ),
         EmailReconciliation::BackfillMissing { email, verified } => users::Entity::update_many()
             .col_expr(users::Column::Email, Expr::value(Some(email.clone())))
             .col_expr(users::Column::EmailVerified, Expr::value(*verified))
@@ -972,6 +981,45 @@ mod tests {
         assert!(!verify_sql.contains("enabled"), "{verify_sql}");
         assert!(!verify_sql.contains("firstname"), "{verify_sql}");
         assert!(!verify_sql.contains("lastname"), "{verify_sql}");
+
+        let verify_enabled_sql = reconcile_email_update(
+            Uuid::nil(),
+            &EmailReconciliation::VerifyEnabledMatching {
+                email: "OctoCat@GitHub.com".to_string(),
+            },
+            now,
+        )
+        .build(DbBackend::Postgres)
+        .to_string();
+
+        assert!(
+            verify_enabled_sql.starts_with(r#"UPDATE "users" SET"#),
+            "{verify_enabled_sql}"
+        );
+        assert!(
+            verify_enabled_sql.contains(r#""email_verified" = TRUE"#),
+            "{verify_enabled_sql}"
+        );
+        assert!(
+            verify_enabled_sql.contains(r#""enabled" = TRUE"#),
+            "{verify_enabled_sql}"
+        );
+        assert!(
+            verify_enabled_sql.contains(r#""email_verified" = FALSE"#),
+            "{verify_enabled_sql}"
+        );
+        assert!(
+            verify_enabled_sql.contains(r#"LOWER("email") = 'octocat@github.com'"#),
+            "{verify_enabled_sql}"
+        );
+        assert!(
+            !verify_enabled_sql.contains("firstname"),
+            "{verify_enabled_sql}"
+        );
+        assert!(
+            !verify_enabled_sql.contains("lastname"),
+            "{verify_enabled_sql}"
+        );
 
         let backfill_sql = reconcile_email_update(
             Uuid::nil(),

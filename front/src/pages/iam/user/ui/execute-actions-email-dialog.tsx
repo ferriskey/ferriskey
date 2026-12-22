@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent, type RefObject } from 'react'
 import { AlertTriangle, Check, Mail } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -47,6 +47,7 @@ export interface ExecuteActionsEmailDialogProps {
   realm: string
   user: User
   initialActions: RequiredAction[]
+  returnFocusRef?: RefObject<HTMLButtonElement | null>
   onOpenChange: (open: boolean) => void
 }
 
@@ -55,6 +56,7 @@ export default function ExecuteActionsEmailDialog({
   realm,
   user,
   initialActions,
+  returnFocusRef,
   onOpenChange,
 }: ExecuteActionsEmailDialogProps) {
   const { t } = useTranslation('user')
@@ -194,7 +196,15 @@ export default function ExecuteActionsEmailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent
+        className='flex max-h-[90vh] flex-col overflow-hidden sm:max-w-lg'
+        onCloseAutoFocus={(event) => {
+          if (returnFocusRef?.current) {
+            event.preventDefault()
+            returnFocusRef.current.focus()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle className='flex items-center gap-2'>
             <Mail className='size-4 text-fk-primary' />
@@ -207,8 +217,8 @@ export default function ExecuteActionsEmailDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit}>
-          <DialogBody className='space-y-5'>
+        <form onSubmit={handleSubmit} className='flex min-h-0 flex-1 flex-col'>
+          <DialogBody className='space-y-5 overflow-y-auto'>
             {blocked && (
               <div className='flex items-start gap-2.5 rounded-md border border-fk-amber-border bg-fk-amber-soft/50 px-3 py-2.5 text-xs text-neutral-700 dark:text-neutral-300'>
                 <AlertTriangle className='mt-0.5 size-4 shrink-0 text-fk-amber' />

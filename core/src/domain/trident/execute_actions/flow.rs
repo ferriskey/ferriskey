@@ -33,7 +33,7 @@ use crate::domain::trident::services::{
 };
 use crate::domain::user::entities::{RequiredAction, RequiredActionError, User};
 use crate::domain::user::ports::{UserPolicy, UserRepository, UserRequiredActionRepository};
-use crate::domain::user::value_objects::UpdateUserRequest;
+use crate::domain::user::value_objects::EmailReconciliation;
 
 use super::{
     ExecuteActionSetupOtpInput, ExecuteActionUpdatePasswordInput, ExecuteActionVerifyOtpInput,
@@ -171,18 +171,26 @@ where
         Ok((scope, action_token, user))
     }
 
-    async fn remove_required_action_if_present(&self, user_id: Uuid, action: RequiredAction) {
-        if let Err(err) = self
+    async fn remove_required_action_if_present(
+        &self,
+        user_id: Uuid,
+        action: RequiredAction,
+    ) -> Result<(), CoreError> {
+        match self
             .user_required_action_repository
             .remove_required_action(user_id, action.clone())
             .await
-            && !matches!(err, RequiredActionError::NotFound)
         {
-            warn!(
-                user_id = %user_id,
-                action = %action,
-                "Failed to remove required action after execute-actions step: {err:?}"
-            );
+            Ok(()) | Err(RequiredActionError::NotFound) => Ok(()),
+            Err(err) => {
+                error!(
+                    user_id = %user_id,
+                    action = %action,
+                    error = ?err,
+                    "Failed to remove required action after execute-actions step"
+                );
+                Err(CoreError::InternalServerError)
+            }
         }
     }
 
@@ -237,23 +245,29 @@ where
         &self,
         scope: &RealmScope,
         user_scoped: &Scoped<User>,
+        expected_email: &str,
     ) -> Result<User, CoreError> {
         let user = if !user_scoped.get().email_verified {
             let updated = self
                 .user_repository
-                .update_user(
+                .reconcile_email(
                     user_scoped,
-                    UpdateUserRequest {
-                        username: Some(user_scoped.get().username.clone()),
-                        firstname: user_scoped.get().firstname.clone(),
-                        lastname: user_scoped.get().lastname.clone(),
-                        email: user_scoped.get().email.clone(),
-                        email_verified: true,
-                        enabled: user_scoped.get().enabled,
-                        required_actions: None,
+                    EmailReconciliation::VerifyEnabledMatching {
+                        email: expected_email.to_string(),
                     },
                 )
                 .await?;
+
+            if !updated.enabled
+                || !updated
+                    .email
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(expected_email))
+                || !updated.email_verified
+            {
+                return Err(CoreError::ActionTokenExpired);
+            }
+
             let verified_event = SecurityEvent::new(
                 scope.id(),
                 SecurityEventType::UserEmailVerified,
@@ -276,7 +290,7 @@ where
         };
 
         self.remove_required_action_if_present(user.id, RequiredAction::VerifyEmail)
-            .await;
+            .await?;
 
         Ok(user)
     }
@@ -373,7 +387,8 @@ where
         }
 
         let user = if verify_email_due {
-            self.fulfill_verify_email_step(scope, user_scoped).await?
+            self.fulfill_verify_email_step(scope, user_scoped, &action_token.email)
+                .await?
         } else {
             user_scoped.get().clone()
         };
@@ -524,7 +539,8 @@ where
         }
 
         let user = if should_verify_email {
-            self.fulfill_verify_email_step(&scope, &user_scoped).await?
+            self.fulfill_verify_email_step(&scope, &user_scoped, &action_token.email)
+                .await?
         } else {
             user_scoped.into_inner()
         };
@@ -755,20 +771,6 @@ where
             .filter(|cred| cred.credential_type == CredentialType::Otp)
             .collect();
 
-        for cred in existing_otp_credentials {
-            self.credential_repository
-                .delete_by_id(&user, cred.id)
-                .await
-                .map_err(|e| {
-                    error!(
-                        user_id = %user.get().id,
-                        credential_id = %cred.id,
-                        "Failed to delete existing OTP credential before re-enrollment: {e:?}"
-                    );
-                    CoreError::DeleteCredentialError
-                })?;
-        }
-
         let credential_data = serde_json::json!({
             "subType": "totp",
             "digits": 6,
@@ -788,8 +790,22 @@ where
             .await
             .map_err(|_| CoreError::CreateCredentialError)?;
 
+        for cred in existing_otp_credentials {
+            if let Err(e) = self
+                .credential_repository
+                .delete_by_id(&user, cred.id)
+                .await
+            {
+                warn!(
+                    user_id = %user.get().id,
+                    credential_id = %cred.id,
+                    "Failed to delete replaced OTP credential after re-enrollment: {e:?}"
+                );
+            }
+        }
+
         self.remove_required_action_if_present(user.get().id, RequiredAction::ConfigureOtp)
-            .await;
+            .await?;
 
         self.advance_after_step(&scope, &action_token, &user, &input.webapp_base_url)
             .await
@@ -890,7 +906,7 @@ where
             .map_err(|_| CoreError::InternalServerError)?;
 
         self.remove_required_action_if_present(user.get().id, RequiredAction::ConfigurePasskey)
-            .await;
+            .await?;
 
         self.advance_after_step(&scope, &action_token, &user, &input.webapp_base_url)
             .await
