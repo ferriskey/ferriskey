@@ -460,7 +460,7 @@ impl LoginThrottle {
 
     fn check_at(&self, ip: IpAddr, now: Instant) -> Result<(), Duration> {
         let key = rate_limit_key(ip);
-        let state = self
+        let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -485,9 +485,13 @@ impl LoginThrottle {
             let sweep_allowed = state
                 .last_sweep_at
                 .is_none_or(|t| now.saturating_duration_since(t) >= SATURATION_SWEEP_COOLDOWN);
-            if !(sweep_allowed && self.has_reclaimable_entry(&state.entries, now)) {
-                return self.check_entry(&state.overflow, now);
+            if sweep_allowed {
+                if self.has_reclaimable_entry(&state.entries, now) {
+                    return Ok(());
+                }
+                state.last_sweep_at = Some(now);
             }
+            return self.check_entry(&state.overflow, now);
         }
         Ok(())
     }
@@ -1752,5 +1756,53 @@ mod tests {
             .reserve_at(ip(2), after_cooldown)
             .expect("admitted after cooldown");
         drop(admitted);
+    }
+
+    #[test]
+    fn login_throttle_overflow_cooldown_saturation_tracks_max_dropped_deadline() {
+        let throttle = login_throttle_with(1, 30, 60, 120, 1);
+        let t0 = Instant::now();
+
+        // Directly saturate the overflow_cooldowns map at capacity with ip(10)
+        // at t0+30s, then record a second overflow cooldown for ip(11) at t0+50s
+        // which cannot fit and must advance `overflow_cooldowns_dropped_until`.
+        {
+            let mut state = throttle.state.lock().unwrap();
+            state
+                .overflow_cooldowns
+                .insert(rate_limit_key(ip(10)), t0 + Duration::from_secs(30));
+            LoginThrottle::record_overflow_cooldown(
+                &mut state,
+                throttle.config.max_tracked,
+                rate_limit_key(ip(11)),
+                t0 + Duration::from_secs(50),
+                t0,
+            );
+            // A shorter dropped deadline must not lower the recorded maximum.
+            LoginThrottle::record_overflow_cooldown(
+                &mut state,
+                throttle.config.max_tracked,
+                rate_limit_key(ip(12)),
+                t0 + Duration::from_secs(20),
+                t0,
+            );
+            assert_eq!(
+                state.overflow_cooldowns_dropped_until,
+                Some(t0 + Duration::from_secs(50))
+            );
+        }
+
+        // Before t0+50s, dropped overflow deadline keeps unknown overflow keys blocked.
+        assert!(
+            throttle
+                .check_at(ip(11), t0 + Duration::from_secs(40))
+                .is_err()
+        );
+        // After t0+50s, the dropped deadline expires and the IP is admitted again.
+        assert!(
+            throttle
+                .check_at(ip(11), t0 + Duration::from_secs(51))
+                .is_ok()
+        );
     }
 }

@@ -1548,6 +1548,7 @@ fn map_credentials_auth_error(error: CoreError) -> CoreError {
         | CoreError::InternalServerError
         | CoreError::ServiceUnavailable(_)
         | CoreError::External(_) => error,
+        CoreError::GetUserCredentialsError => CoreError::InternalServerError,
         _ => CoreError::InvalidCredentials,
     }
 }
@@ -4199,11 +4200,17 @@ where
         }
 
         let realm_settings = params.realm.settings().ok_or(CoreError::InvalidRealm)?;
-        if user.needs_lockout_reset() || realm_settings.lockout_threshold <= 1 {
-            let _ = self
+        if (user.needs_lockout_reset() || realm_settings.lockout_threshold <= 1)
+            && let Err(err) = self
                 .user_repository
                 .reset_failed_login_attempts(user.id)
-                .await;
+                .await
+        {
+            tracing::warn!(
+                user_id = %user.id,
+                error = %err,
+                "failed to reset lockout attempts after password grant login"
+            );
         }
 
         let (final_scope, client_scopes) = self
@@ -5250,11 +5257,16 @@ where
 
         if !login.otp_challenge_follows()
             && (login.context.user.needs_lockout_reset() || realm_settings.lockout_threshold <= 1)
-        {
-            let _ = self
+            && let Err(err) = self
                 .user_repository
                 .reset_failed_login_attempts(user_id)
-                .await;
+                .await
+        {
+            tracing::warn!(
+                user_id = %user_id,
+                error = %err,
+                "failed to reset lockout attempts after interactive login"
+            );
         }
 
         let credentials = login.context.credential_names();
