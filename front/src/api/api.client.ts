@@ -2426,6 +2426,7 @@ export type patch_Update_client = {
         body:  Schemas.UpdateClientValidator,
           }
       responses: {200: Schemas.UpdateClientResponse,
+400: Schemas.ApiErrorResponse,
 401: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
 404: Schemas.ApiErrorResponse,

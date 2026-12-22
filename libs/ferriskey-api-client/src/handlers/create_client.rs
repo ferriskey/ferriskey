@@ -17,12 +17,24 @@ use ferriskey_core::domain::client::{entities::CreateClientInput, ports::ClientS
 use serde::Serialize;
 use utoipa::ToSchema;
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
 pub struct CreatedClientResponse {
     #[serde(flatten)]
     pub client: Client,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
+}
+
+impl std::fmt::Debug for CreatedClientResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedClientResponse")
+            .field("client", &self.client)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 #[utoipa::path(
@@ -92,4 +104,26 @@ pub async fn create_client(
         client,
         client_secret,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferriskey_core::domain::realm::entities::RealmId;
+    use uuid::Uuid;
+
+    #[test]
+    fn debug_redacts_client_secret() {
+        let response = CreatedClientResponse {
+            client: Client::from_realm_and_client_id(
+                RealmId::from(Uuid::nil()),
+                "demo".to_string(),
+            ),
+            client_secret: Some("super-secret-value-1234567890".to_string()),
+        };
+
+        let formatted = format!("{response:?}");
+        assert!(!formatted.contains("super-secret-value-1234567890"));
+        assert!(formatted.contains("<redacted>"));
+    }
 }

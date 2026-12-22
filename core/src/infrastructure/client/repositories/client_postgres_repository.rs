@@ -167,7 +167,7 @@ fn listing_select(realm_id: Uuid, filter: &ClientFilter) -> Select<clients::Enti
 
 pub const CLIENT_SECRET_PURPOSE: &str = "clients.secret";
 pub const CLIENT_PREVIOUS_SECRET_PURPOSE: &str = "clients.previous_secret";
-const CLIENT_SECRET_COLUMN_MAX_LEN: usize = 255;
+pub(crate) const CLIENT_SECRET_COLUMN_MAX_LEN: usize = 255;
 
 fn validate_sealed_client_secret_len(
     sealed: &str,
@@ -315,12 +315,9 @@ impl PostgresClientRepository {
     }
 
     fn seal_previous_secret(&self, id: Uuid, secret: &str) -> Result<String, CoreError> {
-        let sealed = self
-            .cipher
+        self.cipher
             .seal(CLIENT_PREVIOUS_SECRET_PURPOSE, &id.to_string(), secret)
-            .map_err(|error| CoreError::Configuration(error.to_string()))?;
-        validate_sealed_client_secret_len(&sealed, CoreError::Configuration)?;
-        Ok(sealed)
+            .map_err(|error| CoreError::Configuration(error.to_string()))
     }
 
     fn open_secret(&self, purpose: &str, id: Uuid, stored: &str) -> Result<String, CoreError> {

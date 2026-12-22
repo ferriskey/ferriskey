@@ -131,6 +131,7 @@ pub enum GetRedirectUrisError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum UpdateClientError {
+    Status400(models::ApiErrorResponse),
     Status401(models::ApiErrorResponse),
     Status403(models::ApiErrorResponse),
     Status404(models::ApiErrorResponse),
