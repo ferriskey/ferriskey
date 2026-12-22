@@ -331,6 +331,7 @@ where
                         | CoreError::ClientUnderMaintenance(reason) => {
                             DeviceFlowError::IssuanceRefused(reason)
                         }
+                        CoreError::AccountLocked => DeviceFlowError::AccessDenied,
                         other => DeviceFlowError::TokenIssuance(other.to_string()),
                     })
             }

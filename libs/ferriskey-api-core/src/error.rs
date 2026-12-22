@@ -75,6 +75,9 @@ impl From<CoreError> for ApiError {
             CoreError::InvalidResourceOwner(detail) => {
                 Self::BadRequest(CoreError::InvalidResourceOwner(detail).to_string().into())
             }
+            CoreError::InvalidLockoutPolicy(detail) => {
+                Self::BadRequest(CoreError::InvalidLockoutPolicy(detail).to_string().into())
+            }
             CoreError::InvalidTokenExchangePolicy(detail) => Self::BadRequest(
                 CoreError::InvalidTokenExchangePolicy(detail).to_string().into(),
             ),

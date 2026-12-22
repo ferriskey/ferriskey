@@ -174,6 +174,11 @@ mod tests {
             roles: Some(Vec::new()),
             failed_login_attempts: 0,
             locked_until: None,
+            first_failed_login_at: None,
+            consecutive_lockouts: 0,
+            first_lockout_at: None,
+            permanently_locked: false,
+            permanently_locked_at: None,
             locale: None,
             federation_provider_id: None,
         };
