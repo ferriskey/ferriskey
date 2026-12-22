@@ -406,6 +406,7 @@ credentials:
       custom: Durée personnalisée
     inherit_hint_configured: Utilise la politique du realm ({{duration}}).
     inherit_hint_none: Aucune politique de durée de vie des secrets n'est configurée pour ce realm.
+    inherit_hint_unavailable: Suit la politique de durée de vie des secrets du realm.
     custom_placeholder: Durée personnalisée
     custom_error: Doit être compris entre 1 seconde et 10 ans.
   previous:

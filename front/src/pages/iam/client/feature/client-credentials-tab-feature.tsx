@@ -185,7 +185,9 @@ export default function ClientCredentialsTabFeature({
       revealed={revealed}
       secret={settled ? (data?.client_secret ?? null) : null}
       secretExpiresAt={secretExpiresAt}
-      realmSecretLifetimeSecs={realmData?.settings?.client_secret_lifetime_secs ?? null}
+      realmSecretLifetimeSecs={
+        realmData ? (realmData.settings?.client_secret_lifetime_secs ?? null) : undefined
+      }
       realmDefaultGraceSecs={
         realmData ? (realmData.settings?.client_secret_default_grace_secs ?? null) : undefined
       }

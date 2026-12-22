@@ -400,6 +400,7 @@ credentials:
       custom: Custom duration
     inherit_hint_configured: Uses the realm policy ({{duration}}).
     inherit_hint_none: No secret lifetime policy is configured on this realm.
+    inherit_hint_unavailable: Follows the realm secret lifetime policy.
     custom_placeholder: Custom lifetime
     custom_error: Must be between 1 second and 10 years.
   previous:

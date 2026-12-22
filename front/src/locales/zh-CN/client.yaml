@@ -414,6 +414,7 @@ credentials:
       custom: 自定义时长
     inherit_hint_configured: 使用域策略（{{duration}}）。
     inherit_hint_none: 此域尚未配置客户端密钥有效期策略。
+    inherit_hint_unavailable: 遵循域客户端密钥有效期策略。
     custom_placeholder: 自定义有效期
     custom_error: 必须在 1 秒到 10 年之间。
   previous:

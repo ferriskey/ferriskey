@@ -64,7 +64,7 @@ export interface ClientCredentialsTabProps {
   revealed: boolean
   secret: string | null
   secretExpiresAt: string | null
-  realmSecretLifetimeSecs: number | null
+  realmSecretLifetimeSecs: number | null | undefined
   realmDefaultGraceSecs: number | null | undefined
   isFetching: boolean
   forbidden: boolean
@@ -397,6 +397,7 @@ export default function ClientCredentialsTab({
 
             {secretLifetime && (
               <FieldRow
+                htmlFor='secret-lifetime-mode'
                 label={t('credentials.lifetime.label')}
                 description={t('credentials.lifetime.description')}
               >
@@ -407,7 +408,7 @@ export default function ClientCredentialsTab({
                       secretLifetime.onChange({ mode: value as SecretLifetimeMode })
                     }
                   >
-                    <SelectTrigger className='w-full'>
+                    <SelectTrigger id='secret-lifetime-mode' className='w-full'>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -421,11 +422,13 @@ export default function ClientCredentialsTab({
 
                   {secretLifetime.draft.mode === 'inherit' && (
                     <p className='text-xs text-neutral-500 dark:text-neutral-400'>
-                      {realmSecretLifetimeSecs !== null
-                        ? t('credentials.lifetime.inherit_hint_configured', {
-                            duration: formatDuration(realmSecretLifetimeSecs),
-                          })
-                        : t('credentials.lifetime.inherit_hint_none')}
+                      {realmSecretLifetimeSecs === undefined
+                        ? t('credentials.lifetime.inherit_hint_unavailable')
+                        : realmSecretLifetimeSecs !== null
+                          ? t('credentials.lifetime.inherit_hint_configured', {
+                              duration: formatDuration(realmSecretLifetimeSecs),
+                            })
+                          : t('credentials.lifetime.inherit_hint_none')}
                     </p>
                   )}
 
