@@ -1,4 +1,5 @@
 use ferriskey_core::domain::authentication::assurance::AcrLoaMap;
+use ferriskey_core::domain::jwt::algorithm::SigningAlgorithm;
 use ferriskey_core::domain::realm::entities::{LoginAliases, ResourceOwner};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -32,7 +33,9 @@ pub struct UpdateRealmValidator {
 
 #[derive(Debug, Serialize, Deserialize, Validate, ToSchema)]
 pub struct UpdateRealmSettingValidator {
-    pub default_signing_algorithm: Option<String>,
+    /// The algorithm new tokens are signed with. Its key is generated when the
+    /// realm has none; the keys of the other algorithms stay published.
+    pub default_signing_algorithm: Option<SigningAlgorithm>,
 
     pub user_registration_enabled: Option<bool>,
     pub forgot_password_enabled: Option<bool>,

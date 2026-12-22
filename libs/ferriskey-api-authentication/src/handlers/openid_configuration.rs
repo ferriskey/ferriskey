@@ -1,7 +1,7 @@
 use super::auth::PROMPT_VALUES;
 use super::authorization_server_metadata::{
-    MtlsEndpointAliases, mtls_issuer, realm_issuer, supported_grant_types,
-    supported_token_endpoint_auth_methods,
+    MtlsEndpointAliases, mtls_issuer, published_signing_algorithms, realm_issuer,
+    supported_grant_types, supported_token_endpoint_auth_methods,
 };
 use super::pushed_authorization::PUSHED_AUTHORIZATION_REQUEST_PATH;
 use axum::extract::{Path, State};
@@ -105,7 +105,11 @@ pub async fn get_openid_configuration(
             "code id_token token".to_string(),
         ],
         subject_types_supported: vec!["public".to_string()],
-        id_token_signing_alg_values_supported: vec!["RS256".to_string()],
+        id_token_signing_alg_values_supported: published_signing_algorithms(
+            &state,
+            realm_name.clone(),
+        )
+        .await?,
         token_endpoint_auth_methods_supported: supported_token_endpoint_auth_methods(
             &state.args.server,
         ),

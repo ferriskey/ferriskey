@@ -103,14 +103,14 @@ where
         }
     }
 
-    async fn retirement_grace(&self, scope: &RealmScope) -> Result<Duration, CoreError> {
-        let settings = self.realm_repository.get_realm_settings(scope.id()).await?;
+    async fn retirement_grace(
+        &self,
+        scope: &RealmScope,
+        settings: Option<&RealmSetting>,
+    ) -> Result<Duration, CoreError> {
         let clients = self.client_repository.get_by_realm_id(scope.id()).await?;
 
-        Ok(retirement_grace(signed_token_lifetimes(
-            settings.as_ref(),
-            &clients,
-        )))
+        Ok(retirement_grace(signed_token_lifetimes(settings, &clients)))
     }
 
     async fn record(
@@ -126,6 +126,7 @@ where
                     .with_target(SIGNING_KEY_TARGET.to_string(), key.kid, None)
                     .with_details(json!({
                         "kid": key.kid,
+                        "algorithm": key.algorithm,
                         "status": key.status,
                         "retire_at": key.retire_at,
                     })),
@@ -167,6 +168,7 @@ where
         &self,
         identity: Identity,
         realm_name: String,
+        algorithm: Option<SigningAlgorithm>,
     ) -> Result<SigningKey, CoreError> {
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
 
@@ -175,10 +177,18 @@ where
             "insufficient permissions",
         )?;
 
-        let grace = self.retirement_grace(&scope).await?;
+        let settings = self.realm_repository.get_realm_settings(scope.id()).await?;
+        let algorithm = algorithm.unwrap_or_else(|| {
+            SigningAlgorithm::of_realm(
+                settings
+                    .as_ref()
+                    .and_then(|settings| settings.default_signing_algorithm.as_deref()),
+            )
+        });
+        let grace = self.retirement_grace(&scope, settings.as_ref()).await?;
         let key = self
             .signing_key_repository
-            .rotate_key(scope.id(), SigningAlgorithm::Rs256, grace)
+            .rotate_key(scope.id(), algorithm, grace)
             .await
             .map_err(|error| CoreError::InvalidKey(error.to_string()))?;
 
