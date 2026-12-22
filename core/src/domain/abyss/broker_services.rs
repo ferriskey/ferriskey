@@ -579,7 +579,10 @@ fn user_info_from_claims(
             .as_str()
             .ok_or(CoreError::InvalidIdToken)?
             .to_string(),
-        email: claims["email"].as_str().map(|s| s.to_string()),
+        email: claims["email"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string),
         email_verified: claims
             .get(email_verified_claim)
             .and_then(BrokeredUserInfo::email_verified_claim),
@@ -619,7 +622,8 @@ fn complete_email_from_userinfo_with_claim(
     from_token.claims = std::mem::take(&mut from_token.claims)
         .overlaid_with_email_verified_claim(from_userinfo.claims, email_verified_claim);
 
-    match (&from_token.email, from_userinfo.email) {
+    let upstream_email = from_userinfo.email.filter(|s| !s.trim().is_empty());
+    match (&from_token.email, upstream_email) {
         (None, upstream_email @ Some(_)) => {
             from_token.email = upstream_email;
             from_token.email_verified = from_userinfo.email_verified;
@@ -4379,5 +4383,145 @@ mod mapper_step_tests {
             assert!(!linked, "body={body} must not link silently");
             assert_eq!(userinfo_calls, vec![Some("xms_edov".to_string())]);
         }
+    }
+
+    #[tokio::test]
+    async fn blank_id_token_email_triggers_userinfo_and_never_creates_verified_empty_email() {
+        let config = oauth_config_with_claim(Some("xms_edov"), true);
+        let (id_token, jwks) = signed_id_token_with_claims(json!({
+            "email": "   ",
+            "xms_edov": true
+        }));
+
+        let scope = scope();
+        let idp = provider(&scope, true);
+        let created_requests = Arc::new(std::sync::Mutex::new(Vec::<CreateUserRequest>::new()));
+        let captured = Arc::clone(&created_requests);
+        let created_user = create_test_user_with_realm(scope.realm());
+        let mut users = MockUserRepository::new();
+        users.expect_create_user().returning(move |req| {
+            captured.lock().unwrap().push(req);
+            let created_user = created_user.clone();
+            Box::pin(async move { Ok(created_user) })
+        });
+
+        let requested_claims = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let broker = BrokerServiceImpl::new(
+            Arc::new(MockRealmRepository::new()),
+            Arc::new(MockIdentityProviderRepository::new()),
+            Arc::new(NoBrokerSessions),
+            Arc::new(created_link()),
+            Arc::new(MockClientRepository::new()),
+            Arc::new(MockRedirectUriRepository::new()),
+            Arc::new(users),
+            Arc::new(MockAuthSessionRepository::new()),
+            Arc::new(ClaimCapturingOAuth {
+                jwks,
+                userinfo_json: Some(json!({"sub": "42", "email": "", "xms_edov": true})),
+                requested_claims: Arc::clone(&requested_claims),
+            }),
+            Arc::new(MockLoginAdmissionPort::new()),
+            Arc::new(MockSsoSessionPort::new()),
+            Arc::new(MockIdentityProviderMapperRepository::new()),
+            Arc::new(MockSecurityEventRepository::new()),
+            FlowRecorder::disabled(),
+        );
+
+        let tokens = OAuthTokenResponse {
+            access_token: "at".to_string(),
+            token_type: "Bearer".to_string(),
+            expires_in: None,
+            refresh_token: None,
+            id_token: Some(id_token),
+            scope: None,
+        };
+
+        let info = broker
+            .extract_user_info(&config, &tokens, None)
+            .await
+            .unwrap();
+        assert_eq!(info.email, None);
+        assert_eq!(
+            requested_claims.lock().unwrap().clone(),
+            vec![Some("xms_edov".to_string())]
+        );
+
+        let resolved = broker
+            .find_or_create_user(&scope, &idp, &info, Some("at"))
+            .await
+            .unwrap();
+        assert!(resolved.is_new);
+        let reqs = created_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].email, None);
+        assert!(!reqs[0].email_verified);
+    }
+
+    #[tokio::test]
+    async fn creating_new_user_propagates_configured_email_verified_claim() {
+        let config = oauth_config_with_claim(Some("xms_edov"), true);
+        let (id_token, jwks) = signed_id_token_with_claims(json!({
+            "email": "new@example.com",
+            "xms_edov": true
+        }));
+
+        let scope = scope();
+        let idp = provider(&scope, true);
+        let created_requests = Arc::new(std::sync::Mutex::new(Vec::<CreateUserRequest>::new()));
+        let captured = Arc::clone(&created_requests);
+        let created_user = create_test_user_with_realm(scope.realm());
+        let mut users = MockUserRepository::new();
+        users
+            .expect_get_by_email()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        users.expect_create_user().returning(move |req| {
+            captured.lock().unwrap().push(req);
+            let created_user = created_user.clone();
+            Box::pin(async move { Ok(created_user) })
+        });
+
+        let broker = BrokerServiceImpl::new(
+            Arc::new(MockRealmRepository::new()),
+            Arc::new(MockIdentityProviderRepository::new()),
+            Arc::new(NoBrokerSessions),
+            Arc::new(created_link()),
+            Arc::new(MockClientRepository::new()),
+            Arc::new(MockRedirectUriRepository::new()),
+            Arc::new(users),
+            Arc::new(MockAuthSessionRepository::new()),
+            Arc::new(ClaimCapturingOAuth {
+                jwks,
+                userinfo_json: None,
+                requested_claims: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+            Arc::new(MockLoginAdmissionPort::new()),
+            Arc::new(MockSsoSessionPort::new()),
+            Arc::new(MockIdentityProviderMapperRepository::new()),
+            Arc::new(MockSecurityEventRepository::new()),
+            FlowRecorder::disabled(),
+        );
+
+        let tokens = OAuthTokenResponse {
+            access_token: "at".to_string(),
+            token_type: "Bearer".to_string(),
+            expires_in: None,
+            refresh_token: None,
+            id_token: Some(id_token),
+            scope: None,
+        };
+
+        let info = broker
+            .extract_user_info(&config, &tokens, None)
+            .await
+            .unwrap();
+        let resolved = broker
+            .find_or_create_user(&scope, &idp, &info, Some("at"))
+            .await
+            .unwrap();
+        assert!(resolved.is_new);
+        let reqs = created_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].email.as_deref(), Some("new@example.com"));
+        assert!(reqs[0].email_verified);
     }
 }

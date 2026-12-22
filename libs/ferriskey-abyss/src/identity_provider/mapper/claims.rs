@@ -226,12 +226,18 @@ impl UpstreamClaims {
         userinfo: Self,
         email_verified_claim: &str,
     ) -> Self {
-        let same_email = match (self.0.get("email"), userinfo.0.get("email")) {
+        fn non_empty_email(map: &Map<String, Value>) -> Option<&str> {
+            map.get("email")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        }
+        let userinfo_email = non_empty_email(&userinfo.0);
+        let token_email = non_empty_email(&self.0);
+
+        let same_email = match (token_email, userinfo_email) {
             (_, None) => true,
-            (Some(Value::String(ours)), Some(Value::String(theirs))) => {
-                ours.eq_ignore_ascii_case(theirs)
-            }
-            _ => false,
+            (Some(ours), Some(theirs)) => ours.eq_ignore_ascii_case(theirs),
+            (None, Some(_)) => false,
         };
         if !same_email {
             if !userinfo.0.contains_key("email_verified") {
@@ -243,10 +249,18 @@ impl UpstreamClaims {
                 self.0.remove(email_verified_claim);
             }
         }
+        let userinfo_asserts_email = userinfo_email.is_some();
         for (name, value) in userinfo.0 {
-            if !TOKEN_OWNED_CLAIMS.contains(&name.as_str()) {
-                self.0.insert(name, value);
+            if TOKEN_OWNED_CLAIMS.contains(&name.as_str()) {
+                continue;
             }
+            // Do not attach a UserInfo email verification claim to an email
+            // that UserInfo did not assert (mirrors broker email merging).
+            if !userinfo_asserts_email && (name == "email_verified" || name == email_verified_claim)
+            {
+                continue;
+            }
+            self.0.insert(name, value);
         }
         self
     }
@@ -465,5 +479,17 @@ mod tests {
 
         let absent = token().overlaid_with(claims(json!({"name": "n"})));
         assert_eq!(absent.get(&path("email_verified")), Some(&json!(true)));
+    }
+
+    #[test]
+    fn userinfo_verification_claim_without_email_does_not_overlay_token_email() {
+        let token = claims(json!({"email": "a@corp.test"}));
+        let userinfo = claims(json!({"xms_edov": true, "email_verified": true, "name": "Alice"}));
+
+        let merged = token.overlaid_with_email_verified_claim(userinfo, "xms_edov");
+        assert_eq!(merged.get(&path("email")), Some(&json!("a@corp.test")));
+        assert_eq!(merged.get(&path("name")), Some(&json!("Alice")));
+        assert_eq!(merged.get(&path("xms_edov")), None);
+        assert_eq!(merged.get(&path("email_verified")), None);
     }
 }
