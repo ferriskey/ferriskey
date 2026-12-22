@@ -3,8 +3,10 @@ use std::io;
 use std::net::{SocketAddr, TcpListener};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{Extension, Router};
+use axum_server::Handle;
 use axum_server::accept::Accept;
 use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use ferriskey_api_core::args::{ServerArgs, ServerTlsArgs, TlsClientAuth};
@@ -19,6 +21,7 @@ use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, Error, ServerConfig, SignatureScheme};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tower_http::add_extension::AddExtension;
+use tracing::info;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Listener {
@@ -189,19 +192,64 @@ where
     }
 }
 
-pub async fn serve(listener: TcpListener, config: RustlsConfig, router: Router) -> io::Result<()> {
+/// Time in-flight requests get to finish after a termination signal.
+/// Docker sends SIGKILL 10 s after `docker stop`, so stay under that.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(8);
+
+/// Stops the listeners that share `handle` on SIGTERM or SIGINT: they stop accepting,
+/// let in-flight requests finish for [`SHUTDOWN_GRACE`], then close what is left.
+/// The signal handlers are installed before this returns.
+pub fn shutdown_on_signal(handle: Handle<SocketAddr>) -> io::Result<()> {
+    #[cfg(unix)]
+    let signalled = {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        async move {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let signalled = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    tokio::spawn(async move {
+        signalled.await;
+        info!("shutting down, in-flight requests have {SHUTDOWN_GRACE:?} to finish");
+        handle.graceful_shutdown(Some(SHUTDOWN_GRACE));
+    });
+    Ok(())
+}
+
+pub async fn serve(
+    listener: TcpListener,
+    config: RustlsConfig,
+    router: Router,
+    handle: Handle<SocketAddr>,
+) -> io::Result<()> {
     listener.set_nonblocking(true)?;
 
     axum_server::from_tcp(listener)?
         .acceptor(PeerCertificateAcceptor::new(config))
+        .handle(handle)
         .serve(router.into_make_service_with_connect_info::<SocketAddr>())
         .await
 }
 
-pub async fn serve_plain(listener: TcpListener, router: Router) -> io::Result<()> {
+pub async fn serve_plain(
+    listener: TcpListener,
+    router: Router,
+    handle: Handle<SocketAddr>,
+) -> io::Result<()> {
     listener.set_nonblocking(true)?;
 
     axum_server::from_tcp(listener)?
+        .handle(handle)
         .serve(router.into_make_service_with_connect_info::<SocketAddr>())
         .await
 }
@@ -211,6 +259,11 @@ mod tests {
     use axum::routing::get;
     use axum_test::TestServer;
     use ferriskey_api_core::args::ClientCertificateArgs;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::sync::Notify;
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
 
     use super::*;
 
@@ -334,5 +387,129 @@ mod tests {
                 format!("{:?}", listener.certificate_source)
             );
         }
+    }
+
+    struct Running {
+        addr: SocketAddr,
+        handle: Handle<SocketAddr>,
+        server: JoinHandle<io::Result<()>>,
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    /// `/slow` runs until `release` is notified, `/stuck` never ends.
+    async fn running() -> Running {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let router = Router::new()
+            .route(
+                "/slow",
+                get({
+                    let (started, release) = (started.clone(), release.clone());
+                    move || async move {
+                        started.notify_one();
+                        release.notified().await;
+                        "finished"
+                    }
+                }),
+            )
+            .route(
+                "/stuck",
+                get({
+                    let started = started.clone();
+                    move || async move {
+                        started.notify_one();
+                        std::future::pending::<()>().await
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local address");
+        let handle = Handle::new();
+        let server = tokio::spawn(serve_plain(listener, router, handle.clone()));
+        Running {
+            addr,
+            handle,
+            server,
+            started,
+            release,
+        }
+    }
+
+    async fn get_over_tcp(addr: SocketAddr, path: &str) -> io::Result<String> {
+        let mut stream = TcpStream::connect(addr).await?;
+        let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await?;
+        Ok(response)
+    }
+
+    #[tokio::test]
+    async fn shutdown_lets_an_in_flight_request_finish_and_refuses_new_connections() {
+        let Running {
+            addr,
+            handle,
+            mut server,
+            started,
+            release,
+        } = running().await;
+        let in_flight = tokio::spawn(get_over_tcp(addr, "/slow"));
+        started.notified().await;
+
+        handle.graceful_shutdown(Some(Duration::from_secs(30)));
+
+        timeout(Duration::from_secs(5), async {
+            while TcpStream::connect(addr).await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the listener keeps accepting connections after shutdown");
+        assert!(
+            timeout(Duration::from_millis(100), &mut server)
+                .await
+                .is_err(),
+            "the server stopped with a request in flight"
+        );
+
+        release.notify_one();
+        let response = in_flight.await.expect("client").expect("response");
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.ends_with("finished"), "{response}");
+        timeout(Duration::from_secs(5), server)
+            .await
+            .expect("the server did not stop once the request finished")
+            .expect("server task")
+            .expect("clean stop");
+    }
+
+    #[tokio::test]
+    async fn shutdown_cuts_off_a_request_that_outlasts_the_grace_period() {
+        let Running {
+            addr,
+            handle,
+            mut server,
+            started,
+            ..
+        } = running().await;
+        let stuck = tokio::spawn(get_over_tcp(addr, "/stuck"));
+        started.notified().await;
+
+        handle.graceful_shutdown(Some(Duration::from_millis(300)));
+
+        assert!(
+            timeout(Duration::from_millis(100), &mut server)
+                .await
+                .is_err(),
+            "the grace period was not respected"
+        );
+        timeout(Duration::from_secs(5), server)
+            .await
+            .expect("a stuck request kept the server up past the grace period")
+            .expect("server task")
+            .expect("clean stop");
+        let response = stuck.await.expect("client").unwrap_or_default();
+        assert!(!response.starts_with("HTTP/1.1 200"), "{response}");
     }
 }
