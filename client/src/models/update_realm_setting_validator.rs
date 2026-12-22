@@ -14,6 +14,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpdateRealmSettingValidator {
     #[serde(
+        rename = "action_token_default_lifespan_seconds",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub action_token_default_lifespan_seconds: Option<Option<i32>>,
+    #[serde(
+        rename = "action_token_max_lifespan_seconds",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub action_token_max_lifespan_seconds: Option<Option<i32>>,
+    #[serde(
         rename = "default_signing_algorithm",
         default,
         with = "::serde_with::rust::double_option",
@@ -49,6 +63,13 @@ pub struct UpdateRealmSettingValidator {
     )]
     pub remember_me_enabled: Option<Option<bool>>,
     #[serde(
+        rename = "required_actions_template_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub required_actions_template_id: Option<Option<uuid::Uuid>>,
+    #[serde(
         rename = "user_registration_enabled",
         default,
         with = "::serde_with::rust::double_option",
@@ -60,11 +81,14 @@ pub struct UpdateRealmSettingValidator {
 impl UpdateRealmSettingValidator {
     pub fn new() -> UpdateRealmSettingValidator {
         UpdateRealmSettingValidator {
+            action_token_default_lifespan_seconds: None,
+            action_token_max_lifespan_seconds: None,
             default_signing_algorithm: None,
             forgot_password_enabled: None,
             magic_link_enabled: None,
             magic_link_ttl: None,
             remember_me_enabled: None,
+            required_actions_template_id: None,
             user_registration_enabled: None,
         }
     }
