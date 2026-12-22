@@ -809,3 +809,75 @@ async fn client_and_identity_provider_secrets_are_sealed_again_for_the_target() 
         "provider-secret"
     );
 }
+
+async fn add_es256_key(source: &Instance, realm_id: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    let sealed = source
+        .cipher
+        .seal(PRIVATE_KEY_PURPOSE, &id.to_string(), PRIVATE_KEY)
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO jwt_keys (id, realm_id, private_key, public_key, created_at, algorithm) \
+         VALUES ($1, $2, $3, 'public', NOW(), 'ES256')",
+    )
+    .bind(id)
+    .bind(realm_id)
+    .bind(sealed)
+    .execute(&source.pool)
+    .await
+    .expect("es256 key");
+    id
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn spec_2098_11_the_keys_of_two_algorithms_move_together() {
+    let source = instance(RING_A).await;
+    let target = instance(RING_B).await;
+    let seeded = seed(&source, "acme").await;
+    let es256 = add_es256_key(&source, seeded.realm.id).await;
+
+    source
+        .archive
+        .ensure_exportable(RealmId::new(seeded.realm.id))
+        .await
+        .expect("exportable");
+    let rows = export(&source, &seeded.realm).await;
+    import(&target, &seeded.realm, rows).await.expect("import");
+
+    for (kid, algorithm) in [(seeded.key_id, "RS256"), (es256, "ES256")] {
+        assert_eq!(
+            stored(
+                &target.pool,
+                "SELECT algorithm FROM jwt_keys WHERE id = $1 AND rotated_at IS NULL",
+                kid
+            )
+            .await,
+            algorithm
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn spec_2098_12_a_key_from_an_older_schema_is_imported_as_rs256() {
+    let source = instance(RING_A).await;
+    let target = instance(RING_B).await;
+    let seeded = seed(&source, "acme").await;
+    let mut rows = export(&source, &seeded.realm).await;
+    for row in rows.iter_mut().filter(|row| row.table == "jwt_keys") {
+        row.row.remove("algorithm").expect("an exported algorithm");
+    }
+
+    import(&target, &seeded.realm, rows).await.expect("import");
+
+    assert_eq!(
+        stored(
+            &target.pool,
+            "SELECT algorithm FROM jwt_keys WHERE id = $1",
+            seeded.key_id
+        )
+        .await,
+        "RS256"
+    );
+}

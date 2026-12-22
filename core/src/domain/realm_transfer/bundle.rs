@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use chrono::{DateTime, Utc};
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -244,8 +245,9 @@ impl BundleCheck {
                 "a row of {table} belongs to another realm"
             )));
         }
-        if table == SIGNING_KEY_TABLE && is_active_key(&row.row) {
-            self.active_key = true;
+        if table == SIGNING_KEY_TABLE {
+            let algorithm = key_algorithm(&row.row)?;
+            self.active_key |= algorithm == SigningAlgorithm::Rs256 && is_active_key(&row.row);
         }
 
         *self.counts.entry(table).or_default() += 1;
@@ -294,6 +296,18 @@ impl BundleCheck {
 
 fn key_section_end() -> usize {
     table_position(LAST_KEY_TABLE).unwrap_or_default()
+}
+
+fn key_algorithm(row: &Map<String, Value>) -> Result<SigningAlgorithm, CoreError> {
+    match row.get("algorithm") {
+        None => Ok(SigningAlgorithm::Rs256),
+        Some(Value::String(name)) => {
+            SigningAlgorithm::try_from(name.as_str()).map_err(|error| invalid(error.to_string()))
+        }
+        Some(other) => Err(invalid(format!(
+            "the algorithm of a signing key is {other}, not a name"
+        ))),
+    }
 }
 
 fn is_active_key(row: &Map<String, Value>) -> bool {
@@ -402,6 +416,34 @@ mod tests {
             ]),
             Err(CoreError::RealmBundleWithoutKeys)
         ));
+    }
+
+    fn key_row_for(algorithm: Value) -> BundleRow {
+        let mut key = key_row(Value::Null);
+        key.row.insert("algorithm".to_string(), algorithm);
+        key
+    }
+
+    #[test]
+    fn spec_2098_12_a_bundle_needs_an_active_rs256_key() {
+        assert!(checked(&[realm_row(), key_row_for(json!("RS256")), user_row()]).is_ok());
+        assert!(matches!(
+            checked(&[realm_row(), key_row_for(json!("ES256")), user_row()]),
+            Err(CoreError::RealmBundleWithoutKeys)
+        ));
+    }
+
+    #[test]
+    fn spec_2098_12_a_key_with_an_unknown_algorithm_is_refused() {
+        for unknown in [json!("ML-DSA-65"), json!(null), json!(1)] {
+            assert!(
+                matches!(
+                    checked(&[realm_row(), key_row_for(unknown.clone())]),
+                    Err(CoreError::InvalidRealmBundle(_))
+                ),
+                "{unknown}"
+            );
+        }
     }
 
     #[test]

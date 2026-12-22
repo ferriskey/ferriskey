@@ -350,6 +350,7 @@ mod tests {
     use std::sync::Mutex;
 
     use chrono::Utc;
+    use ferriskey_security::jwt::algorithm::SigningAlgorithm;
     use ferriskey_security::jwt::entities::JwtKeyPair;
     use jsonwebtoken::jwk::JwkSet;
     use jsonwebtoken::{Algorithm, EncodingKey, Header};
@@ -388,13 +389,15 @@ mod tests {
     }
 
     fn signer() -> Signer {
-        let (private, public) = JwtKeyPair::generate().expect("generate a key");
+        let (private, public) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate a key");
         let certificate =
             JwtKeyPair::self_signed_certificate(&private, "test").expect("certificate");
         let pair = JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
             &private,
             &public,
-            &certificate,
+            Some(&certificate),
             Uuid::new_v4(),
             Uuid::new_v4(),
         )

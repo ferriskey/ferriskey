@@ -33,6 +33,9 @@ pub enum SecurityError {
     #[error("Expired token")]
     ExpiredToken,
 
+    #[error("Unsupported signing algorithm: {0}")]
+    UnsupportedAlgorithm(String),
+
     #[error("Unsupported password hash: {0}")]
     UnsupportedHash(String),
 }

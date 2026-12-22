@@ -23,7 +23,8 @@ const BATCH_ROWS: usize = 500;
 const BATCH_BYTES: usize = 64 * 1024 * 1024;
 
 const ACTIVE_KEYS_SQL: &str = "SELECT COUNT(*) FROM jwt_keys \
-     WHERE realm_id = $1 AND rotated_at IS NULL AND revoked_at IS NULL";
+     WHERE realm_id = $1 AND algorithm = 'RS256' \
+     AND rotated_at IS NULL AND revoked_at IS NULL";
 
 // The head follows the newest event kept, so a reimport over a target that
 // already chained its own events after the bundle's does not rewind it.

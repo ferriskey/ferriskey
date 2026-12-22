@@ -7,6 +7,7 @@ use ferriskey_compass::recorder::FlowRecorder;
 use ferriskey_compass::value_objects::StepOutcome;
 use ferriskey_saml::authn::{AbsoluteUri, AuthnRequest};
 use ferriskey_saml::response::render_signed_response;
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::ports::KeyStoreRepository;
 use tracing::{error, warn};
 
@@ -247,7 +248,7 @@ where
 
         let keypair = self
             .keystore_repository
-            .get_or_generate_key(scope.id())
+            .get_or_generate_key(scope.id(), SigningAlgorithm::Rs256)
             .await
             .map_err(|_| CoreError::RealmKeyNotFound)?;
 
@@ -504,6 +505,7 @@ where
 
         key_set
             .published_at(Utc::now())
+            .filter(|keypair| keypair.algorithm == SigningAlgorithm::Rs256)
             .map(|keypair| {
                 keypair
                     .certificate_base64_der()
@@ -622,19 +624,25 @@ pub(crate) mod tests {
     const REGISTERED_ACS: &str = "https://chat.example.com/omniauth/saml/callback?account_id=1";
 
     struct FixedKeyStore {
-        keypair: JwtKeyPair,
+        rs256: JwtKeyPair,
+        es256: JwtKeyPair,
     }
 
     impl KeyStoreRepository for FixedKeyStore {
         async fn get_or_generate_key(
             &self,
-            _realm_id: RealmId,
+            realm_id: RealmId,
+            algorithm: SigningAlgorithm,
         ) -> Result<JwtKeyPair, SecurityError> {
-            Ok(self.keypair.clone())
+            self.get_key_set(realm_id)
+                .await?
+                .active(algorithm)
+                .cloned()
+                .ok_or(SecurityError::RealmKeyNotFound)
         }
 
         async fn get_key_set(&self, _realm_id: RealmId) -> Result<Arc<RealmKeySet>, SecurityError> {
-            Ok(Arc::new(RealmKeySet::new(self.keypair.clone(), Vec::new())))
+            RealmKeySet::new([self.es256.clone(), self.rs256.clone()], Vec::new()).map(Arc::new)
         }
     }
 
@@ -642,8 +650,8 @@ pub(crate) mod tests {
         static MATERIAL: OnceLock<(String, String, String)> = OnceLock::new();
 
         MATERIAL.get_or_init(|| {
-            let (private_pem, public_pem) =
-                JwtKeyPair::generate().expect("the test suite needs one rsa key pair");
+            let (private_pem, public_pem) = JwtKeyPair::generate(SigningAlgorithm::Rs256)
+                .expect("the test suite needs one rsa key pair");
             let certificate = JwtKeyPair::self_signed_certificate(&private_pem, "auth.example.com")
                 .expect("the test suite needs one self-signed certificate");
 
@@ -654,15 +662,28 @@ pub(crate) mod tests {
     fn key_store() -> FixedKeyStore {
         let (private_pem, public_pem, certificate) = signing_material();
 
+        let (es256_private, es256_public) =
+            JwtKeyPair::generate(SigningAlgorithm::Es256).expect("an es256 key pair");
+
         FixedKeyStore {
-            keypair: JwtKeyPair::from_pem(
+            rs256: JwtKeyPair::from_pem(
+                SigningAlgorithm::Rs256,
                 private_pem,
                 public_pem,
-                certificate,
+                Some(certificate),
                 Uuid::new_v4(),
                 Uuid::new_v4(),
             )
             .expect("the generated pem must load"),
+            es256: JwtKeyPair::from_pem(
+                SigningAlgorithm::Es256,
+                &es256_private,
+                &es256_public,
+                None,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+            )
+            .expect("the generated es256 pem must load"),
         }
     }
 
@@ -1758,5 +1779,36 @@ pub(crate) mod tests {
             recorded.is_empty(),
             "the first assertion already settled this flow"
         );
+    }
+
+    #[tokio::test]
+    async fn spec_2098_9_only_rs256_certificates_are_listed_beside_another_active_key() {
+        let service = Harness::new().with_realm().build();
+        let (_, _, certificate) = signing_material();
+        let body: String = certificate
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+
+        let certificates = service
+            .idp_signing_certificates(REALM_NAME.to_string())
+            .await
+            .expect("certificates");
+
+        assert_eq!(certificates, [body]);
+    }
+
+    #[tokio::test]
+    async fn spec_2098_9_an_assertion_is_signed_with_the_rs256_key_beside_another_active_key() {
+        let delivery = FinishHarness::new(NameIdFormat::EmailAddress, Vec::new())
+            .expecting_consumption()
+            .finish()
+            .await
+            .expect("an assertion");
+        let (_, _, certificate) = signing_material();
+        let first_line = certificate.lines().nth(1).expect("certificate body");
+
+        assert!(delivery.signed_response.contains("rsa-sha256"));
+        assert!(delivery.signed_response.contains(first_line));
     }
 }
