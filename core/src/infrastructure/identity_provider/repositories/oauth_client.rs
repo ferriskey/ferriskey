@@ -387,16 +387,21 @@ impl OAuthClient for ReqwestOAuthClient {
             user_info.claims = UpstreamClaims::new(map);
         }
 
-        if user_info.email_verified.is_none()
-            && (custom_email_verified_claim.is_none() || user_info.email.is_none())
+        let should_fetch_github_emails = match custom_email_verified_claim {
+            None => user_info.email_verified.is_none(),
+            Some(_) => user_info.email.is_none(),
+        };
+        if should_fetch_github_emails
             && let Some(emails_url) = github_emails_url(userinfo_url, provider_id)
             && let Some(emails) = self.fetch_github_emails(&emails_url, access_token).await
         {
             let (email, email_verified) = resolve_github_email(user_info.email, emails);
             user_info.email = email;
-            if custom_email_verified_claim.is_none() {
-                user_info.email_verified = email_verified;
-            }
+            user_info.email_verified = if custom_email_verified_claim.is_none() {
+                email_verified
+            } else {
+                None
+            };
         }
 
         Ok(user_info)
@@ -777,6 +782,34 @@ mod tests {
         assert_eq!(public_info.subject, "42");
         assert_eq!(public_info.email.as_deref(), Some("octocat@github.com"));
         assert_eq!(public_info.email_verified, None);
+
+        // Private profile email with custom claim already present (e.g. a boolean field
+        // such as `site_admin` or a custom verification flag): /user/emails must still
+        // backfill the missing address, while clearing `email_verified` so the custom
+        // claim does not attest to a fallback address it never described.
+        let private_with_claim_addr = spawn_mock_github_server(
+            r#"{"id":42,"login":"octocat","email":null,"site_admin":true}"#,
+            "200 OK",
+            r#"[{"email":"octocat@github.com","primary":true,"verified":true,"visibility":"private"}]"#,
+        )
+        .await;
+
+        let private_with_claim_info = client
+            .fetch_userinfo(
+                &format!("http://{private_with_claim_addr}/user"),
+                "gh-token",
+                Some("github"),
+                Some("site_admin"),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(private_with_claim_info.subject, "42");
+        assert_eq!(
+            private_with_claim_info.email.as_deref(),
+            Some("octocat@github.com")
+        );
+        assert_eq!(private_with_claim_info.email_verified, None);
     }
 
     async fn spawn_mock_userinfo_server(body: String) -> SocketAddr {
