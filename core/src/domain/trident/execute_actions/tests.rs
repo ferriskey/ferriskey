@@ -2218,3 +2218,96 @@ async fn verify_otp_rejects_nul_byte_in_label_before_mutating_credentials() {
 
     assert!(matches!(err, CoreError::InvalidActionEmailRequest(_)));
 }
+
+#[tokio::test]
+async fn sso_session_failure_leaves_action_token_uncompleted_for_retry() {
+    let realm = realm_with_settings(false);
+    let user = create_test_user_with_params_and_realm(
+        &realm,
+        "alice",
+        "alice@example.com".to_string(),
+        true,
+    );
+
+    let token_id = Uuid::now_v7();
+    let action_token = make_active_token(
+        user.id,
+        realm.id,
+        token_id,
+        vec![RequiredAction::UpdatePassword],
+        None,
+        None,
+    );
+
+    let mut h = Harness::new();
+    let realm_clone = realm.clone();
+    h.realm_repo.expect_get_by_name().returning(move |_| {
+        let r = realm_clone.clone();
+        Box::pin(async move { Ok(Some(r)) })
+    });
+    h.action_token_repo
+        .expect_get_by_token_id()
+        .returning(move |_| {
+            let t = action_token.clone();
+            Box::pin(async move { Ok(Some(t)) })
+        });
+    h.hasher
+        .expect_verify_magic_token()
+        .returning(|_, _| Box::pin(async { Ok(true) }));
+    h.hasher.expect_hash_password().returning(|_| {
+        Box::pin(async {
+            Ok(HashResult {
+                hash: "hashed-pw".to_string(),
+                salt: "salt".to_string(),
+                hash_iterations: 3,
+                algorithm: "argon2id".to_string(),
+            })
+        })
+    });
+    let user_clone = user.clone();
+    h.user_repo.expect_get_by_id().returning(move |_| {
+        let u = user_clone.clone();
+        Box::pin(async move { Ok(Unscoped::new(u)) })
+    });
+    h.password_policy_repo
+        .expect_find_by_realm_id()
+        .returning(|_| Box::pin(async { Ok(None) }));
+    h.credential_repo
+        .expect_set_password_credential()
+        .times(1)
+        .returning(|_, _, _| Box::pin(async { Ok(()) }));
+    h.required_action_repo
+        .expect_remove_required_action()
+        .returning(|_, _| Box::pin(async { Ok(()) }));
+    h.token_revocation
+        .expect_revoke_all_user_access()
+        .returning(|_, _| Box::pin(async { Ok(()) }));
+    h.password_reset_token_repo
+        .expect_delete_all_by_user_id()
+        .returning(|_| Box::pin(async { Ok(()) }));
+    h.credential_repo
+        .expect_update_password_credential()
+        .times(1)
+        .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
+    h.sso_session
+        .expect_open_for_action_link()
+        .times(1)
+        .returning(|_, _, _, _| Box::pin(async { Err(CoreError::InternalServerError) }));
+    // Must NOT mark the action token completed when SSO session creation fails.
+    h.action_token_repo.expect_complete_execution().never();
+    h.security_events.expect_store_event().never();
+
+    let err = h
+        .build()
+        .execute_action_update_password(ExecuteActionUpdatePasswordInput {
+            realm_name: "acme".to_string(),
+            token_id,
+            execution_token: "exec-tok".to_string(),
+            new_password: "Correct-Horse-Battery-Staple-99!".to_string(),
+            webapp_base_url: "https://auth.example.com".to_string(),
+        })
+        .await
+        .expect_err("SSO session failure must bubble before completing action token");
+
+    assert!(matches!(err, CoreError::InternalServerError));
+}

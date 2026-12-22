@@ -94,7 +94,11 @@ export default function PageExecuteActionsFeature() {
     defaultValues: { pin: '', deviceName: '' },
   })
 
-  const { data: otpSetupData, isError: otpSetupError } = useExecuteActionSetupOtp({
+  const {
+    data: otpSetupData,
+    isError: otpSetupError,
+    refetch: refetchOtpSetup,
+  } = useExecuteActionSetupOtp({
     realm,
     enabled: phase === 'active' && currentAction === 'configure_otp',
   })
@@ -281,6 +285,10 @@ export default function PageExecuteActionsFeature() {
       otpForm={otpForm}
       otpSecret={otpSetupData?.secret}
       otpQrCodeUrl={otpSetupData?.otpauth_url}
+      otpSetupError={otpSetupError}
+      onRetryOtpSetup={() => {
+        void refetchOtpSetup()
+      }}
       onSubmitOtp={onSubmitOtp}
       isOtpPending={isOtpPending}
       onRegisterPasskey={onRegisterPasskey}
