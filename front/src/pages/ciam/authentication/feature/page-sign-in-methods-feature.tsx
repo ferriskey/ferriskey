@@ -143,29 +143,56 @@ export default function PageSignInMethodsFeature() {
   const save = () => {
     if (!canSave || changed.length === 0 || isPending) return
 
+    const body: Schemas.UpdateRealmSettingValidator = {}
+    if (value.loginAliases.join() !== pristine.loginAliases.join()) {
+      body.login_aliases = value.loginAliases
+    }
+    if (value.passkey !== pristine.passkey) body.passkey_enabled = value.passkey
+    if (value.magicLink !== pristine.magicLink) body.magic_link_enabled = value.magicLink
+    if (value.magicLinkTtl !== pristine.magicLinkTtl) body.magic_link_ttl = value.magicLinkTtl
+    if (value.requireMfa !== pristine.requireMfa) body.require_mfa = value.requireMfa
+    if (value.userRegistration !== pristine.userRegistration) {
+      body.user_registration_enabled = value.userRegistration
+    }
+    if (value.emailVerification !== pristine.emailVerification) {
+      body.email_verification_enabled = value.emailVerification
+    }
+    if (value.forgotPassword !== pristine.forgotPassword) {
+      body.forgot_password_enabled = value.forgotPassword
+    }
+    if (value.rememberMe !== pristine.rememberMe) body.remember_me_enabled = value.rememberMe
+    if (value.accountChooser !== pristine.accountChooser) {
+      body.account_chooser_enabled = value.accountChooser
+    }
+    if (value.accountChooserShowEmail !== pristine.accountChooserShowEmail) {
+      body.account_chooser_show_email = value.accountChooserShowEmail
+    }
+    if (value.lockoutThreshold !== pristine.lockoutThreshold) {
+      body.lockout_threshold = value.lockoutThreshold
+    }
+    if (value.lockoutDuration !== pristine.lockoutDuration) {
+      body.lockout_duration_seconds = value.lockoutDuration
+    }
+    if (value.lockoutWaitIncrement !== pristine.lockoutWaitIncrement) {
+      body.lockout_wait_increment_seconds = value.lockoutWaitIncrement
+    }
+    if (value.lockoutMaxWait !== pristine.lockoutMaxWait) {
+      body.lockout_max_wait_seconds = value.lockoutMaxWait
+    }
+    if (value.failureWindow !== pristine.failureWindow) {
+      body.failure_window_seconds = value.failureWindow
+    }
+    if (value.permanentLockoutAfter !== pristine.permanentLockoutAfter) {
+      body.permanent_lockout_after = value.permanentLockoutAfter
+    }
+    if (value.lockWindow !== pristine.lockWindow) {
+      body.lock_window_seconds = value.lockWindow
+    }
+
     updateSettings(
       {
         path: { name: realm },
-        body: {
-          login_aliases: value.loginAliases,
-          passkey_enabled: value.passkey,
-          magic_link_enabled: value.magicLink,
-          magic_link_ttl: value.magicLinkTtl,
-          require_mfa: value.requireMfa,
-          user_registration_enabled: value.userRegistration,
-          email_verification_enabled: value.emailVerification,
-          forgot_password_enabled: value.forgotPassword,
-          remember_me_enabled: value.rememberMe,
-          account_chooser_enabled: value.accountChooser,
-          account_chooser_show_email: value.accountChooserShowEmail,
-          lockout_threshold: value.lockoutThreshold,
-          lockout_duration_seconds: value.lockoutDuration,
-          lockout_wait_increment_seconds: value.lockoutWaitIncrement,
-          lockout_max_wait_seconds: value.lockoutMaxWait,
-          failure_window_seconds: value.failureWindow,
-          permanent_lockout_after: value.permanentLockoutAfter,
-          lock_window_seconds: value.lockWindow,
-        },
+        body,
       },
       {
         onSuccess: () => toast.success(t('authentication.sign_in.toast.updated')),

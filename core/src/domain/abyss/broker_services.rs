@@ -1354,7 +1354,15 @@ where
             }
         };
 
-        // 11. Build redirect URL back to client
+        // 11. Reset failed login attempt counter after successful broker authentication
+        // (preserves escalation history via `reset_failed_login_attempts`).
+        if user.needs_lockout_reset() {
+            self.user_repository
+                .reset_failed_login_attempts(user.id)
+                .await?;
+        }
+
+        // 12. Build redirect URL back to client
         let mut redirect_url = session.redirect_uri.clone();
         redirect_url.push_str(&format!(
             "?code={}",

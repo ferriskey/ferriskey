@@ -7307,6 +7307,12 @@ where
                 .await?;
         }
 
+        if user.needs_lockout_reset() {
+            self.user_repository
+                .reset_failed_login_attempts(user.id)
+                .await?;
+        }
+
         let (user_session, _) = self
             .create_user_session(
                 user.id,
