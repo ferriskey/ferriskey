@@ -13,6 +13,7 @@ import { toast } from 'sonner'
 import { AUTH_NAMESPACE } from '../constants'
 import { continueLogin } from '../utils/continue-login'
 import { withAuthFlow } from '@/lib/auth-flow-query'
+import { apiErrorMessage } from '@/lib/api-error'
 
 export default function PageOtpChallengeFeature() {
   const { realm_name } = useParams<RouterParams>()
@@ -49,7 +50,7 @@ export default function PageOtpChallengeFeature() {
 
   useEffect(() => {
     if (error) {
-      toast.error(t('otp.invalid'))
+      toast.error(apiErrorMessage(error, t('otp.invalid')))
     }
   }, [error, t])
 

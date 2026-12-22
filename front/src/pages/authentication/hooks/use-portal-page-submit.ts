@@ -506,7 +506,7 @@ export function usePortalPageSubmit(
         { data: { code }, realm: realm_name },
         {
           onSuccess: (response) => continueLogin(response, navigate, realm_name),
-          onError: () => onFormError?.(t('otp.invalid')),
+          onError: (error) => onFormError?.(apiErrorMessage(error, t('otp.invalid'))),
         },
       )
     },

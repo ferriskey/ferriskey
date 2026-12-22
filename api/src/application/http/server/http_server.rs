@@ -29,7 +29,7 @@ use ferriskey_api_webhook::router::webhook_routes;
 use super::config::get_config;
 use axum::Router;
 use axum::http::header::{
-    ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION,
+    ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, RETRY_AFTER,
 };
 use axum::http::{Method, StatusCode};
 use axum::routing::get;
@@ -132,7 +132,7 @@ pub fn router(state: AppState) -> Result<Router, anyhow::Error> {
         // The console reads the filename an export chose out of this header.
         // A cross-origin response hides every header the server does not name
         // here, so without it the download falls back to a generic name.
-        .expose_headers([CONTENT_DISPOSITION])
+        .expose_headers([CONTENT_DISPOSITION, RETRY_AFTER])
         .allow_credentials(true)
         .max_age(PREFLIGHT_MAX_AGE);
 

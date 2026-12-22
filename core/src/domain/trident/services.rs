@@ -191,10 +191,10 @@ pub(crate) fn verify(secret: &TotpSecret, code: &str) -> Result<bool, CoreError>
         return Ok(false);
     };
 
-    let Ok(secret_bytes) = secret.to_bytes() else {
-        error!("failed to convert secret to bytes");
-        return Ok(false);
-    };
+    let secret_bytes = secret.to_bytes().map_err(|err| {
+        error!(?err, "failed to convert stored TOTP secret to bytes");
+        err
+    })?;
 
     let time_step = 30;
     let digits = 6;
@@ -4837,6 +4837,30 @@ mod tests {
     /// picked themselves instead of using the one the server issued.
     const ATTACKER_SECRET: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 
+    fn wrong_code_for(secret_b32: &str) -> String {
+        let bytes = TotpSecret::from_base32(secret_b32)
+            .to_bytes()
+            .expect("test secret must decode to 20 bytes");
+        let counter = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time before UNIX_EPOCH")
+            .as_secs()
+            / 30;
+        let accepted: std::collections::BTreeSet<String> = (counter.saturating_sub(2)
+            ..=counter + 2)
+            .map(|c| {
+                format!(
+                    "{:06}",
+                    generate_totp_code(&bytes, c, 6).expect("code generation must succeed")
+                )
+            })
+            .collect();
+        (0..1_000_000u32)
+            .map(|c| format!("{c:06}"))
+            .find(|c| !accepted.contains(c))
+            .expect("guaranteed wrong code")
+    }
+
     fn current_code_for(secret_b32: &str) -> String {
         let bytes = TotpSecret::from_base32(secret_b32)
             .to_bytes()
@@ -5280,6 +5304,7 @@ mod tests {
         }));
         let service = builder.build().with_login_throttle(throttle);
 
+        let wrong_code = wrong_code_for(SERVER_SECRET);
         for _ in 0..2 {
             let err = service
                 .challenge_otp(
@@ -5287,7 +5312,7 @@ mod tests {
                     ChallengeOtpInput {
                         webapp_base_url: TEST_WEBAPP_URL.to_string(),
                         session_code: session_code.to_string(),
-                        code: "000000".to_string(),
+                        code: wrong_code.clone(),
                         ip_address: Some("203.0.113.44".to_string()),
                     },
                 )
@@ -5303,7 +5328,7 @@ mod tests {
                 ChallengeOtpInput {
                     webapp_base_url: TEST_WEBAPP_URL.to_string(),
                     session_code: session_code.to_string(),
-                    code: "000000".to_string(),
+                    code: wrong_code,
                     ip_address: Some("203.0.113.44".to_string()),
                 },
             )
@@ -5316,6 +5341,86 @@ mod tests {
                 retry_after_seconds
             } if retry_after_seconds >= 1
         ));
+    }
+
+    #[tokio::test]
+    async fn challenge_otp_corrupt_stored_secret_does_not_increment_throttle() {
+        use crate::domain::common::rate_limit::LoginThrottleConfig;
+        use crate::domain::common::services::tests::{
+            create_test_realm, create_test_user_with_realm,
+        };
+
+        let realm = create_test_realm();
+        let user = create_test_user_with_realm(&realm);
+        let session_code = Uuid::parse_str(TEST_SESSION_CODE).unwrap();
+
+        let mut builder = TridentTestBuilder::new();
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let realm = resolved.clone();
+                Box::pin(async move { Ok(Some(realm)) })
+            });
+
+        let session = auth_session_without_state(&realm, session_code);
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let session = session.clone();
+                Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+
+        let mut corrupt_cred = otp_credential(user.id);
+        corrupt_cred.secret_data = "NOT-20-BYTES".to_string();
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(move |_| {
+                let c = corrupt_cred.clone();
+                Box::pin(async move { Ok(vec![c]) })
+            });
+
+        let fetched = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let fetched = fetched.clone();
+                Box::pin(async move { Ok(Unscoped::new(fetched)) })
+            });
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_increment_failed_login_attempts()
+            .never();
+
+        let throttle = Arc::new(LoginThrottle::new(LoginThrottleConfig {
+            failure_threshold: 1,
+            base_delay: std::time::Duration::from_secs(30),
+            max_delay: std::time::Duration::from_secs(60),
+            window: std::time::Duration::from_secs(120),
+            max_tracked: 16,
+        }));
+        let service = builder.build().with_login_throttle(throttle);
+
+        for _ in 0..2 {
+            let err = service
+                .challenge_otp(
+                    Identity::User(user.clone()),
+                    ChallengeOtpInput {
+                        webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                        session_code: session_code.to_string(),
+                        code: "123456".to_string(),
+                        ip_address: Some("203.0.113.55".to_string()),
+                    },
+                )
+                .await
+                .err()
+                .expect("corrupt secret must fail with technical error");
+            assert!(matches!(err, CoreError::InvalidTotpSecretFormat));
+        }
     }
 
     fn recovery_code_credential(user_id: Uuid) -> Credential {

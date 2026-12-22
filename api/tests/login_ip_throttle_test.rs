@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 const PASSWORD: &str = "Correct-Horse-Battery-Staple-99!";
-const OTP_SECRET: &str = "JBSWY3DPEHPK3PXP";
+const OTP_SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 const THROTTLE_THRESHOLD: u32 = 3;
 
 fn guaranteed_wrong_otp_code(secret_b32: &str) -> String {
@@ -798,7 +798,10 @@ fn single_ip_cannot_lock_account_across_restarts_replicas_or_low_lockout_thresho
         .fetch_one(&low_app_a.pool)
         .await
         .expect("read lockout_threshold=1 state");
-        assert_eq!(low_failures, 0);
+        assert_eq!(
+            low_failures, 1,
+            "single IP failure records at most 1 attempt without locking when lockout_threshold = 1"
+        );
         assert!(
             !low_locked,
             "single IP must not lock account even when lockout_threshold = 1"
