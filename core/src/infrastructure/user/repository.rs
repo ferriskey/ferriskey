@@ -705,12 +705,23 @@ impl UserRepository for PostgresUserRepository {
             } else if is_expired_lock {
                 txn.execute_raw(Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = $1",
+                    "UPDATE users SET failed_login_attempts = 1, locked_until = NULL WHERE id = $1",
                     [user_id.into()],
                 ))
                 .await
                 .map_err(|e| {
                     error!("error clearing expired lock on user: {:?}", e);
+                    CoreError::InternalServerError
+                })?;
+            } else {
+                txn.execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE users SET failed_login_attempts = GREATEST(failed_login_attempts, 1) WHERE id = $1",
+                    [user_id.into()],
+                ))
+                .await
+                .map_err(|e| {
+                    error!("error recording failed login attempt on user: {:?}", e);
                     CoreError::InternalServerError
                 })?;
             }
@@ -763,12 +774,23 @@ impl UserRepository for PostgresUserRepository {
             } else if is_expired_lock {
                 txn.execute_raw(Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = $1",
+                    "UPDATE users SET failed_login_attempts = 1, locked_until = NULL WHERE id = $1",
                     [user_id.into()],
                 ))
                 .await
                 .map_err(|e| {
                     error!("error clearing expired lock on user: {:?}", e);
+                    CoreError::InternalServerError
+                })?;
+            } else {
+                txn.execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE users SET failed_login_attempts = GREATEST(failed_login_attempts, 1) WHERE id = $1",
+                    [user_id.into()],
+                ))
+                .await
+                .map_err(|e| {
+                    error!("error recording failed login attempt on user: {:?}", e);
                     CoreError::InternalServerError
                 })?;
             }

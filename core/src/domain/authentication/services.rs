@@ -1544,12 +1544,17 @@ async fn classify_federated_auth_result<H: HasherRepository>(
 
 fn map_credentials_auth_error(error: CoreError) -> CoreError {
     match error {
-        CoreError::TooManyRequests { .. }
-        | CoreError::InternalServerError
-        | CoreError::ServiceUnavailable(_)
-        | CoreError::External(_) => error,
+        CoreError::InvalidCredentials
+        | CoreError::InvalidPassword
+        | CoreError::UserNotFound
+        | CoreError::NotFound
+        | CoreError::InvalidUser
+        | CoreError::AccountLocked
+        | CoreError::UserDisabled
+        | CoreError::InvalidClient
+        | CoreError::InvalidGrant(_) => CoreError::InvalidCredentials,
         CoreError::GetUserCredentialsError => CoreError::InternalServerError,
-        _ => CoreError::InvalidCredentials,
+        other => other,
     }
 }
 

@@ -486,10 +486,14 @@ impl LoginThrottle {
                 .last_sweep_at
                 .is_none_or(|t| now.saturating_duration_since(t) >= SATURATION_SWEEP_COOLDOWN);
             if sweep_allowed {
-                if self.has_reclaimable_entry(&state.entries, now) {
+                state.last_sweep_at = Some(now);
+                #[cfg(test)]
+                {
+                    state.sweep_count += 1;
+                }
+                if self.make_room(&mut state.entries, now) {
                     return Ok(());
                 }
-                state.last_sweep_at = Some(now);
             }
             return self.check_entry(&state.overflow, now);
         }
@@ -755,17 +759,6 @@ impl LoginThrottle {
                 .map_or(until, |existing| existing.max(until));
             state.overflow_cooldowns_dropped_until = Some(next_until);
         }
-    }
-
-    fn has_reclaimable_entry(
-        &self,
-        entries: &HashMap<IpAddr, LoginFailureEntry>,
-        now: Instant,
-    ) -> bool {
-        let window = self.config.window;
-        entries.values().any(|entry| {
-            entry.in_flight == 0 && (entry.is_expired(now, window) || !entry.is_blocked(now))
-        })
     }
 
     fn make_room(&self, entries: &mut HashMap<IpAddr, LoginFailureEntry>, now: Instant) -> bool {

@@ -556,7 +556,7 @@ pub struct ServerArgs {
         name = "SERVER_LOGIN_THROTTLE_WINDOW_SECONDS",
         default_value_t = DEFAULT_LOGIN_THROTTLE_WINDOW_SECONDS,
         value_parser = parse_login_throttle_window_seconds,
-        long_help = "Quiet period in seconds (1..=604800) after which an idle source IP's authentication failure counter resets."
+        long_help = "Quiet period in seconds (1..=604800) after which an idle source IP's authentication failure counter resets. Clamped to at least SERVER_LOGIN_THROTTLE_MAX_DELAY_SECONDS."
     )]
     pub login_throttle_window_seconds: NonZeroU64,
     #[arg(
