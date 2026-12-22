@@ -374,6 +374,12 @@ trigger:
         label: Identifiants supprimés par l'utilisateur
         # Anglais fautif conservé tel quel ; cela signifie que les identifiants d'un utilisateur ont été supprimés.
         description: Les identifiants d'un utilisateur ont été supprimés.
+    locked:
+      label: Utilisateur verrouillé
+      description: Un compte utilisateur a été verrouillé après des échecs de connexion répétés.
+    unlocked:
+      label: Utilisateur déverrouillé
+      description: Un compte utilisateur verrouillé a été déverrouillé par un administrateur.
   auth:
     reset_password:
       label: Réinitialisation du mot de passe

@@ -1,4 +1,4 @@
-import { Bot, MailCheck, MailX, Plus } from 'lucide-react'
+import { Bot, Lock, MailCheck, MailX, Plus, Unlock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
 import { IconTile, ListingPage, Pill, Squircle, StatusDot } from '@/components/kit'
@@ -9,9 +9,10 @@ import type {
   PaginationMetadata,
 } from '@/components/kit'
 import { isServiceAccount } from '@/utils'
-import { formatRelative } from '@/utils/format-date'
+import { formatDateTime, formatRelative } from '@/utils/format-date'
 import { roleRelationSource } from '@/api/role.relation'
 import type { Schemas } from '@/api/api.client'
+import { getUserLockoutState } from '../lockout'
 
 type User = Schemas.User
 
@@ -31,6 +32,8 @@ export interface PageUsersOverviewProps {
   unverified: { total: number; names: string[] }
   userHref: (user: User) => string
   onCreate: () => void
+  onUnlock: (user: User) => void
+  unlockingUserId?: string | null
 }
 
 const NAME_SEPARATOR = ', '
@@ -47,6 +50,8 @@ export default function PageUsersOverview({
   unverified,
   userHref,
   onCreate,
+  onUnlock,
+  unlockingUserId,
 }: PageUsersOverviewProps) {
   const { t } = useTranslation('user')
 
@@ -136,12 +141,41 @@ export default function PageUsersOverview({
     {
       key: 'status',
       header: t('list.columns.status'),
-      render: (u) => (
-        <span className='inline-flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-400'>
-          <StatusDot on={u.enabled} />
-          {u.enabled ? t('list.status.enabled') : t('list.status.disabled')}
-        </span>
-      ),
+      render: (u) => {
+        const lockout = getUserLockoutState(u)
+        return (
+          <span className='inline-flex flex-wrap items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-400'>
+            <span className='inline-flex items-center gap-1.5'>
+              <StatusDot on={u.enabled} />
+              {u.enabled ? t('list.status.enabled') : t('list.status.disabled')}
+            </span>
+            {lockout.kind === 'permanent' && (
+              <Pill tone='danger'>
+                <Lock className='size-3' strokeWidth={2} />
+                {t('list.status.permanently_locked')}
+              </Pill>
+            )}
+            {lockout.kind === 'temporary' && (
+              <Pill tone='amber'>
+                <Lock className='size-3' strokeWidth={2} />
+                {t('list.status.locked_until', { until: formatDateTime(lockout.lockedUntil) })}
+              </Pill>
+            )}
+            {lockout.kind !== 'unlocked' && (
+              <Button
+                variant='ghost'
+                size='sm'
+                className='h-6 px-1.5 text-xs'
+                disabled={unlockingUserId === u.id}
+                onClick={() => onUnlock(u)}
+              >
+                <Unlock className='size-3' strokeWidth={2} />
+                {t('list.status.unlock')}
+              </Button>
+            )}
+          </span>
+        )
+      },
       sortKey: 'enabled',
       filters: [{ kind: 'boolean', key: 'enabled', label: t('list.filter_fields.enabled') }],
     },
@@ -186,17 +220,32 @@ export default function PageUsersOverview({
       ),
     title: (u) => displayName(u),
     subtitle: (u) => u.email || u.username,
-    badges: (u) => (
-      <>
-        <Pill tone={u.enabled ? 'success' : 'neutral'}>
-          <StatusDot on={u.enabled} />
-          {u.enabled ? t('list.card.badge.enabled') : t('list.card.badge.disabled')}
-        </Pill>
-        <Pill tone={isServiceAccount(u) ? 'violet' : 'info'} mono>
-          {typeLabel(u)}
-        </Pill>
-      </>
-    ),
+    badges: (u) => {
+      const lockout = getUserLockoutState(u)
+      return (
+        <>
+          <Pill tone={u.enabled ? 'success' : 'neutral'}>
+            <StatusDot on={u.enabled} />
+            {u.enabled ? t('list.card.badge.enabled') : t('list.card.badge.disabled')}
+          </Pill>
+          {lockout.kind === 'permanent' && (
+            <Pill tone='danger'>
+              <Lock className='size-3' strokeWidth={2} />
+              {t('list.status.permanently_locked')}
+            </Pill>
+          )}
+          {lockout.kind === 'temporary' && (
+            <Pill tone='amber'>
+              <Lock className='size-3' strokeWidth={2} />
+              {t('list.status.locked_until', { until: formatDateTime(lockout.lockedUntil) })}
+            </Pill>
+          )}
+          <Pill tone={isServiceAccount(u) ? 'violet' : 'info'} mono>
+            {typeLabel(u)}
+          </Pill>
+        </>
+      )
+    },
     flags: (u) => [
       { label: t('list.card.flags.enabled'), on: u.enabled },
       { label: t('list.card.flags.email_verified'), on: u.email_verified },

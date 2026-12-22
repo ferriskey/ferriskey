@@ -14,6 +14,10 @@ import PageSignInMethods, {
 type LoginAlias = Schemas.LoginAlias
 import { apiErrorMessage } from '@/lib/api-error'
 
+const MAX_I32 = 2_147_483_647
+const MIN_LOCKOUT_THRESHOLD = 1
+const MAX_LOCKOUT_THRESHOLD = 100
+
 const DEFAULT_DRAFT: SignInDraft = {
   loginAliases: ['username'],
   passkey: false,
@@ -26,8 +30,13 @@ const DEFAULT_DRAFT: SignInDraft = {
   rememberMe: false,
   accountChooser: false,
   accountChooserShowEmail: false,
-  lockoutThreshold: 0,
+  lockoutThreshold: 5,
   lockoutDuration: 0,
+  lockoutWaitIncrement: 0,
+  lockoutMaxWait: null,
+  failureWindow: null,
+  permanentLockoutAfter: 0,
+  lockWindow: null,
 }
 
 export default function PageSignInMethodsFeature() {
@@ -59,6 +68,11 @@ export default function PageSignInMethodsFeature() {
         accountChooserShowEmail: settings.account_chooser_show_email,
         lockoutThreshold: settings.lockout_threshold,
         lockoutDuration: settings.lockout_duration_seconds,
+        lockoutWaitIncrement: settings.lockout_wait_increment_seconds,
+        lockoutMaxWait: settings.lockout_max_wait_seconds ?? null,
+        failureWindow: settings.failure_window_seconds ?? null,
+        permanentLockoutAfter: settings.permanent_lockout_after,
+        lockWindow: settings.lock_window_seconds ?? null,
       }
     : DEFAULT_DRAFT
 
@@ -72,14 +86,50 @@ export default function PageSignInMethodsFeature() {
   if (value.magicLink && (!Number.isFinite(value.magicLinkTtl) || value.magicLinkTtl < 1)) {
     errors.magicLinkTtl = t('authentication.sign_in.validation.magic_link_ttl')
   }
-  if (!Number.isFinite(value.lockoutThreshold) || value.lockoutThreshold < 0) {
-    errors.lockoutThreshold = t('authentication.sign_in.validation.not_negative')
+  if (
+    !Number.isInteger(value.lockoutThreshold) ||
+    value.lockoutThreshold < MIN_LOCKOUT_THRESHOLD ||
+    value.lockoutThreshold > MAX_LOCKOUT_THRESHOLD
+  ) {
+    errors.lockoutThreshold = t('authentication.sign_in.validation.threshold_range')
   }
-  if (!Number.isFinite(value.lockoutDuration) || value.lockoutDuration < 0) {
+  if (!Number.isInteger(value.lockoutDuration) || value.lockoutDuration < 0) {
     errors.lockoutDuration = t('authentication.sign_in.validation.not_negative')
+  } else if (value.lockoutDuration > MAX_I32) {
+    errors.lockoutDuration = t('authentication.sign_in.validation.exceeds_maximum')
   }
-  if (value.lockoutThreshold > 0 && value.lockoutDuration === 0) {
-    errors.lockoutDuration = t('authentication.sign_in.validation.lockout_without_duration')
+  if (!Number.isInteger(value.lockoutWaitIncrement) || value.lockoutWaitIncrement < 0) {
+    errors.lockoutWaitIncrement = t('authentication.sign_in.validation.not_negative')
+  } else if (value.lockoutWaitIncrement > MAX_I32) {
+    errors.lockoutWaitIncrement = t('authentication.sign_in.validation.exceeds_maximum')
+  }
+  if (value.lockoutMaxWait !== null) {
+    if (!Number.isInteger(value.lockoutMaxWait) || value.lockoutMaxWait < 1) {
+      errors.lockoutMaxWait = t('authentication.sign_in.validation.positive_seconds')
+    } else if (value.lockoutMaxWait > MAX_I32) {
+      errors.lockoutMaxWait = t('authentication.sign_in.validation.exceeds_maximum')
+    } else if (value.lockoutMaxWait < value.lockoutDuration) {
+      errors.lockoutMaxWait = t('authentication.sign_in.validation.max_wait_below_duration')
+    }
+  }
+  if (value.failureWindow !== null) {
+    if (!Number.isInteger(value.failureWindow) || value.failureWindow < 1) {
+      errors.failureWindow = t('authentication.sign_in.validation.positive_seconds')
+    } else if (value.failureWindow > MAX_I32) {
+      errors.failureWindow = t('authentication.sign_in.validation.exceeds_maximum')
+    }
+  }
+  if (!Number.isInteger(value.permanentLockoutAfter) || value.permanentLockoutAfter < 0) {
+    errors.permanentLockoutAfter = t('authentication.sign_in.validation.not_negative')
+  } else if (value.permanentLockoutAfter > MAX_I32) {
+    errors.permanentLockoutAfter = t('authentication.sign_in.validation.exceeds_maximum')
+  }
+  if (value.lockWindow !== null) {
+    if (!Number.isInteger(value.lockWindow) || value.lockWindow < 1) {
+      errors.lockWindow = t('authentication.sign_in.validation.positive_seconds')
+    } else if (value.lockWindow > MAX_I32) {
+      errors.lockWindow = t('authentication.sign_in.validation.exceeds_maximum')
+    }
   }
 
   const changed = (Object.keys(pristine) as (keyof SignInDraft)[]).filter((key) =>
@@ -110,6 +160,11 @@ export default function PageSignInMethodsFeature() {
           account_chooser_show_email: value.accountChooserShowEmail,
           lockout_threshold: value.lockoutThreshold,
           lockout_duration_seconds: value.lockoutDuration,
+          lockout_wait_increment_seconds: value.lockoutWaitIncrement,
+          lockout_max_wait_seconds: value.lockoutMaxWait,
+          failure_window_seconds: value.failureWindow,
+          permanent_lockout_after: value.permanentLockoutAfter,
+          lock_window_seconds: value.lockWindow,
         },
       },
       {

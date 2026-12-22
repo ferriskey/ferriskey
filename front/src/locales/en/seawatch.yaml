@@ -56,6 +56,9 @@ event:
   token_exchanged: Token exchanged
   account_selected: Account selected
   account_selection_denied: Account selection refused
+  account_lock_started: Account temporarily locked
+  account_lock_permanent: Account permanently locked
+  account_unlocked: Account unlocked
   device_session_created: Device remembered
   unknown: Unrecognised event
 

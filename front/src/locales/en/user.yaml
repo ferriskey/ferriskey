@@ -20,6 +20,9 @@ list:
   status:
     enabled: Enabled
     disabled: Disabled
+    permanently_locked: Permanently locked
+    locked_until: Locked until {{until}}
+    unlock: Unlock
   card:
     badge:
       enabled: enabled
@@ -101,6 +104,8 @@ detail:
   pills:
     enabled: enabled
     disabled: disabled
+    locked: locked
+    permanently_locked: permanently locked
     email_verified: email verified
     email_unverified: email unverified
     service_account: service account
@@ -125,8 +130,18 @@ detail:
   toast:
     updated: User was updated
     delete_failed: The user could not be deleted
+    unlocked: Account unlocked
+    unlock_failed: The account could not be unlocked
 
   overview:
+    lockout:
+      permanent_title: Account permanently locked
+      permanent_description: This account cannot sign in until an administrator unlocks it.
+      permanent_description_at: 'Locked permanently on {{timestamp}}. This account cannot sign in until an administrator unlocks it.'
+      temporary_title: Account temporarily locked
+      temporary_description: 'Sign-in is blocked until {{until}} due to repeated failed attempts.'
+      unlock: Unlock account
+      unlocking: Unlocking…
     identity:
       title: Identity
       username:

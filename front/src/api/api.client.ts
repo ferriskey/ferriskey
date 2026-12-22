@@ -400,16 +400,21 @@ export type RealmSetting = {
   email_verification_enabled: boolean;
   email_verification_template_id?: (string | null);
   email_verification_ttl_hours: number;
+  failure_window_seconds?: (number | null);
   forgot_password_enabled: boolean;
   id: string;
   id_token_lifetime: number;
+  lock_window_seconds?: (number | null);
   lockout_duration_seconds: number;
+  lockout_max_wait_seconds?: (number | null);
   lockout_threshold: number;
+  lockout_wait_increment_seconds: number;
   login_aliases: LoginAliases;
   magic_link_enabled: boolean;
   magic_link_template_id?: (string | null);
   magic_link_ttl: number;
   passkey_enabled: boolean;
+  permanent_lockout_after: number;
   realm_id: RealmId;
   refresh_token_lifetime: number;
   remember_me_enabled: boolean;
@@ -447,12 +452,12 @@ export type Realm = {
   settings?: (RealmSetting | null);
   updated_at: string;
 }
-export type User = { client_id?: (string | null), created_at: string, email?: (string | null), email_verified: boolean, enabled: boolean, failed_login_attempts: number, federation_provider_id?: (string | null), firstname?: (string | null), id: string, lastname?: (string | null), locale?: (string | null), locked_until?: (string | null), realm?: (Realm | null), realm_id: RealmId, required_actions: Array<RequiredAction>, roles?: (Array<Role> | null), updated_at: string, username: string }
+export type User = { client_id?: (string | null), consecutive_lockouts: number, created_at: string, email?: (string | null), email_verified: boolean, enabled: boolean, failed_login_attempts: number, federation_provider_id?: (string | null), first_failed_login_at?: (string | null), first_lockout_at?: (string | null), firstname?: (string | null), id: string, lastname?: (string | null), locale?: (string | null), locked_until?: (string | null), permanently_locked: boolean, permanently_locked_at?: (string | null), realm?: (Realm | null), realm_id: RealmId, required_actions: Array<RequiredAction>, roles?: (Array<Role> | null), updated_at: string, username: string }
 export type CreateUserResponse = { data: User }
 export type CreateUserValidator = Partial<{ email: (string | null), email_verified: (boolean | null), firstname: (string | null), id: (string | null), lastname: (string | null), username: string }>
 export type CreateWebOriginValidator = Partial<{ value: string }>
 export type RetryPolicyOverride = Partial<{ base_delay_ms: (number | null), max_attempts: (number | null), max_delay_ms: (number | null), max_total_delay_ms: (number | null) }>
-export type WebhookTrigger = ("user.created" | "user.email_verified" | "user.updated" | "user.deleted" | "user.role.assigned" | "user.role.unassigned" | "user.bulk_deleted" | "user.credentials.deleted" | "auth.reset_password" | "auth.device_flow.initiated" | "auth.device_flow.denied" | "auth.device_flow.expired" | "client.created" | "client.updated" | "client.deleted" | "client.role.created" | "client.role.updated" | "redirect_uri.created" | "redirect_uri.updated" | "redirect_uri.deleted" | "web_origin.created" | "web_origin.deleted" | "client.saml_config.updated" | "client.saml_attribute_mapper.created" | "client.saml_attribute_mapper.deleted" | "role.created" | "role.updated" | "role.deleted" | "role.permission.updated" | "realm.created" | "realm.updated" | "realm.deleted" | "realm.settings.updated" | "webhook.created" | "webhook.updated" | "webhook.deleted" | "client.maintenance.enabled" | "client.maintenance.disabled")
+export type WebhookTrigger = ("user.created" | "user.email_verified" | "user.updated" | "user.deleted" | "user.role.assigned" | "user.role.unassigned" | "user.bulk_deleted" | "user.credentials.deleted" | "user.locked" | "user.unlocked" | "auth.reset_password" | "auth.device_flow.initiated" | "auth.device_flow.denied" | "auth.device_flow.expired" | "client.created" | "client.updated" | "client.deleted" | "client.role.created" | "client.role.updated" | "redirect_uri.created" | "redirect_uri.updated" | "redirect_uri.deleted" | "web_origin.created" | "web_origin.deleted" | "client.saml_config.updated" | "client.saml_attribute_mapper.created" | "client.saml_attribute_mapper.deleted" | "role.created" | "role.updated" | "role.deleted" | "role.permission.updated" | "realm.created" | "realm.updated" | "realm.deleted" | "realm.settings.updated" | "webhook.created" | "webhook.updated" | "webhook.deleted" | "client.maintenance.enabled" | "client.maintenance.disabled")
 export type WebhookSubscriber = { id: string, name: WebhookTrigger, webhook_id: string }
 /**
  * A configured webhook subscription.
@@ -937,7 +942,7 @@ export type Paginated_Realm = {
   metadata: PageMetadata;
 }
 export type Paginated_Role = { data: Array<{ client?: (Client | null), client_id?: (string | null), created_at: string, description?: (string | null), id: string, name: string, permissions: Array<string>, realm_id: RealmId, require_mfa: boolean, updated_at: string }>, metadata: PageMetadata }
-export type SecurityEventType = ("login_success" | "login_failure" | "password_reset" | "password_reset_requested" | "password_reset_completed" | "password_imported" | "user_created" | "user_email_verified" | "user_deleted" | "role_assigned" | "role_unassigned" | "role_created" | "role_removed" | "role_updated" | "role_permission_updated" | "client_created" | "client_deleted" | "client_secret_rotated" | "client_secret_viewed" | "client_secret_revoked" | "client_secret_expired" | "realm_config_changed" | "email_not_sent" | "email_sent" | "client_maintenance_enabled" | "client_maintenance_disabled" | "session_created" | "session_revoked" | "identity_provider_link_removed" | "webhook_delivery_exhausted" | "token_exchanged" | "account_selected" | "account_selection_denied" | "device_session_created" | "signing_key_rotated" | "signing_key_revoked" | "trust_anchor_created" | "trust_anchor_updated" | "trust_anchor_deleted" | "realm_exported" | "realm_imported" | "identity_provider_mapper_applied" | "identity_provider_mapper_failed" | "identity_provider_mapper_created" | "identity_provider_mapper_updated" | "identity_provider_mapper_deleted" | "unknown")
+export type SecurityEventType = ("login_success" | "login_failure" | "password_reset" | "password_reset_requested" | "password_reset_completed" | "password_imported" | "user_created" | "user_email_verified" | "user_deleted" | "role_assigned" | "role_unassigned" | "role_created" | "role_removed" | "role_updated" | "role_permission_updated" | "client_created" | "client_deleted" | "client_secret_rotated" | "client_secret_viewed" | "client_secret_revoked" | "client_secret_expired" | "realm_config_changed" | "email_not_sent" | "email_sent" | "client_maintenance_enabled" | "client_maintenance_disabled" | "session_created" | "session_revoked" | "identity_provider_link_removed" | "webhook_delivery_exhausted" | "token_exchanged" | "account_selected" | "account_selection_denied" | "account_lock_started" | "account_lock_permanent" | "account_unlocked" | "device_session_created" | "signing_key_rotated" | "signing_key_revoked" | "trust_anchor_created" | "trust_anchor_updated" | "trust_anchor_deleted" | "realm_exported" | "realm_imported" | "identity_provider_mapper_applied" | "identity_provider_mapper_failed" | "identity_provider_mapper_created" | "identity_provider_mapper_updated" | "identity_provider_mapper_deleted" | "unknown")
 export type SecurityEventId = string
 export type Paginated_SecurityEvent = {
   data: Array<{
@@ -966,7 +971,7 @@ export type Paginated_SecurityEvent = {
   }>;
   metadata: PageMetadata;
 }
-export type Paginated_User = { data: Array<{ client_id?: (string | null), created_at: string, email?: (string | null), email_verified: boolean, enabled: boolean, failed_login_attempts: number, federation_provider_id?: (string | null), firstname?: (string | null), id: string, lastname?: (string | null), locale?: (string | null), locked_until?: (string | null), realm?: (Realm | null), realm_id: RealmId, required_actions: Array<RequiredAction>, roles?: (Array<Role> | null), updated_at: string, username: string }>, metadata: PageMetadata }
+export type Paginated_User = { data: Array<{ client_id?: (string | null), consecutive_lockouts: number, created_at: string, email?: (string | null), email_verified: boolean, enabled: boolean, failed_login_attempts: number, federation_provider_id?: (string | null), first_failed_login_at?: (string | null), first_lockout_at?: (string | null), firstname?: (string | null), id: string, lastname?: (string | null), locale?: (string | null), locked_until?: (string | null), permanently_locked: boolean, permanently_locked_at?: (string | null), realm?: (Realm | null), realm_id: RealmId, required_actions: Array<RequiredAction>, roles?: (Array<Role> | null), updated_at: string, username: string }>, metadata: PageMetadata }
 export type Paginated_UserSessionDto = { data: Array<{ created_at: string, expires_at: string, id: string, ip_address?: (string | null), last_seen_at?: (string | null), persistent: boolean, realm_id: string, user_agent?: (string | null), user_id: string }>, metadata: PageMetadata }
 export type Paginated_Webhook = { data: Array<{ created_at: string, description?: (string | null), effective_retry_policy?: (RetryPolicyOverride | null), endpoint: string, id: string, name?: (string | null), retry_policy?: RetryPolicyOverride, subscribers: Array<WebhookSubscriber>, triggered_at?: (string | null), updated_at: string }>, metadata: PageMetadata }
 export type PasskeyAuthenticateResponse = { login_url: string, status: string }
@@ -1318,15 +1323,20 @@ export type UpdateRealmSettingValidator = Partial<{
   email_verification_enabled: (boolean | null);
   email_verification_template_id: (string | null);
   email_verification_ttl_hours: (number | null);
+  failure_window_seconds: (number | null);
   forgot_password_enabled: (boolean | null);
   id_token_lifetime: (number | null);
+  lock_window_seconds: (number | null);
   lockout_duration_seconds: (number | null);
+  lockout_max_wait_seconds: (number | null);
   lockout_threshold: (number | null);
+  lockout_wait_increment_seconds: (number | null);
   login_aliases: (Array<string> | null);
   magic_link_enabled: (boolean | null);
   magic_link_template_id: (string | null);
   magic_link_ttl: (number | null);
   passkey_enabled: (boolean | null);
+  permanent_lockout_after: (number | null);
   refresh_token_lifetime: (number | null);
   remember_me_enabled: (boolean | null);
   require_certificate_bound_access_tokens: (boolean | null);
@@ -7325,7 +7335,7 @@ export type delete_Revoke_user_session = {
 
     }
 /**
- * Clears the lockout state (failed_login_attempts and locked_until) for the specified user. Requires manage-users permission.
+ * Clears temporary and permanent lockout state, failure/lockout counters, and fixed windows for the specified user. Requires manage-users permission.
  */
 export type post_Unlock_user = {
       method: "POST",
@@ -7469,7 +7479,7 @@ export type get_Fetch_deliveries = {
       requestFormat: "json",
       responseFormat: "json",
       parameters: {
-            query?:  Partial<{ page: number, limit: number, order: ("asc" | "desc"), search: string, event: ("user.created" | "user.email_verified" | "user.updated" | "user.deleted" | "user.role.assigned" | "user.role.unassigned" | "user.bulk_deleted" | "user.credentials.deleted" | "auth.reset_password" | "auth.device_flow.initiated" | "auth.device_flow.denied" | "auth.device_flow.expired" | "client.created" | "client.updated" | "client.deleted" | "client.role.created" | "client.role.updated" | "redirect_uri.created" | "redirect_uri.updated" | "redirect_uri.deleted" | "web_origin.created" | "web_origin.deleted" | "client.saml_config.updated" | "client.saml_attribute_mapper.created" | "client.saml_attribute_mapper.deleted" | "role.created" | "role.updated" | "role.deleted" | "role.permission.updated" | "realm.created" | "realm.updated" | "realm.deleted" | "realm.settings.updated" | "webhook.created" | "webhook.updated" | "webhook.deleted" | "client.maintenance.enabled" | "client.maintenance.disabled"), status: ("pending" | "delivering" | "succeeded" | "failed"), resource_id: string, created_from: string, created_to: string, order_by: ("status" | "attempt_count" | "last_attempt_at" | "created_at" | "updated_at") }>,
+            query?:  Partial<{ page: number, limit: number, order: ("asc" | "desc"), search: string, event: ("user.created" | "user.email_verified" | "user.updated" | "user.deleted" | "user.role.assigned" | "user.role.unassigned" | "user.bulk_deleted" | "user.credentials.deleted" | "user.locked" | "user.unlocked" | "auth.reset_password" | "auth.device_flow.initiated" | "auth.device_flow.denied" | "auth.device_flow.expired" | "client.created" | "client.updated" | "client.deleted" | "client.role.created" | "client.role.updated" | "redirect_uri.created" | "redirect_uri.updated" | "redirect_uri.deleted" | "web_origin.created" | "web_origin.deleted" | "client.saml_config.updated" | "client.saml_attribute_mapper.created" | "client.saml_attribute_mapper.deleted" | "role.created" | "role.updated" | "role.deleted" | "role.permission.updated" | "realm.created" | "realm.updated" | "realm.deleted" | "realm.settings.updated" | "webhook.created" | "webhook.updated" | "webhook.deleted" | "client.maintenance.enabled" | "client.maintenance.disabled"), status: ("pending" | "delivering" | "succeeded" | "failed"), resource_id: string, created_from: string, created_to: string, order_by: ("status" | "attempt_count" | "last_attempt_at" | "created_at" | "updated_at") }>,
         path:  { realm_name: string, webhook_id: string },
 
 
