@@ -55,9 +55,27 @@ export function useLockoutNow(users: readonly (LockoutFields | null | undefined)
 
   useEffect(() => {
     if (earliestExpiryMs === null) return
-    const delay = Math.min(Math.max(earliestExpiryMs - Date.now() + 50, 50), MAX_TIMEOUT_MS)
-    const id = window.setTimeout(() => setNowMs(Date.now()), delay)
-    return () => window.clearTimeout(id)
+    let id: number | undefined
+    const schedule = () => {
+      const remaining = earliestExpiryMs - Date.now()
+      if (remaining <= 0) {
+        setNowMs(Date.now())
+        return
+      }
+      const delay = Math.min(Math.max(remaining + 50, 50), MAX_TIMEOUT_MS)
+      id = window.setTimeout(() => {
+        const now = Date.now()
+        if (now >= earliestExpiryMs) {
+          setNowMs(now)
+        } else {
+          schedule()
+        }
+      }, delay)
+    }
+    schedule()
+    return () => {
+      if (id !== undefined) window.clearTimeout(id)
+    }
   }, [earliestExpiryMs])
 
   return nowMs
