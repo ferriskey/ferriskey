@@ -184,7 +184,16 @@ fn single_audience_introspection_serializes_aud_as_string_and_inactive_is_minima
     rt().block_on(async {
         let server = app.server();
         let resource = "https://billing.example.com";
-        app.set_allowed_resources(&[resource]).await;
+        sqlx::query(
+            "UPDATE realm_settings \
+             SET allowed_resources = array_append(allowed_resources, $2) \
+             WHERE realm_id = $1 AND NOT ($2 = ANY(allowed_resources))",
+        )
+        .bind(app.realm_id)
+        .bind(resource)
+        .execute(&app.pool)
+        .await
+        .expect("allow billing resource");
 
         let client = app
             .client(ClientSpec::confidential().with_service_account())
@@ -236,10 +245,11 @@ fn stored_access_token_introspection_returns_mapped_claims_and_honours_exclusion
 
         sqlx::query(
             "UPDATE realm_settings \
-             SET allowed_resources = array_append(allowed_resources, 'stored-audience') \
-             WHERE realm_id = $1",
+             SET allowed_resources = array_append(allowed_resources, $2) \
+             WHERE realm_id = $1 AND NOT ($2 = ANY(allowed_resources))",
         )
         .bind(app.realm_id)
+        .bind("stored-audience")
         .execute(&app.pool)
         .await
         .expect("allow stored-audience resource");
