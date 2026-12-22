@@ -408,18 +408,50 @@ where
             self.client_repository.create_client(client_request).await?
         };
 
-        let realm_scopes = self
+        let realm_scopes = match self
             .client_scope_repository
             .find_by_realm_id(realm_id)
-            .await?;
+            .await
+        {
+            Ok(scopes) => scopes,
+            Err(err) => {
+                if let Ok(scoped_client) =
+                    ferriskey_domain::realm::scope::Unscoped::new(client.clone()).in_realm(&scope)
+                    && let Err(cleanup_err) =
+                        self.client_repository.delete_by_id(&scoped_client).await
+                {
+                    tracing::warn!(
+                        client_id = %client.id,
+                        error = %cleanup_err,
+                        "failed to clean up newly created client after scope lookup error"
+                    );
+                }
+                return Err(err);
+            }
+        };
 
-        for scope in realm_scopes
+        for default_scope in realm_scopes
             .into_iter()
             .filter(|s| s.default_scope_type == ferriskey_aegis::entities::ScopeType::Default)
         {
-            self.scope_mapping_repository
-                .assign_scope_to_client(client.id, scope.id, true, false)
-                .await?;
+            if let Err(err) = self
+                .scope_mapping_repository
+                .assign_scope_to_client(client.id, default_scope.id, true, false)
+                .await
+            {
+                if let Ok(scoped_client) =
+                    ferriskey_domain::realm::scope::Unscoped::new(client.clone()).in_realm(&scope)
+                    && let Err(cleanup_err) =
+                        self.client_repository.delete_by_id(&scoped_client).await
+                {
+                    tracing::warn!(
+                        client_id = %client.id,
+                        error = %cleanup_err,
+                        "failed to clean up newly created client after scope assignment error"
+                    );
+                }
+                return Err(err);
+            }
         }
 
         self.webhook_repository
@@ -3277,6 +3309,54 @@ mod tests {
                 .expect_err("conflict must propagate");
 
             assert!(matches!(err, CoreError::UserIdAlreadyExists));
+        }
+
+        #[tokio::test]
+        async fn cleans_up_created_client_when_default_scope_assignment_fails() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+
+            let supplied_id = Uuid::new_v4();
+            let created_client = Client {
+                id: supplied_id,
+                ..Client::from_realm_and_client_id(realm.id, "migrated-app".to_string())
+            };
+            let returned_client = created_client.clone();
+            mocks
+                .client
+                .expect_create_client_with_service_account()
+                .times(1)
+                .returning(move |_, _| {
+                    let c = returned_client.clone();
+                    Box::pin(async move { Ok(c) })
+                });
+
+            mocks
+                .client_scope
+                .expect_find_by_realm_id()
+                .times(1)
+                .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+            mocks
+                .client
+                .expect_delete_by_id()
+                .withf(move |scoped| scoped.get().id == supplied_id)
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(()) }));
+            mocks.security_event.expect_store_event().never();
+
+            let mut input = base_input();
+            input.id = Some(supplied_id);
+            input.service_account_enabled = true;
+            input.service_account_user_id = Some(Uuid::new_v4());
+
+            let err = mocks
+                .build()
+                .create_client(identity, input)
+                .await
+                .expect_err("scope lookup failure must propagate after cleanup");
+
+            assert!(matches!(err, CoreError::InternalServerError));
         }
     }
 }

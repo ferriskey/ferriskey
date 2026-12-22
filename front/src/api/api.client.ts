@@ -308,6 +308,7 @@ export type CreateClientValidator = {
   consent_required?: boolean;
   direct_access_grants_enabled?: boolean;
   enabled?: boolean;
+  id?: (string | null);
   jwks?: (ClientJwks | null);
   /**
    * Where a `private_key_jwt` client publishes its JWK set.
@@ -318,7 +319,9 @@ export type CreateClientValidator = {
   protocol?: AuthProtocol;
   public_client?: boolean;
   require_pkce?: boolean;
+  secret?: (string | null);
   service_account_enabled?: boolean;
+  service_account_user_id?: (string | null);
   tls_client_certificate_bound_access_tokens?: boolean;
   token_endpoint_auth_method?: (TokenEndpointAuthMethod | null);
   token_exchange_enabled?: boolean;

@@ -43,7 +43,7 @@ pub struct CreateClientValidator {
     pub service_account_user_id: Option<Uuid>,
     #[serde(default)]
     pub public_client: bool,
-    /// Optional initial client secret for confidential clients: 32 to 96
+    /// Optional initial client secret for confidential clients: 32 to 95
     /// printable ASCII characters, non-blank, and must not start with the
     /// reserved `fk1:` prefix. Rejected on public clients; when omitted on a
     /// confidential client, FerrisKey generates one.

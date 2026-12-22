@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreateClientValidator {
+    #[serde(rename = "id", skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(rename = "client_id", skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
     #[serde(rename = "client_type", skip_serializing_if = "Option::is_none")]
@@ -30,16 +32,24 @@ pub struct CreateClientValidator {
     pub protocol: Option<String>,
     #[serde(rename = "public_client", skip_serializing_if = "Option::is_none")]
     pub public_client: Option<bool>,
+    #[serde(rename = "secret", skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
     #[serde(
         rename = "service_account_enabled",
         skip_serializing_if = "Option::is_none"
     )]
     pub service_account_enabled: Option<bool>,
+    #[serde(
+        rename = "service_account_user_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub service_account_user_id: Option<String>,
 }
 
 impl CreateClientValidator {
     pub fn new() -> CreateClientValidator {
         CreateClientValidator {
+            id: None,
             client_id: None,
             client_type: None,
             direct_access_grants_enabled: None,
@@ -47,7 +57,9 @@ impl CreateClientValidator {
             name: None,
             protocol: None,
             public_client: None,
+            secret: None,
             service_account_enabled: None,
+            service_account_user_id: None,
         }
     }
 }

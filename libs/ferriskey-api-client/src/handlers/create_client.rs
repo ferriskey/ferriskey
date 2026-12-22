@@ -31,7 +31,7 @@ pub struct CreatedClientResponse {
     summary = "Create a new client in a realm",
     description = "Creates a new client within the specified realm. This endpoint allows you to register a new client application that can interact with the realm's resources.",
     responses(
-        (status = 201, body = Client, description = "Client created successfully"),
+        (status = 201, body = CreatedClientResponse, description = "Client created successfully"),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),

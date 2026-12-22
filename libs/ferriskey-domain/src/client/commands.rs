@@ -19,11 +19,11 @@ pub const RESERVED_SECRET_ENVELOPE_PREFIX: &str = "fk1:";
 pub const MIN_SUPPLIED_CLIENT_SECRET_LEN: usize = 32;
 
 /// Longest caller-supplied initial secret accepted at client creation.
-/// A 96-byte plaintext seals under AES-256-GCM to `12 + 96 + 16 = 124` bytes
-/// (166 base64url chars), yielding `171 + key_id.len()` chars for the `fk1:`
+/// A 95-byte plaintext seals under AES-256-GCM to `12 + 95 + 16 = 123` bytes
+/// (164 base64url chars), yielding `169 + key_id.len()` chars for the `fk1:`
 /// envelope — fitting inside `clients.secret VARCHAR(255)` for key IDs up to
-/// 84 characters.
-pub const MAX_SUPPLIED_CLIENT_SECRET_LEN: usize = 96;
+/// 86 characters (above the 85-character key ID maximum).
+pub const MAX_SUPPLIED_CLIENT_SECRET_LEN: usize = 95;
 
 /// Checks a caller-supplied UUID (`id` or `service_account_user_id`) is non-nil.
 ///
@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn supplied_client_secret_accepts_printable_ascii_within_bounds() {
         assert!(validate_supplied_client_secret(&"a".repeat(32)).is_ok());
-        assert!(validate_supplied_client_secret(&"x".repeat(96)).is_ok());
+        assert!(validate_supplied_client_secret(&"x".repeat(95)).is_ok());
         assert!(validate_supplied_client_secret("Ab0!@#$%^&*()-_=+[]{}|;:',.<>/?~ ").is_ok());
     }
 
@@ -346,7 +346,7 @@ mod tests {
         for bad in [
             String::new(),
             "a".repeat(31),
-            "a".repeat(97),
+            "a".repeat(96),
             " ".repeat(32),
             format!("fk1:{}", "a".repeat(32)),
             format!("fk1:kid-a:{}", "a".repeat(32)),
