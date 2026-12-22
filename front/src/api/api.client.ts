@@ -2536,7 +2536,7 @@ export type delete_Revoke_previous_client_secret = {
 
     }
 /**
- * Generates a new secret for a confidential client. The secret it had keeps working for `grace_period_secs` (none by default, 30 days at most) so every deployment can switch over, then stops. Rotating again during that window replaces the previous secret, the older one stops at once. Requires ManageClients (or ManageRealm); rotating the secret of a client whose service account holds permissions the caller lacks is refused with 403. Records a `client_secret_rotated` security event.
+ * Generates a new secret for a confidential client. The secret it had keeps working for `grace_period_secs` (falls back to the realm default grace period when omitted, 30 days at most, capped at the new secret's expiry) so every deployment can switch over, then stops. Rotating again during that window replaces the previous secret, the older one stops at once. Requires ManageClients (or ManageRealm); rotating the secret of a client whose service account holds permissions the caller lacks is refused with 403. Records a `client_secret_rotated` security event.
  */
 export type post_Rotate_client_secret = {
       method: "POST",
