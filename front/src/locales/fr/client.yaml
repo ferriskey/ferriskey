@@ -593,6 +593,7 @@ token_exchange:
     no_scope_cap: Aucune limite de scopes
     impersonation: Usurpation d'identité
     delegation: Délégation
+    refresh_token: Jeton de rafraîchissement
     delete: 'Supprimer la politique pour {{name}}'
   create:
     title: Nouvelle politique d'échange de jetons
@@ -614,6 +615,9 @@ token_exchange:
     delegation:
       label: Autoriser la délégation
       description: Le client peut effectuer un échange avec un actor_token, ce qui ajoute un claim act au jeton.
+    refresh_token:
+      label: Autoriser les jetons de rafraîchissement
+      description: Le client peut demander un jeton de rafraîchissement lié à la session (urn:ietf:params:oauth:token-type:refresh_token). Sa durée de vie est plafonnée par la session SSO de l'utilisateur.
     cancel: Annuler
     submit: Créer la politique
     submitting: Création…

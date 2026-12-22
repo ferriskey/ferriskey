@@ -604,6 +604,7 @@ token_exchange:
     no_scope_cap: 无作用域上限
     impersonation: 模拟
     delegation: 委托
+    refresh_token: 刷新令牌
     delete: '删除 {{name}} 的策略'
   create:
     title: 新建令牌交换策略
@@ -625,6 +626,9 @@ token_exchange:
     delegation:
       label: 允许委托
       description: 客户端可以使用 actor_token 进行交换，令牌中将加入 act 声明。
+    refresh_token:
+      label: 允许刷新令牌
+      description: 客户端可以请求与会话绑定的刷新令牌（urn:ietf:params:oauth:token-type:refresh_token）。有效期受用户的单点登录会话上限约束。
     cancel: 取消
     submit: 创建策略
     submitting: 创建中…

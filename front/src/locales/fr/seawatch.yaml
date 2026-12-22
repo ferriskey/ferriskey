@@ -56,6 +56,7 @@ event:
   identity_provider_mapper_updated: Mapper du fournisseur d'identité modifié
   identity_provider_mapper_deleted: Mapper du fournisseur d'identité supprimé
   token_exchanged: Jeton échangé
+  exchanged_token_refreshed: Jeton échangé rafraîchi
   account_selected: Compte sélectionné
   account_selection_denied: Sélection du compte refusée
   device_session_created: Appareil mémorisé
