@@ -85,7 +85,7 @@ use crate::domain::{
         },
     },
     client::{
-        entities::{Client, ClientRegistrationSource},
+        entities::{Client, ClientRegistrationSource, token_exchange_policy::TokenExchangePolicy},
         ports::{
             ClientRepository, PostLogoutRedirectUriRepository, RedirectUriRepository,
             TokenExchangePolicyRepository,
@@ -4410,6 +4410,7 @@ where
         original_scope: Option<&str>,
         requested_scope: Option<&str>,
         requested_resource: Option<&str>,
+        preloaded_policy: Option<TokenExchangePolicy>,
         preloaded_target: Option<Client>,
     ) -> Result<(Client, Option<String>, UserSession), CoreError> {
         let Some(session) = session else {
@@ -4487,28 +4488,35 @@ where
             ));
         }
 
-        let policy = self
-            .token_exchange_policy_repository
-            .find_by_id(exchange_ctx.policy_id)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?
-            .in_realm(realm)
-            .ok()
-            .flatten()
-            .map(Scoped::into_inner);
+        let policy = match preloaded_policy {
+            Some(policy) => policy,
+            None => {
+                let policy = self
+                    .token_exchange_policy_repository
+                    .find_by_id(exchange_ctx.policy_id)
+                    .await
+                    .map_err(|_| CoreError::InternalServerError)?
+                    .in_realm(realm)
+                    .ok()
+                    .flatten()
+                    .map(Scoped::into_inner);
 
-        let Some(policy) = policy else {
-            self.audit_exchanged_refresh_failure(
-                realm,
-                client,
-                Some(user.id),
-                exchange_ctx,
-                "policy_not_found",
-            )
-            .await;
-            return Err(CoreError::InvalidGrant(
-                "The token exchange policy for this refresh token no longer exists.".to_string(),
-            ));
+                let Some(policy) = policy else {
+                    self.audit_exchanged_refresh_failure(
+                        realm,
+                        client,
+                        Some(user.id),
+                        exchange_ctx,
+                        "policy_not_found",
+                    )
+                    .await;
+                    return Err(CoreError::InvalidGrant(
+                        "The token exchange policy for this refresh token no longer exists."
+                            .to_string(),
+                    ));
+                };
+                policy
+            }
         };
 
         if policy.client_id != client.id
@@ -4727,6 +4735,7 @@ where
 
         let binding = refresh_binding(&client, params.presented_certificate.as_ref());
         let mut successor_scope = None;
+        let mut preloaded_policy = None;
         let mut preloaded_target = None;
 
         // Only pre-read for exchanged (`fkrx_`) tokens or resource-bearing requests,
@@ -4837,6 +4846,7 @@ where
                             .await?,
                         );
 
+                        preloaded_policy = Some(policy);
                         successor_scope = effective;
                     }
                 } else if params.resource.is_some() {
@@ -4951,6 +4961,7 @@ where
                     consumed.scope.as_deref(),
                     params.scope.as_deref(),
                     params.resource.as_deref(),
+                    preloaded_policy,
                     preloaded_target,
                 )
                 .await
@@ -5134,6 +5145,7 @@ where
                     stored.scope.as_deref(),
                     params.scope.as_deref(),
                     params.resource.as_deref(),
+                    None,
                     None,
                 )
                 .await?;
