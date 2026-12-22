@@ -23,12 +23,26 @@ pub struct TokenIntrospectionResponse {
     )]
     pub aud: Option<Option<serde_json::Value>>,
     #[serde(
+        rename = "azp",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub azp: Option<Option<String>>,
+    #[serde(
         rename = "client_id",
         default,
         with = "::serde_with::rust::double_option",
         skip_serializing_if = "Option::is_none"
     )]
     pub client_id: Option<Option<String>>,
+    #[serde(
+        rename = "email",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub email: Option<Option<String>>,
     #[serde(
         rename = "exp",
         default,
@@ -65,6 +79,13 @@ pub struct TokenIntrospectionResponse {
     )]
     pub nbf: Option<Option<i64>>,
     #[serde(
+        rename = "preferred_username",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub preferred_username: Option<Option<String>>,
+    #[serde(
         rename = "realm",
         default,
         with = "::serde_with::rust::double_option",
@@ -78,6 +99,13 @@ pub struct TokenIntrospectionResponse {
         skip_serializing_if = "Option::is_none"
     )]
     pub scope: Option<Option<String>>,
+    #[serde(
+        rename = "sid",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sid: Option<Option<String>>,
     #[serde(
         rename = "sub",
         default,
@@ -99,6 +127,12 @@ pub struct TokenIntrospectionResponse {
         skip_serializing_if = "Option::is_none"
     )]
     pub username: Option<Option<String>>,
+    #[serde(
+        flatten,
+        default,
+        skip_serializing_if = "std::collections::HashMap::is_empty"
+    )]
+    pub additional_claims: std::collections::HashMap<String, serde_json::Value>,
 }
 
 impl TokenIntrospectionResponse {
@@ -106,17 +140,22 @@ impl TokenIntrospectionResponse {
         TokenIntrospectionResponse {
             active,
             aud: None,
+            azp: None,
             client_id: None,
+            email: None,
             exp: None,
             iat: None,
             iss: None,
             jti: None,
             nbf: None,
+            preferred_username: None,
             realm: None,
             scope: None,
+            sid: None,
             sub: None,
             token_type: None,
             username: None,
+            additional_claims: std::collections::HashMap::new(),
         }
     }
 }

@@ -331,12 +331,8 @@ const INTROSPECTION_RESERVED_CLAIMS: &[&str] = &[
     "realm",
 ];
 
-enum IntrospectionMapperClient {
-    Resolved {
-        client_id: Uuid,
-        only_token_scopes: bool,
-    },
-    /// The client whose mappers shaped the token could not be resolved in this
+enum IntrospectionMapperClients {
+    Resolved(Vec<(Uuid, bool)>),
     /// Token was issued without an associated client (e.g. registration or
     /// password reset where `azp` is empty); no client protocol mappers apply.
     Clientless,
@@ -351,7 +347,7 @@ fn clear_unverified_introspection_claims(claims: &mut JwtClaim) {
     claims.email = None;
 }
 
-/// Resolve the client whose protocol mappers shaped `claims`, along with
+/// Resolve the client(s) whose protocol mappers shaped `claims`, along with
 /// whether only scopes named in `claims.scope` ran at issuance.
 ///
 /// - Normal grants carry `[<realm>-realm, "account", ...]` in `aud` (len >= 2)
@@ -360,16 +356,20 @@ fn clear_unverified_introspection_claims(claims: &mut JwtClaim) {
 ///   impersonation without `act`) runs the target client's mappers with
 ///   `only_token_scopes = true` while keeping the requester in `azp` and
 ///   setting `aud = [target.client_id]`.
+/// - When `!has_act` and `aud` matches both `allowed_resources` and an existing
+///   client in the realm, both the target client and `azp` are returned so
+///   neither standard RFC 8707 exclusions nor impersonation exclusions can leak.
 ///
 /// Repository/DB errors are propagated (`Err`). A missing (`NotFound`) or
 /// cross-realm client returns `Unavailable` so introspection fails closed.
-async fn resolve_introspection_mapper_client<C: ClientRepository>(
+async fn resolve_introspection_mapper_clients<C: ClientRepository>(
     client_repository: &C,
     scope: &RealmScope,
     caller: &Client,
     claims: &JwtClaim,
-) -> Result<IntrospectionMapperClient, CoreError> {
+) -> Result<IntrospectionMapperClients, CoreError> {
     let has_act = claims.additional_claims.contains_key("act");
+    let mut resolved: Vec<(Uuid, bool)> = Vec::new();
 
     if claims.aud.len() == 1 {
         let aud = claims.aud[0].as_str();
@@ -381,42 +381,47 @@ async fn resolve_introspection_mapper_client<C: ClientRepository>(
 
         if !aud.is_empty() && aud != claims.azp {
             if aud == caller.client_id {
-                return Ok(IntrospectionMapperClient::Resolved {
-                    client_id: caller.id,
-                    only_token_scopes: true,
-                });
-            }
-            match client_repository
-                .get_by_client_id(aud.to_string(), scope.id())
-                .await
-            {
-                Ok(target) => {
-                    return match target.in_realm(scope) {
-                        Ok(target) => Ok(IntrospectionMapperClient::Resolved {
-                            client_id: target.into_inner().id,
-                            only_token_scopes: true,
-                        }),
-                        Err(_) => Ok(IntrospectionMapperClient::Unavailable),
-                    };
+                resolved.push((caller.id, true));
+                if !(!has_act && is_allowed_resource) {
+                    return Ok(IntrospectionMapperClients::Resolved(resolved));
                 }
-                Err(CoreError::NotFound) if !has_act && is_allowed_resource => {}
-                Err(CoreError::NotFound) => {
-                    return Ok(IntrospectionMapperClient::Unavailable);
+            } else {
+                match client_repository
+                    .get_by_client_id(aud.to_string(), scope.id())
+                    .await
+                {
+                    Ok(target) => match target.in_realm(scope) {
+                        Ok(target) => {
+                            resolved.push((target.into_inner().id, true));
+                            if !(!has_act && is_allowed_resource) {
+                                return Ok(IntrospectionMapperClients::Resolved(resolved));
+                            }
+                        }
+                        Err(_) => return Ok(IntrospectionMapperClients::Unavailable),
+                    },
+                    Err(CoreError::NotFound) if !has_act && is_allowed_resource => {}
+                    Err(CoreError::NotFound) => {
+                        return Ok(IntrospectionMapperClients::Unavailable);
+                    }
+                    Err(err) => return Err(err),
                 }
-                Err(err) => return Err(err),
             }
         }
     }
 
     if claims.azp.is_empty() {
-        return Ok(IntrospectionMapperClient::Clientless);
+        return Ok(if resolved.is_empty() {
+            IntrospectionMapperClients::Clientless
+        } else {
+            IntrospectionMapperClients::Resolved(resolved)
+        });
     }
 
     if claims.azp == caller.client_id {
-        return Ok(IntrospectionMapperClient::Resolved {
-            client_id: caller.id,
-            only_token_scopes: has_act,
-        });
+        if !resolved.iter().any(|(id, _)| *id == caller.id) {
+            resolved.push((caller.id, has_act));
+        }
+        return Ok(IntrospectionMapperClients::Resolved(resolved));
     }
 
     match client_repository
@@ -424,13 +429,16 @@ async fn resolve_introspection_mapper_client<C: ClientRepository>(
         .await
     {
         Ok(issuing_client) => match issuing_client.in_realm(scope) {
-            Ok(issuing_client) => Ok(IntrospectionMapperClient::Resolved {
-                client_id: issuing_client.into_inner().id,
-                only_token_scopes: has_act,
-            }),
-            Err(_) => Ok(IntrospectionMapperClient::Unavailable),
+            Ok(issuing_client) => {
+                let id = issuing_client.into_inner().id;
+                if !resolved.iter().any(|(existing, _)| *existing == id) {
+                    resolved.push((id, has_act));
+                }
+                Ok(IntrospectionMapperClients::Resolved(resolved))
+            }
+            Err(_) => Ok(IntrospectionMapperClients::Unavailable),
         },
-        Err(CoreError::NotFound) => Ok(IntrospectionMapperClient::Unavailable),
+        Err(CoreError::NotFound) => Ok(IntrospectionMapperClients::Unavailable),
         Err(err) => Err(err),
     }
 }
@@ -452,45 +460,40 @@ where
         return Ok(());
     }
 
-    let (mapper_client_id, only_token_scopes) = match resolve_introspection_mapper_client(
-        client_repository,
-        scope,
-        caller,
-        claims,
-    )
-    .await?
-    {
-        IntrospectionMapperClient::Resolved {
-            client_id,
-            only_token_scopes,
-        } => (client_id, only_token_scopes),
-        IntrospectionMapperClient::Clientless => {
-            return Ok(());
-        }
-        IntrospectionMapperClient::Unavailable => {
-            clear_unverified_introspection_claims(claims);
-            return Ok(());
-        }
-    };
+    let mapper_clients =
+        match resolve_introspection_mapper_clients(client_repository, scope, caller, claims).await?
+        {
+            IntrospectionMapperClients::Resolved(clients) => clients,
+            IntrospectionMapperClients::Clientless => {
+                return Ok(());
+            }
+            IntrospectionMapperClients::Unavailable => {
+                clear_unverified_introspection_claims(claims);
+                return Ok(());
+            }
+        };
 
-    let client_scopes = scope_mapping_repository
-        .get_scope_set(mapper_client_id)
-        .await?;
-    let applicable_scopes = client_scopes.applicable(claims.scope.as_deref(), only_token_scopes);
-    let scope_ids: Vec<Uuid> = applicable_scopes.iter().map(|s| s.id).collect();
-    if scope_ids.is_empty() {
-        return Ok(());
+    for (mapper_client_id, only_token_scopes) in mapper_clients {
+        let client_scopes = scope_mapping_repository
+            .get_scope_set(mapper_client_id)
+            .await?;
+        let applicable_scopes =
+            client_scopes.applicable(claims.scope.as_deref(), only_token_scopes);
+        let scope_ids: Vec<Uuid> = applicable_scopes.iter().map(|s| s.id).collect();
+        if scope_ids.is_empty() {
+            continue;
+        }
+
+        let mut mappers_by_scope = protocol_mapper_repository
+            .get_by_scope_ids(&scope_ids)
+            .await?;
+        let all_mappers: Vec<ProtocolMapper> = applicable_scopes
+            .iter()
+            .flat_map(|s| mappers_by_scope.remove(&s.id).unwrap_or_default())
+            .collect();
+
+        filter_claims_for_introspection(&all_mappers, claims);
     }
-
-    let mut mappers_by_scope = protocol_mapper_repository
-        .get_by_scope_ids(&scope_ids)
-        .await?;
-    let all_mappers: Vec<ProtocolMapper> = applicable_scopes
-        .iter()
-        .flat_map(|s| mappers_by_scope.remove(&s.id).unwrap_or_default())
-        .collect();
-
-    filter_claims_for_introspection(&all_mappers, claims);
     Ok(())
 }
 
@@ -10821,9 +10824,10 @@ mod introspection_response_tests {
             assert!(claims.email.is_none());
         }
 
-        // 8. Impersonation tokens (without `act`) whose target client_id also
-        // appears in `allowed_resources` still prefer the existing target client's
-        // mappers instead of falling back to `azp`.
+        // 8. When `!has_act` and `aud` matches both `allowed_resources` and an
+        // existing client in the realm, exclusions from BOTH the target client
+        // and the `azp` client are applied so neither impersonation nor RFC 8707
+        // standard tokens can leak hidden claims.
         {
             let mut realm_with_resource = realm_scope.realm().clone();
             let mut settings = RealmSetting::new(realm_id, Some("RS256".to_string()));
@@ -10833,6 +10837,7 @@ mod introspection_response_tests {
 
             let target = Client::from_realm_and_client_id(realm_id, "billing-api".to_string());
             let target_id = target.id;
+            let caller_id = caller.id;
             let billing_scope = ClientScope::new(
                 realm_id,
                 "billing".to_string(),
@@ -10840,7 +10845,14 @@ mod introspection_response_tests {
                 "openid-connect".to_string(),
             );
             let scope_id = billing_scope.id;
-            let hidden_mapper = ProtocolMapper {
+            let caller_default_scope = ClientScope::new(
+                realm_id,
+                "caller-default".to_string(),
+                None,
+                "openid-connect".to_string(),
+            );
+            let caller_scope_id = caller_default_scope.id;
+            let hidden_target_mapper = ProtocolMapper {
                 id: Uuid::new_v4(),
                 client_scope_id: scope_id,
                 name: "billing-secret".to_string(),
@@ -10852,11 +10864,26 @@ mod introspection_response_tests {
                 }),
                 created_at: Utc::now(),
             };
+            let hidden_caller_mapper = ProtocolMapper {
+                id: Uuid::new_v4(),
+                client_scope_id: caller_scope_id,
+                name: "caller-secret".to_string(),
+                mapper_type: "oidc-hardcoded-claim-mapper".to_string(),
+                config: json!({
+                    "claim.name": "azp_secret_claim",
+                    "claim.value": "caller-only",
+                    "introspection.token.claim": "false"
+                }),
+                created_at: Utc::now(),
+            };
 
             let mut claims = make_claims();
             claims.azp = caller.client_id.clone();
             claims.aud = vec!["billing-api".to_string()];
             claims.scope = Some("billing".to_string());
+            claims
+                .additional_claims
+                .insert("azp_secret_claim".to_string(), json!("caller-only"));
 
             let mut clients = MockClientRepository::new();
             clients
@@ -10881,13 +10908,34 @@ mod introspection_response_tests {
                         })
                     })
                 });
+            scope_mappings
+                .expect_get_scope_set()
+                .withf(move |cid| *cid == caller_id)
+                .times(1)
+                .returning(move |_| {
+                    let s = caller_default_scope.clone();
+                    Box::pin(async move {
+                        Ok(ClientScopeSet {
+                            default: vec![s],
+                            optional: vec![],
+                        })
+                    })
+                });
             let mut protocol_mappers = MockProtocolMapperRepository::new();
             protocol_mappers
                 .expect_get_by_scope_ids()
-                .times(1)
-                .returning(move |_| {
-                    let m = hidden_mapper.clone();
-                    Box::pin(async move { Ok(HashMap::from([(scope_id, vec![m])])) })
+                .times(2)
+                .returning(move |ids| {
+                    let target_m = hidden_target_mapper.clone();
+                    let caller_m = hidden_caller_mapper.clone();
+                    let mut map = HashMap::new();
+                    if ids.contains(&scope_id) {
+                        map.insert(scope_id, vec![target_m]);
+                    }
+                    if ids.contains(&caller_scope_id) {
+                        map.insert(caller_scope_id, vec![caller_m]);
+                    }
+                    Box::pin(async move { Ok(map) })
                 });
 
             filter_introspection_claims_with(
@@ -10899,9 +10947,10 @@ mod introspection_response_tests {
                 &mut claims,
             )
             .await
-            .expect("impersonation target resolved despite allowed_resources overlap");
+            .expect("both target and azp exclusions applied on allowed_resources overlap");
 
             assert!(!claims.additional_claims.contains_key("secret_claim"));
+            assert!(!claims.additional_claims.contains_key("azp_secret_claim"));
         }
     }
 }

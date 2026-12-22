@@ -234,6 +234,16 @@ fn stored_access_token_introspection_returns_mapped_claims_and_honours_exclusion
         )
         .await;
 
+        sqlx::query(
+            "UPDATE realm_settings \
+             SET allowed_resources = array_append(allowed_resources, 'stored-audience') \
+             WHERE realm_id = $1",
+        )
+        .bind(app.realm_id)
+        .execute(&app.pool)
+        .await
+        .expect("allow stored-audience resource");
+
         let opaque_token = format!("stored-access-{}", Uuid::new_v4().simple());
         let token_hash: String = Sha256::digest(opaque_token.as_bytes())
             .iter()

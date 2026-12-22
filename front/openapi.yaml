@@ -6573,6 +6573,7 @@ components:
           type: boolean
     TokenIntrospectionResponse:
       type: object
+      additionalProperties: true
       required:
       - active
       properties:
@@ -6585,7 +6586,15 @@ components:
             items:
               type: string
           - type: 'null'
+        azp:
+          type:
+          - string
+          - 'null'
         client_id:
+          type:
+          - string
+          - 'null'
+        email:
           type:
           - string
           - 'null'
@@ -6612,11 +6621,19 @@ components:
           - integer
           - 'null'
           format: int64
+        preferred_username:
+          type:
+          - string
+          - 'null'
         realm:
           type:
           - string
           - 'null'
         scope:
+          type:
+          - string
+          - 'null'
+        sid:
           type:
           - string
           - 'null'
