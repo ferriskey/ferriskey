@@ -454,7 +454,8 @@ where
             }
         }
 
-        self.webhook_repository
+        if let Err(err) = self
+            .webhook_repository
             .notify(
                 realm_id,
                 WebhookPayload::new(
@@ -463,16 +464,31 @@ where
                     Some(client.clone()),
                 ),
             )
-            .await?;
+            .await
+        {
+            tracing::warn!(
+                client_id = %client.id,
+                error = %err,
+                "failed to deliver ClientCreated webhook after client creation"
+            );
+        }
 
-        self.security_event_repository
+        if let Err(err) = self
+            .security_event_repository
             .store_event(SecurityEvent::new(
                 realm_id,
                 SecurityEventType::ClientCreated,
                 EventStatus::Success,
                 identity.id(),
             ))
-            .await?;
+            .await
+        {
+            tracing::warn!(
+                client_id = %client.id,
+                error = %err,
+                "failed to record ClientCreated security event after client creation"
+            );
+        }
 
         Ok(client)
     }

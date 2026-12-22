@@ -78,6 +78,8 @@ pub mod create_webhook_response;
 pub use self::create_webhook_response::CreateWebhookResponse;
 pub mod create_webhook_validator;
 pub use self::create_webhook_validator::CreateWebhookValidator;
+pub mod created_client_response;
+pub use self::created_client_response::CreatedClientResponse;
 pub mod credential_data_overview;
 pub use self::credential_data_overview::CredentialDataOverview;
 pub mod credential_data_overview_one_of;

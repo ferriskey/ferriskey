@@ -12,6 +12,10 @@ use thiserror::Error;
 
 const ENVELOPE_PREFIX: &str = RESERVED_SECRET_ENVELOPE_PREFIX;
 const KEY_LEN: usize = 32;
+/// Maximum length of a keyring key identifier. Together with `MAX_SUPPLIED_CLIENT_SECRET_LEN`
+/// (95 bytes -> 164 base64url chars) and the `fk1:<id>:` framing (5 bytes), this guarantees
+/// sealed client secrets never exceed `clients.secret VARCHAR(255)` (`5 + 86 + 164 = 255`).
+pub const MAX_KEY_ID_LEN: usize = 86;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SecretCipherError {
@@ -66,6 +70,7 @@ fn aad(purpose: &str, context: &str) -> Vec<u8> {
 
 fn valid_key_id(id: &str) -> bool {
     !id.is_empty()
+        && id.len() <= MAX_KEY_ID_LEN
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
@@ -92,7 +97,7 @@ impl SecretCipher {
 
             if !valid_key_id(id) {
                 return Err(SecretCipherError::InvalidKeyRing(format!(
-                    "key id {id:?} may only hold letters, digits, '-' and '_'"
+                    "key id {id:?} must be 1..={MAX_KEY_ID_LEN} ASCII letters, digits, '-' or '_'"
                 )));
             }
 
@@ -405,10 +410,10 @@ mod tests {
     fn max_supplied_client_secret_sealed_with_long_key_id_fits_in_varchar_255() {
         use ferriskey_domain::client::commands::MAX_SUPPLIED_CLIENT_SECRET_LEN;
 
-        let long_key_id = "k".repeat(84);
+        let long_key_id = "k".repeat(MAX_KEY_ID_LEN);
         let key_material = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
         let ring = SecretCipher::from_config(&format!("{long_key_id}:{key_material}"))
-            .expect("84-char key id is valid");
+            .expect("86-char key id is valid");
         let plaintext = "s".repeat(MAX_SUPPLIED_CLIENT_SECRET_LEN);
         let sealed = ring
             .seal(
@@ -425,5 +430,15 @@ mod tests {
             sealed.len()
         );
         assert_eq!(sealed.len(), 255);
+    }
+
+    #[test]
+    fn key_id_longer_than_max_len_is_rejected() {
+        let too_long = "k".repeat(MAX_KEY_ID_LEN + 1);
+        let key_material = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        assert!(matches!(
+            SecretCipher::from_config(&format!("{too_long}:{key_material}")),
+            Err(SecretCipherError::InvalidKeyRing(_))
+        ));
     }
 }

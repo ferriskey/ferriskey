@@ -17,6 +17,13 @@ pub struct ApiErrorResponse {
     pub code: String,
     #[serde(rename = "message")]
     pub message: String,
+    #[serde(
+        rename = "reason",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<Option<String>>,
     #[serde(rename = "status")]
     pub status: i32,
 }
@@ -26,6 +33,7 @@ impl ApiErrorResponse {
         ApiErrorResponse {
             code,
             message,
+            reason: None,
             status,
         }
     }

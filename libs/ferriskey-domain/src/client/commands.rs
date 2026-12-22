@@ -21,8 +21,8 @@ pub const MIN_SUPPLIED_CLIENT_SECRET_LEN: usize = 32;
 /// Longest caller-supplied initial secret accepted at client creation.
 /// A 95-byte plaintext seals under AES-256-GCM to `12 + 95 + 16 = 123` bytes
 /// (164 base64url chars), yielding `169 + key_id.len()` chars for the `fk1:`
-/// envelope — fitting inside `clients.secret VARCHAR(255)` for key IDs up to
-/// 86 characters (above the 85-character key ID maximum).
+/// envelope — fitting inside `clients.secret VARCHAR(255)` for all valid key IDs
+/// up to `MAX_KEY_ID_LEN` (86 characters).
 pub const MAX_SUPPLIED_CLIENT_SECRET_LEN: usize = 95;
 
 /// Checks a caller-supplied UUID (`id` or `service_account_user_id`) is non-nil.

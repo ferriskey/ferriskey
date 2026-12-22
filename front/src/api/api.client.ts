@@ -2335,10 +2335,11 @@ export type post_Create_client = {
 
         body:  Schemas.CreateClientValidator,
           }
-      responses: {201: Schemas.Client,
+      responses: {201: Schemas.Client & { client_secret?: string | null },
 400: Schemas.ApiErrorResponse,
 401: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
 },
 
     }
