@@ -18,7 +18,8 @@ pub use mapper::{
 };
 pub use ports::{IdentityProviderPolicy, IdentityProviderRepository, IdentityProviderService};
 pub use value_objects::{
-    CreateIdentityProviderRequest, IdentityProviderConfigPatch, UpdateIdentityProviderRequest,
+    CreateIdentityProviderRequest, DEFAULT_EMAIL_VERIFIED_CLAIM, IdentityProviderConfigPatch,
+    UpdateIdentityProviderRequest, normalize_provider_config, validate_email_verified_claim,
 };
 
 pub mod policies;

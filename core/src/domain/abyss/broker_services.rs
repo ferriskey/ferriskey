@@ -411,7 +411,8 @@ where
             let claims = self
                 .verify_id_token(id_token, config, expected_nonce)
                 .await?;
-            let from_token = user_info_from_claims(claims)?;
+            let email_verified_claim = config.email_verified_claim();
+            let from_token = user_info_from_claims(claims, email_verified_claim)?;
             let email_needs_userinfo = from_token.email_verified.is_none();
 
             let Some(userinfo_url) = &config.userinfo_url else {
@@ -427,6 +428,7 @@ where
                     userinfo_url,
                     &token_response.access_token,
                     config.provider_id.as_deref(),
+                    Some(email_verified_claim),
                 )
                 .await;
             return Ok(match fetched {
@@ -454,6 +456,7 @@ where
                     userinfo_url,
                     &token_response.access_token,
                     config.provider_id.as_deref(),
+                    Some(config.email_verified_claim()),
                 )
                 .await
                 .map(complete);
@@ -560,14 +563,19 @@ fn verify_id_token_against_jwks(
     Ok(claims)
 }
 
-fn user_info_from_claims(claims: serde_json::Value) -> Result<BrokeredUserInfo, CoreError> {
+fn user_info_from_claims(
+    claims: serde_json::Value,
+    email_verified_claim: &str,
+) -> Result<BrokeredUserInfo, CoreError> {
     let mut info = BrokeredUserInfo {
         subject: claims["sub"]
             .as_str()
             .ok_or(CoreError::InvalidIdToken)?
             .to_string(),
         email: claims["email"].as_str().map(|s| s.to_string()),
-        email_verified: BrokeredUserInfo::email_verified_claim(&claims["email_verified"]),
+        email_verified: claims
+            .get(email_verified_claim)
+            .and_then(BrokeredUserInfo::email_verified_claim),
         name: claims["name"].as_str().map(|s| s.to_string()),
         given_name: claims["given_name"].as_str().map(|s| s.to_string()),
         family_name: claims["family_name"].as_str().map(|s| s.to_string()),
@@ -3464,8 +3472,11 @@ mod mapper_step_tests {
 
     #[test]
     fn id_token_claims_are_kept_whole() {
-        let info =
-            user_info_from_claims(json!({"sub": "42", "groups": ["g"], "n": {"a": 1}})).unwrap();
+        let info = user_info_from_claims(
+            json!({"sub": "42", "groups": ["g"], "n": {"a": 1}}),
+            "email_verified",
+        )
+        .unwrap();
 
         assert_eq!(
             info.claims.get(&ClaimPath::try_from("n.a").unwrap()),
@@ -3548,6 +3559,7 @@ mod mapper_step_tests {
             _userinfo_url: &str,
             _access_token: &str,
             _provider_id: Option<&str>,
+            _email_verified_claim: Option<&str>,
         ) -> Result<BrokeredUserInfo, CoreError> {
             Err(CoreError::InternalServerError)
         }
@@ -3758,6 +3770,7 @@ mod mapper_step_tests {
             _userinfo_url: &str,
             _access_token: &str,
             _provider_id: Option<&str>,
+            _email_verified_claim: Option<&str>,
         ) -> Result<BrokeredUserInfo, CoreError> {
             self.userinfo_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -3942,5 +3955,368 @@ mod mapper_step_tests {
             stored[0].details.as_ref().unwrap()["reason"],
             "userinfo_failed"
         );
+    }
+
+    struct ClaimCapturingOAuth {
+        jwks: serde_json::Value,
+        userinfo_json: Option<serde_json::Value>,
+        requested_claims: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    }
+
+    impl OAuthClient for ClaimCapturingOAuth {
+        async fn exchange_code(
+            &self,
+            _token_url: &str,
+            _code: &str,
+            _redirect_uri: &str,
+            _client_id: &str,
+            _client_secret: &str,
+            _code_verifier: Option<&str>,
+        ) -> Result<OAuthTokenResponse, CoreError> {
+            Err(CoreError::InternalServerError)
+        }
+
+        async fn fetch_userinfo(
+            &self,
+            _userinfo_url: &str,
+            _access_token: &str,
+            _provider_id: Option<&str>,
+            email_verified_claim: Option<&str>,
+        ) -> Result<BrokeredUserInfo, CoreError> {
+            self.requested_claims
+                .lock()
+                .unwrap()
+                .push(email_verified_claim.map(str::to_string));
+
+            let Some(json) = &self.userinfo_json else {
+                return Err(CoreError::IdpUserInfoFailed("missing userinfo".to_string()));
+            };
+
+            let claim_name = email_verified_claim
+                .filter(|c| !c.is_empty())
+                .unwrap_or("email_verified");
+
+            let mut info = BrokeredUserInfo {
+                subject: json["sub"].as_str().unwrap_or_default().to_string(),
+                email: json["email"].as_str().map(str::to_string),
+                email_verified: json
+                    .get(claim_name)
+                    .and_then(BrokeredUserInfo::email_verified_claim),
+                ..Default::default()
+            };
+            if let serde_json::Value::Object(map) = json.clone() {
+                info.claims = UpstreamClaims::new(map);
+            }
+            Ok(info)
+        }
+
+        async fn fetch_jwks(&self, _jwks_url: &str) -> Result<serde_json::Value, CoreError> {
+            Ok(self.jwks.clone())
+        }
+    }
+
+    fn signed_id_token_with_claims(extra: serde_json::Value) -> (String, serde_json::Value) {
+        use ferriskey_security::jwt::entities::JwtKeyPair;
+
+        let (private_pem, public_pem) = JwtKeyPair::generate().unwrap();
+        let pair =
+            JwtKeyPair::from_pem(&private_pem, &public_pem, "", Uuid::nil(), Uuid::nil()).unwrap();
+        let public = pair.to_jwk_key().unwrap();
+        let jwks = json!({"keys": [{
+            "kty": "RSA", "use": "sig", "kid": "k", "alg": "RS256",
+            "n": public.n, "e": public.e,
+        }]});
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some("k".to_string());
+        let mut body = json!({
+            "sub": "42",
+            "iss": ISSUER,
+            "aud": AUDIENCE,
+            "exp": (Utc::now() + chrono::Duration::minutes(5)).timestamp(),
+            "iat": Utc::now().timestamp(),
+        });
+        if let (Some(target), Some(source)) = (body.as_object_mut(), extra.as_object()) {
+            for (k, v) in source {
+                target.insert(k.clone(), v.clone());
+            }
+        }
+        (
+            jsonwebtoken::encode(&header, &body, &pair.encoding_key).unwrap(),
+            jwks,
+        )
+    }
+
+    fn oauth_config_with_claim(
+        email_verified_claim: Option<&str>,
+        with_id_token_validation: bool,
+    ) -> OAuthProviderConfig {
+        let mut raw = json!({
+            "client_id": AUDIENCE,
+            "client_secret": "s",
+            "authorization_url": "https://idp.example.com/authorize",
+            "token_url": "https://idp.example.com/token",
+            "userinfo_url": "https://idp.example.com/userinfo",
+            "scopes": ["openid", "email"],
+        });
+        if with_id_token_validation {
+            raw["jwks_url"] = json!("https://idp.example.com/jwks");
+            raw["issuer"] = json!(ISSUER);
+        }
+        if let Some(claim) = email_verified_claim {
+            raw["email_verified_claim"] = json!(claim);
+        }
+        OAuthProviderConfig::try_from(raw).unwrap()
+    }
+
+    async fn run_extract_and_link(
+        config: &OAuthProviderConfig,
+        id_token_claims: Option<serde_json::Value>,
+        userinfo_json: Option<serde_json::Value>,
+        trust_email: bool,
+        local_email_verified: bool,
+    ) -> (BrokeredUserInfo, bool, Vec<Option<String>>) {
+        let (id_token, jwks) = match id_token_claims {
+            Some(claims) => {
+                let (token, jwks) = signed_id_token_with_claims(claims);
+                (Some(token), jwks)
+            }
+            None => (None, json!({"keys": []})),
+        };
+
+        let scope = scope();
+        let idp = provider(&scope, trust_email);
+        let mut local = create_test_user_with_realm(scope.realm());
+        local.email = Some("jane@example.com".to_string());
+        local.email_verified = local_email_verified;
+        let local_id = local.id;
+
+        let created_user = create_test_user_with_realm(scope.realm());
+        let mut users = MockUserRepository::new();
+        let found = local.clone();
+        users.expect_get_by_email().returning(move |_, _| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        });
+        users.expect_create_user().returning(move |_| {
+            let created_user = created_user.clone();
+            Box::pin(async move { Ok(created_user) })
+        });
+
+        let requested_claims = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let broker = BrokerServiceImpl::new(
+            Arc::new(MockRealmRepository::new()),
+            Arc::new(MockIdentityProviderRepository::new()),
+            Arc::new(NoBrokerSessions),
+            Arc::new(created_link()),
+            Arc::new(MockClientRepository::new()),
+            Arc::new(MockRedirectUriRepository::new()),
+            Arc::new(users),
+            Arc::new(MockAuthSessionRepository::new()),
+            Arc::new(ClaimCapturingOAuth {
+                jwks,
+                userinfo_json,
+                requested_claims: Arc::clone(&requested_claims),
+            }),
+            Arc::new(MockLoginAdmissionPort::new()),
+            Arc::new(MockSsoSessionPort::new()),
+            Arc::new(MockIdentityProviderMapperRepository::new()),
+            Arc::new(MockSecurityEventRepository::new()),
+            FlowRecorder::disabled(),
+        );
+
+        let tokens = OAuthTokenResponse {
+            access_token: "at".to_string(),
+            token_type: "Bearer".to_string(),
+            expires_in: None,
+            refresh_token: None,
+            id_token,
+            scope: None,
+        };
+
+        let info = broker
+            .extract_user_info(config, &tokens, None)
+            .await
+            .unwrap();
+        let resolved = broker
+            .find_or_create_user(&scope, &idp, &info, Some("at"))
+            .await
+            .unwrap();
+        let linked_silently = !resolved.is_new && resolved.user.id == local_id;
+        let seen_claims = requested_claims.lock().unwrap().clone();
+        (info, linked_silently, seen_claims)
+    }
+
+    #[tokio::test]
+    async fn default_email_verified_claim_keeps_existing_linking_behavior() {
+        let config = oauth_config_with_claim(None, true);
+
+        let (verified, linked, userinfo_calls) = run_extract_and_link(
+            &config,
+            Some(json!({"email": "jane@example.com", "email_verified": true})),
+            None,
+            true,
+            true,
+        )
+        .await;
+        assert_eq!(verified.email_verified, Some(true));
+        assert!(linked);
+        assert!(userinfo_calls.is_empty());
+
+        let (unconfigured_xms, linked, userinfo_calls) = run_extract_and_link(
+            &config,
+            Some(json!({"email": "jane@example.com", "xms_edov": true})),
+            Some(json!({"sub": "42", "email": "jane@example.com", "xms_edov": true})),
+            true,
+            true,
+        )
+        .await;
+        assert_eq!(unconfigured_xms.email_verified, None);
+        assert!(!linked);
+        assert_eq!(userinfo_calls, vec![Some("email_verified".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn custom_xms_edov_claim_in_id_token_links_silently_for_bool_and_string_true() {
+        let config = oauth_config_with_claim(Some("xms_edov"), true);
+
+        for value in [json!(true), json!("true"), json!(" TRUE ")] {
+            let (info, linked, userinfo_calls) = run_extract_and_link(
+                &config,
+                Some(json!({"email": "jane@example.com", "xms_edov": value})),
+                None,
+                true,
+                true,
+            )
+            .await;
+
+            assert_eq!(info.email_verified, Some(true), "value={value}");
+            assert!(linked, "value={value} must link silently");
+            assert!(userinfo_calls.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_xms_edov_claim_false_or_missing_in_id_token_does_not_link_silently() {
+        let config = oauth_config_with_claim(Some("xms_edov"), true);
+
+        // Explicitly false (even when standard email_verified is true)
+        let (false_info, linked, userinfo_calls) = run_extract_and_link(
+            &config,
+            Some(json!({
+                "email": "jane@example.com",
+                "email_verified": true,
+                "xms_edov": false
+            })),
+            Some(json!({"sub": "42", "email": "jane@example.com", "xms_edov": true})),
+            true,
+            true,
+        )
+        .await;
+        assert_eq!(false_info.email_verified, Some(false));
+        assert!(!linked);
+        assert!(userinfo_calls.is_empty());
+
+        // Missing from both ID token and userinfo (even when email_verified is true)
+        let (missing_info, linked, userinfo_calls) = run_extract_and_link(
+            &config,
+            Some(json!({"email": "jane@example.com", "email_verified": true})),
+            Some(json!({"sub": "42", "email": "jane@example.com", "email_verified": true})),
+            true,
+            true,
+        )
+        .await;
+        assert_eq!(missing_info.email_verified, None);
+        assert!(!linked);
+        assert_eq!(userinfo_calls, vec![Some("xms_edov".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn custom_xms_edov_claim_still_requires_trust_email_and_verified_local_email() {
+        let config = oauth_config_with_claim(Some("xms_edov"), true);
+
+        let (info_untrusted, linked_untrusted, _) = run_extract_and_link(
+            &config,
+            Some(json!({"email": "jane@example.com", "xms_edov": true})),
+            None,
+            false,
+            true,
+        )
+        .await;
+        assert_eq!(info_untrusted.email_verified, Some(true));
+        assert!(!linked_untrusted);
+
+        let (info_local_unverified, linked_local_unverified, _) = run_extract_and_link(
+            &config,
+            Some(json!({"email": "jane@example.com", "xms_edov": true})),
+            None,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(info_local_unverified.email_verified, Some(true));
+        assert!(!linked_local_unverified);
+    }
+
+    #[tokio::test]
+    async fn custom_xms_edov_claim_works_via_userinfo_completion_after_id_token() {
+        let config = oauth_config_with_claim(Some("xms_edov"), true);
+
+        for value in [json!(true), json!("true")] {
+            let (info, linked, userinfo_calls) = run_extract_and_link(
+                &config,
+                Some(json!({"email": "jane@example.com"})),
+                Some(json!({"sub": "42", "email": "jane@example.com", "xms_edov": value})),
+                true,
+                true,
+            )
+            .await;
+
+            assert_eq!(info.email_verified, Some(true), "value={value}");
+            assert!(linked, "value={value} must link silently");
+            assert_eq!(userinfo_calls, vec![Some("xms_edov".to_string())]);
+        }
+
+        let (false_info, linked, userinfo_calls) = run_extract_and_link(
+            &config,
+            Some(json!({"email": "jane@example.com"})),
+            Some(json!({"sub": "42", "email": "jane@example.com", "xms_edov": false})),
+            true,
+            true,
+        )
+        .await;
+        assert_eq!(false_info.email_verified, Some(false));
+        assert!(!linked);
+        assert_eq!(userinfo_calls, vec![Some("xms_edov".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn custom_xms_edov_claim_works_via_pure_userinfo_fallback_without_id_token() {
+        let config = oauth_config_with_claim(Some("xms_edov"), false);
+
+        for value in [json!(true), json!("true")] {
+            let (info, linked, userinfo_calls) = run_extract_and_link(
+                &config,
+                None,
+                Some(json!({"sub": "42", "email": "jane@example.com", "xms_edov": value})),
+                true,
+                true,
+            )
+            .await;
+
+            assert_eq!(info.email_verified, Some(true), "value={value}");
+            assert!(linked, "value={value} must link silently");
+            assert_eq!(userinfo_calls, vec![Some("xms_edov".to_string())]);
+        }
+
+        for body in [
+            json!({"sub": "42", "email": "jane@example.com", "xms_edov": false}),
+            json!({"sub": "42", "email": "jane@example.com", "email_verified": true}),
+        ] {
+            let (_, linked, userinfo_calls) =
+                run_extract_and_link(&config, None, Some(body.clone()), true, true).await;
+
+            assert!(!linked, "body={body} must not link silently");
+            assert_eq!(userinfo_calls, vec![Some("xms_edov".to_string())]);
+        }
     }
 }
