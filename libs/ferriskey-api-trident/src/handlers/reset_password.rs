@@ -138,6 +138,7 @@ pub async fn reset_password_with_token(
             base_url,
             client_id: None,
             scope: None,
+            browser_login_completed: false,
         })
         .await?;
 

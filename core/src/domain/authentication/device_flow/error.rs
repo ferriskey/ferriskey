@@ -64,6 +64,11 @@ pub enum DeviceFlowError {
     #[error("token issuance failed: {0}")]
     TokenIssuance(String),
 
+    /// Policy refused to mint tokens for an approved session (disabled
+    /// account, pending required action, client under maintenance).
+    #[error("token issuance refused: {0}")]
+    IssuanceRefused(String),
+
     #[error("a client certificate is required")]
     CertificateRequired,
 
@@ -91,6 +96,7 @@ impl From<DeviceFlowError> for CoreError {
             }
             DeviceFlowError::UserCodeGenerationExhausted => CoreError::InternalServerError,
             DeviceFlowError::TokenIssuance(msg) => CoreError::TokenGenerationError(msg),
+            DeviceFlowError::IssuanceRefused(reason) => CoreError::Forbidden(reason),
             DeviceFlowError::CertificateRequired => CoreError::InvalidRequest,
             DeviceFlowError::Repository(err) => err.into(),
         }
