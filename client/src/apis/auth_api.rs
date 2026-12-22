@@ -29,6 +29,7 @@ pub enum AuthHandlerError {
 pub enum AuthenticateError {
     Status400(models::ApiError),
     Status401(models::ApiError),
+    Status429(models::ApiErrorResponse),
     Status500(models::ApiError),
     UnknownValue(serde_json::Value),
 }
@@ -41,6 +42,7 @@ pub enum BurnRecoveryCodeError {
     Status401(models::ApiErrorResponse),
     Status403(models::ApiErrorResponse),
     Status404(models::ApiErrorResponse),
+    Status429(models::ApiErrorResponse),
     Status500(models::ApiErrorResponse),
     UnknownValue(serde_json::Value),
 }
@@ -51,6 +53,7 @@ pub enum BurnRecoveryCodeError {
 pub enum ChallengeOtpError {
     Status400(models::ApiErrorResponse),
     Status401(models::ApiErrorResponse),
+    Status429(models::ApiErrorResponse),
     Status500(models::ApiErrorResponse),
     UnknownValue(serde_json::Value),
 }

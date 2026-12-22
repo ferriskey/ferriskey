@@ -99,7 +99,7 @@ export type RealmMaintenanceWhitelistEntry = { created_at: string, id: string, r
 export type AddRealmWhitelistEntryResponse = { data: RealmMaintenanceWhitelistEntry }
 export type AddWhitelistEntryValidator = Partial<{ role_id: (string | null), user_id: (string | null) }>
 export type ValidationError = { code: string, field: string, message: string }
-export type ApiError = ({ InternalServerError: string } | { UnProcessableEntity: Array<ValidationError> } | { NotFound: string } | { Unauthorized: string } | { Forbidden: string } | { BadRequest: string } | { Conflict: string } | { ServiceUnavailable: string } | {
+export type ApiError = ({ InternalServerError: string } | { UnProcessableEntity: Array<ValidationError> } | { NotFound: string } | { Unauthorized: string } | { Forbidden: string } | { BadRequest: string } | { Conflict: string } | { ServiceUnavailable: string } | { TooManyRequests: { body: string, retry_after_seconds: number } } | {
   /**
    * RFC 6749 §5.2 OAuth2 error response
    */
@@ -4064,6 +4064,7 @@ export type post_Authenticate = {
       responses: {200: Schemas.AuthenticateResponse,
 400: Schemas.ApiError,
 401: Schemas.ApiError,
+429: Schemas.ApiErrorResponse,
 500: Schemas.ApiError,
 },
 
@@ -4088,6 +4089,7 @@ export type post_Burn_recovery_code = {
 401: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
 404: Schemas.ApiErrorResponse,
+429: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
@@ -4110,6 +4112,7 @@ export type post_Challenge_otp = {
       responses: {200: Schemas.ChallengeOtpResponse,
 400: Schemas.ApiErrorResponse,
 401: Schemas.ApiErrorResponse,
+429: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
@@ -6816,6 +6819,7 @@ export type post_Request_elevation = {
 403: Schemas.ApiErrorResponse,
 404: Schemas.ApiErrorResponse,
 409: Schemas.ApiErrorResponse,
+429: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
