@@ -1,6 +1,6 @@
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, EntityTrait,
-    QueryFilter, QueryTrait, Select, TransactionTrait,
+    PaginatorTrait, QueryFilter, QuerySelect, QueryTrait, Select, TransactionTrait,
 };
 
 use crate::{
@@ -297,12 +297,33 @@ impl RealmRepository for PostgresRealmRepository {
         password_login_enabled: Option<bool>,
         password_login_exempt_role_id: Option<Option<Uuid>>,
     ) -> Result<RealmSetting, CoreError> {
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+
         let realm_setting = crate::entity::realm_settings::Entity::find()
             .filter(crate::entity::realm_settings::Column::RealmId.eq::<Uuid>(realm_id.into()))
-            .one(&self.db)
+            .lock_exclusive()
+            .one(&txn)
             .await
             .map_err(|_| CoreError::InternalServerError)?
             .ok_or(CoreError::NotFound)?;
+
+        if password_login_enabled == Some(false) {
+            let enabled_idps = crate::entity::identity_providers::Entity::find()
+                .filter(
+                    crate::entity::identity_providers::Column::RealmId.eq::<Uuid>(realm_id.into()),
+                )
+                .filter(crate::entity::identity_providers::Column::Enabled.eq(true))
+                .count(&txn)
+                .await
+                .map_err(|_| CoreError::InternalServerError)?;
+            if enabled_idps == 0 {
+                return Err(CoreError::PasswordLoginRequiresIdentityProvider);
+            }
+        }
 
         let mut realm_setting: crate::entity::realm_settings::ActiveModel = realm_setting.into();
 
@@ -476,12 +497,6 @@ impl RealmRepository for PostgresRealmRepository {
         if let Some(exempt_role_id) = password_login_exempt_role_id {
             realm_setting.password_login_exempt_role_id = Set(exempt_role_id);
         }
-
-        let txn = self
-            .db
-            .begin()
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
 
         let realm_setting = realm_setting
             .update(&txn)
