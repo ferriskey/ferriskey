@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 pub struct TokenIntrospectionResponse {
     #[serde(rename = "active")]
     pub active: bool,
+    /// Audience claim (string or array of strings per RFC 7662 §2.2).
     #[serde(
         rename = "aud",
         default,
