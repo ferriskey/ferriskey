@@ -9,7 +9,6 @@ use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateU
 use ferriskey_domain::device_session::entities::SelectedAccount;
 use ferriskey_security::SecurityError;
 use ferriskey_security::crypto::password_check::verify_password_credential;
-use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::ports::KeyStoreRepository;
 use ferriskey_security::jwt::token::{Expiry, JWT_TYP};
 use serde::Serialize;
@@ -1715,7 +1714,7 @@ where
     async fn generate_token(&self, claims: JwtClaim, realm_id: RealmId) -> Result<Jwt, CoreError> {
         let jwt_key_pair = self
             .keystore_repository
-            .get_or_generate_key(realm_id, SigningAlgorithm::Rs256)
+            .get_signing_key(realm_id)
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
@@ -2441,7 +2440,7 @@ where
     ) -> Result<SignedAccessToken, CoreError> {
         let key = self
             .keystore_repository
-            .get_or_generate_key(input.realm.id(), SigningAlgorithm::Rs256)
+            .get_signing_key(input.realm.id())
             .instrument(info_span!("auth.create_jwt.key"))
             .await
             .map_err(|_| CoreError::InternalServerError)?;
@@ -2705,7 +2704,7 @@ where
     ) -> Result<Jwt, CoreError> {
         let jwt_key_pair = self
             .keystore_repository
-            .get_or_generate_key(realm_id, SigningAlgorithm::Rs256)
+            .get_signing_key(realm_id)
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 

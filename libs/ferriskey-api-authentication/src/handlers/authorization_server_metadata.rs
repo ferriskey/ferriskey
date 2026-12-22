@@ -6,6 +6,7 @@ use ferriskey_api_core::app_state::AppState;
 use ferriskey_api_core::args::ServerArgs;
 use ferriskey_api_core::url::{FullUrl, root_scoped_base_url};
 use ferriskey_core::domain::authentication::client_assertion::entities::assertion_signing_algorithms;
+use ferriskey_core::domain::authentication::ports::AuthService;
 use ferriskey_core::domain::client::entities::auth_method::TokenEndpointAuthMethod;
 use ferriskey_core::domain::realm::ports::RealmService;
 use serde::{Deserialize, Serialize};
@@ -97,6 +98,8 @@ pub struct AuthorizationServerMetadata {
     pub code_challenge_methods_supported: Vec<String>,
     pub token_endpoint_auth_methods_supported: Vec<String>,
     pub token_endpoint_auth_signing_alg_values_supported: Vec<String>,
+    /// The algorithms of the keys the realm publishes.
+    pub id_token_signing_alg_values_supported: Vec<String>,
     pub authorization_response_iss_parameter_supported: bool,
     /// RFC 9470: the `acr` values a client may request.
     pub acr_values_supported: Vec<String>,
@@ -111,6 +114,21 @@ pub struct AuthorizationServerMetadata {
     pub mtls_endpoint_aliases: Option<MtlsEndpointAliases>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_client_certificate_bound_access_tokens: Option<bool>,
+}
+
+/// The algorithms of the keys in the JWKS of the realm, RS256 first.
+pub(crate) async fn published_signing_algorithms(
+    state: &AppState,
+    realm_name: String,
+) -> Result<Vec<String>, ApiError> {
+    let mut algorithms = Vec::new();
+    for key in state.service.get_certs(realm_name).await? {
+        if !algorithms.iter().any(|known| known == key.alg()) {
+            algorithms.push(key.alg().to_string());
+        }
+    }
+
+    Ok(algorithms)
 }
 
 #[utoipa::path(
@@ -136,6 +154,8 @@ pub async fn get_authorization_server_metadata(
         .service
         .get_authorization_server_settings(realm_name.clone())
         .await?;
+    let id_token_signing_alg_values_supported =
+        published_signing_algorithms(&state, realm_name.clone()).await?;
 
     let issuer = realm_issuer(&base_url, &state.args.server.root_path, &realm_name);
 
@@ -153,6 +173,7 @@ pub async fn get_authorization_server_metadata(
             &state.args.server,
         ),
         token_endpoint_auth_signing_alg_values_supported: assertion_signing_algorithms(),
+        id_token_signing_alg_values_supported,
         authorization_response_iss_parameter_supported: true,
         acr_values_supported: settings.acr_values_supported,
         registration_endpoint: settings

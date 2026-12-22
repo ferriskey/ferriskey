@@ -1,6 +1,6 @@
 use axum::{
     Extension,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 use ferriskey_api_core::api_entities::{
     api_error::{ApiError, ApiErrorResponse},
@@ -8,11 +8,12 @@ use ferriskey_api_core::api_entities::{
 };
 use ferriskey_api_core::app_state::AppState;
 use ferriskey_core::domain::{
-    authentication::value_objects::Identity, jwt::signing_keys::SigningKey,
+    authentication::value_objects::Identity,
+    jwt::{algorithm::SigningAlgorithm, signing_keys::SigningKey},
     realm::ports::SigningKeyService,
 };
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, Deserialize, ToSchema, PartialEq)]
@@ -30,7 +31,7 @@ pub struct SigningKeyResponse {
     path = "/{realm_name}/keys",
     tag = "realm",
     summary = "List the signing keys of a realm",
-    description = "Lists every key the realm has signed with, newest first. The active key signs; passive keys are still published for verification until `retire_at`; retired and revoked keys are kept for audit and never published. No private material is returned.",
+    description = "Lists every key the realm has signed with, newest first. A realm has one active key per algorithm; passive keys are still published for verification until `retire_at`; retired and revoked keys are kept for audit and never published. No private material is returned.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
     ),
@@ -54,17 +55,27 @@ pub async fn list_signing_keys(
         .map_err(ApiError::from)
 }
 
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RotateSigningKeyParams {
+    /// The algorithm whose key is rotated. Defaults to the one the realm signs
+    /// its tokens with.
+    pub algorithm: Option<SigningAlgorithm>,
+}
+
 #[utoipa::path(
     post,
     path = "/{realm_name}/keys/rotate",
     tag = "realm",
     summary = "Rotate the signing key of a realm",
-    description = "Generates a new active key that signs from now on. The previous active key becomes passive: it stays in the JWKS and the SAML descriptor until the longest token lifetime of the realm, client overrides included, has passed, then retires.",
+    description = "Generates a new active key for one algorithm, by default the one the realm signs its tokens with. SAML documents are always signed with the RS256 key. The previous active key of that algorithm becomes passive: it stays in the JWKS and the SAML descriptor until the longest token lifetime of the realm, client overrides included, has passed, then retires.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
+        RotateSigningKeyParams,
     ),
     responses(
         (status = 201, description = "The new active key", body = SigningKeyResponse),
+        (status = 400, description = "Unknown algorithm"),
         (status = 401, description = "Realm not found", body = ApiErrorResponse),
         (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
@@ -72,12 +83,13 @@ pub async fn list_signing_keys(
 )]
 pub async fn rotate_signing_key(
     Path(realm_name): Path<String>,
+    Query(params): Query<RotateSigningKeyParams>,
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
 ) -> Result<Response<SigningKeyResponse>, ApiError> {
     state
         .service
-        .rotate_signing_key(identity, realm_name)
+        .rotate_signing_key(identity, realm_name, params.algorithm)
         .await
         .map(|data| Response::Created(SigningKeyResponse { data }))
         .map_err(ApiError::from)

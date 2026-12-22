@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ferriskey_security::crypto::secret_cipher::SecretCipher;
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use futures::TryStreamExt;
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
@@ -21,6 +22,10 @@ const BATCH_ROWS: usize = 500;
 // Far below the 1 GiB PostgreSQL allows for the one JSONB parameter a batch
 // is sent as, with room for a last row at the bundle's line limit.
 const BATCH_BYTES: usize = 64 * 1024 * 1024;
+
+// Before this schema the signing algorithm of a realm had no effect, so a bundle
+// may hold a value its realm never signed with.
+const SIGNING_ALGORITHM_SCHEMA: i64 = 20261222110000;
 
 const ACTIVE_KEYS_SQL: &str = "SELECT COUNT(*) FROM jwt_keys \
      WHERE realm_id = $1 AND algorithm = 'RS256' \
@@ -94,6 +99,14 @@ fn object_size(fields: &Map<String, Value>) -> usize {
         .map(|(key, value)| key.len() + 4 + json_size(value))
         .sum::<usize>()
         + 2
+}
+
+fn reset_signing_algorithm(row: &mut BundleRow) {
+    if row.table == "realm_settings"
+        && let Some(stored) = row.row.get_mut("default_signing_algorithm")
+    {
+        *stored = Value::from(SigningAlgorithm::Rs256.as_str());
+    }
 }
 
 fn row_id(row: &Map<String, Value>) -> Option<String> {
@@ -535,7 +548,10 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
             ignored: BTreeSet::new(),
         };
 
-        while let Some(row) = source.next_row().await? {
+        while let Some(mut row) = source.next_row().await? {
+            if header.schema < SIGNING_ALGORITHM_SCHEMA {
+                reset_signing_algorithm(&mut row);
+            }
             let spec = import.spec_for(&row)?;
             let switching = import
                 .table
