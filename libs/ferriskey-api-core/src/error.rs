@@ -478,6 +478,15 @@ impl From<CoreError> for ApiError {
             CoreError::PasswordAlreadySetInThisLogin => {
                 Self::Conflict(ApiErrorBody::new(error.to_string(), reason))
             }
+            CoreError::UserDisabledForActionEmail | CoreError::UserHasNoEmail => {
+                Self::Conflict(ApiErrorBody::new(error.to_string(), reason))
+            }
+            CoreError::InvalidActionEmailRequest(_) => {
+                Self::BadRequest(ApiErrorBody::new(error.to_string(), reason))
+            }
+            CoreError::ActionTokenExpired | CoreError::InvalidActionToken => {
+                Self::BadRequest(ApiErrorBody::new(error.to_string(), reason))
+            }
             // PKCE errors (RFC 7636) → OAuth2 invalid_request / invalid_grant
             CoreError::PkceRequired => Self::OAuthError {
                 error: "invalid_request".into(),

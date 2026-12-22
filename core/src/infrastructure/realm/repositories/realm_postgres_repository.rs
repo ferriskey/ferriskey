@@ -270,6 +270,10 @@ impl RealmRepository for PostgresRealmRepository {
         reset_password_template_id: Option<Option<Uuid>>,
         magic_link_template_id: Option<Option<Uuid>>,
         email_verification_template_id: Option<Option<Uuid>>,
+        required_actions_template_id: Option<Option<Uuid>>,
+        action_token_max_lifespan_seconds: Option<u32>,
+        action_token_default_lifespan_seconds: Option<u32>,
+        password_reset_ttl: Option<u32>,
         email_verification_enabled: Option<bool>,
         email_verification_ttl_hours: Option<i64>,
         lockout_threshold: Option<i32>,
@@ -367,6 +371,25 @@ impl RealmRepository for PostgresRealmRepository {
 
         if let Some(value) = email_verification_template_id {
             realm_setting.email_verification_template_id = Set(value);
+        }
+
+        if let Some(value) = required_actions_template_id {
+            realm_setting.required_actions_template_id = Set(value);
+        }
+
+        if let Some(seconds) = action_token_max_lifespan_seconds {
+            realm_setting.action_token_max_lifespan_seconds =
+                Set(i32::try_from(seconds).map_err(|_| CoreError::Invalid)?);
+        }
+
+        if let Some(seconds) = action_token_default_lifespan_seconds {
+            realm_setting.action_token_default_lifespan_seconds =
+                Set(i32::try_from(seconds).map_err(|_| CoreError::Invalid)?);
+        }
+
+        if let Some(seconds) = password_reset_ttl {
+            realm_setting.password_reset_ttl =
+                Set(i32::try_from(seconds).map_err(|_| CoreError::Invalid)?);
         }
 
         if let Some(value) = email_verification_enabled {

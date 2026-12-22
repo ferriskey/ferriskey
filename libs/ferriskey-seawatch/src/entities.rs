@@ -152,6 +152,12 @@ pub enum SecurityEventType {
     #[serde(rename = "identity_provider_mapper_deleted")]
     IdentityProviderMapperDeleted,
 
+    #[serde(rename = "required_actions_email_sent")]
+    RequiredActionsEmailSent,
+
+    #[serde(rename = "required_actions_completed")]
+    RequiredActionsCompleted,
+
     /// A row whose persisted `event_type` does not match any known variant —
     /// a typo, a variant removed in a refactor, or a row written by a newer
     /// version. Never constructed by write-path code; the read path falls
@@ -213,6 +219,8 @@ impl SecurityEventType {
             "identity_provider_mapper_created" => Self::IdentityProviderMapperCreated,
             "identity_provider_mapper_updated" => Self::IdentityProviderMapperUpdated,
             "identity_provider_mapper_deleted" => Self::IdentityProviderMapperDeleted,
+            "required_actions_email_sent" => Self::RequiredActionsEmailSent,
+            "required_actions_completed" => Self::RequiredActionsCompleted,
             _ => Self::Unknown,
         }
     }
@@ -284,6 +292,12 @@ impl Display for SecurityEventType {
             }
             SecurityEventType::IdentityProviderMapperDeleted => {
                 write!(f, "identity_provider_mapper_deleted")
+            }
+            SecurityEventType::RequiredActionsEmailSent => {
+                write!(f, "required_actions_email_sent")
+            }
+            SecurityEventType::RequiredActionsCompleted => {
+                write!(f, "required_actions_completed")
             }
             SecurityEventType::Unknown => write!(f, "unknown"),
         }

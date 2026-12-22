@@ -135,6 +135,8 @@ mod tests {
         SecurityEventType::IdentityProviderMapperCreated,
         SecurityEventType::IdentityProviderMapperUpdated,
         SecurityEventType::IdentityProviderMapperDeleted,
+        SecurityEventType::RequiredActionsEmailSent,
+        SecurityEventType::RequiredActionsCompleted,
         SecurityEventType::Unknown,
     ];
 
@@ -214,6 +216,8 @@ mod tests {
                 | SecurityEventType::IdentityProviderMapperCreated
                 | SecurityEventType::IdentityProviderMapperUpdated
                 | SecurityEventType::IdentityProviderMapperDeleted
+                | SecurityEventType::RequiredActionsEmailSent
+                | SecurityEventType::RequiredActionsCompleted
                 | SecurityEventType::Unknown => true,
             };
 

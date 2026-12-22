@@ -29,6 +29,21 @@ fn stored_locales(default_locale: &str, supported_locales: &[String]) -> Support
     SupportedLocales::new(default, all).unwrap_or_else(|_| english_only())
 }
 
+fn stored_acr_loa_map(mut raw: serde_json::Value) -> AcrLoaMap {
+    if let Some(map) = raw.as_object_mut()
+        && map.remove("0").is_some()
+    {
+        tracing::warn!(
+            "Ignoring legacy built-in ACR \"0\" entry in stored acr_loa_map while preserving other mappings"
+        );
+    }
+
+    serde_json::from_value(raw).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "Ignoring an unreadable acr_loa_map");
+        AcrLoaMap::default()
+    })
+}
+
 impl From<Model> for RealmSetting {
     fn from(value: crate::entity::realm_settings::Model) -> Self {
         let updated_at: DateTime<Utc> = Utc.from_utc_datetime(&value.updated_at);
@@ -52,6 +67,16 @@ impl From<Model> for RealmSetting {
             reset_password_template_id: value.reset_password_template_id,
             magic_link_template_id: value.magic_link_template_id,
             email_verification_template_id: value.email_verification_template_id,
+            required_actions_template_id: value.required_actions_template_id,
+            action_token_max_lifespan_seconds: value
+                .action_token_max_lifespan_seconds
+                .try_into()
+                .unwrap_or(43_200),
+            action_token_default_lifespan_seconds: value
+                .action_token_default_lifespan_seconds
+                .try_into()
+                .unwrap_or(43_200),
+            password_reset_ttl: value.password_reset_ttl.try_into().unwrap_or(1_800),
             email_verification_enabled: value.email_verification_enabled,
             email_verification_ttl_hours: value.email_verification_ttl_hours as i64,
             login_aliases: value
@@ -84,10 +109,7 @@ impl From<Model> for RealmSetting {
             require_client_certificate_authentication: value
                 .require_client_certificate_authentication,
             require_certificate_bound_access_tokens: value.require_certificate_bound_access_tokens,
-            acr_loa_map: serde_json::from_value(value.acr_loa_map).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "Ignoring an unreadable acr_loa_map");
-                AcrLoaMap::default()
-            }),
+            acr_loa_map: stored_acr_loa_map(value.acr_loa_map),
         }
     }
 }
@@ -144,6 +166,10 @@ mod tests {
             require_client_certificate_authentication: false,
             require_certificate_bound_access_tokens: false,
             acr_loa_map: serde_json::json!({}),
+            action_token_max_lifespan_seconds: 43_200,
+            action_token_default_lifespan_seconds: 43_200,
+            password_reset_ttl: 1_800,
+            required_actions_template_id: None,
         }
     }
 
@@ -267,5 +293,41 @@ mod tests {
 
         assert_eq!(setting.default_locale, "en");
         assert_eq!(setting.supported_locales, vec!["en"]);
+    }
+
+    #[test]
+    fn maps_action_token_lifespans_and_required_actions_template() {
+        let template_id = uuid::Uuid::now_v7();
+        let mut model = base_model();
+        model.action_token_max_lifespan_seconds = 86_400;
+        model.action_token_default_lifespan_seconds = 21_600;
+        model.password_reset_ttl = 900;
+        model.required_actions_template_id = Some(template_id);
+
+        let setting = RealmSetting::from(model);
+
+        assert_eq!(setting.action_token_max_lifespan_seconds, 86_400);
+        assert_eq!(setting.action_token_default_lifespan_seconds, 21_600);
+        assert_eq!(setting.password_reset_ttl, 900);
+        assert_eq!(setting.required_actions_template_id, Some(template_id));
+    }
+
+    #[test]
+    fn stored_acr_loa_map_drops_legacy_zero_while_preserving_other_mappings() {
+        use ferriskey_domain::authentication::assurance::LevelOfAssurance;
+
+        let mut model = base_model();
+        model.acr_loa_map = serde_json::json!({
+            "0": 1,
+            "silver": 2,
+        });
+
+        let setting = RealmSetting::from(model);
+
+        assert_eq!(setting.acr_loa_map.level_of("0"), None);
+        assert_eq!(
+            setting.acr_loa_map.level_of("silver"),
+            Some(LevelOfAssurance::MultiFactor)
+        );
     }
 }

@@ -17,6 +17,7 @@ pub enum EmailType {
     ResetPassword,
     MagicLink,
     EmailVerification,
+    RequiredActions,
 }
 
 impl Display for EmailType {
@@ -25,6 +26,7 @@ impl Display for EmailType {
             EmailType::ResetPassword => write!(f, "reset_password"),
             EmailType::MagicLink => write!(f, "magic_link"),
             EmailType::EmailVerification => write!(f, "email_verification"),
+            EmailType::RequiredActions => write!(f, "required_actions"),
         }
     }
 }
@@ -37,6 +39,7 @@ impl TryFrom<String> for EmailType {
             "reset_password" => Ok(EmailType::ResetPassword),
             "magic_link" => Ok(EmailType::MagicLink),
             "email_verification" => Ok(EmailType::EmailVerification),
+            "required_actions" => Ok(EmailType::RequiredActions),
             _ => Err(CoreError::InvalidEmailTemplateStructure(format!(
                 "unknown email type: {value}"
             ))),
@@ -90,6 +93,20 @@ impl EmailType {
                 vars.push(TemplateVariable {
                     name: "verification_link".to_string(),
                     description: "Email verification link".to_string(),
+                });
+            }
+            EmailType::RequiredActions => {
+                vars.push(TemplateVariable {
+                    name: "action_link".to_string(),
+                    description: "Account setup / required actions link".to_string(),
+                });
+                vars.push(TemplateVariable {
+                    name: "actions".to_string(),
+                    description: "List of required actions to complete".to_string(),
+                });
+                vars.push(TemplateVariable {
+                    name: "user.name".to_string(),
+                    description: "User's display name".to_string(),
                 });
             }
         }
@@ -199,6 +216,7 @@ mod tests {
             EmailType::EmailVerification.to_string(),
             "email_verification"
         );
+        assert_eq!(EmailType::RequiredActions.to_string(), "required_actions");
     }
 
     #[test]
@@ -206,6 +224,10 @@ mod tests {
         assert_eq!(
             EmailType::try_from("reset_password".to_string()).unwrap(),
             EmailType::ResetPassword
+        );
+        assert_eq!(
+            EmailType::try_from("required_actions".to_string()).unwrap(),
+            EmailType::RequiredActions
         );
         assert!(EmailType::try_from("invalid".to_string()).is_err());
     }
@@ -247,6 +269,7 @@ mod tests {
             EmailType::ResetPassword,
             EmailType::MagicLink,
             EmailType::EmailVerification,
+            EmailType::RequiredActions,
         ] {
             let vars = email_type.available_variables();
 
@@ -320,5 +343,11 @@ mod tests {
 
         let vars = EmailType::EmailVerification.available_variables();
         assert!(vars.iter().any(|v| v.name == "verification_link"));
+
+        let vars = EmailType::RequiredActions.available_variables();
+        assert!(vars.iter().any(|v| v.name == "action_link"));
+        assert!(vars.iter().any(|v| v.name == "actions"));
+        assert!(vars.iter().any(|v| v.name == "user.name"));
+        assert!(vars.iter().any(|v| v.name == "expiration"));
     }
 }
