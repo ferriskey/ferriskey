@@ -2435,6 +2435,7 @@ export type delete_Delete_client = {
       responses: {200: Schemas.DeleteClientResponse,
 401: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
@@ -3794,6 +3795,7 @@ export type put_Update_identity_provider = {
 401: unknown,
 403: unknown,
 404: unknown,
+409: unknown,
 },
 
     }
@@ -4071,6 +4073,7 @@ export type post_Authenticate = {
       responses: {200: Schemas.AuthenticateResponse,
 400: Schemas.ApiError,
 401: Schemas.ApiError,
+403: Schemas.ApiError,
 500: Schemas.ApiError,
 },
 
@@ -6177,6 +6180,7 @@ export type delete_Delete_role = {
           }
       responses: {200: Schemas.DeleteRoleResponse,
 403: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 

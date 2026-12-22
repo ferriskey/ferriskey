@@ -5,7 +5,8 @@ use chrono::Utc;
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::Set,
-    ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QueryTrait, Select,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect, QueryTrait,
+    Select, TransactionTrait,
     sea_query::{Expr, LikeExpr, Query, SimpleExpr, extension::postgres::PgExpr},
 };
 use tracing::error;
@@ -24,7 +25,7 @@ use crate::domain::{
         value_objects::{CreateRoleRequest, UpdateRolePermissionsRequest, UpdateRoleRequest},
     },
 };
-use crate::entity::{clients, roles};
+use crate::entity::{clients, realm_settings, roles};
 use crate::infrastructure::pagination::{
     SortColumn, contains, escape_like, paginate, within_naive,
 };
@@ -218,15 +219,42 @@ impl RoleRepository for PostgresRoleRepository {
     }
 
     async fn delete_by_id(&self, role: &Scoped<Role>) -> Result<(), CoreError> {
+        let txn = self.db.begin().await.map_err(|e| {
+            error!("error starting role deletion transaction: {:?}", e);
+            CoreError::InternalServerError
+        })?;
+
+        let settings = realm_settings::Entity::find()
+            .filter(realm_settings::Column::RealmId.eq(Uuid::from(role.get().realm_id)))
+            .lock_exclusive()
+            .one(&txn)
+            .await
+            .map_err(|e| {
+                error!("error locking realm settings before role delete: {:?}", e);
+                CoreError::InternalServerError
+            })?;
+
+        if settings.is_some_and(|s| {
+            !s.password_login_enabled && s.password_login_exempt_role_id == Some(role.get().id)
+        }) {
+            return Err(CoreError::RoleInUseAsPasswordLoginExempt);
+        }
+
         let result = crate::entity::roles::Entity::delete_many()
             .filter(crate::entity::roles::Column::Id.eq(role.get().id))
-            .exec(&self.db)
+            .filter(crate::entity::roles::Column::RealmId.eq(Uuid::from(role.get().realm_id)))
+            .exec(&txn)
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
         if result.rows_affected == 0 {
             return Err(CoreError::InternalServerError);
         }
+
+        txn.commit().await.map_err(|e| {
+            error!("error committing role deletion transaction: {:?}", e);
+            CoreError::InternalServerError
+        })?;
 
         Ok(())
     }
