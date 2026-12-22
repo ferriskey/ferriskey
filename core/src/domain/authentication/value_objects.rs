@@ -11,7 +11,7 @@ pub use ferriskey_domain::authentication::value_objects::{
     EvaluateClientScopesResult, EvaluatedMapper, EvaluatedRoles, EvaluatedScope,
     GenerateTokenInput, GenerateTokensForUserInput, GrantTypeParams, IntrospectTokenInput,
     RegisterUserInput, RegisterUserOutput, RegisterUserUrlContext, RegistrationSsoCookie,
-    RevokeTokenInput, UserInfoResponse,
+    RevokeTokenInput, SessionOrigin, UserInfoResponse,
 };
 
 pub struct GetUserInfoInput {

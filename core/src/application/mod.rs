@@ -446,7 +446,11 @@ pub async fn create_service_with_secrets(
         ),
     );
     let recovery_code = Arc::new(RandBytesRecoveryCodeRepository::new(hasher.clone()));
-    let security_event = Arc::new(PostgresSecurityEventRepository::new(postgres.get_db()));
+    let security_event = Arc::new(PostgresSecurityEventRepository::with_ttl(
+        postgres.get_db(),
+        config_cache_ttl,
+    ));
+    let security_event_pii_cache = security_event.pii_cache();
     let consent_decision = Arc::new(
         crate::infrastructure::consent::repositories::consent_decision_postgres_repository::PostgresConsentDecisionRepository::new(
             postgres.get_db(),
@@ -869,6 +873,7 @@ pub async fn create_service_with_secrets(
                         realm: realm_caches,
                         client: client_caches,
                         aegis: aegis_cache,
+                        security_event_pii: security_event_pii_cache,
                     }),
                 ),
                 keystore: keystore.clone(),

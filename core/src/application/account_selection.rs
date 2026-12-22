@@ -21,6 +21,7 @@ use crate::domain::seawatch::{
 struct AccountAudit {
     event_type: SecurityEventType,
     session_id: Uuid,
+    client_id: Option<Uuid>,
     device_session_id: Option<Uuid>,
     reason: Option<&'static str>,
     origin: Option<SessionOrigin>,
@@ -44,9 +45,9 @@ impl ApplicationService {
             details["reason"] = serde_json::Value::from(reason);
         }
 
-        let (ip_address, user_agent) = match audit.origin {
-            Some(origin) => (origin.ip_address, origin.user_agent),
-            None => (session.ip_address, session.user_agent),
+        let (ip_address, user_agent, trace_id) = match audit.origin {
+            Some(origin) => (origin.ip_address, origin.user_agent, origin.trace_id),
+            None => (session.ip_address, session.user_agent, None),
         };
 
         let status = match audit.reason {
@@ -54,11 +55,14 @@ impl ApplicationService {
             None => EventStatus::Success,
         };
 
-        let event = SecurityEvent::new(scope.id(), audit.event_type, status, session.user_id)
+        let mut event = SecurityEvent::new(scope.id(), audit.event_type, status, session.user_id)
             .with_actor(session.user_id, ActorType::User)
             .with_target("session".to_string(), session.id, None)
-            .with_context(ip_address, user_agent, None)
+            .with_context(ip_address, user_agent, trace_id)
             .with_details(details);
+        if let Some(client_id) = audit.client_id {
+            event = event.with_client(client_id);
+        }
 
         if let Err(e) = self.security_event_repository.store_event(event).await {
             warn!(session_id = %audit.session_id, error = %e, "Failed to record an account chooser event in the audit log");
@@ -108,6 +112,7 @@ impl ApplicationService {
                 input.active_sso_token.as_deref(),
                 requirements,
                 client_id,
+                &input.origin,
             )
             .await
     }
@@ -183,6 +188,7 @@ impl AccountSelectionService for ApplicationService {
                     auth_session.acr_request(),
                 ),
                 auth_session.client_id,
+                &input.origin,
             )
             .await
         {
@@ -200,6 +206,7 @@ impl AccountSelectionService for ApplicationService {
                     AccountAudit {
                         event_type: SecurityEventType::AccountSelectionDenied,
                         session_id: input.session_id,
+                        client_id: Some(auth_session.client_id),
                         device_session_id,
                         reason,
                         origin: Some(input.origin.clone()),
@@ -234,6 +241,7 @@ impl AccountSelectionService for ApplicationService {
             AccountAudit {
                 event_type: SecurityEventType::AccountSelected,
                 session_id: input.session_id,
+                client_id: Some(auth_session.client_id),
                 device_session_id,
                 reason: None,
                 origin: Some(input.origin.clone()),
@@ -358,6 +366,7 @@ impl AccountSelectionService for ApplicationService {
                 AccountAudit {
                     event_type: SecurityEventType::DeviceSessionCreated,
                     session_id,
+                    client_id: None,
                     device_session_id: Some(attachment.device.id),
                     reason: None,
                     origin: None,

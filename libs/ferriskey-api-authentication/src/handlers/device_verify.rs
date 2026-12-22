@@ -13,6 +13,7 @@ use utoipa::ToSchema;
 
 use ferriskey_api_core::api_entities::api_error::{ApiError, ApiErrorResponse};
 use ferriskey_api_core::app_state::AppState;
+use ferriskey_api_core::request_context::RequestContext;
 use ferriskey_api_core::sso_cookie::SSO_SESSION_COOKIE;
 use ferriskey_api_core::url::WebappUrl;
 use ferriskey_core::domain::user::entities::User;
@@ -22,15 +23,32 @@ async fn signed_in_user(
     state: &AppState,
     cookie: &CookieManager,
     realm_name: &str,
+    user_code: Option<&str>,
+    context: &RequestContext,
 ) -> Option<User> {
     let sso_cookie = cookie
         .get(SSO_SESSION_COOKIE)
         .map(|c| c.value().trim().to_string())
         .filter(|value| !value.is_empty())?;
 
+    let client_id = match user_code {
+        Some(code) => {
+            state
+                .service
+                .device_client_id_for_user_code(realm_name, code)
+                .await
+        }
+        None => None,
+    };
+
     state
         .service
-        .resolve_sso_user(realm_name.to_string(), sso_cookie)
+        .resolve_sso_user(
+            realm_name.to_string(),
+            sso_cookie,
+            client_id,
+            context.session_origin(),
+        )
         .await
         .inspect_err(|error| warn!(error = ?error, "Device flow: SSO session refused"))
         .ok()
@@ -84,16 +102,23 @@ pub struct DevicePreviewQuery {
         (status = 403, description = "The session belongs to another realm", body = ApiErrorResponse),
     )
 )]
-#[instrument(skip(state, cookie), fields(realm_name = %realm_name))]
+#[instrument(skip(state, context, cookie), fields(realm_name = %realm_name))]
 pub async fn device_preview(
     Path(realm_name): Path<String>,
     State(state): State<AppState>,
+    context: RequestContext,
     cookie: CookieManager,
     Query(query): Query<DevicePreviewQuery>,
 ) -> Result<Response, ApiError> {
-    let user = signed_in_user(&state, &cookie, &realm_name)
-        .await
-        .ok_or_else(|| ApiError::Unauthorized("Authentication required".into()))?;
+    let user = signed_in_user(
+        &state,
+        &cookie,
+        &realm_name,
+        Some(&query.user_code),
+        &context,
+    )
+    .await
+    .ok_or_else(|| ApiError::Unauthorized("Authentication required".into()))?;
 
     let preview = state
         .service
@@ -149,16 +174,25 @@ pub async fn device_verification_page(
         (status = 403, description = "Service accounts cannot approve devices", body = ApiErrorResponse),
     )
 )]
-#[instrument(skip(state, cookie, payload), fields(realm_name = %realm_name, action = ?payload.action))]
+#[instrument(skip(state, context, cookie, payload), fields(realm_name = %realm_name, action = ?payload.action))]
 pub async fn device_verify(
     Path(realm_name): Path<String>,
     State(state): State<AppState>,
+    context: RequestContext,
     cookie: CookieManager,
     Json(payload): Json<DeviceVerifyRequest>,
 ) -> Result<Response, ApiError> {
     // Without a live SSO session, hint the front to log in and come back to
     // this verification page.
-    let Some(user) = signed_in_user(&state, &cookie, &realm_name).await else {
+    let Some(user) = signed_in_user(
+        &state,
+        &cookie,
+        &realm_name,
+        Some(&payload.user_code),
+        &context,
+    )
+    .await
+    else {
         let redirect_uri = format!(
             "/realms/{}/authentication/device?user_code={}",
             realm_name,

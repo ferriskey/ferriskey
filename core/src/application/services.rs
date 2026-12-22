@@ -839,6 +839,7 @@ impl crate::domain::device_session::ports::AccountChooserService for Application
         active_sso_token: Option<&str>,
         requirements: crate::domain::device_session::entities::ResumeRequirements,
         client_id: uuid::Uuid,
+        origin: &crate::domain::authentication::ports::SessionOrigin,
     ) -> Result<Vec<crate::domain::device_session::entities::AccountEntry>, CoreError> {
         self.account_chooser_service
             .list_entries(
@@ -847,6 +848,7 @@ impl crate::domain::device_session::ports::AccountChooserService for Application
                 active_sso_token,
                 requirements,
                 client_id,
+                origin,
             )
             .await
     }
@@ -858,9 +860,17 @@ impl crate::domain::device_session::ports::AccountChooserService for Application
         session_id: uuid::Uuid,
         requirements: crate::domain::device_session::entities::ResumeRequirements,
         client_id: uuid::Uuid,
+        origin: &crate::domain::authentication::ports::SessionOrigin,
     ) -> Result<crate::domain::device_session::entities::SelectedAccount, CoreError> {
         self.account_chooser_service
-            .select_entry(device_token, scope, session_id, requirements, client_id)
+            .select_entry(
+                device_token,
+                scope,
+                session_id,
+                requirements,
+                client_id,
+                origin,
+            )
             .await
     }
 
@@ -1087,6 +1097,8 @@ impl ApplicationService {
             .check(CertificateUse::from(&client))
             .map_err(|_| DeviceFlowError::UnauthorizedClient)?;
 
+        let origin = input.origin();
+
         self.device_flow_service
             .poll(PollDeviceTokenParams {
                 device_code,
@@ -1094,6 +1106,7 @@ impl ApplicationService {
                 base_url: input.base_url,
                 confirmation: token_binding(&client, input.client_certificate.as_ref())
                     .map_err(|_| DeviceFlowError::CertificateRequired)?,
+                origin,
             })
             .await
     }
@@ -1281,6 +1294,22 @@ impl ApplicationService {
 
     pub async fn purge_expired_device_sessions(&self) -> Result<u64, DeviceFlowError> {
         self.device_flow_service.purge_expired_sessions().await
+    }
+
+    pub async fn device_client_id_for_user_code(
+        &self,
+        realm_name: &str,
+        user_code: &str,
+    ) -> Option<uuid::Uuid> {
+        let scope = RealmScope::resolve(self.realm_service.realm_repository.as_ref(), realm_name)
+            .await
+            .ok()?;
+
+        self.device_flow_service
+            .preview_user_code(user_code.to_string(), scope.id())
+            .await
+            .ok()
+            .map(|preview| preview.client_id)
     }
 
     pub async fn describe_device_user_code(

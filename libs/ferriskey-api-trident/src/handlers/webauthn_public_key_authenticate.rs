@@ -23,6 +23,7 @@ use ferriskey_api_core::{
     },
     app_state::AppState,
     device_cookie::{attach_login, device_token},
+    request_context::RequestContext,
     sso_cookie,
     url::FullUrl,
 };
@@ -76,12 +77,14 @@ pub struct AuthenticationAttemptResponse {
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn webauthn_public_key_authenticate(
     State(state): State<AppState>,
     WebappUrl(webapp_url): WebappUrl,
     Path(realm_name): Path<String>,
     Extension(identity): Extension<Identity>,
     FullUrl(_, base_url): FullUrl,
+    context: RequestContext,
     cookie: CookieManager,
     ValidateJson(payload): ValidateJson<AuthenticationAttemptRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -103,6 +106,7 @@ pub async fn webauthn_public_key_authenticate(
                 webapp_base_url: webapp_url.clone(),
                 rp_info,
                 credential: payload.0,
+                origin: context.into(),
             },
         )
         .await

@@ -3,7 +3,10 @@ use ferriskey_trident::entities::{MagicLink, PasswordResetToken};
 use uuid::Uuid;
 
 use crate::domain::{
-    authentication::{ports::OpenedSsoSession, value_objects::Identity},
+    authentication::{
+        ports::{OpenedSsoSession, SessionOrigin},
+        value_objects::Identity,
+    },
     common::entities::app_errors::CoreError,
     crypto::HashResult,
     realm::entities::RealmId,
@@ -54,6 +57,7 @@ pub struct WebAuthnValidatePublicKeyInput {
     pub webapp_base_url: String,
     pub second_factor_verified: bool,
     pub credential: RegisterPublicKeyCredential,
+    pub origin: SessionOrigin,
 }
 pub struct WebAuthnValidatePublicKeyOutput {
     pub progress: LoginProgress,
@@ -96,6 +100,7 @@ pub struct WebAuthnPublicKeyAuthenticateInput {
     pub webapp_base_url: String,
     pub rp_info: WebAuthnRpInfo,
     pub credential: PublicKeyCredential,
+    pub origin: SessionOrigin,
 }
 pub struct WebAuthnPublicKeyAuthenticateOutput {
     pub login_url: String,
@@ -116,6 +121,7 @@ pub struct PasskeyAuthenticateInput {
     pub rp_info: WebAuthnRpInfo,
     pub credential: PublicKeyCredential,
     pub remember_me: bool,
+    pub origin: SessionOrigin,
 }
 
 pub struct PasskeyAuthenticateOutput {
@@ -127,6 +133,7 @@ pub struct ChallengeOtpInput {
     pub session_code: String,
     pub webapp_base_url: String,
     pub code: String,
+    pub origin: SessionOrigin,
 }
 
 pub struct ChallengeOtpOutput {
@@ -148,6 +155,7 @@ pub struct UpdatePasswordInput {
     pub webapp_base_url: String,
     pub second_factor_verified: bool,
     pub value: String,
+    pub origin: SessionOrigin,
 }
 
 #[derive(Debug)]
@@ -168,6 +176,7 @@ pub struct VerifyOtpInput {
     pub second_factor_verified: bool,
     pub code: String,
     pub label: Option<String>,
+    pub origin: SessionOrigin,
 }
 
 pub struct VerifyOtpOutput {
@@ -194,6 +203,7 @@ pub struct BurnRecoveryCodeInput {
     pub webapp_base_url: String,
     pub format: String,
     pub code: String,
+    pub origin: SessionOrigin,
 }
 
 pub struct BurnRecoveryCodeOutput {
@@ -217,6 +227,7 @@ pub struct VerifyMagicLinkInput {
     pub magic_token: String,
     pub webapp_base_url: String,
     pub browser_session: Option<Uuid>,
+    pub origin: SessionOrigin,
 }
 
 pub struct RequestPasswordResetInput {
@@ -235,6 +246,7 @@ pub struct CompletePasswordResetInput {
     pub new_password: String,
     pub webapp_base_url: String,
     pub browser_session: Option<Uuid>,
+    pub origin: SessionOrigin,
 }
 
 pub struct CompletePasswordResetOutput {

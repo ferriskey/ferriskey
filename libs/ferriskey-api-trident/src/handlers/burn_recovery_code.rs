@@ -21,6 +21,7 @@ use ferriskey_api_core::{
     app_state::AppState,
     device_cookie::device_token,
     login_step::LoginStepReply,
+    request_context::RequestContext,
     url::{FullUrl, WebappUrl},
 };
 
@@ -59,12 +60,14 @@ pub struct BurnRecoveryCodeResponse {
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn burn_recovery_code(
     Path(realm_name): Path<String>,
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
     FullUrl(_, base_url): FullUrl,
     WebappUrl(webapp_url): WebappUrl,
+    context: RequestContext,
     cookie: CookieManager,
     ValidateJson(payload): ValidateJson<BurnRecoveryCodeRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -84,6 +87,7 @@ pub async fn burn_recovery_code(
                 webapp_base_url: webapp_url,
                 format: payload.recovery_code_format,
                 code: payload.recovery_code,
+                origin: context.into(),
             },
         )
         .await

@@ -22,6 +22,7 @@ use ferriskey_api_core::{
     },
     app_state::AppState,
     device_cookie::{attach_login, device_token},
+    request_context::RequestContext,
     sso_cookie,
     url::FullUrl,
 };
@@ -86,11 +87,13 @@ pub struct PasskeyAuthenticateQuery {
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn passkey_authenticate(
     Path(realm_name): Path<String>,
     State(state): State<AppState>,
     WebappUrl(webapp_url): WebappUrl,
     FullUrl(_, base_url): FullUrl,
+    context: RequestContext,
     Query(query): Query<PasskeyAuthenticateQuery>,
     cookie: CookieManager,
     ValidateJson(payload): ValidateJson<PasskeyAuthenticateRequest>,
@@ -112,6 +115,7 @@ pub async fn passkey_authenticate(
             rp_info,
             credential: payload.0,
             remember_me: query.remember_me,
+            origin: context.into(),
         })
         .await
         .map_err(ApiError::from)?;

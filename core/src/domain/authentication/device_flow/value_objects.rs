@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::domain::authentication::ports::SessionOrigin;
 use crate::domain::realm::entities::RealmId;
 
 /// Domain command for [`DeviceFlowService::initiate`]. The realm and client are
@@ -28,6 +29,7 @@ pub struct PollDeviceTokenParams {
     /// Issuer base URL used to mint tokens once the session is approved.
     pub base_url: String,
     pub confirmation: Option<crate::domain::certificate::Confirmation>,
+    pub origin: SessionOrigin,
 }
 
 /// Input for the device authorization endpoint (RFC 8628 §3.1).

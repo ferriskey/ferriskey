@@ -590,6 +590,7 @@ mod tests {
     use crate::infrastructure::client::cache::CachedClientRepository;
     use crate::infrastructure::realm::cache::CachedRealmRepository;
     use crate::infrastructure::realm_transfer::caches::ConfigCaches;
+    use crate::infrastructure::seawatch::repositories::security_event_postgres_repository::SecurityEventPiiCache;
     use crate::infrastructure::token_state::TokenState;
     use crate::infrastructure::token_state::test_support::abandoned_after_one_poll;
 
@@ -612,6 +613,7 @@ mod tests {
                 realm: realms.caches(),
                 client: CachedClientRepository::new(MockClientRepository::new(), TTL).caches(),
                 aegis: Arc::new(AegisConfigCache::new(TTL)),
+                security_event_pii: SecurityEventPiiCache::new(),
             });
         realms.get_by_name("imported").await.expect("first read");
 

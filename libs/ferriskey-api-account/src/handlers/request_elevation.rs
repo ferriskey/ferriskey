@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::validators::RequestElevationValidator;
 use ferriskey_api_core::caller_session::CallerSession;
+use ferriskey_api_core::request_context::RequestContext;
 
 #[derive(Debug, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct ElevationResponse {
@@ -55,6 +56,7 @@ pub async fn request_elevation(
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
     CallerSession(session_id): CallerSession,
+    context: RequestContext,
     ValidateJson(payload): ValidateJson<RequestElevationValidator>,
 ) -> Result<Response<ElevationResponse>, ApiError> {
     let proof = match (payload.password, payload.otp_code) {
@@ -76,6 +78,7 @@ pub async fn request_elevation(
                 realm_name,
                 session_id,
                 proof,
+                origin: context.into(),
             },
         )
         .await

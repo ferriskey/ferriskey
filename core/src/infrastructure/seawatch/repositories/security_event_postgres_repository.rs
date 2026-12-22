@@ -1,11 +1,13 @@
 use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ferriskey_domain::common::pagination::{Page, PageRequest};
 use ferriskey_domain::realm::scope::RealmScope;
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait,
     QueryFilter, QueryOrder, QuerySelect, QueryTrait, Select, Statement, Value,
 };
 use tracing::error;
@@ -38,16 +40,16 @@ const CHAINED_INSERT_SQL: &str = r#"
 WITH head AS (
     UPDATE security_event_chain_heads
     SET prev_hash = event_hash,
-        event_hash = encode(sha256($15 || COALESCE(decode(event_hash, 'hex'), $16)), 'hex'),
+        event_hash = encode(sha256($16 || COALESCE(decode(event_hash, 'hex'), $17)), 'hex'),
         updated_at = NOW()
     WHERE realm_id = $2
     RETURNING event_hash, prev_hash
 )
 INSERT INTO security_events
-    (id, realm_id, actor_id, actor_type, event_type, status, target_type, target_id, resource,
-     "timestamp", trace_id, ip_address, user_agent, details, event_hash, prev_hash, created_at)
-SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-       head.event_hash, COALESCE(head.prev_hash, encode($16, 'hex')), clock_timestamp()
+    (id, realm_id, actor_id, actor_type, event_type, status, target_type, target_id, client_id,
+     resource, "timestamp", trace_id, ip_address, user_agent, details, event_hash, prev_hash, created_at)
+SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+       head.event_hash, COALESCE(head.prev_hash, encode($17, 'hex')), clock_timestamp()
 FROM head
 RETURNING id
 "#;
@@ -65,6 +67,7 @@ fn chained_insert(event: &SecurityEvent, preimage: Vec<u8>) -> Statement {
             event.status.to_string().into(),
             event.target_type.clone().into(),
             event.target_id.into(),
+            event.client_id.into(),
             event.resource.clone().into(),
             event.timestamp.naive_utc().into(),
             event.trace_id.clone().into(),
@@ -77,8 +80,8 @@ fn chained_insert(event: &SecurityEvent, preimage: Vec<u8>) -> Statement {
     )
 }
 
-const EVENT_COLUMNS: &str = r#"(id, realm_id, actor_id, actor_type, event_type, status, target_type, target_id, resource,
-     "timestamp", trace_id, ip_address, user_agent, details, event_hash, prev_hash, created_at)"#;
+const EVENT_COLUMNS: &str = r#"(id, realm_id, actor_id, actor_type, event_type, status, target_type, target_id, client_id,
+     resource, "timestamp", trace_id, ip_address, user_agent, details, event_hash, prev_hash, created_at)"#;
 
 fn chain_expression(links: usize, base: &str, preimage_param: impl Fn(usize) -> usize) -> String {
     (1..=links).fold(base.to_string(), |previous, link| {
@@ -91,14 +94,14 @@ fn chained_batch_insert(
     events: &[SecurityEvent],
     preimages: &[Vec<u8>],
 ) -> Statement {
-    let per_event = 15;
-    let preimage_param = |link: usize| 3 + per_event * (link - 1) + 14;
+    let per_event = 16;
+    let preimage_param = |link: usize| 3 + per_event * (link - 1) + 15;
     let count = events.len();
 
     let rows: Vec<String> = (0..count)
         .map(|index| {
             let base = 3 + per_event * index;
-            let columns: Vec<String> = (0..14)
+            let columns: Vec<String> = (0..15)
                 .map(|offset| format!("${}", base + offset))
                 .collect();
             format!(
@@ -146,6 +149,7 @@ RETURNING id",
             event.status.to_string().into(),
             event.target_type.clone().into(),
             event.target_id.into(),
+            event.client_id.into(),
             event.resource.clone().into(),
             event.timestamp.naive_utc().into(),
             event.trace_id.clone().into(),
@@ -159,37 +163,123 @@ RETURNING id",
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
+pub struct SecurityEventPiiCache {
+    entries: Arc<Mutex<HashMap<Uuid, (PiiConfig, Instant)>>>,
+}
+
+impl fmt::Debug for SecurityEventPiiCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cached_realms = self.entries.lock().map(|m| m.len()).unwrap_or(0);
+        f.debug_struct("SecurityEventPiiCache")
+            .field("cached_realms", &cached_realms)
+            .field("keys", &"<redacted>")
+            .finish()
+    }
+}
+
+impl SecurityEventPiiCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn invalidate(&self, realm_id: Uuid) {
+        if let Ok(mut configs) = self.entries.lock() {
+            configs.remove(&realm_id);
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut configs) = self.entries.lock() {
+            configs.clear();
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct PostgresSecurityEventRepository {
     pub db: DatabaseConnection,
-    pii_configs: Arc<Mutex<HashMap<Uuid, (PiiConfig, Instant)>>>,
+    pii_configs: SecurityEventPiiCache,
+    pii_config_ttl: Duration,
+}
+
+impl fmt::Debug for PostgresSecurityEventRepository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostgresSecurityEventRepository")
+            .field("pii_configs", &self.pii_configs)
+            .field("pii_config_ttl", &self.pii_config_ttl)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PostgresSecurityEventRepository {
     pub fn new(db: DatabaseConnection) -> Self {
+        Self::with_ttl(db, PII_CONFIG_TTL)
+    }
+
+    pub fn with_ttl(db: DatabaseConnection, pii_config_ttl: Duration) -> Self {
         Self {
             db,
-            pii_configs: Arc::new(Mutex::new(HashMap::new())),
+            pii_configs: SecurityEventPiiCache::new(),
+            pii_config_ttl,
         }
     }
 
-    async fn pii_config(&self, realm_id: Uuid) -> PiiConfig {
-        let cached = self
-            .pii_configs
-            .lock()
-            .ok()
-            .and_then(|configs| configs.get(&realm_id).cloned());
-        if let Some((config, loaded_at)) = cached
-            && loaded_at.elapsed() < PII_CONFIG_TTL
-        {
-            return config;
+    pub fn pii_cache(&self) -> SecurityEventPiiCache {
+        self.pii_configs.clone()
+    }
+
+    pub fn invalidate_pii_config(&self, realm_id: Uuid) {
+        self.pii_configs.invalidate(realm_id);
+    }
+
+    async fn resolve_pii_config_with<F, Fut>(
+        &self,
+        realm_id: Uuid,
+        loader: F,
+    ) -> Result<PiiConfig, DbErr>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<Option<PiiConfig>, DbErr>>,
+    {
+        if !self.pii_config_ttl.is_zero() {
+            let cached = self
+                .pii_configs
+                .entries
+                .lock()
+                .ok()
+                .and_then(|configs| configs.get(&realm_id).cloned());
+            if let Some((config, loaded_at)) = cached
+                && loaded_at.elapsed() < self.pii_config_ttl
+            {
+                return Ok(config);
+            }
         }
 
-        let config = self.load_pii_config(realm_id).await;
-        if let Ok(mut configs) = self.pii_configs.lock() {
+        // Distinguish a missing `realm_settings` row (`Ok(None)` -> default `Off`)
+        // from a database failure (`Err` -> fail closed and never cache).
+        let config = loader().await?.unwrap_or_default();
+        if !self.pii_config_ttl.is_zero()
+            && let Ok(mut configs) = self.pii_configs.entries.lock()
+        {
             configs.insert(realm_id, (config.clone(), Instant::now()));
         }
-        config
+        Ok(config)
+    }
+
+    async fn pii_config(&self, realm_id: Uuid) -> Result<PiiConfig, CoreError> {
+        self.resolve_pii_config_with(realm_id, || self.load_pii_config(realm_id))
+            .await
+            .map_err(|e| {
+                error!(
+                    %realm_id,
+                    error = %e,
+                    "Failed to load realm PII configuration; failing closed to avoid storing raw IP/User-Agent"
+                );
+                CoreError::InternalServerError
+            })
     }
 
     async fn ensure_head(&self, realm_id: Uuid) -> Result<(), CoreError> {
@@ -208,25 +298,22 @@ impl PostgresSecurityEventRepository {
         Ok(())
     }
 
-    async fn load_pii_config(&self, realm_id: Uuid) -> PiiConfig {
-        let result = crate::entity::realm_settings::Entity::find()
+    async fn load_pii_config(&self, realm_id: Uuid) -> Result<Option<PiiConfig>, DbErr> {
+        let model = crate::entity::realm_settings::Entity::find()
             .filter(crate::entity::realm_settings::Column::RealmId.eq(realm_id))
             .one(&self.db)
-            .await;
+            .await?;
 
-        match result {
-            Ok(Some(model)) => {
-                let mode = model
-                    .seawatch_pii_mode
-                    .parse::<AuditPiiMode>()
-                    .unwrap_or_default();
-                PiiConfig {
-                    mode,
-                    pseudo_key: model.seawatch_pseudo_key,
-                }
+        Ok(model.map(|model| {
+            let mode = model
+                .seawatch_pii_mode
+                .parse::<AuditPiiMode>()
+                .unwrap_or_default();
+            PiiConfig {
+                mode,
+                pseudo_key: model.seawatch_pseudo_key,
             }
-            _ => PiiConfig::default(),
-        }
+        }))
     }
 }
 
@@ -276,7 +363,13 @@ fn listing_select(realm_id: Uuid, filter: &SecurityEventFilter) -> Select<securi
             select.filter(Column::ActorId.eq(value))
         })
         .apply_if(filter.client_id, |select, value| {
-            select.filter(Column::TargetId.eq(value))
+            // Match both the dedicated `client_id` column (populated on login events)
+            // and `target_id` (populated on client-management events).
+            select.filter(
+                Condition::any()
+                    .add(Column::ClientId.eq(value))
+                    .add(Column::TargetId.eq(value)),
+            )
         })
         .apply_if(filter.event_types.as_deref(), |select, values| {
             select.filter(Column::EventType.is_in(values.iter().map(ToString::to_string)))
@@ -308,7 +401,7 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
     /// locked, so concurrent writers chain linearly instead of forking.
     async fn store_event(&self, event: SecurityEvent) -> Result<(), CoreError> {
         let realm_id: Uuid = event.realm_id.into();
-        let pii_cfg = self.pii_config(realm_id).await;
+        let pii_cfg = self.pii_config(realm_id).await?;
         let event = apply_to_event(event, &pii_cfg);
         let preimage = canonical_preimage(&event).into_bytes();
 
@@ -345,7 +438,7 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
             return Ok(());
         }
 
-        let pii_cfg = self.pii_config(realm_id).await;
+        let pii_cfg = self.pii_config(realm_id).await?;
         let events: Vec<SecurityEvent> = events
             .into_iter()
             .map(|event| apply_to_event(event, &pii_cfg))
@@ -563,7 +656,7 @@ mod tests {
         assert!(
             str::contains(
                 &sql,
-                r#""security_events"."target_id" = '00000000-0000-0000-0000-000000000000'"#
+                r#"("security_events"."client_id" = '00000000-0000-0000-0000-000000000000' OR "security_events"."target_id" = '00000000-0000-0000-0000-000000000000')"#
             ),
             "{sql}"
         );
@@ -616,6 +709,102 @@ mod tests {
                 r#""security_events"."timestamp" <= '2026-01-02 00:00:00.000000'"#
             ),
             "{sql}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pii_config_db_error_fails_closed_and_is_never_cached() {
+        use std::time::Duration;
+
+        use sea_orm::{DbErr, SqlxPostgresConnector};
+        use sqlx::postgres::PgPoolOptions;
+
+        use super::PostgresSecurityEventRepository;
+        use crate::domain::realm::entities::RealmId;
+        use crate::domain::seawatch::{
+            entities::{EventStatus, SecurityEvent, SecurityEventType},
+            pii::{AuditPiiMode, PiiConfig},
+            ports::SecurityEventRepository,
+        };
+
+        let unreached_pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unreached")
+            .expect("lazy pool");
+        let repo = PostgresSecurityEventRepository::with_ttl(
+            SqlxPostgresConnector::from_sqlx_postgres_pool(unreached_pool),
+            Duration::from_secs(60),
+        );
+        let realm_id = Uuid::new_v4();
+
+        // A database error during PII config lookup must return Err and must NOT
+        // populate the cache with a permissive Off fallback.
+        let err = repo
+            .resolve_pii_config_with(realm_id, || async {
+                Err(DbErr::Custom("transient db failure".to_string()))
+            })
+            .await;
+        assert!(err.is_err());
+        assert!(
+            repo.pii_configs.entries.lock().unwrap().is_empty(),
+            "a database failure must never poison the PII config cache"
+        );
+
+        // Next call after recovery must actually query the loader and observe
+        // the real realm policy (Pseudonymise).
+        let recovered = repo
+            .resolve_pii_config_with(realm_id, || async {
+                Ok(Some(PiiConfig {
+                    mode: AuditPiiMode::Pseudonymise,
+                    pseudo_key: Some("super-secret-pseudo-key".to_string()),
+                }))
+            })
+            .await
+            .expect("recovered pii config");
+        assert_eq!(recovered.mode, AuditPiiMode::Pseudonymise);
+
+        // Manual Debug must redact cached keys.
+        let repo_debug = format!("{repo:?}");
+        assert!(
+            !repo_debug.contains("super-secret-pseudo-key"),
+            "Debug output leaked cached pseudo key: {repo_debug}"
+        );
+        let cfg_debug = format!("{recovered:?}");
+        assert!(
+            !cfg_debug.contains("super-secret-pseudo-key"),
+            "PiiConfig Debug leaked pseudo key: {cfg_debug}"
+        );
+
+        // Explicit invalidation evicts the cached entry immediately.
+        repo.invalidate_pii_config(realm_id);
+        let missing_row = repo
+            .resolve_pii_config_with(realm_id, || async { Ok(None) })
+            .await
+            .expect("missing realm_settings row defaults to Off");
+        assert_eq!(missing_row.mode, AuditPiiMode::Off);
+
+        // Calling store_event against a disconnected DB must fail closed before
+        // attempting to persist any raw IP/User-Agent.
+        let other_realm = Uuid::new_v4();
+        let event = SecurityEvent::without_actor(
+            RealmId::from(other_realm),
+            SecurityEventType::LoginFailure,
+            EventStatus::Failure,
+        )
+        .with_context(
+            Some("198.51.100.42".to_string()),
+            Some("RawAgent/1.0".to_string()),
+            None,
+        );
+        assert!(repo.store_event(event).await.is_err());
+        assert!(
+            !repo
+                .pii_configs
+                .entries
+                .lock()
+                .unwrap()
+                .contains_key(&other_realm),
+            "disconnected DB error must not cache an Off entry"
         );
     }
 
@@ -1051,6 +1240,168 @@ mod tests {
                 assert_eq!(pair[1].prev_hash, pair[0].event_hash);
             }
             assert_eq!(events[0].prev_hash, Some(GENESIS_PREV_HASH));
+            assert_eq!(verify_chain(&events), VerifyResult::Ok);
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn client_id_persists_and_verifies_in_chain_for_single_and_batch_inserts() {
+            let fixture = setup().await;
+            let realm_id = insert_realm(&fixture.pool).await;
+            let client_id = Uuid::new_v4();
+
+            let failure = SecurityEvent::without_actor(
+                realm_id,
+                SecurityEventType::LoginFailure,
+                EventStatus::Failure,
+            )
+            .with_client(client_id)
+            .with_context(
+                Some("203.0.113.5".to_string()),
+                Some("FerrisAgent/1.0".to_string()),
+                Some("trace-single-1".to_string()),
+            );
+
+            fixture
+                .repository
+                .store_event(failure)
+                .await
+                .expect("store single failure");
+
+            let batch_login = login_event(realm_id, 1)
+                .with_client(client_id)
+                .with_context(
+                    Some("198.51.100.8".to_string()),
+                    Some("FerrisAgent/2.0".to_string()),
+                    Some("trace-batch-1".to_string()),
+                );
+            let batch_session = SecurityEvent::new(
+                realm_id,
+                SecurityEventType::SessionCreated,
+                EventStatus::Success,
+                Uuid::new_v4(),
+            )
+            .with_context(
+                Some("198.51.100.8".to_string()),
+                Some("FerrisAgent/2.0".to_string()),
+                Some("trace-batch-1".to_string()),
+            );
+            fixture
+                .repository
+                .store_events(vec![batch_login, batch_session])
+                .await
+                .expect("store batch");
+
+            let events = all_events(&fixture.repository, realm_id).await;
+            assert_eq!(events.len(), 3);
+            assert_eq!(events[0].client_id, Some(client_id));
+            assert_eq!(events[0].ip_address.as_deref(), Some("203.0.113.5"));
+            assert_eq!(events[0].user_agent.as_deref(), Some("FerrisAgent/1.0"));
+            assert_eq!(events[0].trace_id.as_deref(), Some("trace-single-1"));
+            assert_eq!(events[1].client_id, Some(client_id));
+            assert_eq!(events[2].client_id, None);
+            assert_eq!(verify_chain(&events), VerifyResult::Ok);
+
+            // Tampering with client_id in Postgres must break hash chain verification.
+            sqlx::query("UPDATE security_events SET client_id = $1 WHERE id = $2")
+                .bind(Uuid::new_v4())
+                .bind(events[0].id.0)
+                .execute(&fixture.pool)
+                .await
+                .expect("tamper client_id");
+
+            let tampered = all_events(&fixture.repository, realm_id).await;
+            assert_ne!(verify_chain(&tampered), VerifyResult::Ok);
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn client_id_filter_matches_login_client_id_and_management_target_id() {
+            use ferriskey_domain::common::pagination::PageRequest;
+            use ferriskey_domain::realm::Realm;
+            use ferriskey_domain::realm::scope::RealmScope;
+
+            use crate::domain::seawatch::value_objects::{
+                SecurityEventFilter, SecurityEventSortField,
+            };
+
+            let fixture = setup().await;
+            let realm_id = insert_realm(&fixture.pool).await;
+            let mut realm = Realm::new("filter-test".to_string());
+            realm.id = realm_id;
+            let scope = RealmScope::from_realm(realm);
+
+            let client_a = Uuid::new_v4();
+            let client_b = Uuid::new_v4();
+            let user_id = Uuid::new_v4();
+
+            let login_a = login_event(realm_id, 0).with_client(client_a);
+            let login_a_id = login_a.id.0;
+            let login_b = login_event(realm_id, 1).with_client(client_b);
+            let client_mgmt_a = SecurityEvent::new(
+                realm_id,
+                SecurityEventType::ClientCreated,
+                EventStatus::Success,
+                user_id,
+            )
+            .with_target("client".to_string(), client_a, None);
+            let client_mgmt_a_id = client_mgmt_a.id.0;
+            let unrelated_user = SecurityEvent::new(
+                realm_id,
+                SecurityEventType::UserCreated,
+                EventStatus::Success,
+                user_id,
+            )
+            .with_target("user".to_string(), user_id, None);
+
+            fixture
+                .repository
+                .store_events(vec![login_a, login_b, client_mgmt_a, unrelated_user])
+                .await
+                .expect("store events");
+
+            let filter = SecurityEventFilter {
+                client_id: Some(client_a),
+                ..SecurityEventFilter::default()
+            };
+            let request: PageRequest<SecurityEventFilter, SecurityEventSortField> = PageRequest {
+                filter,
+                ..PageRequest::default()
+            };
+            let page = fixture
+                .repository
+                .list(&scope, &request)
+                .await
+                .expect("list security events");
+            let matched_ids: std::collections::HashSet<_> =
+                page.data().iter().map(|e| e.id.0).collect();
+            assert_eq!(page.metadata().total, 2);
+            assert!(matched_ids.contains(&login_a_id));
+            assert!(matched_ids.contains(&client_mgmt_a_id));
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn pre_migration_null_client_id_rows_verify_alongside_client_id_rows() {
+            let fixture = setup().await;
+            let realm_id = insert_realm(&fixture.pool).await;
+            let client_id = Uuid::new_v4();
+
+            fixture
+                .repository
+                .store_event(login_event(realm_id, 0))
+                .await
+                .expect("legacy-shaped event with null client_id");
+            fixture
+                .repository
+                .store_event(login_event(realm_id, 1).with_client(client_id))
+                .await
+                .expect("new event with client_id");
+
+            let events = all_events(&fixture.repository, realm_id).await;
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].client_id, None);
+            assert_eq!(events[1].client_id, Some(client_id));
             assert_eq!(verify_chain(&events), VerifyResult::Ok);
         }
     }

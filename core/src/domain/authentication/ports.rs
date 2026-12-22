@@ -171,11 +171,7 @@ pub trait AuthSessionRepository: Send + Sync {
     ) -> impl Future<Output = Result<(), AuthenticationError>> + Send;
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SessionOrigin {
-    pub user_agent: Option<String>,
-    pub ip_address: Option<String>,
-}
+pub use ferriskey_domain::authentication::value_objects::SessionOrigin;
 
 pub trait AuthService: Send + Sync {
     fn auth(&self, input: AuthInput) -> impl Future<Output = Result<AuthOutput, CoreError>> + Send;
@@ -257,6 +253,8 @@ pub trait AuthService: Send + Sync {
         &self,
         realm_name: String,
         cookie: String,
+        client_id: Option<Uuid>,
+        origin: SessionOrigin,
     ) -> impl Future<Output = Result<User, CoreError>> + Send;
 }
 
@@ -287,6 +285,7 @@ pub struct ListAccountsInput {
     pub max_age: Option<i64>,
     pub client_id: String,
     pub session_code: Option<Uuid>,
+    pub origin: SessionOrigin,
 }
 
 pub struct AuthorizeAccounts {
@@ -411,6 +410,7 @@ pub trait SsoSessionPort: Send + Sync {
     /// With `reauth_session_id`, re-authenticate into that session instead
     /// when it is still live and belongs to the same user. `factors` are the
     /// ones the login answered; the session keeps them.
+    #[allow(clippy::too_many_arguments)]
     fn open_for_login(
         &self,
         scope: &RealmScope,
@@ -419,6 +419,7 @@ pub trait SsoSessionPort: Send + Sync {
         remember_me: bool,
         reauth_session_id: Option<Uuid>,
         factors: Vec<FactorUse>,
+        origin: SessionOrigin,
     ) -> impl Future<Output = Result<OpenedSsoSession, CoreError>> + Send;
 }
 

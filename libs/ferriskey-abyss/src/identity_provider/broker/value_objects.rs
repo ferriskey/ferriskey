@@ -212,6 +212,8 @@ pub struct BrokerCallbackInput {
 
     pub user_agent: Option<String>,
 
+    pub trace_id: Option<String>,
+
     pub initiated_session_id: Option<Uuid>,
 }
 

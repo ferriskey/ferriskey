@@ -13,7 +13,7 @@ use ferriskey_core::domain::authentication::entities::{
 };
 use ferriskey_core::domain::authentication::ports::{
     AccountSelectionService, AuthService, AuthorizeAccounts, ListAccountsInput, SelectAccountInput,
-    SelectAccountOutcome, SessionOrigin,
+    SelectAccountOutcome,
 };
 use ferriskey_core::domain::authentication::pushed_authorization::entities::AuthorizationParameters;
 use ferriskey_core::domain::authentication::value_objects::CodeChallengeMethod;
@@ -406,6 +406,7 @@ async fn load_device_accounts(
     params: &AuthRequest,
     cookie: &CookieManager,
     active_sso_token: Option<String>,
+    context: &RequestContext,
 ) -> AuthorizeAccounts {
     let loaded = state
         .service
@@ -416,6 +417,7 @@ async fn load_device_accounts(
             max_age: params.max_age,
             client_id: params.client_id.clone(),
             session_code: None,
+            origin: context.session_origin(),
         })
         .await;
 
@@ -604,7 +606,17 @@ pub async fn auth_handler(
         .filter(|value| !value.is_empty());
 
     let device_accounts = if prompt.select_account {
-        Some(load_device_accounts(&state, &realm_name, &params, &cookie, sso_cookie.clone()).await)
+        Some(
+            load_device_accounts(
+                &state,
+                &realm_name,
+                &params,
+                &cookie,
+                sso_cookie.clone(),
+                &context,
+            )
+            .await,
+        )
     } else {
         None
     };
@@ -624,15 +636,18 @@ pub async fn auth_handler(
     {
         let auth_result = state
             .service
-            .authenticate(AuthenticateInput::with_sso_session(
-                realm_name.clone(),
-                params.client_id.clone(),
-                result.session.id,
-                flow_base_url,
-                webapp_url.clone(),
-                sso_cookie,
-                params.max_age,
-            ))
+            .authenticate_from(
+                AuthenticateInput::with_sso_session(
+                    realm_name.clone(),
+                    params.client_id.clone(),
+                    result.session.id,
+                    flow_base_url,
+                    webapp_url.clone(),
+                    sso_cookie,
+                    params.max_age,
+                ),
+                context.session_origin(),
+            )
             .await;
 
         match auth_result {
@@ -665,8 +680,15 @@ pub async fn auth_handler(
 
     // `prompt=none` never shows a login page: the client learns why instead.
     if prompt.none {
-        let accounts =
-            load_device_accounts(&state, &realm_name, &params, &cookie, sso_cookie.clone()).await;
+        let accounts = load_device_accounts(
+            &state,
+            &realm_name,
+            &params,
+            &cookie,
+            sso_cookie.clone(),
+            &context,
+        )
+        .await;
 
         let decision = prompt_none_decision(&PromptNoneFacts {
             chooser_enabled: accounts.chooser_enabled,
@@ -686,10 +708,7 @@ pub async fn auth_handler(
                         session_id,
                         max_age: params.max_age,
                         webapp_base_url: webapp_url.clone(),
-                        origin: SessionOrigin {
-                            user_agent: context.user_agent.clone(),
-                            ip_address: context.ip_address.clone(),
-                        },
+                        origin: context.session_origin(),
                     })
                     .await;
 
