@@ -322,10 +322,16 @@ export default function PageRealmSettingsFeature() {
     invalidEntries(mcp.value.allowedResources, isValidResource).length === 0
 
   const tokensErrors: TokensErrors = {}
-  if (tokensDraft.value.actionTokenMaxLifespanSeconds < 60) {
+  if (!Number.isInteger(tokensDraft.value.actionTokenMaxLifespanSeconds)) {
+    tokensErrors.actionTokenMaxLifespanSeconds = t('tokens.action_links.validation.whole_seconds')
+  } else if (tokensDraft.value.actionTokenMaxLifespanSeconds < 60) {
     tokensErrors.actionTokenMaxLifespanSeconds = t('tokens.action_links.validation.min_seconds')
   }
-  if (tokensDraft.value.actionTokenDefaultLifespanSeconds < 60) {
+  if (!Number.isInteger(tokensDraft.value.actionTokenDefaultLifespanSeconds)) {
+    tokensErrors.actionTokenDefaultLifespanSeconds = t(
+      'tokens.action_links.validation.whole_seconds'
+    )
+  } else if (tokensDraft.value.actionTokenDefaultLifespanSeconds < 60) {
     tokensErrors.actionTokenDefaultLifespanSeconds = t('tokens.action_links.validation.min_seconds')
   } else if (
     tokensDraft.value.actionTokenDefaultLifespanSeconds >
@@ -333,7 +339,9 @@ export default function PageRealmSettingsFeature() {
   ) {
     tokensErrors.actionTokenDefaultLifespanSeconds = t('tokens.action_links.validation.exceeds_max')
   }
-  if (tokensDraft.value.passwordResetTtl < 60) {
+  if (!Number.isInteger(tokensDraft.value.passwordResetTtl)) {
+    tokensErrors.passwordResetTtl = t('tokens.action_links.validation.whole_seconds')
+  } else if (tokensDraft.value.passwordResetTtl < 60) {
     tokensErrors.passwordResetTtl = t('tokens.action_links.validation.min_seconds')
   } else if (
     tokensDraft.value.passwordResetTtl > tokensDraft.value.actionTokenMaxLifespanSeconds

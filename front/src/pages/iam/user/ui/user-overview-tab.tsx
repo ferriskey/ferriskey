@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { Check, Mail } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -63,6 +63,7 @@ export default function UserOverviewTab({
   const { realm_name } = useParams<RouterParams>()
   const realm = realm_name ?? 'master'
   const [actionsDialogOpen, setActionsDialogOpen] = useState(false)
+  const actionsTriggerRef = useRef<HTMLButtonElement>(null)
   const serviceAccount = isServiceAccount(user)
 
   const toggleAction = (action: RequiredAction) =>
@@ -156,6 +157,7 @@ export default function UserOverviewTab({
         action={
           !serviceAccount ? (
             <Button
+              ref={actionsTriggerRef}
               type='button'
               variant='outline'
               size='sm'
@@ -240,6 +242,7 @@ export default function UserOverviewTab({
           realm={realm}
           user={user}
           initialActions={requiredActions}
+          returnFocusRef={actionsTriggerRef}
           onOpenChange={setActionsDialogOpen}
         />
       )}

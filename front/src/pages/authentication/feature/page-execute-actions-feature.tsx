@@ -14,7 +14,13 @@ import {
   useExecuteActionWebauthnCreateOptions,
   useStartExecuteActions,
 } from '@/api/trident.api'
-import { apiErrorMessage, partitionFieldErrors, validationErrorsFrom } from '@/lib/api-error'
+import {
+  apiErrorMessage,
+  apiErrorPayload,
+  partitionFieldErrors,
+  validationErrorsFrom,
+  type ApiRequestError,
+} from '@/lib/api-error'
 import { followServerRedirect } from '@/lib/follow-server-redirect'
 import { isWebAuthnAvailable, startRegistration } from '@/lib/webauthn'
 import { AUTH_NAMESPACE, DEFAULT_AUTHENTICATOR_LABEL } from '../constants'
@@ -36,6 +42,14 @@ const FIELD_BY_API_FIELD: Record<string, keyof UpdatePasswordSchema> = {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const EXPIRED_LINK_STATUSES = new Set([400, 401, 404, 410])
+
+const isExpiredOrInvalidLinkError = (error: unknown): boolean => {
+  const status =
+    (error as ApiRequestError | null | undefined)?.status ?? apiErrorPayload(error)?.status
+  return typeof status === 'number' && EXPIRED_LINK_STATUSES.has(status)
+}
 
 export default function PageExecuteActionsFeature() {
   const { realm_name } = useParams()
@@ -127,38 +141,44 @@ export default function PageExecuteActionsFeature() {
     [realm]
   )
 
+  const runBootstrap = useCallback(async () => {
+    setErrorMessage(null)
+    setPhase('loading')
+    try {
+      if (tokenId && token) {
+        const response = await startExecuteActions({
+          path: { realm_name: realm },
+          body: { token_id: tokenId, token },
+        })
+        // Strip single-use query params so a page refresh resumes via the
+        // HttpOnly execution cookie instead of re-redeeming the consumed link.
+        window.history.replaceState(null, '', location.pathname)
+        applyProgress(response)
+      } else {
+        const response = await window.tanstackApi.client.get(
+          '/realms/{realm_name}/login-actions/execute-actions/status',
+          {
+            path: { realm_name: realm },
+          }
+        )
+        applyProgress(response)
+      }
+    } catch (error) {
+      if (isExpiredOrInvalidLinkError(error)) {
+        setErrorMessage(null)
+        setPhase('expired')
+      } else {
+        setErrorMessage(apiErrorMessage(error, t('execute_actions.error.description')))
+        setPhase('error')
+      }
+    }
+  }, [applyProgress, location.pathname, realm, startExecuteActions, t, token, tokenId])
+
   useEffect(() => {
     if (initializedRef.current) return
     initializedRef.current = true
-
-    const bootstrap = async () => {
-      try {
-        if (tokenId && token) {
-          const response = await startExecuteActions({
-            path: { realm_name: realm },
-            body: { token_id: tokenId, token },
-          })
-          // Strip single-use query params so a page refresh resumes via the
-          // HttpOnly execution cookie instead of re-redeeming the consumed link.
-          window.history.replaceState(null, '', location.pathname)
-          applyProgress(response)
-        } else {
-          const response = await window.tanstackApi.client.get(
-            '/realms/{realm_name}/login-actions/execute-actions/status',
-            {
-              path: { realm_name: realm },
-            }
-          )
-          applyProgress(response)
-        }
-      } catch {
-        setErrorMessage(null)
-        setPhase('expired')
-      }
-    }
-
-    void bootstrap()
-  }, [applyProgress, location.pathname, realm, startExecuteActions, token, tokenId])
+    void runBootstrap()
+  }, [runBootstrap])
 
   const onSubmitPassword = passwordForm.handleSubmit(async (payload) => {
     setErrorMessage(null)
@@ -265,6 +285,9 @@ export default function PageExecuteActionsFeature() {
       isOtpPending={isOtpPending}
       onRegisterPasskey={onRegisterPasskey}
       isPasskeyLoading={isPasskeyLoading}
+      onRetry={() => {
+        void runBootstrap()
+      }}
     />
   )
 }

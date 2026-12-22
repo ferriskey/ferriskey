@@ -150,6 +150,7 @@ configure_otp:
   submit: Activer l'authentification à deux facteurs
   setup_failed: Erreur lors de la configuration de l'OTP
   not_ready: La configuration de l'OTP n'est pas encore prête
+  copy_failed: Impossible de copier le secret dans le presse-papiers
 
 configure_passkey:
   title: Enregistrer une clé d'accès
@@ -276,6 +277,10 @@ execute_actions:
     title: Lien expiré ou invalide
     description: Ce lien de configuration de compte a expiré ou a déjà été utilisé. Demandez un nouveau lien à votre administrateur.
     back_to_login: Retourner à la connexion
+  error:
+    title: Une erreur est survenue
+    description: Impossible de charger votre lien de configuration pour le moment. Veuillez réessayer.
+    retry: Réessayer
 
 password:
   rules:

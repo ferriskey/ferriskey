@@ -109,6 +109,7 @@ export const useExecuteActionSetupOtp = ({
       )
     },
     enabled,
+    refetchOnReconnect: false,
   })
 }
 

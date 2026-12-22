@@ -147,6 +147,7 @@ tokens:
       label: Durée de vie du lien de réinitialisation
       description: Pendant combien de temps les liens de réinitialisation du mot de passe en libre-service restent valides.
     validation:
+      whole_seconds: Doit être un nombre entier de secondes.
       min_seconds: Doit être d'au moins 60 secondes.
       exceeds_max: Ne peut pas dépasser la durée de vie maximale des jetons d'action.
 

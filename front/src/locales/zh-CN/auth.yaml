@@ -167,6 +167,7 @@ configure_otp:
   # "two-factor authentication". Kept as is so the copy fix is not hidden by the translation.
   setup_failed: OTP 配置过程中出错
   not_ready: OTP 设置尚未就绪
+  copy_failed: 无法将密钥复制到剪贴板
 
 configure_passkey:
   title: 注册通行密钥
@@ -300,6 +301,10 @@ execute_actions:
     title: 链接已过期或无效
     description: 此账户设置链接已过期或已被使用。请联系管理员获取新链接。
     back_to_login: 返回登录
+  error:
+    title: 出错了
+    description: 目前无法加载您的账户设置链接，请重试。
+    retry: 重试
 
 password:
   rules:

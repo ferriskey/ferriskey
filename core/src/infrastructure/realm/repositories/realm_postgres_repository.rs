@@ -374,6 +374,19 @@ impl RealmRepository for PostgresRealmRepository {
         }
 
         if let Some(value) = required_actions_template_id {
+            if let Some(template_id) = value {
+                let owns_template = crate::entity::email_templates::Entity::find_by_id(template_id)
+                    .filter(
+                        crate::entity::email_templates::Column::RealmId.eq::<Uuid>(realm_id.into()),
+                    )
+                    .one(&self.db)
+                    .await
+                    .map_err(|_| CoreError::InternalServerError)?
+                    .is_some();
+                if !owns_template {
+                    return Err(CoreError::Invalid);
+                }
+            }
             realm_setting.required_actions_template_id = Set(value);
         }
 

@@ -147,6 +147,7 @@ configure_otp:
   submit: Enable two-factor authentication
   setup_failed: Error during OTP configuration
   not_ready: OTP setup is not ready yet
+  copy_failed: Could not copy secret to clipboard
 
 configure_passkey:
   title: Register a Passkey
@@ -273,6 +274,10 @@ execute_actions:
     title: Link expired or invalid
     description: This account setup link has expired or has already been used. Ask your administrator for a new link.
     back_to_login: Return to sign in
+  error:
+    title: Something went wrong
+    description: We could not load your account setup link right now. Please try again.
+    retry: Try again
 
 password:
   rules:

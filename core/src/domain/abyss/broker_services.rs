@@ -1406,7 +1406,8 @@ where
     };
 
     let is_backfill = match &plan {
-        EmailReconciliation::VerifyMatching { .. } => false,
+        EmailReconciliation::VerifyMatching { .. }
+        | EmailReconciliation::VerifyEnabledMatching { .. } => false,
         EmailReconciliation::BackfillMissing { email, .. } => {
             if users
                 .get_by_email(email, scoped_user.get().realm_id)
