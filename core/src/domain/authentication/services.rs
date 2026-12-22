@@ -9,6 +9,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use ferriskey_domain::device_session::entities::SelectedAccount;
 use ferriskey_security::crypto::password_check::verify_password_credential;
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::ports::KeyStoreRepository;
 use jsonwebtoken::{Header, Validation};
 use serde::Serialize;
@@ -1714,7 +1715,7 @@ where
     async fn generate_token(&self, claims: JwtClaim, realm_id: RealmId) -> Result<Jwt, CoreError> {
         let jwt_key_pair = self
             .keystore_repository
-            .get_or_generate_key(realm_id)
+            .get_or_generate_key(realm_id, SigningAlgorithm::Rs256)
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
@@ -2440,7 +2441,7 @@ where
     ) -> Result<SignedAccessToken, CoreError> {
         let key = self
             .keystore_repository
-            .get_or_generate_key(input.realm.id())
+            .get_or_generate_key(input.realm.id(), SigningAlgorithm::Rs256)
             .instrument(info_span!("auth.create_jwt.key"))
             .await
             .map_err(|_| CoreError::InternalServerError)?;
@@ -2706,7 +2707,7 @@ where
     ) -> Result<Jwt, CoreError> {
         let jwt_key_pair = self
             .keystore_repository
-            .get_or_generate_key(realm_id)
+            .get_or_generate_key(realm_id, SigningAlgorithm::Rs256)
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
@@ -7155,7 +7156,7 @@ async fn encode_token_with_key<T: Serialize>(
         .acquire()
         .await
         .map_err(token_generation_error)?;
-    let signer = key_pair.signer();
+    let signer = key_pair.signer().map_err(token_generation_error)?;
     let (signing_input, signature) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         signer
@@ -7200,6 +7201,7 @@ fn token_generation_error(error: impl ToString) -> CoreError {
 
 #[cfg(test)]
 mod tests {
+    use ferriskey_security::jwt::algorithm::SigningAlgorithm;
     #[test]
     fn a_zero_max_age_always_demands_a_new_authentication() {
         let now = chrono::Utc::now();
@@ -7235,13 +7237,15 @@ mod tests {
         use ferriskey_security::jwt::entities::JwtKeyPair;
         use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
 
-        let (private, public) = JwtKeyPair::generate().expect("generate a key");
+        let (private, public) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate a key");
         let certificate =
             JwtKeyPair::self_signed_certificate(&private, "test").expect("certificate");
         let key = JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
             &private,
             &public,
-            &certificate,
+            Some(&certificate),
             Uuid::new_v4(),
             Uuid::new_v4(),
         )
@@ -7270,13 +7274,15 @@ mod tests {
         use ferriskey_security::jwt::entities::JwtKeyPair;
         use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 
-        let (private, public) = JwtKeyPair::generate().expect("generate a key");
+        let (private, public) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate a key");
         let certificate =
             JwtKeyPair::self_signed_certificate(&private, "test").expect("certificate");
         let key = JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
             &private,
             &public,
-            &certificate,
+            Some(&certificate),
             Uuid::new_v4(),
             Uuid::new_v4(),
         )

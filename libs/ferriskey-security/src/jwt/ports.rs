@@ -8,6 +8,7 @@ use crate::{
     SecurityError,
     jwt::{
         RefreshTokenHash,
+        algorithm::SigningAlgorithm,
         entities::{AccessToken, Jwt, JwtClaim, JwtKeyPair, RefreshToken},
         signing_keys::{RealmKeySet, SigningKey},
     },
@@ -242,13 +243,14 @@ pub trait AccessTokenRepository: Send + Sync {
 }
 
 pub trait KeyStoreRepository: Send + Sync {
-    /// The realm's active key, generated on first use.
+    /// The realm's active key for `algorithm`, generated on first use.
     fn get_or_generate_key(
         &self,
         realm_id: RealmId,
+        algorithm: SigningAlgorithm,
     ) -> impl Future<Output = Result<JwtKeyPair, SecurityError>> + Send;
 
-    /// The active key and the passive keys still published for verification.
+    /// The active keys and the passive keys still published for verification.
     fn get_key_set(
         &self,
         realm_id: RealmId,
@@ -262,14 +264,17 @@ pub trait SigningKeyRepository: Send + Sync {
         realm_id: RealmId,
     ) -> impl Future<Output = Result<Vec<SigningKey>, SecurityError>> + Send;
 
-    /// Installs a new active key. The previous one stays published for `grace`.
+    /// Installs a new active key for `algorithm`. The previous one stays
+    /// published for `grace`, and the keys of other algorithms do not change.
     fn rotate_key(
         &self,
         realm_id: RealmId,
+        algorithm: SigningAlgorithm,
         grace: chrono::Duration,
     ) -> impl Future<Output = Result<SigningKey, SecurityError>> + Send;
 
-    /// Withdraws `kid` at once. Revoking the active key installs a new one.
+    /// Withdraws `kid` at once. Revoking an active key installs a new one
+    /// of the same algorithm.
     /// `None` when the realm has no such key.
     fn revoke_key(
         &self,

@@ -3,9 +3,13 @@ use std::{collections::HashMap, sync::Arc};
 
 use aws_lc_rs::{
     encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der},
+    error::Unspecified,
     rand::SystemRandom,
     rsa::{KeyPair, KeySize, PublicKey},
-    signature::{KeyPair as _, RSA_PKCS1_SHA256},
+    signature::{
+        ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _,
+        RSA_PKCS1_SHA256,
+    },
 };
 use base64::{
     Engine,
@@ -22,8 +26,9 @@ use rcgen::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
+use x509_parser::{prelude::FromDer, x509::SubjectPublicKeyInfo};
 
-use crate::SecurityError;
+use crate::{SecurityError, jwt::algorithm::SigningAlgorithm};
 
 /// Default token lifetimes in seconds.
 pub const DEFAULT_ACCESS_TOKEN_LIFETIME: i64 = 300; // 5 minutes
@@ -239,12 +244,13 @@ pub const CERTIFICATE_VALIDITY_YEARS: i32 = 10;
 pub struct JwtKeyPair {
     pub id: Uuid,
     pub realm_id: Uuid,
+    pub algorithm: SigningAlgorithm,
     pub encoding_key: EncodingKey,
     pub decoding_key: DecodingKey,
     pub private_key: String,
     pub public_key: String,
-    pub certificate: String,
-    signer: RsaSigner,
+    pub certificate: Option<String>,
+    signer: Option<RsaSigner>,
     jwk: Arc<Result<JwkKey, SecurityError>>,
 }
 
@@ -268,13 +274,42 @@ impl RsaSigner {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
-pub struct JwkKey {
+#[serde(untagged)]
+pub enum JwkKey {
+    Rsa(RsaJwk),
+    Ec(EcJwk),
+    Okp(OkpJwk),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+pub struct RsaJwk {
     pub kid: String,
     pub kty: String,
     pub r#use: String,
     pub alg: String,
     pub n: String,
     pub e: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+pub struct EcJwk {
+    pub kid: String,
+    pub kty: String,
+    pub r#use: String,
+    pub alg: String,
+    pub crv: String,
+    pub x: String,
+    pub y: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+pub struct OkpJwk {
+    pub kid: String,
+    pub kty: String,
+    pub r#use: String,
+    pub alg: String,
+    pub crv: String,
+    pub x: String,
 }
 
 /// Lifecycle status for a persisted refresh token.
@@ -414,36 +449,73 @@ impl AccessToken {
 
 impl JwtKeyPair {
     pub fn from_pem(
+        algorithm: SigningAlgorithm,
         private_pem: &str,
         public_pem: &str,
-        certificate_pem: &str,
+        certificate_pem: Option<&str>,
         realm_id: Uuid,
         id: Uuid,
     ) -> Result<Self, SecurityError> {
-        let encoding_key = EncodingKey::from_rsa_pem(private_pem.as_bytes())
-            .map_err(|e| SecurityError::InvalidKey(e.to_string()))?;
+        let private = private_pem.as_bytes();
+        let public = public_pem.as_bytes();
 
-        let decoding_key = DecodingKey::from_rsa_pem(public_pem.as_bytes())
-            .map_err(|e| SecurityError::InvalidKey(e.to_string()))?;
+        let (encoding_key, decoding_key) = match algorithm {
+            SigningAlgorithm::Rs256 | SigningAlgorithm::Ps256 => (
+                EncodingKey::from_rsa_pem(private),
+                DecodingKey::from_rsa_pem(public),
+            ),
+            SigningAlgorithm::Es256 => (
+                EncodingKey::from_ec_pem(private),
+                DecodingKey::from_ec_pem(public),
+            ),
+            SigningAlgorithm::EdDsa => (
+                EncodingKey::from_ed_pem(private),
+                DecodingKey::from_ed_pem(public),
+            ),
+        };
+        let encoding_key = encoding_key.map_err(invalid_key)?;
+        let decoding_key = decoding_key.map_err(invalid_key)?;
 
-        let signing_key = KeyPair::from_der(encoding_key.as_bytes())
-            .map_err(|e| SecurityError::InvalidKey(e.to_string()))?;
+        let signer = match algorithm {
+            SigningAlgorithm::Rs256 | SigningAlgorithm::Ps256 => {
+                let key = KeyPair::from_der(encoding_key.as_bytes()).map_err(invalid_key)?;
+                (algorithm == SigningAlgorithm::Rs256).then(|| RsaSigner(Arc::new(key)))
+            }
+            SigningAlgorithm::Es256 => {
+                let key = EcdsaKeyPair::from_pkcs8(
+                    &ECDSA_P256_SHA256_FIXED_SIGNING,
+                    encoding_key.as_bytes(),
+                )
+                .map_err(invalid_key)?;
+                ensure_same_key(key.public_key().as_ref(), public_pem)?;
+                None
+            }
+            SigningAlgorithm::EdDsa => {
+                let key =
+                    Ed25519KeyPair::from_pkcs8(encoding_key.as_bytes()).map_err(invalid_key)?;
+                ensure_same_key(key.public_key().as_ref(), public_pem)?;
+                None
+            }
+        };
 
         Ok(Self {
             id,
             realm_id,
+            algorithm,
             encoding_key,
             decoding_key,
             private_key: private_pem.to_string(),
             public_key: public_pem.to_string(),
-            certificate: certificate_pem.to_string(),
-            signer: RsaSigner(Arc::new(signing_key)),
-            jwk: Arc::new(jwk_of(id, public_pem)),
+            certificate: certificate_pem.map(str::to_string),
+            signer,
+            jwk: Arc::new(jwk_of(algorithm, id, public_pem)),
         })
     }
 
-    pub fn signer(&self) -> RsaSigner {
-        self.signer.clone()
+    pub fn signer(&self) -> Result<RsaSigner, SecurityError> {
+        self.signer
+            .clone()
+            .ok_or_else(|| SecurityError::UnsupportedAlgorithm(self.algorithm.to_string()))
     }
 
     pub fn self_signed_certificate(
@@ -477,6 +549,10 @@ impl JwtKeyPair {
     pub fn certificate_base64_der(&self) -> Result<String, SecurityError> {
         let body = self
             .certificate
+            .as_deref()
+            .ok_or_else(|| {
+                SecurityError::InvalidKey(format!("key {} has no certificate", self.id))
+            })?
             .lines()
             .filter(|line| !line.starts_with("-----"))
             .collect::<String>();
@@ -488,21 +564,17 @@ impl JwtKeyPair {
         Ok(body)
     }
 
-    pub fn generate() -> Result<(String, String), SecurityError> {
-        let key_pair = KeyPair::generate(KeySize::Rsa2048)
-            .map_err(|e| SecurityError::GenerationError(e.to_string()))?;
-
-        let private_der: Pkcs8V1Der = key_pair
-            .as_der()
-            .map_err(|e| SecurityError::InvalidKey(e.to_string()))?;
-        let public_der: PublicKeyX509Der = key_pair
-            .public_key()
-            .as_der()
-            .map_err(|e| SecurityError::InvalidKey(e.to_string()))?;
+    pub fn generate(algorithm: SigningAlgorithm) -> Result<(String, String), SecurityError> {
+        let (private_der, public_der) = match algorithm {
+            SigningAlgorithm::Rs256 | SigningAlgorithm::Ps256 => generate_rsa(),
+            SigningAlgorithm::Es256 => generate_p256(),
+            SigningAlgorithm::EdDsa => generate_ed25519(),
+        }
+        .map_err(|e| SecurityError::GenerationError(e.to_string()))?;
 
         Ok((
-            Self::armor("PRIVATE KEY", private_der.as_ref()),
-            Self::armor("PUBLIC KEY", public_der.as_ref()),
+            Self::armor("PRIVATE KEY", &private_der),
+            Self::armor("PUBLIC KEY", &public_der),
         ))
     }
 
@@ -522,22 +594,108 @@ impl JwtKeyPair {
     }
 }
 
-fn jwk_of(id: Uuid, public_pem: &str) -> Result<JwkKey, SecurityError> {
-    let armored = pem::parse(public_pem).map_err(|e| SecurityError::InvalidKey(e.to_string()))?;
-    let public_key = PublicKey::from_der(armored.contents())
-        .map_err(|e| SecurityError::InvalidKey(e.to_string()))?;
+type KeyDer = (Vec<u8>, Vec<u8>);
 
-    let n = BASE64_URL_SAFE_NO_PAD.encode(public_key.modulus().big_endian_without_leading_zero());
-    let e = BASE64_URL_SAFE_NO_PAD.encode(public_key.exponent().big_endian_without_leading_zero());
+fn generate_rsa() -> Result<KeyDer, Unspecified> {
+    let key = KeyPair::generate(KeySize::Rsa2048)?;
+    let private: Pkcs8V1Der = key.as_der()?;
+    let public: PublicKeyX509Der = key.public_key().as_der()?;
 
-    Ok(JwkKey {
-        kid: id.to_string(),
-        kty: "RSA".to_string(),
-        r#use: "sig".to_string(),
-        alg: "RS256".to_string(),
-        n,
-        e,
-    })
+    Ok((private.as_ref().to_vec(), public.as_ref().to_vec()))
+}
+
+fn generate_p256() -> Result<KeyDer, Unspecified> {
+    let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING)?;
+    let public: PublicKeyX509Der = key.public_key().as_der()?;
+
+    Ok((
+        key.to_pkcs8v1()?.as_ref().to_vec(),
+        public.as_ref().to_vec(),
+    ))
+}
+
+fn generate_ed25519() -> Result<KeyDer, Unspecified> {
+    let key = Ed25519KeyPair::generate()?;
+    let public: PublicKeyX509Der = key.public_key().as_der()?;
+
+    Ok((
+        key.to_pkcs8v1()?.as_ref().to_vec(),
+        public.as_ref().to_vec(),
+    ))
+}
+
+fn invalid_key(error: impl ToString) -> SecurityError {
+    SecurityError::InvalidKey(error.to_string())
+}
+
+fn public_point(public_pem: &str) -> Result<Vec<u8>, SecurityError> {
+    let armored = pem::parse(public_pem).map_err(invalid_key)?;
+    let (_, info) = SubjectPublicKeyInfo::from_der(armored.contents()).map_err(invalid_key)?;
+
+    Ok(info.subject_public_key.data.to_vec())
+}
+
+fn ensure_same_key(derived: &[u8], public_pem: &str) -> Result<(), SecurityError> {
+    if public_point(public_pem)? == derived {
+        Ok(())
+    } else {
+        Err(SecurityError::InvalidKey(
+            "the public key does not belong to the private key".to_string(),
+        ))
+    }
+}
+
+fn jwk_of(
+    algorithm: SigningAlgorithm,
+    id: Uuid,
+    public_pem: &str,
+) -> Result<JwkKey, SecurityError> {
+    let kid = id.to_string();
+    let r#use = "sig".to_string();
+    let alg = algorithm.to_string();
+
+    match algorithm {
+        SigningAlgorithm::Rs256 | SigningAlgorithm::Ps256 => {
+            let armored = pem::parse(public_pem).map_err(invalid_key)?;
+            let key = PublicKey::from_der(armored.contents()).map_err(invalid_key)?;
+
+            Ok(JwkKey::Rsa(RsaJwk {
+                kid,
+                kty: "RSA".to_string(),
+                r#use,
+                alg,
+                n: BASE64_URL_SAFE_NO_PAD.encode(key.modulus().big_endian_without_leading_zero()),
+                e: BASE64_URL_SAFE_NO_PAD.encode(key.exponent().big_endian_without_leading_zero()),
+            }))
+        }
+        SigningAlgorithm::Es256 => {
+            let point = public_point(public_pem)?;
+            let [0x04, coordinates @ ..] = point.as_slice() else {
+                return Err(SecurityError::InvalidKey(
+                    "the EC public key is not an uncompressed point".to_string(),
+                ));
+            };
+            let (x, y) = coordinates.split_at(coordinates.len() / 2);
+
+            Ok(JwkKey::Ec(EcJwk {
+                kid,
+                kty: "EC".to_string(),
+                r#use,
+                alg,
+                crv: "P-256".to_string(),
+                x: BASE64_URL_SAFE_NO_PAD.encode(x),
+                y: BASE64_URL_SAFE_NO_PAD.encode(y),
+            }))
+        }
+        SigningAlgorithm::EdDsa => Ok(JwkKey::Okp(OkpJwk {
+            kid,
+            kty: "OKP".to_string(),
+            r#use,
+            alg,
+            crv: "Ed25519".to_string(),
+            x: BASE64_URL_SAFE_NO_PAD.encode(public_point(public_pem)?),
+        })),
+    }
 }
 
 #[cfg(test)]
@@ -548,7 +706,8 @@ mod tests {
 
     #[test]
     fn certificate_binds_the_existing_realm_key() {
-        let (private_pem, public_pem) = JwtKeyPair::generate().expect("generate realm key");
+        let (private_pem, public_pem) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate realm key");
         let certificate_pem = JwtKeyPair::self_signed_certificate(&private_pem, "master")
             .expect("derive certificate");
 
@@ -565,7 +724,8 @@ mod tests {
 
     #[test]
     fn certificate_is_self_issued_to_the_realm_and_currently_valid() {
-        let (private_pem, _) = JwtKeyPair::generate().expect("generate realm key");
+        let (private_pem, _) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate realm key");
         let certificate_pem = JwtKeyPair::self_signed_certificate(&private_pem, "acme-realm")
             .expect("derive certificate");
 
@@ -587,9 +747,10 @@ mod tests {
 
     fn stored_key_pair() -> JwtKeyPair {
         JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
             STORED_PRIVATE_KEY,
             STORED_PUBLIC_KEY,
-            STORED_CERTIFICATE,
+            Some(STORED_CERTIFICATE),
             Uuid::nil(),
             Uuid::nil(),
         )
@@ -625,6 +786,7 @@ mod tests {
 
         let signature = key_pair
             .signer()
+            .expect("rs256 signer")
             .sign_rs256(signing_input.as_bytes())
             .expect("sign with the kept key");
 
@@ -636,7 +798,11 @@ mod tests {
         let key_pair = stored_key_pair();
         let message = b"header.claims";
 
-        let signature = key_pair.signer().sign_rs256(message).expect("sign");
+        let signature = key_pair
+            .signer()
+            .expect("rs256 signer")
+            .sign_rs256(message)
+            .expect("sign");
 
         assert!(
             jsonwebtoken::crypto::verify(
@@ -655,9 +821,14 @@ mod tests {
         let clone = key_pair.clone();
 
         assert_eq!(
-            key_pair.signer().sign_rs256(b"message").expect("sign"),
+            key_pair
+                .signer()
+                .expect("rs256 signer")
+                .sign_rs256(b"message")
+                .expect("sign"),
             clone
                 .signer()
+                .expect("rs256 signer")
                 .sign_rs256(b"message")
                 .expect("sign with the clone")
         );
@@ -665,9 +836,12 @@ mod tests {
 
     #[test]
     fn a_stored_realm_key_publishes_the_jwk_it_published_before() {
-        let jwk = stored_key_pair()
+        let JwkKey::Rsa(jwk) = stored_key_pair()
             .to_jwk_key()
-            .expect("publish the stored key");
+            .expect("publish the stored key")
+        else {
+            panic!("the stored key is an RSA key");
+        };
 
         assert_eq!(
             jwk.n,
@@ -678,7 +852,8 @@ mod tests {
 
     #[test]
     fn certificate_survives_a_realm_name_that_is_not_a_dns_name() {
-        let (private_pem, _) = JwtKeyPair::generate().expect("generate realm key");
+        let (private_pem, _) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate realm key");
         let certificate_pem = JwtKeyPair::self_signed_certificate(&private_pem, "réalm dé test")
             .expect("derive certificate");
 
@@ -691,14 +866,16 @@ mod tests {
 
     #[test]
     fn key_pair_carries_its_private_key_and_certificate() {
-        let (private_pem, public_pem) = JwtKeyPair::generate().expect("generate realm key");
+        let (private_pem, public_pem) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate realm key");
         let certificate_pem = JwtKeyPair::self_signed_certificate(&private_pem, "master")
             .expect("derive certificate");
 
         let key_pair = JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
             &private_pem,
             &public_pem,
-            &certificate_pem,
+            Some(&certificate_pem),
             Uuid::new_v4(),
             Uuid::new_v4(),
         )
@@ -706,19 +883,21 @@ mod tests {
 
         assert_eq!(key_pair.private_key, private_pem);
         assert_eq!(key_pair.public_key, public_pem);
-        assert_eq!(key_pair.certificate, certificate_pem);
+        assert_eq!(key_pair.certificate, Some(certificate_pem));
     }
 
     #[test]
     fn certificate_der_is_the_unarmored_base64_body() {
-        let (private_pem, public_pem) = JwtKeyPair::generate().expect("generate realm key");
+        let (private_pem, public_pem) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate realm key");
         let certificate_pem = JwtKeyPair::self_signed_certificate(&private_pem, "master")
             .expect("derive certificate");
 
         let key_pair = JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
             &private_pem,
             &public_pem,
-            &certificate_pem,
+            Some(&certificate_pem),
             Uuid::new_v4(),
             Uuid::new_v4(),
         )
@@ -888,5 +1067,165 @@ mod tests {
         let token = RefreshToken::new(id, jti, user_id, true, None, now);
         assert_eq!(token.status, RefreshTokenStatus::Revoked);
         assert!(token.revoked);
+    }
+
+    #[test]
+    fn spec_2098_1_the_jwk_of_a_stored_rsa_key_keeps_its_bytes() {
+        let jwk = stored_key_pair().to_jwk_key().expect("jwk");
+
+        assert_eq!(
+            serde_json::to_string(&jwk).expect("json"),
+            r#"{"kid":"00000000-0000-0000-0000-000000000000","kty":"RSA","use":"sig","alg":"RS256","n":"0B174WwrsNtE6SZImKNruqeXnazXAtKj_3g88cdOJ0EYNAVwCgpxjkZyTf8iEM8nJbPiwhjSr1RreDOGAPtsF39rzX7WBsfZEWomZfOroipgHWF4-3-3PGORYuaraVeoFDEZyWlA8pM7GGmEOyH2iygQ9CG6XzDBDrpw7wvsmjQLDnYeSKU8QlrfXD92rOpRkEbgh5qKUxVgBakMdm6qU4d3hP_OKHZ7xnyTehJCwpwfVUCvjvpolEPMEVjiynIX3_2-Ki0aXCb4eCn7MOCwNZN0EfpPJu-hYTe-0Gzvc4ZohPoCqp7W47kfd6FhtaVI7wyONnBq_rzM6ZJYMlm84Q","e":"AQAB"}"#
+        );
+    }
+
+    fn generated(algorithm: SigningAlgorithm) -> JwtKeyPair {
+        let (private_pem, public_pem) = JwtKeyPair::generate(algorithm).expect("generate");
+        JwtKeyPair::from_pem(
+            algorithm,
+            &private_pem,
+            &public_pem,
+            None,
+            Uuid::nil(),
+            Uuid::nil(),
+        )
+        .unwrap_or_else(|error| panic!("{algorithm} does not load: {error}"))
+    }
+
+    fn library_algorithm(algorithm: SigningAlgorithm) -> jsonwebtoken::Algorithm {
+        match algorithm {
+            SigningAlgorithm::Rs256 => jsonwebtoken::Algorithm::RS256,
+            SigningAlgorithm::Ps256 => jsonwebtoken::Algorithm::PS256,
+            SigningAlgorithm::Es256 => jsonwebtoken::Algorithm::ES256,
+            SigningAlgorithm::EdDsa => jsonwebtoken::Algorithm::EdDSA,
+        }
+    }
+
+    #[test]
+    fn spec_2098_2_a_generated_key_signs_and_its_published_jwk_verifies() {
+        for algorithm in SigningAlgorithm::ALL {
+            let key = generated(algorithm);
+            let library = library_algorithm(algorithm);
+            let claims = serde_json::json!({ "exp": 4102444800u64, "sub": "alice" });
+            let token = jsonwebtoken::encode(
+                &jsonwebtoken::Header::new(library),
+                &claims,
+                &key.encoding_key,
+            )
+            .unwrap_or_else(|error| panic!("{algorithm} does not sign: {error}"));
+
+            let published = serde_json::to_value(key.to_jwk_key().expect("jwk")).expect("json");
+            let jwk: jsonwebtoken::jwk::Jwk =
+                serde_json::from_value(published).expect("a standard jwk");
+            let from_jwk = DecodingKey::from_jwk(&jwk).expect("decoding key");
+            let validation = jsonwebtoken::Validation::new(library);
+
+            for decoding_key in [&key.decoding_key, &from_jwk] {
+                let decoded =
+                    jsonwebtoken::decode::<serde_json::Value>(&token, decoding_key, &validation)
+                        .unwrap_or_else(|error| panic!("{algorithm} does not verify: {error}"));
+                assert_eq!(decoded.claims, claims);
+            }
+        }
+    }
+
+    #[test]
+    fn spec_2098_2_a_jwk_has_the_members_of_its_key_type_only() {
+        let expected = [
+            (SigningAlgorithm::Rs256, "RSA", None, vec!["n", "e"]),
+            (SigningAlgorithm::Ps256, "RSA", None, vec!["n", "e"]),
+            (
+                SigningAlgorithm::Es256,
+                "EC",
+                Some("P-256"),
+                vec!["crv", "x", "y"],
+            ),
+            (
+                SigningAlgorithm::EdDsa,
+                "OKP",
+                Some("Ed25519"),
+                vec!["crv", "x"],
+            ),
+        ];
+
+        for (algorithm, kty, crv, members) in expected {
+            let jwk = generated(algorithm).to_jwk_key().expect("jwk");
+            let json = serde_json::to_value(&jwk).expect("json");
+            let mut found: Vec<&str> = json
+                .as_object()
+                .expect("object")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            let mut wanted = [vec!["kid", "kty", "use", "alg"], members].concat();
+            found.sort_unstable();
+            wanted.sort_unstable();
+
+            assert_eq!(found, wanted, "{algorithm}");
+            assert_eq!(json["kty"], kty);
+            assert_eq!(json["alg"], algorithm.as_str());
+            assert_eq!(json.get("crv").and_then(|value| value.as_str()), crv);
+            assert_eq!(
+                serde_json::from_value::<JwkKey>(json).expect("read back"),
+                jwk
+            );
+        }
+    }
+
+    #[test]
+    fn spec_2098_4_a_pem_of_another_key_type_is_refused() {
+        let same_material =
+            |a, b| matches!((a, b), (SigningAlgorithm::Rs256, SigningAlgorithm::Ps256));
+
+        for stored in SigningAlgorithm::ALL {
+            let (private_pem, public_pem) = JwtKeyPair::generate(stored).expect("generate");
+            for claimed in SigningAlgorithm::ALL {
+                let loaded = JwtKeyPair::from_pem(
+                    claimed,
+                    &private_pem,
+                    &public_pem,
+                    None,
+                    Uuid::nil(),
+                    Uuid::nil(),
+                );
+                let accepted = stored == claimed
+                    || same_material(stored, claimed)
+                    || same_material(claimed, stored);
+
+                assert_eq!(loaded.is_ok(), accepted, "{stored} loaded as {claimed}");
+            }
+        }
+    }
+
+    #[test]
+    fn spec_2098_4_a_public_key_of_another_pair_is_refused() {
+        for algorithm in [SigningAlgorithm::Es256, SigningAlgorithm::EdDsa] {
+            let (private_pem, _) = JwtKeyPair::generate(algorithm).expect("generate");
+            let (_, public_pem) = JwtKeyPair::generate(algorithm).expect("generate");
+
+            assert!(
+                JwtKeyPair::from_pem(
+                    algorithm,
+                    &private_pem,
+                    &public_pem,
+                    None,
+                    Uuid::nil(),
+                    Uuid::nil(),
+                )
+                .is_err(),
+                "{algorithm}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_rs256_key_gives_an_rs256_signer() {
+        for algorithm in SigningAlgorithm::ALL {
+            assert_eq!(
+                generated(algorithm).signer().is_ok(),
+                algorithm == SigningAlgorithm::Rs256,
+                "{algorithm}"
+            );
+        }
     }
 }
