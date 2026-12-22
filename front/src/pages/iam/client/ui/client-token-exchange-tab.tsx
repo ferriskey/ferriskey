@@ -254,6 +254,7 @@ function CreatePolicyDialog({
 
           <FieldRow
             layout='stacked'
+            htmlFor='allow-refresh-token'
             label={t('token_exchange.create.refresh_token.label')}
             description={t('token_exchange.create.refresh_token.description')}
           >
@@ -261,7 +262,11 @@ function CreatePolicyDialog({
               control={control}
               name='allowRefreshToken'
               render={({ field }) => (
-                <SwitchField checked={field.value} onCheckedChange={field.onChange} />
+                <SwitchField
+                  id='allow-refresh-token'
+                  checked={field.value}
+                  onCheckedChange={field.onChange}
+                />
               )}
             />
           </FieldRow>
