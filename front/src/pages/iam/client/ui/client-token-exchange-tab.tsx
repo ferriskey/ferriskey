@@ -177,7 +177,7 @@ function CreatePolicyDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-lg'>
         <form onSubmit={handleSubmit(onCreate)} className='space-y-1'>
           <DialogHeader>
             <DialogTitle>{t('token_exchange.create.title')}</DialogTitle>

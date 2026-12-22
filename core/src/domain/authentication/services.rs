@@ -4390,6 +4390,78 @@ where
         Ok(target_client)
     }
 
+    async fn validate_exchanged_refresh_client(
+        &self,
+        realm: &RealmScope,
+        client: &Client,
+        user_id: Option<Uuid>,
+        exchange_ctx: &RefreshTokenExchangeContext,
+    ) -> Result<(), CoreError> {
+        if !client.enabled
+            || !client.token_exchange_enabled
+            || client.registration_source != ClientRegistrationSource::Admin
+        {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                user_id,
+                exchange_ctx,
+                "token_exchange_disabled",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "Token exchange is no longer enabled for this client.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn validate_exchanged_refresh_policy(
+        &self,
+        realm: &RealmScope,
+        client: &Client,
+        user_id: Option<Uuid>,
+        exchange_ctx: &RefreshTokenExchangeContext,
+        policy: &TokenExchangePolicy,
+    ) -> Result<(), CoreError> {
+        if policy.client_id != client.id
+            || policy.target_audience != exchange_ctx.audience
+            || !policy.allow_refresh_token
+        {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                user_id,
+                exchange_ctx,
+                "refresh_token_disabled",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The token exchange policy no longer permits refresh tokens.".to_string(),
+            ));
+        }
+
+        let mode_allowed = match exchange_ctx.mode {
+            TokenExchangeMode::Delegation => policy.allow_delegation,
+            TokenExchangeMode::Impersonation => policy.allow_impersonation,
+        };
+        if !mode_allowed {
+            self.audit_exchanged_refresh_failure(
+                realm,
+                client,
+                user_id,
+                exchange_ctx,
+                "exchange_mode_disabled",
+            )
+            .await;
+            return Err(CoreError::InvalidGrant(
+                "The token exchange policy no longer permits this exchange mode.".to_string(),
+            ));
+        }
+
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn validate_exchanged_refresh(
         &self,
@@ -4448,22 +4520,8 @@ where
             ));
         }
 
-        if !client.enabled
-            || !client.token_exchange_enabled
-            || client.registration_source != ClientRegistrationSource::Admin
-        {
-            self.audit_exchanged_refresh_failure(
-                realm,
-                client,
-                Some(user.id),
-                exchange_ctx,
-                "token_exchange_disabled",
-            )
-            .await;
-            return Err(CoreError::InvalidGrant(
-                "Token exchange is no longer enabled for this client.".to_string(),
-            ));
-        }
+        self.validate_exchanged_refresh_client(realm, client, Some(user.id), exchange_ctx)
+            .await?;
 
         if requested_resource.is_some() {
             self.audit_exchanged_refresh_failure(
@@ -4510,40 +4568,8 @@ where
             }
         };
 
-        if policy.client_id != client.id
-            || policy.target_audience != exchange_ctx.audience
-            || !policy.allow_refresh_token
-        {
-            self.audit_exchanged_refresh_failure(
-                realm,
-                client,
-                Some(user.id),
-                exchange_ctx,
-                "refresh_token_disabled",
-            )
-            .await;
-            return Err(CoreError::InvalidGrant(
-                "The token exchange policy no longer permits refresh tokens.".to_string(),
-            ));
-        }
-
-        let mode_allowed = match exchange_ctx.mode {
-            TokenExchangeMode::Delegation => policy.allow_delegation,
-            TokenExchangeMode::Impersonation => policy.allow_impersonation,
-        };
-        if !mode_allowed {
-            self.audit_exchanged_refresh_failure(
-                realm,
-                client,
-                Some(user.id),
-                exchange_ctx,
-                "exchange_mode_disabled",
-            )
-            .await;
-            return Err(CoreError::InvalidGrant(
-                "The token exchange policy no longer permits this exchange mode.".to_string(),
-            ));
-        }
+        self.validate_exchanged_refresh_policy(realm, client, Some(user.id), exchange_ctx, &policy)
+            .await?;
 
         let target_client = match preloaded_target {
             Some(target) => target,
@@ -4748,6 +4774,14 @@ where
             if stored.status.is_active() {
                 if let Some(exchange_ctx) = stored.exchange_context.as_ref() {
                     if stored.client_id.as_deref() == Some(params.client_id.as_str()) {
+                        self.validate_exchanged_refresh_client(
+                            &params.realm,
+                            &client,
+                            Some(stored.user_id),
+                            exchange_ctx,
+                        )
+                        .await?;
+
                         if params.resource.is_some() {
                             self.audit_exchanged_refresh_failure(
                                 &params.realm,
@@ -4786,6 +4820,15 @@ where
                                     .to_string(),
                             ));
                         };
+
+                        self.validate_exchanged_refresh_policy(
+                            &params.realm,
+                            &client,
+                            Some(stored.user_id),
+                            exchange_ctx,
+                            &policy,
+                        )
+                        .await?;
 
                         let effective = match resolve_exchanged_scope(
                             params.scope.as_deref(),
