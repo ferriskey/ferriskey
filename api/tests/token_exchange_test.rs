@@ -1407,7 +1407,7 @@ mod tests {
                 assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
                 let body: Value = exchanged.json();
 
-                assert_eq!(body["issued_token_type"], json!(REFRESH_TOKEN_URN));
+                assert_eq!(body["issued_token_type"], json!(ACCESS_TOKEN_URN));
                 assert_eq!(body["token_type"], json!("Bearer"));
                 let expires_in = body["expires_in"].as_i64().expect("expires_in");
                 let refresh_expires_in = body["refresh_expires_in"]
@@ -2504,10 +2504,12 @@ mod tests {
             .await
             .expect("narrow policy scopes");
 
-            // Refresh WITHOUT passing a scope parameter: must narrow to "profile" and persist it.
+            // Refresh WITHOUT passing a scope parameter: must narrow to "profile",
+            // return `scope` in the token response (RFC 6749 §5.1), and persist it.
             let r1 = refresh_grant(&server, &gateway, &rt1, None, None).await;
             assert_eq!(r1.status_code(), 200, "{}", r1.text());
             let r1_body: Value = r1.json();
+            assert_eq!(r1_body["scope"], json!("profile"));
             assert_eq!(
                 claims(r1_body["access_token"].as_str().expect("at2"))["scope"],
                 json!("profile")
@@ -2549,17 +2551,32 @@ mod tests {
             .await
             .expect("disjoint policy scopes");
 
-            let empty_intersection = refresh_grant(&server, &gateway, &rt3, None, None).await;
-            assert_oauth_error(&empty_intersection, 400, "invalid_grant");
-
-            let events = list_security_events(&server, "exchanged_token_refreshed").await;
-            assert!(
-                events.iter().any(|ev| {
+            let before_empty = list_security_events(&server, "exchanged_token_refreshed")
+                .await
+                .into_iter()
+                .filter(|ev| {
                     ev["status"] == "failure"
                         && ev["details"]["policy_id"] == policy_id
                         && ev["details"]["reason"] == "invalid_scope"
-                }),
-                "expected failed ExchangedTokenRefreshed audit event for empty scope intersection"
+                })
+                .count();
+
+            let empty_intersection = refresh_grant(&server, &gateway, &rt3, None, None).await;
+            assert_oauth_error(&empty_intersection, 400, "invalid_grant");
+
+            let after_empty = list_security_events(&server, "exchanged_token_refreshed")
+                .await
+                .into_iter()
+                .filter(|ev| {
+                    ev["status"] == "failure"
+                        && ev["details"]["policy_id"] == policy_id
+                        && ev["details"]["reason"] == "invalid_scope"
+                })
+                .count();
+            assert_eq!(
+                after_empty,
+                before_empty + 1,
+                "expected a new failed ExchangedTokenRefreshed audit event for empty scope intersection"
             );
 
             // Confirm rt3 was not consumed when refused for empty intersection.

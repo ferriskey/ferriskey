@@ -4609,6 +4609,7 @@ where
         session: &UserSession,
         exchange_ctx: &RefreshTokenExchangeContext,
         effective_scope: Option<String>,
+        response_scope: Option<String>,
         confirmation: Option<Confirmation>,
         lifetimes: TokenLifetimes,
         mut plan: RefreshPlan,
@@ -4711,7 +4712,8 @@ where
             refresh_expires_in,
             None,
             None,
-        ))
+        )
+        .with_scope(response_scope))
     }
 
     async fn refresh_with_opaque_token(
@@ -4971,6 +4973,11 @@ where
                 Err(error) => return Err(self.revoke_family_then(family_id, error).await),
             };
 
+            let requested_or_prior_scope = params.scope.as_deref().or(consumed.scope.as_deref());
+            let response_scope = (effective_scope.as_deref() != requested_or_prior_scope)
+                .then(|| effective_scope.clone())
+                .flatten();
+
             return self
                 .mint_exchanged_refresh_response(
                     &params.realm,
@@ -4981,6 +4988,7 @@ where
                     &session,
                     exchange_ctx,
                     effective_scope,
+                    response_scope,
                     params.confirmation,
                     lifetimes,
                     plan,
@@ -5207,6 +5215,11 @@ where
                     ))
                 }
                 RotateOutcome::Rotated(new_stored) => {
+                    let requested_or_prior_scope =
+                        params.scope.as_deref().or(stored.scope.as_deref());
+                    let response_scope = (effective_scope.as_deref() != requested_or_prior_scope)
+                        .then(|| effective_scope.clone())
+                        .flatten();
                     self.mint_exchanged_refresh_response(
                         &params.realm,
                         &params.base_url,
@@ -5216,6 +5229,7 @@ where
                         &session,
                         exchange_ctx,
                         effective_scope,
+                        response_scope,
                         params.confirmation,
                         lifetimes,
                         plan,
@@ -6411,6 +6425,19 @@ where
             return Ok(inactive);
         }
 
+        if let Some(exchange_ctx) = stored.exchange_context.as_ref()
+            && !self
+                .is_exchanged_refresh_policy_active(
+                    scope,
+                    client,
+                    exchange_ctx,
+                    stored.scope.as_deref(),
+                )
+                .await?
+        {
+            return Ok(inactive);
+        }
+
         match self
             .ensure_session_binding(stored.session_id, scope.id())
             .await
@@ -6445,7 +6472,7 @@ where
             aud: stored
                 .exchange_context
                 .as_ref()
-                .map(|ctx| ctx.audience.clone()),
+                .map(|ctx| IntrospectionAudience::Single(ctx.audience.clone())),
             jti: Some(stored.jti.to_string()),
             realm: Some(scope.name().to_owned()),
             ..Default::default()
@@ -6467,6 +6494,54 @@ where
             claims,
         )
         .await
+    }
+
+    async fn is_exchanged_refresh_policy_active(
+        &self,
+        scope: &RealmScope,
+        client: &Client,
+        exchange_ctx: &RefreshTokenExchangeContext,
+        stored_scope: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        if !client.enabled
+            || !client.token_exchange_enabled
+            || client.registration_source != ClientRegistrationSource::Admin
+        {
+            return Ok(false);
+        }
+
+        let policy = self
+            .token_exchange_policy_repository
+            .find_by_id(exchange_ctx.policy_id)
+            .await
+            .map_err(|_| CoreError::InternalServerError)?
+            .in_realm(scope)
+            .ok()
+            .flatten()
+            .map(Scoped::into_inner);
+
+        let Some(policy) = policy else {
+            return Ok(false);
+        };
+
+        let mode_allowed = match exchange_ctx.mode {
+            TokenExchangeMode::Delegation => policy.allow_delegation,
+            TokenExchangeMode::Impersonation => policy.allow_impersonation,
+        };
+        if policy.client_id != client.id
+            || policy.target_audience != exchange_ctx.audience
+            || !policy.allow_refresh_token
+            || !mode_allowed
+        {
+            return Ok(false);
+        }
+
+        let Ok(effective_scope) =
+            resolve_exchanged_scope(None, stored_scope, policy.allowed_scopes.as_deref())
+        else {
+            return Ok(false);
+        };
+        Ok(!(stored_scope.is_some_and(|s| !s.trim().is_empty()) && effective_scope.is_none()))
     }
 
     fn claims_to_introspection_response(
@@ -7759,16 +7834,32 @@ where
                 return Ok(inactive);
             }
 
-            claims = match self.verify_refresh_token(token, scope.id()).await {
+            let (verified_claims, stored) = match self.verify_refresh_token(token, scope.id()).await
+            {
                 Ok((c, stored, _))
                     if stored.status.is_active()
                         && (c.typ == ClaimsTyp::ExchangedRefresh)
                             == stored.exchange_context.is_some() =>
                 {
-                    c
+                    (c, stored)
                 }
                 _ => return Ok(inactive),
             };
+
+            if let Some(exchange_ctx) = stored.exchange_context.as_ref()
+                && !self
+                    .is_exchanged_refresh_policy_active(
+                        &scope,
+                        &client,
+                        exchange_ctx,
+                        stored.scope.as_deref(),
+                    )
+                    .await?
+            {
+                return Ok(inactive);
+            }
+
+            claims = verified_claims;
         }
 
         self.filter_introspection_claims(&scope, &client, &mut claims)
