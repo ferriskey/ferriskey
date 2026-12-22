@@ -279,7 +279,7 @@ detail:
     description: Empty it to read the claims from the ID token only.
   email_verified_claim:
     label: Email verified claim
-    description: Claim checked for email verification in the ID token and userinfo response (defaults to email_verified, e.g. xms_edov for Microsoft Entra ID).
+    description: Claim checked for email verification in the ID token and userinfo response (defaults to email_verified). Only configure a claim that attests ownership of the individual mailbox, not domain-level verification alone.
   scopes:
     label: Scopes
     description: Requested at every authorization.

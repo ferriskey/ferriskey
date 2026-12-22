@@ -347,7 +347,9 @@ where
                 firstname: user_info.given_name.clone(),
                 lastname: user_info.family_name.clone(),
                 email: user_info.email.clone(),
-                email_verified: user_info.email_verified.unwrap_or(false) && idp.get().trust_email,
+                email_verified: user_info.email.is_some()
+                    && user_info.email_verified.unwrap_or(false)
+                    && idp.get().trust_email,
                 enabled: true,
             })
             .await?;
@@ -413,7 +415,8 @@ where
                 .await?;
             let email_verified_claim = config.email_verified_claim();
             let from_token = user_info_from_claims(claims, email_verified_claim)?;
-            let email_needs_userinfo = from_token.email_verified.is_none();
+            let email_needs_userinfo =
+                from_token.email.is_none() || from_token.email_verified.is_none();
 
             let Some(userinfo_url) = &config.userinfo_url else {
                 return Ok(complete(from_token));
@@ -435,7 +438,11 @@ where
                 Ok(from_userinfo) => {
                     let same_subject = from_userinfo.subject == from_token.subject;
                     ExtractedUserInfo {
-                        info: complete_email_from_userinfo(from_token, from_userinfo),
+                        info: complete_email_from_userinfo_with_claim(
+                            from_token,
+                            from_userinfo,
+                            email_verified_claim,
+                        ),
                         userinfo_incomplete: mappers_need_userinfo && !same_subject,
                     }
                 }
@@ -591,19 +598,26 @@ fn user_info_from_claims(
     Ok(info)
 }
 
+#[cfg(test)]
 fn complete_email_from_userinfo(
+    from_token: BrokeredUserInfo,
+    from_userinfo: BrokeredUserInfo,
+) -> BrokeredUserInfo {
+    complete_email_from_userinfo_with_claim(from_token, from_userinfo, "email_verified")
+}
+
+fn complete_email_from_userinfo_with_claim(
     mut from_token: BrokeredUserInfo,
     from_userinfo: BrokeredUserInfo,
+    email_verified_claim: &str,
 ) -> BrokeredUserInfo {
     if from_userinfo.subject != from_token.subject {
         warn!("userinfo subject does not match the id_token subject, ignoring userinfo");
         return from_token;
     }
 
-    from_token.claims = std::mem::take(&mut from_token.claims).overlaid_with(from_userinfo.claims);
-    if from_token.email_verified.is_some() {
-        return from_token;
-    }
+    from_token.claims = std::mem::take(&mut from_token.claims)
+        .overlaid_with_email_verified_claim(from_userinfo.claims, email_verified_claim);
 
     match (&from_token.email, from_userinfo.email) {
         (None, upstream_email @ Some(_)) => {
@@ -611,7 +625,8 @@ fn complete_email_from_userinfo(
             from_token.email_verified = from_userinfo.email_verified;
         }
         (Some(token_email), Some(upstream_email))
-            if token_email.eq_ignore_ascii_case(&upstream_email) =>
+            if from_token.email_verified.is_none()
+                && token_email.eq_ignore_ascii_case(&upstream_email) =>
         {
             from_token.email_verified = from_userinfo.email_verified;
         }
@@ -2851,6 +2866,51 @@ mod tests {
     }
 
     #[test]
+    fn custom_email_verified_claim_is_cleared_when_userinfo_changes_email() {
+        use ferriskey_abyss::identity_provider::mapper::{ClaimPath, UpstreamClaims};
+
+        let make_claims = |value: serde_json::Value| match value {
+            serde_json::Value::Object(map) => UpstreamClaims::new(map),
+            _ => UpstreamClaims::default(),
+        };
+
+        let token = BrokeredUserInfo {
+            subject: "42".to_string(),
+            email: Some("old@example.com".to_string()),
+            email_verified: Some(true),
+            claims: make_claims(
+                serde_json::json!({"sub": "42", "email": "old@example.com", "custom_verified": true}),
+            ),
+            ..Default::default()
+        };
+        let userinfo = BrokeredUserInfo {
+            subject: "42".to_string(),
+            email: Some("new@example.com".to_string()),
+            email_verified: None,
+            claims: make_claims(serde_json::json!({"sub": "42", "email": "new@example.com"})),
+            ..Default::default()
+        };
+
+        let merged = complete_email_from_userinfo_with_claim(token, userinfo, "custom_verified");
+        assert_eq!(
+            merged
+                .claims
+                .get(&ClaimPath::try_from("custom_verified").unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn userinfo_completes_missing_email_even_when_token_had_custom_verified_claim() {
+        let token = brokered("42", None, Some(true));
+        let userinfo = brokered("42", Some("jane@example.com"), Some(false));
+
+        let merged = complete_email_from_userinfo_with_claim(token, userinfo, "custom_verified");
+        assert_eq!(merged.email.as_deref(), Some("jane@example.com"));
+        assert_eq!(merged.email_verified, Some(false));
+    }
+
+    #[test]
     fn plan_linked_email_update_decisions() {
         use crate::domain::common::services::tests::create_test_user_with_realm;
 
@@ -3817,6 +3877,7 @@ mod mapper_step_tests {
             "sub": "42", "iss": ISSUER, "aud": AUDIENCE,
             "exp": (Utc::now() + chrono::Duration::minutes(5)).timestamp(),
             "iat": Utc::now().timestamp(),
+            "email": "alice@example.com",
             "email_verified": true,
             "department": "from-token",
         });

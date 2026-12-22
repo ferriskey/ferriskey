@@ -90,7 +90,11 @@ pub struct IdentityProviderConfigPatch {
     pub userinfo_url: Option<String>,
     pub scopes: Option<String>,
     pub use_pkce: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_field"
+    )]
     pub email_verified_claim: Option<Option<String>>,
 }
 

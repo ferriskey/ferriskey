@@ -216,7 +216,16 @@ impl UpstreamClaims {
     }
 
     #[must_use]
-    pub fn overlaid_with(mut self, userinfo: Self) -> Self {
+    pub fn overlaid_with(self, userinfo: Self) -> Self {
+        self.overlaid_with_email_verified_claim(userinfo, "email_verified")
+    }
+
+    #[must_use]
+    pub fn overlaid_with_email_verified_claim(
+        mut self,
+        userinfo: Self,
+        email_verified_claim: &str,
+    ) -> Self {
         let same_email = match (self.0.get("email"), userinfo.0.get("email")) {
             (_, None) => true,
             (Some(Value::String(ours)), Some(Value::String(theirs))) => {
@@ -224,8 +233,15 @@ impl UpstreamClaims {
             }
             _ => false,
         };
-        if !same_email && !userinfo.0.contains_key("email_verified") {
-            self.0.remove("email_verified");
+        if !same_email {
+            if !userinfo.0.contains_key("email_verified") {
+                self.0.remove("email_verified");
+            }
+            if email_verified_claim != "email_verified"
+                && !userinfo.0.contains_key(email_verified_claim)
+            {
+                self.0.remove(email_verified_claim);
+            }
         }
         for (name, value) in userinfo.0 {
             if !TOKEN_OWNED_CLAIMS.contains(&name.as_str()) {

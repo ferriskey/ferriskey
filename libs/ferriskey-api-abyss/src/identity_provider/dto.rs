@@ -98,7 +98,11 @@ pub struct UpdateIdentityProviderValidator {
 
     /// Claim name used to check upstream email verification. Absent keeps the
     /// current value, `null` or empty resets it to the default (`email_verified`).
-    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_field"
+    )]
     #[schema(value_type = Option<String>)]
     pub email_verified_claim: Option<Option<String>>,
 }
