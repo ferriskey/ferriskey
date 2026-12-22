@@ -582,6 +582,12 @@ where
             ));
         }
 
+        if user.get().federation_provider_id.is_some() {
+            return Err(CoreError::InvalidActionEmailRequest(
+                "cannot update password for a federated user".to_string(),
+            ));
+        }
+
         let policy = self
             .password_policy_repository
             .find_by_realm_id(scope.id().into())
@@ -741,15 +747,6 @@ where
             ));
         }
 
-        let existing_otp_credentials: Vec<Credential> = self
-            .credential_repository
-            .get_credentials_by_user_id(user.get().id)
-            .await
-            .map_err(|_| CoreError::GetUserCredentialsError)?
-            .into_iter()
-            .filter(|cred| cred.credential_type == CredentialType::Otp)
-            .collect();
-
         let credential_data = serde_json::json!({
             "subType": "totp",
             "digits": 6,
@@ -759,29 +756,14 @@ where
         });
 
         self.credential_repository
-            .create_custom_credential(
+            .replace_otp_credential(
                 user.get().id,
-                CredentialType::Otp.to_string(),
                 secret.base32_encoded().to_string(),
                 Some(input.label),
                 credential_data,
             )
             .await
             .map_err(|_| CoreError::CreateCredentialError)?;
-
-        for cred in existing_otp_credentials {
-            if let Err(e) = self
-                .credential_repository
-                .delete_by_id(&user, cred.id)
-                .await
-            {
-                warn!(
-                    user_id = %user.get().id,
-                    credential_id = %cred.id,
-                    "Failed to delete replaced OTP credential after re-enrollment: {e:?}"
-                );
-            }
-        }
 
         self.remove_required_action_if_present(user.get().id, RequiredAction::ConfigureOtp)
             .await?;

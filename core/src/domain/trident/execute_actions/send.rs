@@ -123,6 +123,14 @@ where
             return Err(CoreError::UserDisabledForActionEmail);
         }
 
+        if target_user.federation_provider_id.is_some()
+            && actions.contains(&RequiredAction::UpdatePassword)
+        {
+            return Err(CoreError::InvalidActionEmailRequest(
+                "cannot send update_password action for a federated user".to_string(),
+            ));
+        }
+
         let email = target_user
             .email
             .as_deref()

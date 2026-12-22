@@ -86,6 +86,16 @@ pub trait CredentialRepository: Send + Sync {
         credential_data: serde_json::Value,
     ) -> impl Future<Output = Result<Credential, CredentialError>> + Send;
 
+    /// Atomically replaces any existing OTP credential for `user_id` with a new
+    /// one inside a transaction, avoiding unique-index conflicts during re-enrollment.
+    fn replace_otp_credential(
+        &self,
+        user_id: Uuid,
+        secret_data: String,
+        label: Option<String>,
+        credential_data: serde_json::Value,
+    ) -> impl Future<Output = Result<Credential, CredentialError>> + Send;
+
     fn create_recovery_code_credentials(
         &self,
         user_id: Uuid,
