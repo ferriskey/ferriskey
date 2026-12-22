@@ -35,6 +35,7 @@ pub struct RealmLoginSetting {
     pub login_aliases: LoginAliases,
     pub default_locale: String,
     pub supported_locales: Vec<String>,
+    pub password_login_enabled: bool,
     pub theme: crate::domain::portal_theme::entities::PortalThemeConfig,
 }
 
@@ -55,6 +56,7 @@ impl From<RealmSetting> for RealmLoginSetting {
             login_aliases: value.login_aliases,
             default_locale: value.default_locale,
             supported_locales: value.supported_locales,
+            password_login_enabled: value.password_login_enabled,
             theme: crate::domain::portal_theme::entities::PortalThemeConfig::default(),
         }
     }

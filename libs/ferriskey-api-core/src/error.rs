@@ -478,6 +478,17 @@ impl From<CoreError> for ApiError {
             CoreError::PasswordAlreadySetInThisLogin => {
                 Self::Conflict(ApiErrorBody::new(error.to_string(), reason))
             }
+            CoreError::PasswordLoginRequiresIdentityProvider
+            | CoreError::InvalidPasswordLoginExemptRole => {
+                Self::BadRequest(ApiErrorBody::new(error.to_string(), reason))
+            }
+            CoreError::RoleInUseAsPasswordLoginExempt
+            | CoreError::LastIdentityProviderRequiredForPasswordLogin => {
+                Self::Conflict(ApiErrorBody::new(error.to_string(), reason))
+            }
+            CoreError::PasswordLoginDisabled => {
+                Self::Forbidden(ApiErrorBody::new(error.to_string(), reason))
+            }
             // PKCE errors (RFC 7636) → OAuth2 invalid_request / invalid_grant
             CoreError::PkceRequired => Self::OAuthError {
                 error: "invalid_request".into(),
@@ -961,5 +972,43 @@ mod tests {
             serialized_error(bad_id).await["reason"],
             json!("invalid_supplied_id")
         );
+    }
+
+    #[tokio::test]
+    async fn password_login_errors_map_to_expected_http_statuses_and_reasons() {
+        let cases = [
+            (
+                CoreError::PasswordLoginRequiresIdentityProvider,
+                axum::http::StatusCode::BAD_REQUEST,
+                "password_login_requires_identity_provider",
+            ),
+            (
+                CoreError::InvalidPasswordLoginExemptRole,
+                axum::http::StatusCode::BAD_REQUEST,
+                "invalid_password_login_exempt_role",
+            ),
+            (
+                CoreError::RoleInUseAsPasswordLoginExempt,
+                axum::http::StatusCode::CONFLICT,
+                "role_in_use_as_password_login_exempt",
+            ),
+            (
+                CoreError::LastIdentityProviderRequiredForPasswordLogin,
+                axum::http::StatusCode::CONFLICT,
+                "last_identity_provider_required_for_password_login",
+            ),
+            (
+                CoreError::PasswordLoginDisabled,
+                axum::http::StatusCode::FORBIDDEN,
+                "password_login_disabled",
+            ),
+        ];
+
+        for (error, expected_status, expected_reason) in cases {
+            let response = ApiError::from(error).into_response();
+            assert_eq!(response.status(), expected_status);
+            let body = serialized_error(response).await;
+            assert_eq!(body["reason"], json!(expected_reason));
+        }
     }
 }
