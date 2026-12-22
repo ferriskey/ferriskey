@@ -1006,6 +1006,7 @@ pub async fn create_service_with_secrets(
             role.clone(),
             organization.clone(),
             group.clone(),
+            security_event.clone(),
         ),
         federation_service: FederationServiceImpl::new(
             realm.clone(),

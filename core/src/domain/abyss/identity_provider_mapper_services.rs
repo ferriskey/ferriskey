@@ -8,7 +8,8 @@ use crate::domain::abyss::identity_provider::mapper::{
     CreateIdentityProviderMapperInput, DeleteIdentityProviderMapperInput,
     GetIdentityProviderMapperInput, IdentityProviderMapper, IdentityProviderMapperRepository,
     IdentityProviderMapperService, IdpMapperConfig, IdpMapperError,
-    ListIdentityProviderMappersInput, UpdateIdentityProviderMapperInput, targets_kept_on_update,
+    ListIdentityProviderMappersInput, MapperSnapshot, UpdateIdentityProviderMapperInput,
+    targets_kept_on_update,
 };
 use crate::domain::abyss::identity_provider::{
     IdentityProvider, IdentityProviderPolicy, IdentityProviderRepository,
@@ -23,8 +24,33 @@ use crate::domain::organization::ports::{
 use crate::domain::realm::entities::{RealmScope, Unscoped};
 use crate::domain::realm::ports::RealmRepository;
 use crate::domain::role::ports::{RolePolicy, RoleRepository};
+use crate::domain::seawatch::{
+    EventStatus, SecurityEvent, SecurityEventRepository, SecurityEventType,
+};
 
 const MAX_NAME_LEN: usize = 255;
+const MAPPER_TARGET: &str = "identity_provider_mapper";
+
+fn mapper_event(
+    identity: &Identity,
+    event_type: SecurityEventType,
+    mapper: MapperSnapshot,
+) -> SecurityEvent {
+    SecurityEvent::new(
+        mapper.realm_id,
+        event_type,
+        EventStatus::Success,
+        identity.id(),
+    )
+    .with_target(MAPPER_TARGET.to_string(), mapper.id, None)
+    .with_details(serde_json::json!({
+        "identity_provider_id": Uuid::from(mapper.identity_provider_id),
+        "name": mapper.name,
+        "type": mapper.mapper_type,
+        "sync_mode": mapper.sync_mode,
+        "config": mapper.config,
+    }))
+}
 
 fn ensure_name_free(
     siblings: &[IdentityProviderMapper],
@@ -45,7 +71,7 @@ fn stored_now() -> DateTime<Utc> {
 }
 
 #[derive(Clone, Debug)]
-pub struct IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G>
+pub struct IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G, SE>
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
@@ -54,6 +80,7 @@ where
     RO: RoleRepository,
     O: OrganizationRepository,
     G: GroupRepository,
+    SE: SecurityEventRepository,
 {
     mapper_repository: Arc<M>,
     identity_provider_repository: Arc<IP>,
@@ -62,9 +89,10 @@ where
     role_repository: Arc<RO>,
     organization_repository: Arc<O>,
     group_repository: Arc<G>,
+    security_event_repository: Arc<SE>,
 }
 
-impl<M, IP, P, RR, RO, O, G> IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G>
+impl<M, IP, P, RR, RO, O, G, SE> IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G, SE>
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
@@ -73,7 +101,9 @@ where
     RO: RoleRepository,
     O: OrganizationRepository,
     G: GroupRepository,
+    SE: SecurityEventRepository,
 {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         mapper_repository: Arc<M>,
         identity_provider_repository: Arc<IP>,
@@ -82,6 +112,7 @@ where
         role_repository: Arc<RO>,
         organization_repository: Arc<O>,
         group_repository: Arc<G>,
+        security_event_repository: Arc<SE>,
     ) -> Self {
         Self {
             mapper_repository,
@@ -91,7 +122,19 @@ where
             role_repository,
             organization_repository,
             group_repository,
+            security_event_repository,
         }
+    }
+
+    async fn record(
+        &self,
+        identity: &Identity,
+        event_type: SecurityEventType,
+        mapper: MapperSnapshot,
+    ) -> Result<(), CoreError> {
+        self.security_event_repository
+            .store_event(mapper_event(identity, event_type, mapper))
+            .await
     }
 
     async fn resolve_provider(
@@ -224,8 +267,8 @@ where
     }
 }
 
-impl<M, IP, P, RR, RO, O, G> IdentityProviderMapperService
-    for IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G>
+impl<M, IP, P, RR, RO, O, G, SE> IdentityProviderMapperService
+    for IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G, SE>
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
@@ -234,6 +277,7 @@ where
     RO: RoleRepository,
     O: OrganizationRepository,
     G: GroupRepository,
+    SE: SecurityEventRepository,
 {
     #[instrument(
         skip(self, identity, input),
@@ -272,7 +316,14 @@ where
             created_at: now,
             updated_at: now,
         };
-        self.mapper_repository.create(&mapper).await
+        let created = self.mapper_repository.create(&mapper).await?;
+        self.record(
+            &identity,
+            SecurityEventType::IdentityProviderMapperCreated,
+            MapperSnapshot::from(&created),
+        )
+        .await?;
+        Ok(created)
     }
 
     #[instrument(
@@ -360,7 +411,17 @@ where
             ..existing
         };
         let revoke_all_but = targets_kept_on_update(&mapper, &siblings);
-        self.mapper_repository.update(&mapper, revoke_all_but).await
+        let updated = self
+            .mapper_repository
+            .update(&mapper, revoke_all_but)
+            .await?;
+        self.record(
+            &identity,
+            SecurityEventType::IdentityProviderMapperUpdated,
+            MapperSnapshot::from(&updated),
+        )
+        .await?;
+        Ok(updated)
     }
 
     #[instrument(
@@ -385,9 +446,16 @@ where
             "insufficient permissions to manage identity provider mappers",
         )?;
         let provider = self.resolve_provider(&scope, &input.alias).await?;
-        self.mapper_repository
+        let removed = self
+            .mapper_repository
             .delete(provider.id, input.mapper_id)
-            .await
+            .await?;
+        self.record(
+            &identity,
+            SecurityEventType::IdentityProviderMapperDeleted,
+            removed,
+        )
+        .await
     }
 }
 
@@ -412,10 +480,12 @@ mod tests {
     use crate::domain::role::entities::Role;
     use crate::domain::role::entities::permission::Permissions;
     use crate::domain::role::ports::MockRoleRepository;
+    use crate::domain::seawatch::ports::MockSecurityEventRepository;
     use crate::domain::user::ports::{MockUserRepository, MockUserRoleRepository};
     use ferriskey_organization::{
         Group, MockGroupRepository, MockOrganizationRepository, Organization,
     };
+    use std::sync::Mutex;
 
     type TestService = IdentityProviderMapperServiceImpl<
         MockIdentityProviderMapperRepository,
@@ -425,6 +495,7 @@ mod tests {
         MockRoleRepository,
         MockOrganizationRepository,
         MockGroupRepository,
+        MockSecurityEventRepository,
     >;
 
     #[derive(Default)]
@@ -434,6 +505,35 @@ mod tests {
         roles: MockRoleRepository,
         organizations: MockOrganizationRepository,
         groups: MockGroupRepository,
+        events: MockSecurityEventRepository,
+    }
+
+    fn recording() -> MockSecurityEventRepository {
+        let mut events = MockSecurityEventRepository::new();
+        events
+            .expect_store_event()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        events
+    }
+
+    fn capturing() -> (MockSecurityEventRepository, Arc<Mutex<Vec<SecurityEvent>>>) {
+        let stored = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&stored);
+        let mut events = MockSecurityEventRepository::new();
+        events
+            .expect_store_event()
+            .times(1)
+            .returning(move |event| {
+                sink.lock().expect("event sink").push(event);
+                Box::pin(async { Ok(()) })
+            });
+        (events, stored)
+    }
+
+    fn only_event(stored: &Mutex<Vec<SecurityEvent>>) -> SecurityEvent {
+        let mut events = stored.lock().expect("event sink");
+        assert_eq!(events.len(), 1);
+        events.remove(0)
     }
 
     fn role(realm_id: RealmId, id: Uuid, permissions: Vec<String>) -> Role {
@@ -510,6 +610,7 @@ mod tests {
             Arc::new(mocks.roles),
             Arc::new(mocks.organizations),
             Arc::new(mocks.groups),
+            Arc::new(mocks.events),
         )
     }
 
@@ -655,6 +756,7 @@ mod tests {
                 let mapper = mapper.clone();
                 Box::pin(async move { Ok(mapper) })
             });
+        mocks.events = recording();
         let service = service(&realm, manager(), mocks);
 
         let created = service
@@ -814,6 +916,7 @@ mod tests {
             let mapper = mapper.clone();
             Box::pin(async move { Ok(mapper) })
         });
+        mocks.events = recording();
         let service = service(&realm, group_manager(), mocks);
 
         let created = service
@@ -1124,6 +1227,7 @@ mod tests {
                 let mapper = mapper.clone();
                 Box::pin(async move { Ok(mapper) })
             });
+        mocks.events = recording();
         let service = service(&realm, manager(), mocks);
         let config = IdpMapperConfig::ClaimToProperty {
             claim: ClaimPath::try_from("given_name").expect("path"),
@@ -1171,8 +1275,19 @@ mod tests {
         sibling: IdentityProviderMapper,
         expected: Option<Vec<MapperTarget>>,
     ) -> TestService {
+        updating_with(realm, existing, sibling, expected, recording())
+    }
+
+    fn updating_with(
+        realm: &Realm,
+        existing: IdentityProviderMapper,
+        sibling: IdentityProviderMapper,
+        expected: Option<Vec<MapperTarget>>,
+        events: MockSecurityEventRepository,
+    ) -> TestService {
         let mut mocks = Mocks {
             providers: provider_found(realm),
+            events,
             ..Mocks::default()
         };
         let for_get = existing.clone();
@@ -1235,5 +1350,186 @@ mod tests {
             )
             .await
             .expect("updated");
+    }
+
+    #[tokio::test]
+    async fn create_records_who_created_which_mapper() {
+        let (realm, identity) = fixture();
+        let actor = identity.id();
+        let role_id = Uuid::new_v4();
+        let local = role(realm.id, role_id, vec![]);
+        let (events, stored_events) = capturing();
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            events,
+            ..Mocks::default()
+        };
+        mocks.roles.expect_get_by_id().returning(move |_| {
+            let local = local.clone();
+            Box::pin(async move { Ok(Some(Unscoped::new(local))) })
+        });
+        mocks
+            .mappers
+            .expect_list_by_provider()
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        mocks.mappers.expect_create().returning(|mapper| {
+            let mapper = mapper.clone();
+            Box::pin(async move { Ok(mapper) })
+        });
+        let service = service(&realm, manager(), mocks);
+
+        let created = service
+            .create_mapper(identity, create_input(role_config(role_id)))
+            .await
+            .expect("created");
+
+        let event = only_event(&stored_events);
+        assert_eq!(
+            event.event_type,
+            SecurityEventType::IdentityProviderMapperCreated
+        );
+        assert_eq!(event.status, EventStatus::Success);
+        assert_eq!(event.actor_id, Some(actor));
+        assert_eq!(
+            event.target_type.as_deref(),
+            Some("identity_provider_mapper")
+        );
+        assert_eq!(event.target_id, Some(created.id));
+        let details = event.details.expect("details");
+        assert_eq!(
+            details["identity_provider_id"],
+            Uuid::from(created.identity_provider_id).to_string()
+        );
+        assert_eq!(details["name"], "m");
+        assert_eq!(details["type"], "claim-to-role");
+        assert_eq!(details["sync_mode"], "import");
+        assert_eq!(details["config"]["role_id"], role_id.to_string());
+    }
+
+    #[tokio::test]
+    async fn update_records_the_new_configuration() {
+        let (realm, identity) = fixture();
+        let existing = stored(&realm, "m");
+        let existing_id = existing.id;
+        let sibling = stored(&realm, "other");
+        let (events, stored_events) = capturing();
+        let service = updating_with(&realm, existing, sibling, None, events);
+
+        service
+            .update_mapper(
+                identity,
+                attribute_update(IdpMapperSyncMode::Import, existing_id),
+            )
+            .await
+            .expect("updated");
+
+        let event = only_event(&stored_events);
+        assert_eq!(
+            event.event_type,
+            SecurityEventType::IdentityProviderMapperUpdated
+        );
+        assert_eq!(event.target_id, Some(existing_id));
+        let details = event.details.expect("details");
+        assert_eq!(details["type"], "claim-to-attribute");
+        assert_eq!(details["sync_mode"], "import");
+        assert_eq!(details["config"]["attribute"], "office");
+    }
+
+    fn delete_input(mapper_id: Uuid) -> DeleteIdentityProviderMapperInput {
+        DeleteIdentityProviderMapperInput {
+            realm_name: "test-realm".to_string(),
+            alias: "idp".to_string(),
+            mapper_id,
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_records_the_removed_mapper() {
+        let (realm, identity) = fixture();
+        let existing = MapperSnapshot::from(&stored(&realm, "m"));
+        let existing_id = existing.id;
+        let (events, stored_events) = capturing();
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            events,
+            ..Mocks::default()
+        };
+        mocks
+            .mappers
+            .expect_delete()
+            .withf(move |_, mapper_id| *mapper_id == existing_id)
+            .times(1)
+            .returning(move |_, _| {
+                let removed = existing.clone();
+                Box::pin(async move { Ok(removed) })
+            });
+        let service = service(&realm, manager(), mocks);
+
+        service
+            .delete_mapper(identity, delete_input(existing_id))
+            .await
+            .expect("deleted");
+
+        let event = only_event(&stored_events);
+        assert_eq!(
+            event.event_type,
+            SecurityEventType::IdentityProviderMapperDeleted
+        );
+        assert_eq!(event.target_id, Some(existing_id));
+        let details = event.details.expect("details");
+        assert_eq!(details["name"], "m");
+        assert_eq!(details["type"], "hardcoded-role");
+    }
+
+    #[tokio::test]
+    async fn deleting_an_unknown_mapper_records_nothing() {
+        let (realm, identity) = fixture();
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        mocks
+            .mappers
+            .expect_delete()
+            .returning(|_, _| Box::pin(async { Err(CoreError::NotFound) }));
+        mocks.events.expect_store_event().never();
+        let service = service(&realm, manager(), mocks);
+
+        let result = service
+            .delete_mapper(identity, delete_input(Uuid::new_v4()))
+            .await;
+
+        assert!(matches!(result, Err(CoreError::NotFound)), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_records_nothing() {
+        let (realm, identity) = fixture();
+        let role_id = Uuid::new_v4();
+        let local = role(realm.id, role_id, vec![]);
+        let mut mocks = Mocks {
+            providers: provider_found(&realm),
+            ..Mocks::default()
+        };
+        mocks.roles.expect_get_by_id().returning(move |_| {
+            let local = local.clone();
+            Box::pin(async move { Ok(Some(Unscoped::new(local))) })
+        });
+        mocks
+            .mappers
+            .expect_list_by_provider()
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        mocks
+            .mappers
+            .expect_create()
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+        mocks.events.expect_store_event().never();
+        let service = service(&realm, manager(), mocks);
+
+        let result = service
+            .create_mapper(identity, create_input(role_config(role_id)))
+            .await;
+
+        assert!(matches!(result, Err(CoreError::InternalServerError)));
     }
 }

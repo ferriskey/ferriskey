@@ -132,6 +132,9 @@ mod tests {
         SecurityEventType::RealmImported,
         SecurityEventType::IdentityProviderMapperApplied,
         SecurityEventType::IdentityProviderMapperFailed,
+        SecurityEventType::IdentityProviderMapperCreated,
+        SecurityEventType::IdentityProviderMapperUpdated,
+        SecurityEventType::IdentityProviderMapperDeleted,
         SecurityEventType::Unknown,
     ];
 
@@ -208,6 +211,9 @@ mod tests {
                 | SecurityEventType::RealmImported
                 | SecurityEventType::IdentityProviderMapperApplied
                 | SecurityEventType::IdentityProviderMapperFailed
+                | SecurityEventType::IdentityProviderMapperCreated
+                | SecurityEventType::IdentityProviderMapperUpdated
+                | SecurityEventType::IdentityProviderMapperDeleted
                 | SecurityEventType::Unknown => true,
             };
 
