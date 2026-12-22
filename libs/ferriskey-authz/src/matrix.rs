@@ -1258,6 +1258,16 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         line: 240,
     },
     AuthzRow {
+        service_fn: "send_execute_actions_email",
+        policy_fn: "can_update_user",
+        action: actions::USER_UPDATE,
+        resource: EntityType::REALM,
+        permissions: &[Permissions::ManageRealm, Permissions::ManageUsers],
+        self_bypass: false,
+        file: "core/src/domain/trident/execute_actions/send.rs",
+        line: 89,
+    },
+    AuthzRow {
         service_fn: "import_password_credential",
         policy_fn: "can_update_user",
         action: actions::USER_UPDATE,
