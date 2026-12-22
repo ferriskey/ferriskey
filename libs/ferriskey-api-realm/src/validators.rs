@@ -114,6 +114,17 @@ pub struct UpdateRealmSettingValidator {
     /// (1: one factor, 2: multi-factor). Replaces the whole map.
     #[schema(value_type = Option<std::collections::BTreeMap<String, u8>>)]
     pub acr_loa_map: Option<AcrLoaMap>,
+    /// Default lifetime in seconds for confidential client secrets (`1..=315_360_000`).
+    /// Absent keeps the current value; `null` clears the realm policy.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>, minimum = 1, maximum = 315_360_000)]
+    pub client_secret_lifetime_secs: Option<Option<i64>>,
+    /// Default grace window in seconds used when rotating a client secret without
+    /// specifying `grace_period_secs` (`0..=2_592_000`). Absent keeps the current
+    /// value; `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>, minimum = 0, maximum = 2_592_000)]
+    pub client_secret_default_grace_secs: Option<Option<i64>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Validate, ToSchema)]
@@ -296,6 +307,36 @@ mod update_realm_setting_validator_tests {
             "login_aliases should be None when omitted"
         );
         assert_eq!(v.user_registration_enabled, Some(true));
+    }
+
+    #[test]
+    fn client_secret_policy_fields_distinguish_absent_null_and_value() {
+        let absent: UpdateRealmSettingValidator =
+            serde_json::from_value(json!({})).expect("absent");
+        assert_eq!(absent.client_secret_lifetime_secs, None);
+        assert_eq!(absent.client_secret_default_grace_secs, None);
+
+        let cleared: UpdateRealmSettingValidator = serde_json::from_value(json!({
+            "client_secret_lifetime_secs": null,
+            "client_secret_default_grace_secs": null,
+        }))
+        .expect("null");
+        assert_eq!(cleared.client_secret_lifetime_secs, Some(None));
+        assert_eq!(cleared.client_secret_default_grace_secs, Some(None));
+
+        let configured: UpdateRealmSettingValidator = serde_json::from_value(json!({
+            "client_secret_lifetime_secs": 7_776_000,
+            "client_secret_default_grace_secs": 86_400,
+        }))
+        .expect("configured");
+        assert_eq!(
+            configured.client_secret_lifetime_secs,
+            Some(Some(7_776_000))
+        );
+        assert_eq!(
+            configured.client_secret_default_grace_secs,
+            Some(Some(86_400))
+        );
     }
 }
 

@@ -17,8 +17,9 @@ use uuid::Uuid;
 
 #[derive(Debug, Default, Deserialize, ToSchema)]
 pub struct RotateClientSecretRequest {
-    /// Seconds the secret being replaced keeps working. Omitted or `0` cuts it
-    /// off immediately. At most 30 days.
+    /// Seconds the secret being replaced keeps working. Omitted uses the
+    /// realm's `client_secret_default_grace_secs` (none when unset); `0` cuts
+    /// it off immediately. At most 30 days.
     #[serde(default)]
     #[schema(minimum = 0, maximum = 2_592_000)]
     pub grace_period_secs: Option<i64>,
@@ -27,6 +28,8 @@ pub struct RotateClientSecretRequest {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RotateClientSecretResponse {
     pub client_secret: String,
+    /// When the new secret expires, when a secret lifetime policy applies.
+    pub secret_expires_at: Option<DateTime<Utc>>,
     /// When the replaced secret stops working. Absent when it was cut off.
     pub previous_secret_expires_at: Option<DateTime<Utc>>,
 }
@@ -36,7 +39,7 @@ pub struct RotateClientSecretResponse {
     path = "/{client_id}/client-secret/rotate",
     tag = "client",
     summary = "Rotate a confidential client's secret",
-    description = "Generates a new secret for a confidential client. The secret it had keeps working for `grace_period_secs` (none by default, 30 days at most) so every deployment can switch over, then stops. Rotating again during that window replaces the previous secret, the older one stops at once. Requires ManageClients (or ManageRealm); rotating the secret of a client whose service account holds permissions the caller lacks is refused with 403. Records a `client_secret_rotated` security event.",
+    description = "Generates a new secret for a confidential client. The secret it had keeps working for `grace_period_secs` (or the realm's `client_secret_default_grace_secs` when omitted; `0` cuts it off immediately; 30 days at most) so every deployment can switch over, then stops. Rotating again during that window replaces the previous secret, the older one stops at once. Requires ManageClients (or ManageRealm); rotating the secret of a client whose service account holds permissions the caller lacks is refused with 403. Records a `client_secret_rotated` security event.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
         ("client_id" = Uuid, Path, description = "Client ID"),
@@ -71,6 +74,7 @@ pub async fn rotate_client_secret(
 
     Ok(Response::OK(RotateClientSecretResponse {
         client_secret: rotated.client_secret,
+        secret_expires_at: rotated.secret_expires_at,
         previous_secret_expires_at: rotated.previous_secret_expires_at,
     }))
 }
