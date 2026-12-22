@@ -289,6 +289,7 @@ function AppRoutes() {
       authenticateRoute &&
       !pathname.includes('/callback') &&
       !pathname.includes('/required-action') &&
+      !pathname.includes('/execute-actions') &&
       !pathname.includes('/reset-password') &&
       !pathname.includes('/device')
     ) {

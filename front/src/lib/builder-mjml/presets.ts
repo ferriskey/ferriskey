@@ -249,4 +249,68 @@ export const emailTemplatePresets: EmailTemplatePreset[] = [
       ),
     ],
   },
+  {
+    id: 'preset-required-actions',
+    name: 'Set Up Your Account',
+    emailType: 'required_actions',
+    description: 'Admin-triggered account setup email listing required actions, link, and expiration.',
+    tree: [
+      section(
+        'preset-ra-header',
+        { 'background-color': '#4F46E5', padding: '32px 0' },
+        [
+          column('preset-ra-header-col', [
+            text(
+              'preset-ra-header-title',
+              '<h1 style="margin:0;color:#ffffff;font-size:24px;text-align:center;">Set Up Your Account</h1>',
+              {
+                'font-size': '24px',
+                color: '#ffffff',
+                align: 'center',
+              },
+            ),
+          ]),
+        ],
+      ),
+      section(
+        'preset-ra-body',
+        { 'background-color': '#ffffff', padding: '32px 24px' },
+        [
+          column('preset-ra-body-col', [
+            text(
+              'preset-ra-body-greeting',
+              '<p style="margin:0;">Hi {{user.name}},</p>',
+            ),
+            text(
+              'preset-ra-body-message',
+              '<p style="margin:0;">An administrator has asked you to complete the following actions on your account: <strong>{{actions}}</strong>.</p>',
+            ),
+            button('preset-ra-body-cta', 'Complete Account Setup', {
+              href: '{{action_link}}',
+              align: 'center',
+            }),
+            text(
+              'preset-ra-body-alt',
+              '<p style="margin:0;font-size:12px;color:#6b7280;">If the button doesn\'t work, copy and paste this link into your browser: {{action_link}}</p>',
+              { 'font-size': '12px', color: '#6b7280' },
+            ),
+          ]),
+        ],
+      ),
+      section(
+        'preset-ra-footer',
+        { 'background-color': '#f9fafb', padding: '24px' },
+        [
+          column('preset-ra-footer-col', [
+            divider('preset-ra-footer-divider'),
+            text(
+              'preset-ra-footer-expiry',
+              '<p style="margin:0;text-align:center;font-size:12px;color:#9ca3af;">This link expires in {{expiration}}. If you were not expecting this message, contact your administrator.</p>',
+              { 'font-size': '12px', color: '#9ca3af', align: 'center' },
+            ),
+          ]),
+        ],
+      ),
+    ],
+  },
 ]

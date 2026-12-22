@@ -141,6 +141,21 @@ tokens:
   temporary:
     label: 临时令牌有效期
     description: 临时令牌保持有效的时长，例如用于密码重置的令牌。
+  action_links:
+    title: 操作与重置链接有效期
+    description: 管理员触发的执行操作邮件和密码重置链接的有效期上限。
+    max:
+      label: 操作令牌最大有效期
+      description: 此域中执行操作链接和密码重置链接的有效期上限。
+    default:
+      label: 操作令牌默认有效期
+      description: 未指定有效期时，管理员发送的执行操作链接的默认有效时长。
+    password_reset:
+      label: 密码重置链接 TTL
+      description: 自助密码重置链接保持有效的时长。
+    validation:
+      min_seconds: 必须至少为 60 秒。
+      exceeds_max: 不能超过操作令牌最大有效期。
 
 mcp:
   title: MCP / 客户端注册

@@ -37,6 +37,10 @@ type:
     label: 邮箱验证
     short: 验证
     trigger: 账户创建时，或收到验证请求时发送。
+  required_actions:
+    label: 必需操作
+    short: 操作
+    trigger: 管理员触发账户设置执行操作邮件时发送。
 
 relative:
   just_now: 刚刚

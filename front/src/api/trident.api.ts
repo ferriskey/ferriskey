@@ -75,3 +75,66 @@ export const useUpdatePassword = () => {
     },
   })
 }
+
+export const useStartExecuteActions = () => {
+  return useMutation({
+    ...window.tanstackApi.mutation(
+      'post',
+      '/realms/{realm_name}/login-actions/execute-actions/start'
+    ).mutationOptions,
+  })
+}
+
+export const useExecuteActionUpdatePassword = () => {
+  return useMutation({
+    ...window.tanstackApi.mutation(
+      'post',
+      '/realms/{realm_name}/login-actions/execute-actions/update-password'
+    ).mutationOptions,
+  })
+}
+
+export const useExecuteActionSetupOtp = ({
+  realm,
+  enabled = true,
+}: BaseQuery & { enabled?: boolean }) => {
+  return useQuery({
+    queryKey: ['execute-actions-setup-otp', realm ?? 'master'],
+    queryFn: async (): Promise<Schemas.SetupOtpResponse> => {
+      return window.tanstackApi.client.get(
+        '/realms/{realm_name}/login-actions/execute-actions/setup-otp',
+        {
+          path: { realm_name: realm ?? 'master' },
+        }
+      )
+    },
+    enabled,
+  })
+}
+
+export const useExecuteActionVerifyOtp = () => {
+  return useMutation({
+    ...window.tanstackApi.mutation(
+      'post',
+      '/realms/{realm_name}/login-actions/execute-actions/verify-otp'
+    ).mutationOptions,
+  })
+}
+
+export const useExecuteActionWebauthnCreateOptions = () => {
+  return useMutation({
+    ...window.tanstackApi.mutation(
+      'post',
+      '/realms/{realm_name}/login-actions/execute-actions/webauthn-create-options'
+    ).mutationOptions,
+  })
+}
+
+export const useExecuteActionWebauthnCreate = () => {
+  return useMutation({
+    ...window.tanstackApi.mutation(
+      'post',
+      '/realms/{realm_name}/login-actions/execute-actions/webauthn-create'
+    ).mutationOptions,
+  })
+}

@@ -256,6 +256,24 @@ required_action:
   loading: Loading ...
   none: No action required
 
+execute_actions:
+  title: Set up your account
+  loading: Checking your account setup link…
+  progress_label: Account setup steps
+  otp_failed: Unable to verify the one-time code. Please try again.
+  actions:
+    verify_email: Verify email
+    update_password: Set password
+    configure_otp: Set up authenticator
+    configure_passkey: Register passkey
+  completing:
+    title: Account setup complete
+    description: All required actions are complete. Redirecting…
+  expired:
+    title: Link expired or invalid
+    description: This account setup link has expired or has already been used. Ask your administrator for a new link.
+    back_to_login: Return to sign in
+
 password:
   rules:
     min_length_one: At least {{count}} character

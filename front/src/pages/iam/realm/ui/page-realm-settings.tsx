@@ -7,7 +7,7 @@ import { tokens } from '@/styles/style-tokens'
 import type { Schemas } from '@/api/api.client'
 import RealmGeneralTab from './realm-general-tab'
 import RealmLoginTab, { type LoginDraft } from './realm-login-tab'
-import RealmTokensTab, { type TokensDraft } from './realm-tokens-tab'
+import RealmTokensTab, { type TokensDraft, type TokensErrors } from './realm-tokens-tab'
 import RealmMcpTab, { type McpDraft } from './realm-mcp-tab'
 import type { OwnerClientOption } from '../resource-owners'
 import RealmPasswordPolicyTab, { type PolicyDraft } from './realm-password-policy-tab'
@@ -30,6 +30,7 @@ export interface PageRealmSettingsProps {
   login: LoginDraft
   loginAliasesError?: string
   tokensValue: TokensDraft
+  tokensErrors?: TokensErrors
   mcp: McpDraft
   mcpOwnerClients: OwnerClientOption[]
   policy: PolicyDraft
@@ -72,6 +73,7 @@ export default function PageRealmSettings({
   login,
   loginAliasesError,
   tokensValue,
+  tokensErrors,
   mcp,
   mcpOwnerClients,
   policy,
@@ -170,7 +172,11 @@ export default function PageRealmSettings({
           )}
 
           {tab === 'tokens' && (
-            <RealmTokensTab value={tokensValue} onChange={onTokensChange} />
+            <RealmTokensTab
+              value={tokensValue}
+              errors={tokensErrors}
+              onChange={onTokensChange}
+            />
           )}
 
           {tab === 'certificates' && <RealmCertificatesTab key={realm.name} {...certificates} />}

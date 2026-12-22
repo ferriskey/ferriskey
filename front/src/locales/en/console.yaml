@@ -147,6 +147,7 @@ activity:
       magic_link: Magic link
       verify_email: Email verification
       reset_password: Password reset
+      required_actions: Account setup actions
     metrics:
       delivered: Emails delivered
       failed: Deliveries failed

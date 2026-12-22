@@ -29,6 +29,10 @@ type:
     label: Vérification de l'e-mail
     short: Vérification
     trigger: Envoyé lorsqu'un compte est créé, ou lors d'une demande de vérification.
+  required_actions:
+    label: Actions requises
+    short: Actions
+    trigger: Envoyé lorsqu'un administrateur déclenche un e-mail de configuration de compte.
 
 # « Dernière mise à jour » relative d'une ligne de modèle. Les formes abrégées ne s'accordent jamais,
 # elles prennent donc {{total}} plutôt que {{count}}.
