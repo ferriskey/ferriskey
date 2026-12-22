@@ -14,6 +14,18 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RealmSetting {
     #[serde(
+        rename = "action_token_default_lifespan_seconds",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub action_token_default_lifespan_seconds: Option<i32>,
+    #[serde(
+        rename = "action_token_max_lifespan_seconds",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub action_token_max_lifespan_seconds: Option<i32>,
+    #[serde(
         rename = "default_signing_algorithm",
         default,
         with = "::serde_with::rust::double_option",
@@ -32,6 +44,13 @@ pub struct RealmSetting {
     pub realm_id: uuid::Uuid,
     #[serde(rename = "remember_me_enabled")]
     pub remember_me_enabled: bool,
+    #[serde(
+        rename = "required_actions_template_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub required_actions_template_id: Option<Option<uuid::Uuid>>,
     #[serde(rename = "updated_at")]
     pub updated_at: String,
     #[serde(rename = "user_registration_enabled")]
@@ -50,6 +69,8 @@ impl RealmSetting {
         user_registration_enabled: bool,
     ) -> RealmSetting {
         RealmSetting {
+            action_token_default_lifespan_seconds: None,
+            action_token_max_lifespan_seconds: None,
             default_signing_algorithm: None,
             forgot_password_enabled,
             id,
@@ -57,6 +78,7 @@ impl RealmSetting {
             magic_link_ttl,
             realm_id,
             remember_me_enabled,
+            required_actions_template_id: None,
             updated_at,
             user_registration_enabled,
         }
