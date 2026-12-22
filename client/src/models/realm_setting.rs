@@ -28,6 +28,19 @@ pub struct RealmSetting {
     pub magic_link_enabled: bool,
     #[serde(rename = "magic_link_ttl")]
     pub magic_link_ttl: i32,
+    #[serde(
+        rename = "password_login_enabled",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub password_login_enabled: Option<bool>,
+    #[serde(
+        rename = "password_login_exempt_role_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub password_login_exempt_role_id: Option<Option<uuid::Uuid>>,
     #[serde(rename = "realm_id")]
     pub realm_id: uuid::Uuid,
     #[serde(rename = "remember_me_enabled")]
@@ -55,6 +68,8 @@ impl RealmSetting {
             id,
             magic_link_enabled,
             magic_link_ttl,
+            password_login_enabled: None,
+            password_login_exempt_role_id: None,
             realm_id,
             remember_me_enabled,
             updated_at,

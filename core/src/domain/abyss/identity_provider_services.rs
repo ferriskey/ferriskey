@@ -173,8 +173,15 @@ where
                 .identity_provider_repository
                 .list_identity_providers_by_realm(scope.id(), Some(true))
                 .await?;
-            let another_enabled = enabled_providers.iter().any(|p| p.id != provider.id);
-            if !another_enabled {
+            let another_usable = enabled_providers.iter().any(|p| {
+                p.id != provider.id
+                    && !p.link_only
+                    && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::try_from(
+                        p.config.clone(),
+                    )
+                    .is_ok_and(|cfg| cfg.is_usable())
+            });
+            if !another_usable {
                 return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
             }
         }
@@ -361,11 +368,6 @@ where
             validate_email_verified_claim(claim)?;
         }
 
-        if input.enabled == Some(false) {
-            self.ensure_password_login_retains_identity_provider(&scope, provider.get())
-                .await?;
-        }
-
         // Update the identity provider
         let request = UpdateIdentityProviderRequest {
             enabled: input.enabled,
@@ -382,6 +384,23 @@ where
 
         if request.changes_upstream_trust(provider.get())? {
             self.ensure_may_change_upstream_trust(&identity, &scope)
+                .await?;
+        }
+
+        let next_enabled = request.enabled.unwrap_or(provider.get().enabled);
+        let next_link_only = request.link_only.unwrap_or(provider.get().link_only);
+        let next_config_usable = if let Some(ref cfg) = request.config {
+            crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::try_from(
+                cfg.clone(),
+            )
+            .is_ok_and(|parsed| parsed.is_usable())
+        } else {
+            // If only patching or leaving config untouched, preserve usability check
+            // (the transactional repository guard validates the final resolved config).
+            true
+        };
+        if !next_enabled || next_link_only || !next_config_usable {
+            self.ensure_password_login_retains_identity_provider(&scope, provider.get())
                 .await?;
         }
 
@@ -1322,7 +1341,7 @@ mod tests {
     mod password_login_identity_provider_guard {
         use super::*;
         use crate::domain::abyss::identity_provider::{
-            IdentityProviderConfig, IdentityProviderConfigPatch, IdentityProviderCreationConfig,
+            IdentityProviderConfigPatch, IdentityProviderCreationConfig,
         };
         use crate::domain::realm::entities::RealmSetting;
 
@@ -1347,11 +1366,14 @@ mod tests {
                 add_read_token_role_on_create: false,
                 trust_email: false,
                 link_only: false,
-                config: IdentityProviderConfig {
-                    client_id: Some("client".to_string()),
-                    client_secret: None,
-                    extra: serde_json::json!({}),
-                },
+                config: serde_json::from_value(serde_json::json!({
+                    "client_id": "client",
+                    "client_secret": "secret",
+                    "authorization_url": "https://idp.example.com/authorize",
+                    "token_url": "https://idp.example.com/token",
+                    "scopes": ["openid", "email"],
+                }))
+                .expect("valid test provider config"),
             })
         }
 

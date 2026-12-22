@@ -51,6 +51,7 @@ pub struct IdentifyResponse {
         (status = 400, description = "Invalid input", body = ApiErrorResponse),
         (status = 401, description = "Missing or expired session", body = ApiErrorResponse),
         (status = 403, description = "Password login is disabled for this account", body = ApiErrorResponse),
+        (status = 404, description = "Authentication session not found", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse)
     )
 )]

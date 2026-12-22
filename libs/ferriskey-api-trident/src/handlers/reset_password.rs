@@ -98,6 +98,7 @@ pub async fn verify_reset_token(
     responses(
         (status = 200, description = "Password reset successfully, returns auth tokens (and a login_url when initiated mid-OAuth)", body = CompletePasswordResetResponse),
         (status = 400, description = "Invalid or expired token", body = ApiErrorResponse),
+        (status = 403, description = "Password login is disabled for this account", body = ApiErrorResponse),
         (status = 500, description = "Internal Server Error", body = ApiErrorResponse),
     )
 )]

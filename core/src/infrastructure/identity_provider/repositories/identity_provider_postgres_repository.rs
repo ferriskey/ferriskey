@@ -301,7 +301,28 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
         let provider_id: Uuid = provider.get().id.into();
         let realm_id: Uuid = provider.get().realm_id.into();
 
-        if request.enabled == Some(false) {
+        let existing = IdentityProviderEntity::find()
+            .filter(Column::Id.eq(provider_id))
+            .one(&txn)
+            .await
+            .map_err(|e| {
+                tracing::error!("Failed to find identity provider for update: {}", e);
+                CoreError::InternalServerError
+            })?
+            .ok_or(CoreError::ProviderNotFound)?;
+
+        let stored_config = self.opened_config(existing.id, existing.config.clone())?;
+        let next_config_plain = request.resolve_config(&stored_config)?;
+        let effective_config = next_config_plain.as_ref().unwrap_or(&stored_config);
+        let next_enabled = request.enabled.unwrap_or(existing.enabled);
+        let next_link_only = request.link_only.unwrap_or(existing.link_only);
+        let next_usable = next_enabled
+            && !next_link_only
+            && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                effective_config,
+            );
+
+        if existing.enabled && !next_usable {
             let settings = crate::entity::realm_settings::Entity::find()
                 .filter(crate::entity::realm_settings::Column::RealmId.eq(realm_id))
                 .lock_exclusive()
@@ -319,36 +340,30 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
                 let other_enabled = IdentityProviderEntity::find()
                     .filter(Column::RealmId.eq(realm_id))
                     .filter(Column::Enabled.eq(true))
+                    .filter(Column::LinkOnly.eq(false))
                     .filter(Column::Id.ne(provider_id))
-                    .count(&txn)
+                    .all(&txn)
                     .await
                     .map_err(|e| {
                         tracing::error!(
-                            "Failed to count remaining enabled identity providers: {}",
+                            "Failed to query remaining enabled identity providers: {}",
                             e
                         );
                         CoreError::InternalServerError
                     })?;
 
-                if other_enabled == 0 {
+                let another_usable = other_enabled.iter().any(|p| {
+                    crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                        &p.config,
+                    )
+                });
+                if !another_usable {
                     return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
                 }
             }
         }
 
-        let existing = IdentityProviderEntity::find()
-            .filter(Column::Id.eq(provider_id))
-            .one(&txn)
-            .await
-            .map_err(|e| {
-                tracing::error!("Failed to find identity provider for update: {}", e);
-                CoreError::InternalServerError
-            })?
-            .ok_or(CoreError::ProviderNotFound)?;
-
-        let stored_config = self.opened_config(existing.id, existing.config.clone())?;
-        let resolved_config = request
-            .resolve_config(&stored_config)?
+        let resolved_config = next_config_plain
             .map(|config| self.sealed_config(existing.id, config))
             .transpose()?;
 
@@ -442,18 +457,24 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
             let other_enabled = IdentityProviderEntity::find()
                 .filter(Column::RealmId.eq(realm_id))
                 .filter(Column::Enabled.eq(true))
+                .filter(Column::LinkOnly.eq(false))
                 .filter(Column::Id.ne(provider_id))
-                .count(&txn)
+                .all(&txn)
                 .await
                 .map_err(|e| {
                     tracing::error!(
-                        "Failed to count remaining enabled identity providers: {}",
+                        "Failed to query remaining enabled identity providers: {}",
                         e
                     );
                     CoreError::InternalServerError
                 })?;
 
-            if other_enabled == 0 {
+            let another_usable = other_enabled.iter().any(|p| {
+                crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                    &p.config,
+                )
+            });
+            if !another_usable {
                 return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
             }
         }

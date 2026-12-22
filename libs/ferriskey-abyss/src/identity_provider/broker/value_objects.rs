@@ -78,6 +78,23 @@ where
     }
 }
 
+impl OAuthProviderConfig {
+    /// Returns true when the parsed OAuth/OIDC configuration has the minimum
+    /// credentials and endpoints needed for the broker to initiate login.
+    pub fn is_usable(&self) -> bool {
+        !self.client_id.trim().is_empty()
+            && !self.client_secret.trim().is_empty()
+            && !self.authorization_url.trim().is_empty()
+            && !self.token_url.trim().is_empty()
+    }
+
+    /// Returns true when a raw persisted JSON config parses into a usable
+    /// broker configuration.
+    pub fn is_raw_config_usable(config: &serde_json::Value) -> bool {
+        Self::try_from(config.clone()).is_ok_and(|parsed| parsed.is_usable())
+    }
+}
+
 impl TryFrom<serde_json::Value> for OAuthProviderConfig {
     type Error = CoreError;
 
