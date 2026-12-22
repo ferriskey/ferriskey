@@ -370,7 +370,7 @@ export type PortalThemePages = Partial<{ accountChooser: unknown, consent: unkno
 export type PortalTheme = { config: PortalThemeConfig, created_at: string, id: string, layout_id?: (string | null), name: string, pages: PortalThemePages, realm_id: RealmId, updated_at: string }
 export type CreateThemeResponse = { data: PortalTheme }
 export type CreateThemeValidator = { config?: PortalThemeConfig, layout_id?: (string | null), name: string }
-export type CreateTokenExchangePolicyValidator = Partial<{ allow_delegation: boolean, allow_impersonation: boolean, allowed_scopes: (Array<string> | null), target_audience: string }>
+export type CreateTokenExchangePolicyValidator = Partial<{ allow_delegation: boolean, allow_impersonation: boolean, allow_refresh_token: boolean, allowed_scopes: (Array<string> | null), target_audience: string }>
 export type CreateTrustAnchorValidator = { accept_unknown_revocation_status?: boolean, certificate_pem: string, crl_url?: (string | null), name: string, ocsp_url?: (string | null) }
 export type LoginAlias = ("username" | "email")
 /**
@@ -937,7 +937,7 @@ export type Paginated_Realm = {
   metadata: PageMetadata;
 }
 export type Paginated_Role = { data: Array<{ client?: (Client | null), client_id?: (string | null), created_at: string, description?: (string | null), id: string, name: string, permissions: Array<string>, realm_id: RealmId, require_mfa: boolean, updated_at: string }>, metadata: PageMetadata }
-export type SecurityEventType = ("login_success" | "login_failure" | "password_reset" | "password_reset_requested" | "password_reset_completed" | "password_imported" | "user_created" | "user_email_verified" | "user_deleted" | "role_assigned" | "role_unassigned" | "role_created" | "role_removed" | "role_updated" | "role_permission_updated" | "client_created" | "client_deleted" | "client_secret_rotated" | "client_secret_viewed" | "client_secret_revoked" | "client_secret_expired" | "realm_config_changed" | "email_not_sent" | "email_sent" | "client_maintenance_enabled" | "client_maintenance_disabled" | "session_created" | "session_revoked" | "identity_provider_link_removed" | "webhook_delivery_exhausted" | "token_exchanged" | "account_selected" | "account_selection_denied" | "device_session_created" | "signing_key_rotated" | "signing_key_revoked" | "trust_anchor_created" | "trust_anchor_updated" | "trust_anchor_deleted" | "realm_exported" | "realm_imported" | "identity_provider_mapper_applied" | "identity_provider_mapper_failed" | "identity_provider_mapper_created" | "identity_provider_mapper_updated" | "identity_provider_mapper_deleted" | "unknown")
+export type SecurityEventType = ("login_success" | "login_failure" | "password_reset" | "password_reset_requested" | "password_reset_completed" | "password_imported" | "user_created" | "user_email_verified" | "user_deleted" | "role_assigned" | "role_unassigned" | "role_created" | "role_removed" | "role_updated" | "role_permission_updated" | "client_created" | "client_deleted" | "client_secret_rotated" | "client_secret_viewed" | "client_secret_revoked" | "client_secret_expired" | "realm_config_changed" | "email_not_sent" | "email_sent" | "client_maintenance_enabled" | "client_maintenance_disabled" | "session_created" | "session_revoked" | "identity_provider_link_removed" | "webhook_delivery_exhausted" | "token_exchanged" | "exchanged_token_refreshed" | "account_selected" | "account_selection_denied" | "device_session_created" | "signing_key_rotated" | "signing_key_revoked" | "trust_anchor_created" | "trust_anchor_updated" | "trust_anchor_deleted" | "realm_exported" | "realm_imported" | "identity_provider_mapper_applied" | "identity_provider_mapper_failed" | "identity_provider_mapper_created" | "identity_provider_mapper_updated" | "identity_provider_mapper_deleted" | "unknown")
 export type SecurityEventId = string
 export type Paginated_SecurityEvent = {
   data: Array<{
@@ -1180,11 +1180,12 @@ export type ToggleMaintenanceValidator = { enabled: boolean, reason?: (string | 
 /**
  * Token type identifiers defined by RFC 8693 §3, serialized as their URNs.
  *
- * All three URNs parse, but only `access_token` is handled for now (see
- * #1050): [`TokenType::ensure_supported`] rejects the others with
- * `unsupported_token_type`.
+ * Only `access_token` is accepted as a subject or actor token
+ * ([`TokenType::ensure_supported`]). `refresh_token` is additionally accepted
+ * as `requested_token_type` when the authorizing policy opts in via
+ * `allow_refresh_token` ([`TokenType::ensure_requested_supported`]).
  */
-export type TokenType = ("urn:ietf:params:oauth:token-type:access_token" | "urn:ietf:params:oauth:token-type:id_token" | "urn:ietf:params:oauth:token-type:jwt")
+export type TokenType = ("urn:ietf:params:oauth:token-type:access_token" | "urn:ietf:params:oauth:token-type:refresh_token" | "urn:ietf:params:oauth:token-type:id_token" | "urn:ietf:params:oauth:token-type:jwt")
 /**
  * Output of a successful token exchange (RFC 8693 §2.2.1).
  */
@@ -1196,6 +1197,14 @@ export type TokenExchangeOutput = {
   expires_in: number;
   issued_token_type: TokenType;
   /**
+   * Lifetime of the issued refresh token, in seconds, when one was issued.
+   */
+  refresh_expires_in?: (number | null);
+  /**
+   * Session-bound refresh token, issued only when requested and allowed by the policy.
+   */
+  refresh_token?: (string | null);
+  /**
    * Scope of the issued token; omitted when identical to the subject
    * token's scope.
    */
@@ -1205,7 +1214,7 @@ export type TokenExchangeOutput = {
    */
   token_type: string;
 }
-export type TokenExchangePolicy = { allow_delegation: boolean, allow_impersonation: boolean, allowed_scopes?: (Array<string> | null), client_id: string, created_at: string, id: string, realm_id: RealmId, target_audience: string, updated_at: string }
+export type TokenExchangePolicy = { allow_delegation: boolean, allow_impersonation: boolean, allow_refresh_token: boolean, allowed_scopes?: (Array<string> | null), client_id: string, created_at: string, id: string, realm_id: RealmId, target_audience: string, updated_at: string }
 export type TokenIntrospectionResponse = ({ active: boolean, aud?: (IntrospectionAudience | null), azp?: (string | null), client_id?: (string | null), cnf?: (Confirmation | null), email?: (string | null), exp?: (number | null), iat?: (number | null), iss?: (string | null), jti?: (string | null), nbf?: (number | null), preferred_username?: (string | null), realm?: (string | null), scope?: (string | null), sid?: (string | null), sub?: (string | null), token_type?: (string | null), username?: (string | null) } & Record<string, boolean | (IntrospectionAudience | null) | (string | null) | (string | null) | (Confirmation | null) | (string | null) | (number | null) | (number | null) | (string | null) | (string | null) | (number | null) | (string | null) | (string | null) | (string | null) | (string | null) | (string | null) | (string | null) | (string | null) | unknown>)
 export type TokenRequestValidator = Partial<{ actor_token: (string | null), actor_token_type: (string | null), audience: (string | null), client_assertion: (string | null), client_assertion_type: (string | null), client_id: (string | null), client_secret: (string | null), code: (string | null), code_verifier: (string | null), device_code: (string | null), grant_type: GrantType, password: (string | null), redirect_uri: (string | null), refresh_token: (string | null), requested_token_type: (string | null), resource: (string | null), scope: (string | null), subject_token: (string | null), subject_token_type: (string | null), username: (string | null) }>
 /**
