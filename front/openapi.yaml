@@ -920,6 +920,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpdateClientResponse'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
         '401':
           description: Realm not found
           content:

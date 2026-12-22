@@ -37,6 +37,13 @@ pub struct CreateClientValidator {
     #[serde(rename = "secret", skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
     #[serde(
+        rename = "secret_lifetime_secs",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub secret_lifetime_secs: Option<Option<i64>>,
+    #[serde(
         rename = "service_account_enabled",
         skip_serializing_if = "Option::is_none"
     )]
@@ -63,6 +70,7 @@ impl fmt::Debug for CreateClientValidator {
             .field("protocol", &self.protocol)
             .field("public_client", &self.public_client)
             .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .field("secret_lifetime_secs", &self.secret_lifetime_secs)
             .field("service_account_enabled", &self.service_account_enabled)
             .field("service_account_user_id", &self.service_account_user_id)
             .finish()
@@ -81,6 +89,7 @@ impl CreateClientValidator {
             protocol: None,
             public_client: None,
             secret: None,
+            secret_lifetime_secs: None,
             service_account_enabled: None,
             service_account_user_id: None,
         }

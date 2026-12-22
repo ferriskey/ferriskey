@@ -1259,7 +1259,8 @@ where
             return Err(CoreError::NotFound);
         }
 
-        self.security_event_repository
+        if let Err(error) = self
+            .security_event_repository
             .store_event(
                 SecurityEvent::new(
                     realm.id,
@@ -1269,7 +1270,14 @@ where
                 )
                 .with_target("client".to_string(), client.get().id, None),
             )
-            .await?;
+            .await
+        {
+            tracing::error!(
+                client = %client.get().id,
+                ?error,
+                "failed to record a previous client secret revocation"
+            );
+        }
 
         Ok(())
     }
