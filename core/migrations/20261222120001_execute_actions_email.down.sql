@@ -1,3 +1,6 @@
+DELETE FROM login_mail_outbox
+WHERE kind = 'required_actions';
+
 ALTER TABLE login_mail_outbox
     DROP COLUMN IF EXISTS metadata;
 

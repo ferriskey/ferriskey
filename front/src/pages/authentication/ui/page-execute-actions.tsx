@@ -52,6 +52,8 @@ export interface PageExecuteActionsProps {
   otpForm: UseFormReturn<VerifyOtpSchema>
   otpSecret?: string
   otpQrCodeUrl?: string
+  otpSetupError?: boolean
+  onRetryOtpSetup?: () => void
   onSubmitOtp: (values: VerifyOtpSchema) => void
   isOtpPending: boolean
   onRegisterPasskey: () => void
@@ -73,6 +75,8 @@ export default function PageExecuteActions({
   otpForm,
   otpSecret,
   otpQrCodeUrl,
+  otpSetupError,
+  onRetryOtpSetup,
   onSubmitOtp,
   isOtpPending,
   onRegisterPasskey,
@@ -294,47 +298,60 @@ export default function PageExecuteActions({
                 <Separator />
 
                 <OtpStep number={2} title={t('configure_otp.step_qr.title')}>
-                  <div className='flex justify-center rounded-lg border bg-background p-4'>
-                    {otpQrCodeUrl ? (
-                      <QRCodeSVG
-                        value={otpQrCodeUrl}
-                        size={160}
-                        bgColor={QR_BACKGROUND_COLOR}
-                        fgColor={QR_FOREGROUND_COLOR}
-                      />
-                    ) : (
-                      <Skeleton className='h-40 w-40' />
-                    )}
-                  </div>
-                  <div className='space-y-2'>
-                    <p className='text-xs text-muted-foreground'>
-                      {t('configure_otp.step_qr.manual')}
-                    </p>
-                    <div className='flex items-center gap-2'>
-                      {otpSecret ? (
-                        <code className='flex-1 break-all rounded-md bg-muted p-2 font-mono text-xs'>
-                          {otpSecret}
-                        </code>
-                      ) : (
-                        <Skeleton className='h-8 w-full' />
+                  {otpSetupError ? (
+                    <div className='flex flex-col items-center gap-3 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-center'>
+                      <p className='text-sm text-destructive'>{t('configure_otp.setup_failed')}</p>
+                      {onRetryOtpSetup && (
+                        <Button type='button' variant='outline' size='sm' onClick={onRetryOtpSetup}>
+                          {t('execute_actions.error.retry')}
+                        </Button>
                       )}
-                      <Button
-                        type='button'
-                        variant='outline'
-                        size='sm'
-                        onClick={() => {
-                          void copySecret()
-                        }}
-                        className='shrink-0'
-                      >
-                        {secretCopied ? (
-                          <CheckCircle className='h-4 w-4 text-green-500' />
-                        ) : (
-                          <Copy className='h-4 w-4' />
-                        )}
-                      </Button>
                     </div>
-                  </div>
+                  ) : (
+                    <>
+                      <div className='flex justify-center rounded-lg border bg-background p-4'>
+                        {otpQrCodeUrl ? (
+                          <QRCodeSVG
+                            value={otpQrCodeUrl}
+                            size={160}
+                            bgColor={QR_BACKGROUND_COLOR}
+                            fgColor={QR_FOREGROUND_COLOR}
+                          />
+                        ) : (
+                          <Skeleton className='h-40 w-40' />
+                        )}
+                      </div>
+                      <div className='space-y-2'>
+                        <p className='text-xs text-muted-foreground'>
+                          {t('configure_otp.step_qr.manual')}
+                        </p>
+                        <div className='flex items-center gap-2'>
+                          {otpSecret ? (
+                            <code className='flex-1 break-all rounded-md bg-muted p-2 font-mono text-xs'>
+                              {otpSecret}
+                            </code>
+                          ) : (
+                            <Skeleton className='h-8 w-full' />
+                          )}
+                          <Button
+                            type='button'
+                            variant='outline'
+                            size='sm'
+                            onClick={() => {
+                              void copySecret()
+                            }}
+                            className='shrink-0'
+                          >
+                            {secretCopied ? (
+                              <CheckCircle className='h-4 w-4 text-green-500' />
+                            ) : (
+                              <Copy className='h-4 w-4' />
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </OtpStep>
 
                 <Separator />

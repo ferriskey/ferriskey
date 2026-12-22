@@ -295,17 +295,16 @@ where
         Ok(user)
     }
 
-    async fn finish_completed_action_flow(
+    async fn complete_action_flow(
         &self,
         scope: &RealmScope,
         action_token: &ActionToken,
         user: &User,
         webapp_base_url: &str,
     ) -> Result<ExecuteActionsProgress, CoreError> {
-        // Open an SSO session explicitly tagged with the email-link factor so
-        // its `acr` stays at LevelOfAssurance::EmailLink ("0") and `amr` records
-        // `email_link`. Applications requiring higher assurance will step up
-        // instead of treating the email link as a full interactive login.
+        // Open the SSO session before consuming the action token so a transient
+        // session-store failure leaves the flow resumable and does not drop the
+        // `RequiredActionsCompleted` audit event.
         let sso_session = self
             .sso_session
             .open_for_action_link(
@@ -315,6 +314,16 @@ where
                 vec![FactorUse::now(AuthenticationFactor::EmailLink)],
             )
             .await?;
+
+        let now = Utc::now();
+        let completed = self
+            .action_token_repository
+            .complete_execution(action_token.token_id, now)
+            .await?;
+
+        if !completed {
+            return Err(CoreError::ActionTokenExpired);
+        }
 
         let redirect_url = self
             .resolve_completion_redirect_url(scope, action_token, webapp_base_url)
@@ -345,27 +354,6 @@ where
         })
     }
 
-    async fn complete_action_flow(
-        &self,
-        scope: &RealmScope,
-        action_token: &ActionToken,
-        user: &User,
-        webapp_base_url: &str,
-    ) -> Result<ExecuteActionsProgress, CoreError> {
-        let now = Utc::now();
-        let completed = self
-            .action_token_repository
-            .complete_execution(action_token.token_id, now)
-            .await?;
-
-        if !completed {
-            return Err(CoreError::ActionTokenExpired);
-        }
-
-        self.finish_completed_action_flow(scope, action_token, user, webapp_base_url)
-            .await
-    }
-
     async fn advance_after_step(
         &self,
         scope: &RealmScope,
@@ -394,17 +382,8 @@ where
         };
 
         if next_remaining.is_empty() {
-            let now = Utc::now();
-            let completed = self
-                .action_token_repository
-                .complete_execution(action_token.token_id, now)
-                .await?;
-            if !completed {
-                return Err(CoreError::ActionTokenExpired);
-            }
-
             return self
-                .finish_completed_action_flow(scope, action_token, &user, webapp_base_url)
+                .complete_action_flow(scope, action_token, &user, webapp_base_url)
                 .await;
         }
 
