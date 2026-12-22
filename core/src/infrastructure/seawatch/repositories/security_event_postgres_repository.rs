@@ -285,14 +285,11 @@ impl PostgresSecurityEventRepository {
         F: FnMut() -> Fut,
         Fut: Future<Output = Result<Option<PiiConfig>, DbErr>>,
     {
-        if self.pii_config_ttl.is_zero() {
-            return Ok(loader().await?.unwrap_or_default());
-        }
-
         const MAX_INVALIDATION_RETRIES: usize = 4;
         for _ in 0..MAX_INVALIDATION_RETRIES {
             let read_generation = if let Ok(state) = self.pii_configs.state.lock() {
-                if let Some((config, loaded_at)) = state.entries.get(&realm_id)
+                if !self.pii_config_ttl.is_zero()
+                    && let Some((config, loaded_at)) = state.entries.get(&realm_id)
                     && loaded_at.elapsed() < self.pii_config_ttl
                 {
                     return Ok(config.clone());
@@ -306,24 +303,32 @@ impl PostgresSecurityEventRepository {
             // from a database failure (`Err` -> fail closed and never cache).
             let config = loader().await?.unwrap_or_default();
             let Some(read_generation) = read_generation else {
-                return Ok(config);
+                return Err(DbErr::Custom(
+                    "PII configuration cache lock poisoned; failing closed".to_string(),
+                ));
             };
             if let Ok(mut state) = self.pii_configs.state.lock() {
                 if state.generation == read_generation {
-                    state
-                        .entries
-                        .insert(realm_id, (config.clone(), Instant::now()));
+                    if !self.pii_config_ttl.is_zero() {
+                        state
+                            .entries
+                            .insert(realm_id, (config.clone(), Instant::now()));
+                    }
                     return Ok(config);
                 }
                 // An invalidation raced with our in-flight load: do not cache or
                 // return the stale policy (e.g. `Off` after switching to `Mask`),
                 // immediately re-read the current policy.
             } else {
-                return Ok(config);
+                return Err(DbErr::Custom(
+                    "PII configuration cache lock poisoned; failing closed".to_string(),
+                ));
             }
         }
 
-        Ok(loader().await?.unwrap_or_default())
+        Err(DbErr::Custom(
+            "PII configuration invalidated concurrently; failing closed".to_string(),
+        ))
     }
 
     async fn pii_config(&self, realm_id: Uuid) -> Result<PiiConfig, CoreError> {

@@ -78,7 +78,7 @@ async fn verify_realm_chain(
                 serde_json::from_value(row.clone()).expect("deserialize SecurityEvent");
             by_id.insert(event.id.0, event);
         }
-        if body["meta"]["next_page"].is_null() {
+        if body["metadata"]["next_page"].is_null() {
             break;
         }
         page += 1;

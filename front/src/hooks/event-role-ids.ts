@@ -3,6 +3,7 @@ export interface EventParties {
   actor_type?: string | null
   target_id?: string | null
   target_type?: string | null
+  client_id?: string | null
 }
 
 const NON_ROLE_KINDS: readonly (string | null | undefined)[] = [
