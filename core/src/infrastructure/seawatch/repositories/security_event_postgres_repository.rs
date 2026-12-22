@@ -279,39 +279,51 @@ impl PostgresSecurityEventRepository {
     async fn resolve_pii_config_with<F, Fut>(
         &self,
         realm_id: Uuid,
-        loader: F,
+        mut loader: F,
     ) -> Result<PiiConfig, DbErr>
     where
-        F: FnOnce() -> Fut,
+        F: FnMut() -> Fut,
         Fut: Future<Output = Result<Option<PiiConfig>, DbErr>>,
     {
-        let read_generation = if !self.pii_config_ttl.is_zero() {
-            let mut generation = None;
-            if let Ok(state) = self.pii_configs.state.lock() {
+        if self.pii_config_ttl.is_zero() {
+            return Ok(loader().await?.unwrap_or_default());
+        }
+
+        const MAX_INVALIDATION_RETRIES: usize = 4;
+        for _ in 0..MAX_INVALIDATION_RETRIES {
+            let read_generation = if let Ok(state) = self.pii_configs.state.lock() {
                 if let Some((config, loaded_at)) = state.entries.get(&realm_id)
                     && loaded_at.elapsed() < self.pii_config_ttl
                 {
                     return Ok(config.clone());
                 }
-                generation = Some(state.generation);
-            }
-            generation
-        } else {
-            None
-        };
+                Some(state.generation)
+            } else {
+                None
+            };
 
-        // Distinguish a missing `realm_settings` row (`Ok(None)` -> default `Off`)
-        // from a database failure (`Err` -> fail closed and never cache).
-        let config = loader().await?.unwrap_or_default();
-        if let Some(read_generation) = read_generation
-            && let Ok(mut state) = self.pii_configs.state.lock()
-            && state.generation == read_generation
-        {
-            state
-                .entries
-                .insert(realm_id, (config.clone(), Instant::now()));
+            // Distinguish a missing `realm_settings` row (`Ok(None)` -> default `Off`)
+            // from a database failure (`Err` -> fail closed and never cache).
+            let config = loader().await?.unwrap_or_default();
+            let Some(read_generation) = read_generation else {
+                return Ok(config);
+            };
+            if let Ok(mut state) = self.pii_configs.state.lock() {
+                if state.generation == read_generation {
+                    state
+                        .entries
+                        .insert(realm_id, (config.clone(), Instant::now()));
+                    return Ok(config);
+                }
+                // An invalidation raced with our in-flight load: do not cache or
+                // return the stale policy (e.g. `Off` after switching to `Mask`),
+                // immediately re-read the current policy.
+            } else {
+                return Ok(config);
+            }
         }
-        Ok(config)
+
+        Ok(loader().await?.unwrap_or_default())
     }
 
     async fn pii_config(&self, realm_id: Uuid) -> Result<PiiConfig, CoreError> {
@@ -1002,20 +1014,41 @@ mod tests {
         );
         let realm_id = Uuid::new_v4();
 
-        // 1. `invalidate(realm_id)` during an in-flight load of `Off` must stop
-        //    the stale result from populating the cache.
+        // 1. `invalidate(realm_id)` during an in-flight load of `Off` must both
+        //    prevent caching the stale result AND re-read so the in-flight write
+        //    itself observes the updated `Mask` policy.
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let started_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(started_tx)));
+        let finish_rx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(finish_rx)));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let inflight_repo = repo.clone();
+        let calls_ref = calls.clone();
         let handle = tokio::spawn(async move {
             inflight_repo
-                .resolve_pii_config_with(realm_id, || async move {
-                    let _ = started_tx.send(());
-                    let _ = finish_rx.await;
-                    Ok(Some(PiiConfig {
-                        mode: AuditPiiMode::Off,
-                        pseudo_key: None,
-                    }))
+                .resolve_pii_config_with(realm_id, move || {
+                    let started_tx = started_tx.clone();
+                    let finish_rx = finish_rx.clone();
+                    let attempt = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        if attempt == 0 {
+                            if let Some(tx) = started_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            if let Some(rx) = finish_rx.lock().await.take() {
+                                let _ = rx.await;
+                            }
+                            Ok(Some(PiiConfig {
+                                mode: AuditPiiMode::Off,
+                                pseudo_key: None,
+                            }))
+                        } else {
+                            Ok(Some(PiiConfig {
+                                mode: AuditPiiMode::Mask,
+                                pseudo_key: None,
+                            }))
+                        }
+                    }
                 })
                 .await
         });
@@ -1024,54 +1057,60 @@ mod tests {
         repo.invalidate_pii_config(realm_id);
         let _ = finish_tx.send(());
 
-        let stale = handle.await.expect("join").expect("inflight resolve");
-        assert_eq!(stale.mode, AuditPiiMode::Off);
-        assert!(
-            !repo
-                .pii_configs
-                .state
-                .lock()
-                .unwrap()
-                .entries
-                .contains_key(&realm_id),
-            "stale Off config must not be cached after concurrent invalidate()"
+        let resolved = handle.await.expect("join").expect("inflight resolve");
+        assert_eq!(
+            resolved.mode,
+            AuditPiiMode::Mask,
+            "in-flight resolve must re-fetch after concurrent invalidate()"
         );
-
-        // Next call must observe the updated `Mask` policy from the loader.
-        let fresh = repo
-            .resolve_pii_config_with(realm_id, || async {
-                Ok(Some(PiiConfig {
-                    mode: AuditPiiMode::Mask,
-                    pseudo_key: None,
-                }))
-            })
-            .await
-            .expect("fresh resolve");
-        assert_eq!(fresh.mode, AuditPiiMode::Mask);
-        assert!(
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
             repo.pii_configs
                 .state
                 .lock()
                 .unwrap()
                 .entries
-                .contains_key(&realm_id),
-            "non-stale Mask config should populate the cache"
+                .get(&realm_id)
+                .map(|(cfg, _)| cfg.mode.clone()),
+            Some(AuditPiiMode::Mask),
+            "re-fetched Mask config should populate the cache"
         );
 
-        // 2. `clear()` during an in-flight load must also suppress caching.
+        // 2. `clear()` during an in-flight load must also re-fetch instead of
+        //    returning or caching the stale `Off` policy.
         let other_realm = Uuid::new_v4();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let started_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(started_tx)));
+        let finish_rx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(finish_rx)));
+        let calls2 = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let inflight_repo = repo.clone();
+        let calls2_ref = calls2.clone();
         let handle = tokio::spawn(async move {
             inflight_repo
-                .resolve_pii_config_with(other_realm, || async move {
-                    let _ = started_tx.send(());
-                    let _ = finish_rx.await;
-                    Ok(Some(PiiConfig {
-                        mode: AuditPiiMode::Off,
-                        pseudo_key: None,
-                    }))
+                .resolve_pii_config_with(other_realm, move || {
+                    let started_tx = started_tx.clone();
+                    let finish_rx = finish_rx.clone();
+                    let attempt = calls2_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        if attempt == 0 {
+                            if let Some(tx) = started_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            if let Some(rx) = finish_rx.lock().await.take() {
+                                let _ = rx.await;
+                            }
+                            Ok(Some(PiiConfig {
+                                mode: AuditPiiMode::Off,
+                                pseudo_key: None,
+                            }))
+                        } else {
+                            Ok(Some(PiiConfig {
+                                mode: AuditPiiMode::Mask,
+                                pseudo_key: None,
+                            }))
+                        }
+                    }
                 })
                 .await
         });
@@ -1080,19 +1119,22 @@ mod tests {
         repo.pii_cache().clear();
         let _ = finish_tx.send(());
 
-        let _ = handle
+        let resolved2 = handle
             .await
             .expect("join")
             .expect("second inflight resolve");
-        assert!(
-            !repo
-                .pii_configs
+        assert_eq!(resolved2.mode, AuditPiiMode::Mask);
+        assert_eq!(calls2.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            repo.pii_configs
                 .state
                 .lock()
                 .unwrap()
                 .entries
-                .contains_key(&other_realm),
-            "stale Off config must not be cached after concurrent clear()"
+                .get(&other_realm)
+                .map(|(cfg, _)| cfg.mode.clone()),
+            Some(AuditPiiMode::Mask),
+            "re-fetched Mask config should populate the cache after clear()"
         );
     }
 

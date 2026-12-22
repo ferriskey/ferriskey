@@ -1258,14 +1258,31 @@ where
         let ExtractedUserInfo {
             info: user_info,
             userinfo_incomplete,
-        } = self
+        } = match self
             .extract_user_info_for(
                 &oauth_config,
                 &token_response,
                 session.nonce.as_deref(),
                 mappers_need_userinfo(&configured_mappers, &oauth_config),
             )
-            .await?;
+            .await
+        {
+            Ok(extracted) => extracted,
+            Err(e) => {
+                self.record_broker_login_failure(
+                    scope.id(),
+                    None,
+                    session.client_id,
+                    &origin,
+                    serde_json::json!({
+                        "reason": "idp_userinfo_extraction_failed",
+                        "provider": idp.get().alias,
+                    }),
+                )
+                .await;
+                return Err(e);
+            }
+        };
 
         // 8. Find or create user
         let ResolvedUser {

@@ -1,3 +1,5 @@
+LOCK TABLE security_events IN ACCESS EXCLUSIVE MODE;
+
 DO $$
 BEGIN
     IF EXISTS (
