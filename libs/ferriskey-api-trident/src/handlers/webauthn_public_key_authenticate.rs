@@ -6,7 +6,6 @@ use axum::{
 use axum_cookie::CookieManager;
 use ferriskey_core::domain::{
     authentication::value_objects::Identity,
-    common::entities::app_errors::CoreError,
     trident::ports::{PublicKeyCredential, TridentService, WebAuthnPublicKeyAuthenticateInput},
 };
 use serde::{Deserialize, Serialize};
@@ -59,13 +58,6 @@ pub struct AuthenticationAttemptResponse {
     login_url: String,
 }
 
-fn webauthn_auth_error(error: CoreError) -> ApiError {
-    match error {
-        CoreError::AccountLocked => ApiError::from(CoreError::WebAuthnChallengeFailed),
-        other => ApiError::from(other),
-    }
-}
-
 #[utoipa::path(
     post,
     path = "/login-actions/webauthn-public-key-authenticate",
@@ -114,7 +106,7 @@ pub async fn webauthn_public_key_authenticate(
             },
         )
         .await
-        .map_err(webauthn_auth_error)?;
+        .map_err(ApiError::from)?;
 
     let is_secure = base_url.starts_with("https");
     let mut headers = sso_cookie::headers(output.sso_session.clone(), is_secure)?;
@@ -136,17 +128,4 @@ pub async fn webauthn_public_key_authenticate(
             login_url: output.login_url,
         }),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn locked_account_matches_webauthn_challenge_failed() {
-        assert_eq!(
-            webauthn_auth_error(CoreError::AccountLocked),
-            webauthn_auth_error(CoreError::WebAuthnChallengeFailed)
-        );
-    }
 }

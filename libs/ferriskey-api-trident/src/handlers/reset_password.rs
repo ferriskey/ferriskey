@@ -8,7 +8,6 @@ use ferriskey_core::domain::{
     authentication::{
         entities::JwtToken, ports::AuthService, value_objects::GenerateTokensForUserInput,
     },
-    common::entities::app_errors::CoreError,
     trident::ports::{CompletePasswordResetInput, TridentService, VerifyResetTokenInput},
 };
 use serde::{Deserialize, Serialize};
@@ -86,13 +85,6 @@ pub async fn verify_reset_token(
     Ok(Response::OK(VerifyResetTokenResponse { valid: true }))
 }
 
-fn reset_password_error(error: CoreError) -> ApiError {
-    match error {
-        CoreError::AccountLocked => ApiError::from(CoreError::InvalidToken),
-        other => ApiError::from(other),
-    }
-}
-
 #[utoipa::path(
     post,
     path = "/login-actions/reset-password",
@@ -133,8 +125,7 @@ pub async fn reset_password_with_token(
                 .get("FERRISKEY_SESSION")
                 .and_then(|cookie| Uuid::parse_str(cookie.value()).ok()),
         })
-        .await
-        .map_err(reset_password_error)?;
+        .await?;
 
     let is_secure = base_url.starts_with("https://");
 
@@ -149,8 +140,7 @@ pub async fn reset_password_with_token(
             scope: None,
             browser_login_completed: false,
         })
-        .await
-        .map_err(reset_password_error)?;
+        .await?;
 
     // A reset completed inside an OAuth flow opened an SSO session with the
     // code it minted; hand it to this browser.
@@ -175,17 +165,4 @@ pub async fn reset_password_with_token(
             login_url: result.login_url,
         }),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn locked_account_matches_invalid_token() {
-        assert_eq!(
-            reset_password_error(CoreError::AccountLocked),
-            reset_password_error(CoreError::InvalidToken)
-        );
-    }
 }

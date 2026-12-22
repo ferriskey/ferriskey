@@ -13,7 +13,6 @@ use ferriskey_api_core::{
 use ferriskey_core::domain::account_security::entities::{ElevationProof, RequestElevationInput};
 use ferriskey_core::domain::account_security::ports::AccountSecurityService;
 use ferriskey_core::domain::authentication::value_objects::Identity;
-use ferriskey_core::domain::common::entities::app_errors::CoreError;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -80,30 +79,10 @@ pub async fn request_elevation(
             },
         )
         .await
-        .map_err(reauthenticate_error)?;
+        .map_err(ApiError::from)?;
 
     Ok(Response::OK(ElevationResponse {
         elevation_id: elevation.elevation_id,
         expires_at: elevation.expires_at,
     }))
-}
-
-fn reauthenticate_error(error: CoreError) -> ApiError {
-    match error {
-        CoreError::AccountLocked => ApiError::from(CoreError::InvalidPassword),
-        other => ApiError::from(other),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn account_locked_matches_invalid_password_response() {
-        assert_eq!(
-            reauthenticate_error(CoreError::AccountLocked),
-            reauthenticate_error(CoreError::InvalidPassword),
-        );
-    }
 }
