@@ -1,4 +1,5 @@
 export const PKCE_CONFIG_KEY = 'use_pkce'
+export const EMAIL_VERIFIED_CLAIM_CONFIG_KEY = 'email_verified_claim'
 
 export const FORM_CONFIG_KEYS = [
   'client_id',
@@ -8,6 +9,7 @@ export const FORM_CONFIG_KEYS = [
   'userinfo_url',
   'scopes',
   PKCE_CONFIG_KEY,
+  EMAIL_VERIFIED_CLAIM_CONFIG_KEY,
 ] as const
 
 export type ProviderDraft = {
@@ -20,6 +22,7 @@ export type ProviderDraft = {
   userinfoUrl: string
   scopes: string[]
   usePkce: boolean
+  emailVerifiedClaim: string
 }
 
 export type ProviderUpdateBody = {
@@ -32,10 +35,14 @@ export type ProviderUpdateBody = {
   userinfo_url?: string
   scopes?: string
   use_pkce?: boolean
+  email_verified_claim?: string
 }
 
 export type ProviderDraftErrors = Partial<
-  Record<'clientId' | 'authorizationUrl' | 'tokenUrl' | 'userinfoUrl', string>
+  Record<
+    'clientId' | 'authorizationUrl' | 'tokenUrl' | 'userinfoUrl' | 'emailVerifiedClaim',
+    string
+  >
 >
 
 const asRecord = (config: unknown): Record<string, unknown> =>
@@ -68,6 +75,7 @@ export const storedProviderDraft = (provider: {
   userinfoUrl: configString(provider.config, 'userinfo_url'),
   scopes: configString(provider.config, 'scopes').split(/\s+/).filter(Boolean),
   usePkce: storedUsePkce(provider.config),
+  emailVerifiedClaim: configString(provider.config, EMAIL_VERIFIED_CLAIM_CONFIG_KEY),
 })
 
 const isUrl = (value: string): boolean => {
@@ -78,6 +86,9 @@ const isUrl = (value: string): boolean => {
     return false
   }
 }
+
+const MAX_EMAIL_VERIFIED_CLAIM_BYTES = 255
+const utf8Bytes = (value: string): number => new TextEncoder().encode(value).length
 
 export const validateProviderDraft = (draft: ProviderDraft): ProviderDraftErrors => {
   const errors: ProviderDraftErrors = {}
@@ -91,6 +102,14 @@ export const validateProviderDraft = (draft: ProviderDraft): ProviderDraftErrors
   else if (!isUrl(draft.tokenUrl)) errors.tokenUrl = 'validation.url_invalid'
 
   if (draft.userinfoUrl && !isUrl(draft.userinfoUrl)) errors.userinfoUrl = 'validation.url_invalid'
+
+  if (draft.emailVerifiedClaim) {
+    if (utf8Bytes(draft.emailVerifiedClaim) > MAX_EMAIL_VERIFIED_CLAIM_BYTES) {
+      errors.emailVerifiedClaim = 'validation.email_verified_claim_too_long'
+    } else if (/[\p{White_Space}\p{Cc}]/u.test(draft.emailVerifiedClaim)) {
+      errors.emailVerifiedClaim = 'validation.email_verified_claim_invalid'
+    }
+  }
 
   return errors
 }
@@ -107,7 +126,8 @@ export const countProviderChanges = (draft: ProviderDraft, stored: ProviderDraft
   (draft.tokenUrl !== stored.tokenUrl ? 1 : 0) +
   (draft.userinfoUrl !== stored.userinfoUrl ? 1 : 0) +
   (sameScopes(draft.scopes, stored.scopes) ? 0 : 1) +
-  (draft.usePkce !== stored.usePkce ? 1 : 0)
+  (draft.usePkce !== stored.usePkce ? 1 : 0) +
+  (draft.emailVerifiedClaim !== stored.emailVerifiedClaim ? 1 : 0)
 
 export const buildProviderUpdateBody = (
   draft: ProviderDraft,
@@ -127,6 +147,9 @@ export const buildProviderUpdateBody = (
   if (draft.userinfoUrl !== stored.userinfoUrl) body.userinfo_url = draft.userinfoUrl
   if (!sameScopes(draft.scopes, stored.scopes)) body.scopes = draft.scopes.join(' ')
   if (draft.usePkce !== stored.usePkce) body.use_pkce = draft.usePkce
+  if (draft.emailVerifiedClaim !== stored.emailVerifiedClaim) {
+    body.email_verified_claim = draft.emailVerifiedClaim
+  }
 
   return body
 }

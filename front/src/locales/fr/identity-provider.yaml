@@ -286,6 +286,9 @@ detail:
   userinfo_url:
     label: URL Userinfo
     description: Videz-la pour lire les claims uniquement depuis le jeton d'ID.
+  email_verified_claim:
+    label: Claim de vérification d'e-mail
+    description: Claim lu pour vérifier l'adresse e-mail dans le jeton d'ID et la réponse userinfo (email_verified par défaut, par ex. xms_edov pour Microsoft Entra ID).
   scopes:
     label: Scopes
     description: Demandés à chaque autorisation.
@@ -449,3 +452,5 @@ validation:
   client_secret_required: Le secret client est obligatoire
   url_invalid: Doit être une URL valide
   url_required: Ce point de terminaison est obligatoire
+  email_verified_claim_invalid: Le nom du claim ne peut pas contenir d'espaces ni de caractères de contrôle
+  email_verified_claim_too_long: Le nom du claim est limité à 255 octets
