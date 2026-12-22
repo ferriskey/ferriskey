@@ -12,6 +12,7 @@ use ferriskey_api_core::{
 use ferriskey_core::domain::account_security::entities::ChangeOwnPasswordInput;
 use ferriskey_core::domain::account_security::ports::AccountSecurityService;
 use ferriskey_core::domain::authentication::value_objects::Identity;
+use ferriskey_core::domain::common::entities::app_errors::CoreError;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -68,9 +69,16 @@ pub async fn change_own_password(
             },
         )
         .await
-        .map_err(ApiError::from)?;
+        .map_err(change_password_error)?;
 
     Ok(Response::OK(ChangeOwnPasswordResponse {
         message: "Password changed".to_string(),
     }))
+}
+
+fn change_password_error(error: CoreError) -> ApiError {
+    match error {
+        CoreError::AccountLocked => ApiError::from(CoreError::InvalidPassword),
+        other => ApiError::from(other),
+    }
 }

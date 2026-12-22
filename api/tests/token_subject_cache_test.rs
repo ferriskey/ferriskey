@@ -862,6 +862,7 @@ fn ghsa_8pcj_7r68_hcpr_a_lockout_reached_through_reauthenticate_refuses_the_next
         };
         let failures_before = login_failures_of(&deployment.pool, user_id).await;
 
+        let mut refused_reason = None;
         for guess in 1..=10 {
             let refused = reauthenticate("not-the-password").await;
             assert_eq!(
@@ -870,13 +871,14 @@ fn ghsa_8pcj_7r68_hcpr_a_lockout_reached_through_reauthenticate_refuses_the_next
                 "guess {guess}: {}",
                 refused.text()
             );
+            refused_reason = Some(refused.json::<Value>()["reason"].clone());
         }
 
         let locked = reauthenticate(PASSWORD).await;
         assert_eq!(locked.status_code(), 401, "{}", locked.text());
         assert_eq!(
             locked.json::<Value>()["reason"],
-            json!("invalid_credentials"),
+            refused_reason.expect("wrong-password reason"),
             "the correct password must be refused with the same external reason while locked"
         );
 

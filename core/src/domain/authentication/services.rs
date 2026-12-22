@@ -5181,7 +5181,7 @@ where
 
         let user = self
             .user_repository
-            .get_by_id(session.get().user_id)
+            .get_by_id_fresh(session.get().user_id)
             .await
             .map_err(|_| CoreError::InternalServerError)?
             .in_realm(scope)

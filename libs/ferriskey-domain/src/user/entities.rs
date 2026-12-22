@@ -113,10 +113,11 @@ impl LockoutPolicy {
         let inc = i64::from(self.wait_increment_seconds.max(0));
         let prior = i64::from(prior_active_lockouts.max(0));
         let raw = base.saturating_add(prior.saturating_mul(inc));
-        match self.max_wait_seconds {
+        let capped = match self.max_wait_seconds {
             Some(max_wait) => raw.min(i64::from(max_wait.max(0))),
             None => raw,
-        }
+        };
+        capped.min(i64::from(i32::MAX))
     }
 }
 
