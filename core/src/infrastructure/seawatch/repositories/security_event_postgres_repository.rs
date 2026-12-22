@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use ferriskey_domain::common::pagination::{Page, PageRequest};
 use ferriskey_domain::realm::scope::RealmScope;
+use ferriskey_security::crypto::secret_cipher::SecretCipher;
+use rand::RngExt;
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait,
     QueryFilter, QueryOrder, QuerySelect, QueryTrait, Select, Statement, Value,
@@ -18,15 +20,28 @@ use crate::domain::realm::entities::{RealmId, Unscoped};
 use crate::domain::seawatch::{
     entities::SecurityEvent,
     hashing::{GENESIS_PREV_HASH, canonical_preimage},
-    pii::{AuditPiiMode, PiiConfig, apply_to_event},
+    pii::{AuditPiiMode, PiiConfig, apply_to_event, hash_unknown_identifier},
     ports::SecurityEventRepository,
     value_objects::{ChainCursor, ChainPage, SecurityEventFilter, SecurityEventSortField},
 };
 use crate::entity::security_events;
 use crate::infrastructure::pagination::{SortColumn, contains, paginate};
 
+pub(crate) const AUDIT_KEY_PURPOSE: &str = "seawatch_audit_key";
 const PII_CONFIG_TTL: Duration = Duration::from_secs(30);
 const CHAIN_ATTEMPTS: usize = 2;
+
+const ENSURE_AUDIT_KEY_SQL: &str = r#"
+INSERT INTO security_event_audit_keys (realm_id, audit_key)
+VALUES ($1, $2)
+ON CONFLICT (realm_id) DO NOTHING
+"#;
+
+const SELECT_AUDIT_KEY_SQL: &str = r#"
+SELECT audit_key
+FROM security_event_audit_keys
+WHERE realm_id = $1
+"#;
 
 const ENSURE_HEAD_SQL: &str = r#"
 INSERT INTO security_event_chain_heads (realm_id, event_hash, prev_hash)
@@ -202,13 +217,19 @@ impl SecurityEventPiiCache {
 pub struct PostgresSecurityEventRepository {
     pub db: DatabaseConnection,
     pii_configs: SecurityEventPiiCache,
+    audit_keys: Arc<Mutex<HashMap<Uuid, String>>>,
+    cipher: SecretCipher,
     pii_config_ttl: Duration,
 }
 
 impl fmt::Debug for PostgresSecurityEventRepository {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cached_audit_keys = self.audit_keys.lock().map(|m| m.len()).unwrap_or(0);
         f.debug_struct("PostgresSecurityEventRepository")
             .field("pii_configs", &self.pii_configs)
+            .field("cached_audit_keys", &cached_audit_keys)
+            .field("audit_keys", &"<redacted>")
+            .field("cipher", &self.cipher)
             .field("pii_config_ttl", &self.pii_config_ttl)
             .finish_non_exhaustive()
     }
@@ -216,13 +237,23 @@ impl fmt::Debug for PostgresSecurityEventRepository {
 
 impl PostgresSecurityEventRepository {
     pub fn new(db: DatabaseConnection) -> Self {
-        Self::with_ttl(db, PII_CONFIG_TTL)
+        Self::with_cipher_and_ttl(db, SecretCipher::disabled(), PII_CONFIG_TTL)
     }
 
     pub fn with_ttl(db: DatabaseConnection, pii_config_ttl: Duration) -> Self {
+        Self::with_cipher_and_ttl(db, SecretCipher::disabled(), pii_config_ttl)
+    }
+
+    pub fn with_cipher_and_ttl(
+        db: DatabaseConnection,
+        cipher: SecretCipher,
+        pii_config_ttl: Duration,
+    ) -> Self {
         Self {
             db,
             pii_configs: SecurityEventPiiCache::new(),
+            audit_keys: Arc::new(Mutex::new(HashMap::new())),
+            cipher,
             pii_config_ttl,
         }
     }
@@ -280,6 +311,104 @@ impl PostgresSecurityEventRepository {
                 );
                 CoreError::InternalServerError
             })
+    }
+
+    /// Load or lazily create the per-realm HMAC key used for unknown-account
+    /// login failure hashes under `off` and `mask` PII modes.
+    ///
+    /// Consistent with every other realm secret (`jwt_keys`, `clients`,
+    /// `webhooks`, `smtp_configs`), `SecretCipher` seals the key at rest when
+    /// `SECRETS_ENCRYPTION_KEYS` is configured and passes it through unsealed
+    /// when disabled; enabling encryption or rotating the key ring re-seals
+    /// all rows via `secrets_backfill::seal_existing_secrets` using
+    /// `AUDIT_KEY_PURPOSE` and `realm_id` as AAD context.
+    async fn realm_audit_key(&self, realm_id: Uuid) -> Result<String, CoreError> {
+        if let Some(cached) = self
+            .audit_keys
+            .lock()
+            .ok()
+            .and_then(|keys| keys.get(&realm_id).cloned())
+        {
+            return Ok(cached);
+        }
+
+        let context = realm_id.to_string();
+        let existing = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                SELECT_AUDIT_KEY_SQL,
+                [realm_id.into()],
+            ))
+            .await
+            .map_err(|e| {
+                error!("Failed to load realm audit key: {}", e);
+                CoreError::InternalServerError
+            })?;
+
+        let stored = match existing {
+            Some(row) => row.try_get::<String>("", "audit_key").map_err(|e| {
+                error!("Failed to decode realm audit key: {}", e);
+                CoreError::InternalServerError
+            })?,
+            None => {
+                let mut raw = [0u8; 32];
+                rand::rng().fill(&mut raw[..]);
+                let raw_hex = hex::encode(raw);
+                let sealed = self
+                    .cipher
+                    .seal(AUDIT_KEY_PURPOSE, &context, &raw_hex)
+                    .map_err(|e| {
+                        error!("Failed to seal realm audit key: {}", e);
+                        CoreError::InternalServerError
+                    })?;
+
+                self.db
+                    .execute_raw(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        ENSURE_AUDIT_KEY_SQL,
+                        [realm_id.into(), sealed.into()],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        error!("Failed to persist realm audit key: {}", e);
+                        CoreError::InternalServerError
+                    })?;
+
+                let row = self
+                    .db
+                    .query_one_raw(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        SELECT_AUDIT_KEY_SQL,
+                        [realm_id.into()],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        error!("Failed to reload realm audit key: {}", e);
+                        CoreError::InternalServerError
+                    })?
+                    .ok_or(CoreError::InternalServerError)?;
+
+                row.try_get::<String>("", "audit_key").map_err(|e| {
+                    error!("Failed to decode realm audit key: {}", e);
+                    CoreError::InternalServerError
+                })?
+            }
+        };
+
+        let plain = self
+            .cipher
+            .open(AUDIT_KEY_PURPOSE, &context, &stored)
+            .map_err(|e| {
+                error!("Failed to open realm audit key: {}", e);
+                CoreError::InternalServerError
+            })?;
+
+        if let Ok(mut keys) = self.audit_keys.lock() {
+            keys.insert(realm_id, plain.clone());
+        }
+
+        Ok(plain)
     }
 
     async fn ensure_head(&self, realm_id: Uuid) -> Result<(), CoreError> {
@@ -535,6 +664,24 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
             next,
         })
     }
+
+    async fn hash_unknown_identifier(
+        &self,
+        realm_id: RealmId,
+        identifier: String,
+    ) -> Result<String, CoreError> {
+        let realm_uuid: Uuid = realm_id.into();
+        let pii = self.pii_config(realm_uuid).await?;
+        let key = match pii.mode {
+            AuditPiiMode::Pseudonymise => match pii.pseudo_key.filter(|k| !k.is_empty()) {
+                Some(pseudo_key) => pseudo_key,
+                None => self.realm_audit_key(realm_uuid).await?,
+            },
+            AuditPiiMode::Off | AuditPiiMode::Mask => self.realm_audit_key(realm_uuid).await?,
+        };
+
+        Ok(hash_unknown_identifier(&identifier, &key))
+    }
 }
 
 #[cfg(test)]
@@ -763,11 +910,23 @@ mod tests {
             .expect("recovered pii config");
         assert_eq!(recovered.mode, AuditPiiMode::Pseudonymise);
 
-        // Manual Debug must redact cached keys.
+        // Populate cached audit key and verify manual Debug redacts both caches.
+        repo.audit_keys
+            .lock()
+            .unwrap()
+            .insert(realm_id, "super-secret-audit-key".to_string());
         let repo_debug = format!("{repo:?}");
         assert!(
             !repo_debug.contains("super-secret-pseudo-key"),
             "Debug output leaked cached pseudo key: {repo_debug}"
+        );
+        assert!(
+            !repo_debug.contains("super-secret-audit-key"),
+            "Debug output leaked cached audit key: {repo_debug}"
+        );
+        assert!(
+            repo_debug.contains("<redacted>"),
+            "Debug output should indicate redaction: {repo_debug}"
         );
         let cfg_debug = format!("{recovered:?}");
         assert!(
@@ -1403,6 +1562,161 @@ mod tests {
             assert_eq!(events[0].client_id, None);
             assert_eq!(events[1].client_id, Some(client_id));
             assert_eq!(verify_chain(&events), VerifyResult::Ok);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn unknown_identifier_hash_is_deterministic_across_instances_and_concurrent_first_calls()
+         {
+            let fixture = setup().await;
+            let realm_a = insert_realm(&fixture.pool).await;
+            let realm_b = insert_realm(&fixture.pool).await;
+            let sibling = PostgresSecurityEventRepository::new(fixture.db.clone());
+
+            let mut tasks = tokio::task::JoinSet::new();
+            for i in 0..8 {
+                let repo = if i % 2 == 0 {
+                    fixture.repository.clone()
+                } else {
+                    sibling.clone()
+                };
+                let variant = if i % 2 == 0 {
+                    "  Alice@Example.COM ".to_string()
+                } else {
+                    "alice@example.com".to_string()
+                };
+                tasks.spawn(async move { repo.hash_unknown_identifier(realm_a, variant).await });
+            }
+
+            let mut hashes = Vec::new();
+            while let Some(res) = tasks.join_next().await {
+                hashes.push(res.expect("join").expect("hash_unknown_identifier"));
+            }
+
+            let expected = hashes[0].clone();
+            assert_eq!(expected.len(), 64);
+            assert!(
+                hashes.iter().all(|h| h == &expected),
+                "concurrent first calls across instances diverged: {hashes:?}"
+            );
+
+            // A brand-new repository instance (simulating restart) must match.
+            let restarted = PostgresSecurityEventRepository::new(fixture.db.clone());
+            assert_eq!(
+                restarted
+                    .hash_unknown_identifier(realm_a, "ALICE@EXAMPLE.COM".to_string())
+                    .await
+                    .expect("restarted hash"),
+                expected
+            );
+
+            // Different identifier and different realm must both differ.
+            assert_ne!(
+                restarted
+                    .hash_unknown_identifier(realm_a, "bob@example.com".to_string())
+                    .await
+                    .expect("bob hash"),
+                expected
+            );
+            assert_ne!(
+                restarted
+                    .hash_unknown_identifier(realm_b, "alice@example.com".to_string())
+                    .await
+                    .expect("realm_b hash"),
+                expected
+            );
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn unknown_identifier_hash_uses_realm_pseudo_key_under_pseudonymise_and_audit_key_under_off_and_mask()
+         {
+            use crate::domain::seawatch::pii::hash_unknown_identifier;
+            use ferriskey_security::crypto::secret_cipher::SecretCipher;
+            use std::time::Duration;
+
+            let fixture = setup().await;
+            let realm_id = insert_realm(&fixture.pool).await;
+            let realm_uuid = Uuid::from(realm_id);
+            sqlx::query(
+                "INSERT INTO realm_settings (id, realm_id, seawatch_pii_mode, seawatch_pseudo_key, updated_at) \
+                 VALUES ($1, $2, 'off', 'realm-pseudo-secret', NOW())",
+            )
+            .bind(Uuid::new_v4())
+            .bind(realm_uuid)
+            .execute(&fixture.pool)
+            .await
+            .expect("insert realm_settings");
+
+            let cipher =
+                SecretCipher::from_config("kid-a:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+                    .expect("valid cipher");
+            let repo = PostgresSecurityEventRepository::with_cipher_and_ttl(
+                fixture.db.clone(),
+                cipher,
+                Duration::ZERO,
+            );
+
+            let off_hash = repo
+                .hash_unknown_identifier(realm_id, "  Alice@Example.COM ".to_string())
+                .await
+                .expect("off hash");
+
+            // Confirm the persisted audit key row was sealed at rest.
+            let stored_key: String = sqlx::query_scalar(
+                "SELECT audit_key FROM security_event_audit_keys WHERE realm_id = $1",
+            )
+            .bind(realm_uuid)
+            .fetch_one(&fixture.pool)
+            .await
+            .expect("select stored audit key");
+            assert!(
+                stored_key.starts_with("fk1:kid-a:"),
+                "audit key was not sealed at rest: {stored_key}"
+            );
+
+            // Mask mode uses the same dedicated audit key (not seawatch_pseudo_key).
+            sqlx::query("UPDATE realm_settings SET seawatch_pii_mode = 'mask' WHERE realm_id = $1")
+                .bind(realm_uuid)
+                .execute(&fixture.pool)
+                .await
+                .expect("switch to mask");
+            let mask_hash = repo
+                .hash_unknown_identifier(realm_id, "alice@example.com".to_string())
+                .await
+                .expect("mask hash");
+            assert_eq!(mask_hash, off_hash);
+
+            // Pseudonymise mode switches to the realm's seawatch_pseudo_key.
+            sqlx::query(
+                "UPDATE realm_settings SET seawatch_pii_mode = 'pseudonymise' WHERE realm_id = $1",
+            )
+            .bind(realm_uuid)
+            .execute(&fixture.pool)
+            .await
+            .expect("switch to pseudonymise");
+            let pseudo_hash = repo
+                .hash_unknown_identifier(realm_id, "ALICE@EXAMPLE.COM".to_string())
+                .await
+                .expect("pseudonymise hash");
+            assert_eq!(
+                pseudo_hash,
+                hash_unknown_identifier("alice@example.com", "realm-pseudo-secret")
+            );
+            assert_ne!(pseudo_hash, off_hash);
+
+            // Pseudonymise mode without a configured pseudo key falls back to the
+            // persistent realm audit key rather than an empty/hardcoded key.
+            sqlx::query("UPDATE realm_settings SET seawatch_pseudo_key = NULL WHERE realm_id = $1")
+                .bind(realm_uuid)
+                .execute(&fixture.pool)
+                .await
+                .expect("clear pseudo key");
+            let fallback_hash = repo
+                .hash_unknown_identifier(realm_id, "alice@example.com".to_string())
+                .await
+                .expect("fallback hash");
+            assert_eq!(fallback_hash, off_hash);
         }
     }
 }

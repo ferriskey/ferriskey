@@ -2511,6 +2511,61 @@ where
             });
     }
 
+    async fn record_unknown_account_login_failure(
+        &self,
+        realm_id: RealmId,
+        client_id: Option<Uuid>,
+        origin: &SessionOrigin,
+        attempted_identifier: &str,
+    ) {
+        let details = match self
+            .security_event_repository
+            .hash_unknown_identifier(realm_id, attempted_identifier.to_string())
+            .await
+        {
+            Ok(identifier_hash) => serde_json::json!({
+                "reason": "user_not_found",
+                "identifier_hash": identifier_hash,
+            }),
+            Err(error) => {
+                warn!(
+                    realm_id = %Uuid::from(realm_id),
+                    ?error,
+                    "Failed to compute keyed identifier hash for unknown-account login failure"
+                );
+                serde_json::json!({ "reason": "user_not_found" })
+            }
+        };
+
+        let mut event = SecurityEvent::without_actor(
+            realm_id,
+            SecurityEventType::LoginFailure,
+            EventStatus::Failure,
+        )
+        .with_context(
+            origin.ip_address.clone(),
+            origin.user_agent.clone(),
+            origin.trace_id.clone(),
+        )
+        .with_details(details);
+
+        if let Some(client_id) = client_id {
+            event = event.with_client(client_id);
+        }
+
+        let _ = self
+            .security_event_repository
+            .store_event(event)
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    reason = "user_not_found",
+                    error = ?e,
+                    "Failed to record an unknown-account login failure in the audit log"
+                )
+            });
+    }
+
     async fn enforce_maintenance_mode(
         &self,
         realm_id: RealmId,
@@ -3834,7 +3889,7 @@ where
         .await?;
 
         let Some(user) = user else {
-            self.record_login_failure(realm_id, None, Some(client.id), origin, "user_not_found")
+            self.record_unknown_account_login_failure(realm_id, Some(client.id), origin, username)
                 .await;
             let _ = self.hasher_repository.hash_password(password).await;
             return Err(CoreError::InvalidPassword);

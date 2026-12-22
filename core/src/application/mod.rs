@@ -446,8 +446,9 @@ pub async fn create_service_with_secrets(
         ),
     );
     let recovery_code = Arc::new(RandBytesRecoveryCodeRepository::new(hasher.clone()));
-    let security_event = Arc::new(PostgresSecurityEventRepository::with_ttl(
+    let security_event = Arc::new(PostgresSecurityEventRepository::with_cipher_and_ttl(
         postgres.get_db(),
+        secret_cipher.clone(),
         config_cache_ttl,
     ));
     let security_event_pii_cache = security_event.pii_cache();

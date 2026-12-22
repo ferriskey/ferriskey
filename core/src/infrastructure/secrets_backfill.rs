@@ -12,6 +12,7 @@ use crate::infrastructure::identity_provider::repositories::identity_provider_po
 use crate::infrastructure::realm::repositories::smtp_config_postgres_repository::SMTP_PASSWORD_PURPOSE;
 use crate::infrastructure::repositories::credential_repository::OTP_SECRET_PURPOSE;
 use crate::infrastructure::repositories::keystore_repository::PRIVATE_KEY_PURPOSE;
+use crate::infrastructure::seawatch::repositories::security_event_postgres_repository::AUDIT_KEY_PURPOSE;
 use crate::infrastructure::trident::repositories::otp_enrollment_repository::ENROLLMENT_SECRET_PURPOSE;
 use crate::infrastructure::webhook::repositories::webhook_repository::WEBHOOK_SECRET_PURPOSE;
 
@@ -28,10 +29,12 @@ pub struct SealedCounts {
     pub identity_provider_secrets: u64,
     pub ldap_bind_passwords: u64,
     pub webhook_secrets: u64,
+    pub security_event_audit_keys: u64,
 }
 
 struct SecretColumn {
     table: &'static str,
+    id_column: &'static str,
     value: &'static str,
     assign: &'static str,
     filter: &'static str,
@@ -39,9 +42,10 @@ struct SecretColumn {
     max_len: Option<usize>,
 }
 
-const SECRET_COLUMNS: [SecretColumn; 9] = [
+const SECRET_COLUMNS: [SecretColumn; 10] = [
     SecretColumn {
         table: "jwt_keys",
+        id_column: "id",
         value: "private_key",
         assign: "private_key = $1",
         filter: "TRUE",
@@ -50,6 +54,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
     },
     SecretColumn {
         table: "credentials",
+        id_column: "id",
         value: "secret_data",
         assign: "secret_data = $1",
         filter: "credential_type = 'otp'",
@@ -58,6 +63,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
     },
     SecretColumn {
         table: "otp_enrollments",
+        id_column: "id",
         value: "secret",
         assign: "secret = $1",
         filter: "TRUE",
@@ -66,6 +72,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
     },
     SecretColumn {
         table: "smtp_configs",
+        id_column: "id",
         value: "password",
         assign: "password = $1",
         filter: "TRUE",
@@ -74,6 +81,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
     },
     SecretColumn {
         table: "clients",
+        id_column: "id",
         value: "secret",
         assign: "secret = $1",
         filter: "secret IS NOT NULL",
@@ -82,6 +90,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
     },
     SecretColumn {
         table: "clients",
+        id_column: "id",
         value: "previous_secret",
         assign: "previous_secret = $1",
         filter: "previous_secret IS NOT NULL",
@@ -90,6 +99,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
     },
     SecretColumn {
         table: "identity_providers",
+        id_column: "id",
         value: "config #>> '{client_secret}'",
         assign: "config = jsonb_set(config, '{client_secret}', to_jsonb($1::text))",
         filter: "jsonb_typeof(config #> '{client_secret}') = 'string'",
@@ -98,6 +108,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
     },
     SecretColumn {
         table: "user_federation_providers",
+        id_column: "id",
         value: "config #>> '{bind,bind_password_encrypted}'",
         assign: "config = jsonb_set(config, '{bind,bind_password_encrypted}', to_jsonb($1::text))",
         filter: "jsonb_typeof(config #> '{bind,bind_password_encrypted}') = 'string'",
@@ -106,11 +117,20 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
     },
     SecretColumn {
         table: "webhooks",
+        id_column: "id",
         value: "secret",
         assign: "secret = $1",
         filter: "TRUE",
         purpose: WEBHOOK_SECRET_PURPOSE,
         max_len: None,
+    },
+    SecretColumn {
+        table: "security_event_audit_keys",
+        id_column: "realm_id",
+        value: "audit_key",
+        assign: "audit_key = $1",
+        filter: "TRUE",
+        purpose: AUDIT_KEY_PURPOSE,
     },
 ];
 
@@ -131,14 +151,16 @@ async fn seal_column(
 ) -> Result<u64, CoreError> {
     let pattern = format!("fk1:{}:%", active.replace('_', "\\_"));
     let select = format!(
-        "SELECT id, {value} AS value FROM {table} \
-         WHERE {filter} AND {value} NOT LIKE $1 AND id > $2 ORDER BY id LIMIT {BATCH_SIZE}",
+        "SELECT {id_column} AS id, {value} AS value FROM {table} \
+         WHERE {filter} AND {value} NOT LIKE $1 AND {id_column} > $2 ORDER BY {id_column} LIMIT {BATCH_SIZE}",
+        id_column = spec.id_column,
         value = spec.value,
         table = spec.table,
         filter = spec.filter,
     );
     let update = format!(
-        "UPDATE {table} SET {assign} WHERE id = $2 AND {value} = $3",
+        "UPDATE {table} SET {assign} WHERE {id_column} = $2 AND {value} = $3",
+        id_column = spec.id_column,
         assign = spec.assign,
         value = spec.value,
         table = spec.table,
@@ -224,6 +246,7 @@ pub async fn seal_existing_secrets(
         identity_provider_secrets: seal_column(db, cipher, active, &SECRET_COLUMNS[6]).await?,
         ldap_bind_passwords: seal_column(db, cipher, active, &SECRET_COLUMNS[7]).await?,
         webhook_secrets: seal_column(db, cipher, active, &SECRET_COLUMNS[8]).await?,
+        security_event_audit_keys: seal_column(db, cipher, active, &SECRET_COLUMNS[9]).await?,
     };
 
     info!(
@@ -251,6 +274,7 @@ mod tests {
     struct Seeded {
         db: sea_orm::DatabaseConnection,
         pool: sqlx::PgPool,
+        realm_id: Uuid,
         key_id: Uuid,
         credential_id: Uuid,
         enrollment_id: Uuid,
@@ -348,6 +372,8 @@ mod tests {
             sqlx::query("INSERT INTO webhooks (id, realm_id, endpoint, headers, secret, created_at, updated_at) VALUES ($1, $2, 'https://example.test/hook', '{}'::jsonb, 'webhook-secret', NOW(), NOW())")
                 .bind(webhook_id)
                 .bind(realm_id),
+            sqlx::query("INSERT INTO security_event_audit_keys (realm_id, audit_key) VALUES ($1, 'legacy-audit-key')")
+                .bind(realm_id),
         ] {
             statement.execute(&pool).await.expect("seed a legacy row");
         }
@@ -355,6 +381,7 @@ mod tests {
         Seeded {
             db,
             pool,
+            realm_id,
             key_id,
             credential_id,
             enrollment_id,
@@ -368,8 +395,18 @@ mod tests {
     }
 
     async fn stored(pool: &sqlx::PgPool, table: &str, column: &str, id: Uuid) -> String {
+        stored_by(pool, table, "id", column, id).await
+    }
+
+    async fn stored_by(
+        pool: &sqlx::PgPool,
+        table: &str,
+        id_column: &str,
+        column: &str,
+        id: Uuid,
+    ) -> String {
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT {column} FROM {table} WHERE id = $1"
+            "SELECT {column} FROM {table} WHERE {id_column} = $1"
         )))
         .bind(id)
         .fetch_one(pool)
@@ -399,6 +436,7 @@ mod tests {
                 identity_provider_secrets: 1,
                 ldap_bind_passwords: 1,
                 webhook_secrets: 1,
+                security_event_audit_keys: 1,
             }
         );
         for (table, column, id, plain, purpose) in [
@@ -473,6 +511,22 @@ mod tests {
                 plain
             );
         }
+
+        let audit_key = stored_by(
+            &seeded.pool,
+            "security_event_audit_keys",
+            "realm_id",
+            "audit_key",
+            seeded.realm_id,
+        )
+        .await;
+        assert!(audit_key.starts_with("fk1:kid-a:"), "{audit_key}");
+        assert_eq!(
+            cipher
+                .open(AUDIT_KEY_PURPOSE, &seeded.realm_id.to_string(), &audit_key)
+                .unwrap(),
+            "legacy-audit-key"
+        );
     }
 
     #[tokio::test]
@@ -572,6 +626,7 @@ mod tests {
                 identity_provider_secrets: 1,
                 ldap_bind_passwords: 1,
                 webhook_secrets: 1,
+                security_event_audit_keys: 1,
             }
         );
         let value = stored(&seeded.pool, "jwt_keys", "private_key", seeded.key_id).await;
@@ -581,6 +636,44 @@ mod tests {
                 .open(PRIVATE_KEY_PURPOSE, &seeded.key_id.to_string(), &value)
                 .unwrap(),
             "PRIVATE-PEM"
+        );
+        let audit_key = stored_by(
+            &seeded.pool,
+            "security_event_audit_keys",
+            "realm_id",
+            "audit_key",
+            seeded.realm_id,
+        )
+        .await;
+        assert!(audit_key.starts_with("fk1:kid-b:"), "{audit_key}");
+        assert_eq!(
+            rotated
+                .open(AUDIT_KEY_PURPOSE, &seeded.realm_id.to_string(), &audit_key)
+                .unwrap(),
+            "legacy-audit-key"
+        );
+
+        // Verify PostgresSecurityEventRepository opens the rotated audit key
+        // seamlessly and produces the exact hash for the legacy plaintext key.
+        use crate::domain::realm::entities::RealmId;
+        use crate::domain::seawatch::pii::hash_unknown_identifier;
+        use crate::domain::seawatch::ports::SecurityEventRepository;
+        use crate::infrastructure::seawatch::repositories::security_event_postgres_repository::PostgresSecurityEventRepository;
+        let repo = PostgresSecurityEventRepository::with_cipher_and_ttl(
+            seeded.db.clone(),
+            rotated,
+            std::time::Duration::ZERO,
+        );
+        let hash = repo
+            .hash_unknown_identifier(
+                RealmId::from(seeded.realm_id),
+                "  Ghost@Example.COM ".to_string(),
+            )
+            .await
+            .expect("hash via rotated audit key");
+        assert_eq!(
+            hash,
+            hash_unknown_identifier("ghost@example.com", "legacy-audit-key")
         );
     }
 
@@ -597,6 +690,17 @@ mod tests {
         assert_eq!(
             stored(&seeded.pool, "jwt_keys", "private_key", seeded.key_id).await,
             "PRIVATE-PEM"
+        );
+        assert_eq!(
+            stored_by(
+                &seeded.pool,
+                "security_event_audit_keys",
+                "realm_id",
+                "audit_key",
+                seeded.realm_id
+            )
+            .await,
+            "legacy-audit-key"
         );
     }
 
