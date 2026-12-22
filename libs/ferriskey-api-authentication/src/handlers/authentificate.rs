@@ -4,7 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header::SET_COOKIE};
 use axum::response::IntoResponse;
 use axum_cookie::CookieManager;
-use ferriskey_api_core::api_entities::api_error::{ApiError, ValidateJson};
+use ferriskey_api_core::api_entities::api_error::{ApiError, ApiErrorResponse, ValidateJson};
 use ferriskey_api_core::app_state::AppState;
 use ferriskey_api_core::login_step::login_action_cookie;
 use ferriskey_api_core::request_context::RequestContext;
@@ -58,6 +58,7 @@ pub struct AuthenticateRequest {
         (status = 400, description = "Invalid input", body = ApiError),
         (status = 401, description = "Missing session cookie", body = ApiError),
         (status = 401, description = "Invalid realm", body = ApiError),
+        (status = 403, description = "Password login is disabled for this account", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiError)
     )
 )]

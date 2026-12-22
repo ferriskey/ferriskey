@@ -3750,15 +3750,7 @@ where
         &self,
         scope: &'s RealmScope,
     ) -> Result<Cow<'s, RealmSetting>, CoreError> {
-        if let Some(settings) = scope.settings() {
-            return Ok(Cow::Borrowed(settings));
-        }
-
-        self.realm_repository
-            .get_realm_settings(scope.id())
-            .await?
-            .map(Cow::Owned)
-            .ok_or(CoreError::InvalidRealm)
+        resolve_realm_settings(self.realm_repository.as_ref(), scope).await
     }
 
     async fn verify_login<'c>(
@@ -3770,11 +3762,9 @@ where
         requested_level: Option<LevelOfAssurance>,
     ) -> Result<VerifiedLogin<'c>, CoreError> {
         let realm_id = scope.id();
-        let settings = self.realm_settings_of(scope).await.ok();
-        let settings = settings.as_deref();
-        let login_aliases = settings
-            .map(|settings| settings.login_aliases.clone())
-            .unwrap_or_default();
+        let settings = self.realm_settings_of(scope).await?;
+        let settings = settings.as_ref();
+        let login_aliases = settings.login_aliases.clone();
 
         let user = crate::domain::authentication::login_resolver::resolve_user_by_identifier(
             self.user_repository.as_ref(),
@@ -3784,10 +3774,18 @@ where
         )
         .await?;
 
+        let preloaded_roles = check_password_login_gate(
+            self.user_role_repository.as_ref(),
+            self.hasher_repository.as_ref(),
+            self.security_event_repository.as_ref(),
+            realm_id,
+            settings,
+            user.as_ref(),
+            password,
+        )
+        .await?;
+
         let Some(user) = user else {
-            self.record_login_failure(realm_id, None, "user_not_found")
-                .await;
-            let _ = self.hasher_repository.hash_password(password).await;
             return Err(CoreError::InvalidPassword);
         };
 
@@ -3825,12 +3823,8 @@ where
         };
 
         if !is_valid {
-            let lockout_threshold = settings
-                .map(|settings| settings.lockout_threshold)
-                .unwrap_or(10);
-            let lockout_duration_seconds = settings
-                .map(|settings| settings.lockout_duration_seconds)
-                .unwrap_or(900);
+            let lockout_threshold = settings.lockout_threshold;
+            let lockout_duration_seconds = settings.lockout_duration_seconds;
             let _ = self
                 .user_repository
                 .increment_failed_login_attempts(
@@ -3853,12 +3847,15 @@ where
         self.enforce_maintenance_mode(realm_id, client, context.user.id, &context.user.username)
             .await?;
 
-        let roles = self
-            .user_role_repository
-            .get_user_roles(context.user.id)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
-        let pending_step = context.pending_step(settings, &roles, requested_level);
+        let roles = match preloaded_roles {
+            Some(roles) => roles,
+            None => self
+                .user_role_repository
+                .get_user_roles(context.user.id)
+                .await
+                .map_err(|_| CoreError::InternalServerError)?,
+        };
+        let pending_step = context.pending_step(Some(settings), &roles, requested_level);
 
         Ok(VerifiedLogin {
             context,
@@ -5977,7 +5974,10 @@ where
         Ok(AuthOutput {
             login_url,
             session,
-            registration_enabled: scope.user_registration_enabled(),
+            registration_enabled: scope.user_registration_enabled()
+                && scope
+                    .settings()
+                    .is_some_and(|settings| settings.password_login_enabled),
         })
     }
 
@@ -6451,9 +6451,49 @@ where
 
                 self.handle_user_credentials_authentication(params, auth_session, &origin)
                     .await
-                    .map_err(|_| CoreError::InvalidCredentials)
+                    .map_err(map_credentials_auth_error)
             }
         }
+    }
+
+    async fn identify_login(
+        &self,
+        input: super::entities::IdentifyLoginInput,
+    ) -> Result<super::entities::IdentifyLoginOutput, CoreError> {
+        let auth_session = self
+            .auth_session_repository
+            .get_by_session_code(input.session_code)
+            .await
+            .map_err(|e| {
+                warn!("Failed to get auth session by session code: {:?}", e);
+                CoreError::SessionNotFound
+            })?;
+
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
+
+        let auth_session = auth_session
+            .in_realm(&scope)
+            .map_err(|_| CoreError::InvalidSession)?
+            .into_inner();
+
+        if auth_session.expires_at < Utc::now() {
+            return Err(CoreError::SessionExpired);
+        }
+
+        if auth_session.user_id.is_some() && auth_session.authenticated {
+            return Err(CoreError::InvalidSession);
+        }
+
+        let settings = self.realm_settings_of(&scope).await?;
+        identify_password_login(
+            self.user_repository.as_ref(),
+            self.user_role_repository.as_ref(),
+            self.security_event_repository.as_ref(),
+            &scope,
+            &settings,
+            &input.username,
+        )
+        .await
     }
 
     async fn register_user(
@@ -6468,6 +6508,8 @@ where
 
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
         let realm = scope.realm().clone();
+        let settings = self.realm_settings_of(&scope).await?;
+        ensure_registration_allowed(settings.as_ref())?;
 
         let firstname = input.first_name;
         let lastname = input.last_name;
@@ -6480,11 +6522,7 @@ where
 
         let username = resolve_registration_username(input.username.as_deref(), &email);
 
-        let email_verification_enabled = realm
-            .settings
-            .as_ref()
-            .map(|s| s.email_verification_enabled)
-            .unwrap_or(false);
+        let email_verification_enabled = settings.email_verification_enabled;
 
         let resumable = self
             .resumable_registration_flow(&scope, input.session_code)
@@ -10952,5 +10990,561 @@ mod introspection_response_tests {
             assert!(!claims.additional_claims.contains_key("secret_claim"));
             assert!(!claims.additional_claims.contains_key("azp_secret_claim"));
         }
+    }
+}
+
+async fn store_login_failure_event<SER: SecurityEventRepository>(
+    security_event_repository: &SER,
+    realm_id: RealmId,
+    user_id: Option<Uuid>,
+    reason: &str,
+) {
+    let event = match user_id {
+        Some(user_id) => SecurityEvent::new(
+            realm_id,
+            SecurityEventType::LoginFailure,
+            EventStatus::Failure,
+            user_id,
+        )
+        .with_actor(user_id, ActorType::User),
+        None => SecurityEvent::without_actor(
+            realm_id,
+            SecurityEventType::LoginFailure,
+            EventStatus::Failure,
+        ),
+    };
+
+    let _ = security_event_repository
+        .store_event(event.with_details(serde_json::json!({ "reason": reason })))
+        .await
+        .inspect_err(|e| {
+            warn!(
+                reason,
+                error = ?e,
+                "Failed to record a login failure in the audit log"
+            )
+        });
+}
+
+fn map_credentials_auth_error(err: CoreError) -> CoreError {
+    match err {
+        CoreError::PasswordLoginDisabled => CoreError::PasswordLoginDisabled,
+        _ => CoreError::InvalidCredentials,
+    }
+}
+
+async fn identify_password_login<U, UR, SER>(
+    user_repository: &U,
+    user_role_repository: &UR,
+    security_event_repository: &SER,
+    scope: &RealmScope,
+    settings: &RealmSetting,
+    username: &str,
+) -> Result<super::entities::IdentifyLoginOutput, CoreError>
+where
+    U: UserRepository,
+    UR: UserRoleRepository,
+    SER: SecurityEventRepository,
+{
+    if settings.password_login_enabled {
+        return Ok(super::entities::IdentifyLoginOutput {
+            next_step: super::entities::IdentifyNextStep::Password,
+        });
+    }
+
+    let user = crate::domain::authentication::login_resolver::resolve_user_by_identifier(
+        user_repository,
+        username,
+        scope.id(),
+        &settings.login_aliases,
+    )
+    .await?;
+
+    let Some(user) = user else {
+        store_login_failure_event(
+            security_event_repository,
+            scope.id(),
+            None,
+            "password_login_disabled",
+        )
+        .await;
+        return Err(CoreError::PasswordLoginDisabled);
+    };
+
+    let roles = user_role_repository
+        .get_user_roles(user.id)
+        .await
+        .map_err(|_| CoreError::InternalServerError)?;
+
+    if !settings.allows_password_login_for(&roles) {
+        store_login_failure_event(
+            security_event_repository,
+            scope.id(),
+            Some(user.id),
+            "password_login_disabled",
+        )
+        .await;
+        return Err(CoreError::PasswordLoginDisabled);
+    }
+
+    Ok(super::entities::IdentifyLoginOutput {
+        next_step: super::entities::IdentifyNextStep::Password,
+    })
+}
+
+async fn resolve_realm_settings<'s, R: RealmRepository>(
+    realm_repository: &R,
+    scope: &'s RealmScope,
+) -> Result<Cow<'s, RealmSetting>, CoreError> {
+    if let Some(settings) = scope.settings() {
+        return Ok(Cow::Borrowed(settings));
+    }
+
+    realm_repository
+        .get_realm_settings(scope.id())
+        .await?
+        .map(Cow::Owned)
+        .ok_or(CoreError::InvalidRealm)
+}
+
+fn ensure_registration_allowed(settings: &RealmSetting) -> Result<(), CoreError> {
+    if !settings.password_login_enabled {
+        return Err(CoreError::PasswordLoginDisabled);
+    }
+
+    Ok(())
+}
+
+async fn check_password_login_gate<UR, H, SER>(
+    user_role_repository: &UR,
+    hasher_repository: &H,
+    security_event_repository: &SER,
+    realm_id: RealmId,
+    settings: &RealmSetting,
+    user: Option<&User>,
+    password: &str,
+) -> Result<Option<Vec<Role>>, CoreError>
+where
+    UR: UserRoleRepository,
+    H: HasherRepository,
+    SER: SecurityEventRepository,
+{
+    let password_login_enabled = settings.password_login_enabled;
+
+    let Some(user) = user else {
+        let reason = if password_login_enabled {
+            "user_not_found"
+        } else {
+            "password_login_disabled"
+        };
+        store_login_failure_event(security_event_repository, realm_id, None, reason).await;
+        let _ = hasher_repository.hash_password(password).await;
+        return Err(if password_login_enabled {
+            CoreError::InvalidPassword
+        } else {
+            CoreError::PasswordLoginDisabled
+        });
+    };
+
+    if password_login_enabled {
+        return Ok(None);
+    }
+
+    let roles = user_role_repository
+        .get_user_roles(user.id)
+        .await
+        .map_err(|_| CoreError::InternalServerError)?;
+    let allowed = settings.allows_password_login_for(&roles);
+
+    if !allowed {
+        store_login_failure_event(
+            security_event_repository,
+            realm_id,
+            Some(user.id),
+            "password_login_disabled",
+        )
+        .await;
+        let _ = hasher_repository.hash_password(password).await;
+        return Err(CoreError::PasswordLoginDisabled);
+    }
+
+    Ok(Some(roles))
+}
+
+#[cfg(test)]
+mod password_login_disabled_tests {
+    use super::*;
+    use crate::domain::authentication::entities::IdentifyNextStep;
+    use crate::domain::client::entities::{Client, ClientConfig, ClientType};
+    use crate::domain::credential::entities::{Credential, CredentialData, CredentialType};
+    use crate::domain::crypto::{HashResult, MockHasherRepository};
+    use crate::domain::realm::entities::Realm;
+    use crate::domain::seawatch::ports::MockSecurityEventRepository;
+    use crate::domain::user::entities::UserConfig;
+    use crate::domain::user::ports::{MockUserRepository, MockUserRoleRepository};
+    use ferriskey_domain::authentication::entities::AuthProtocol;
+    use std::sync::{Arc, Mutex};
+
+    fn test_realm_and_settings(
+        password_login_enabled: bool,
+        exempt_role_id: Option<Uuid>,
+    ) -> (RealmScope, RealmSetting) {
+        let realm = Realm::new("corp".to_string());
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.password_login_enabled = password_login_enabled;
+        settings.password_login_exempt_role_id = exempt_role_id;
+        let mut realm = realm;
+        realm.settings = Some(settings.clone());
+        (RealmScope::from_realm(realm), settings)
+    }
+
+    fn test_user(realm_id: RealmId, username: &str, federated: bool) -> User {
+        let mut user = User::new(UserConfig {
+            id: None,
+            realm_id,
+            client_id: None,
+            username: username.to_string(),
+            firstname: Some("Test".to_string()),
+            lastname: Some("User".to_string()),
+            email: Some(format!("{username}@corp.example")),
+            email_verified: true,
+            enabled: true,
+        });
+        if federated {
+            user.federation_provider_id = Some(Uuid::now_v7());
+        }
+        user
+    }
+
+    fn test_role(realm_id: RealmId, client_id: Option<Uuid>) -> Role {
+        let now = Utc::now();
+        Role {
+            id: Uuid::now_v7(),
+            name: "break-glass".to_string(),
+            description: None,
+            permissions: vec![],
+            realm_id,
+            client_id,
+            client: None,
+            require_mfa: false,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn dummy_hasher() -> MockHasherRepository {
+        let mut hasher = MockHasherRepository::new();
+        hasher.expect_hash_password().times(1).return_once(|_| {
+            Box::pin(async {
+                Ok(HashResult::new(
+                    "dummy-hash".to_string(),
+                    "dummy-salt".to_string(),
+                    1,
+                    "argon2id".to_string(),
+                ))
+            })
+        });
+        hasher
+    }
+
+    fn recording_events() -> (MockSecurityEventRepository, Arc<Mutex<Vec<SecurityEvent>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let mut repo = MockSecurityEventRepository::new();
+        repo.expect_store_event().returning(move |event| {
+            captured.lock().unwrap().push(event);
+            Box::pin(async { Ok(()) })
+        });
+        (repo, events)
+    }
+
+    #[tokio::test]
+    async fn identify_allows_password_without_user_lookup_when_enabled() {
+        let (scope, settings) = test_realm_and_settings(true, None);
+        let mut users = MockUserRepository::new();
+        users.expect_find_by_username().never();
+        users.expect_get_by_username().never();
+        let mut roles = MockUserRoleRepository::new();
+        roles.expect_get_user_roles().never();
+        let mut events = MockSecurityEventRepository::new();
+        events.expect_store_event().never();
+
+        let out = identify_password_login(&users, &roles, &events, &scope, &settings, "anyone")
+            .await
+            .expect("enabled realm proceeds to password");
+        assert_eq!(out.next_step, IdentifyNextStep::Password);
+    }
+
+    #[tokio::test]
+    async fn identify_returns_identical_error_and_records_audit_for_unknown_and_non_exempt() {
+        let exempt_role = test_role(RealmId::default(), None);
+        let (scope, settings) = test_realm_and_settings(false, Some(exempt_role.id));
+
+        // 1. Unknown user
+        let mut users = MockUserRepository::new();
+        users
+            .expect_find_by_username()
+            .times(1)
+            .return_once(|_, _| Box::pin(async { Ok(None) }));
+        let mut roles = MockUserRoleRepository::new();
+        roles.expect_get_user_roles().never();
+        let (events, unknown_events) = recording_events();
+
+        let unknown_err =
+            identify_password_login(&users, &roles, &events, &scope, &settings, "ghost")
+                .await
+                .expect_err("unknown user must be refused");
+
+        // 2. Existing non-exempt user
+        let alice = test_user(scope.id(), "alice", false);
+        let alice_id = alice.id;
+        let mut users = MockUserRepository::new();
+        users
+            .expect_find_by_username()
+            .times(1)
+            .return_once(move |_, _| Box::pin(async move { Ok(Some(alice)) }));
+        let mut roles = MockUserRoleRepository::new();
+        roles
+            .expect_get_user_roles()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(vec![]) }));
+        let (events, non_exempt_events) = recording_events();
+
+        let non_exempt_err =
+            identify_password_login(&users, &roles, &events, &scope, &settings, "alice")
+                .await
+                .expect_err("non-exempt user must be refused");
+
+        // Exact same error variant & message (non-enumerating)
+        assert!(matches!(unknown_err, CoreError::PasswordLoginDisabled));
+        assert!(matches!(non_exempt_err, CoreError::PasswordLoginDisabled));
+        assert_eq!(unknown_err.to_string(), non_exempt_err.to_string());
+        assert_eq!(unknown_err.reason(), non_exempt_err.reason());
+
+        // Audit events recorded with LoginFailure + reason=password_login_disabled
+        let unknown_log = unknown_events.lock().unwrap();
+        assert_eq!(unknown_log.len(), 1);
+        assert_eq!(unknown_log[0].event_type, SecurityEventType::LoginFailure);
+        assert_eq!(unknown_log[0].actor_id, None);
+        assert_eq!(
+            unknown_log[0].details,
+            Some(serde_json::json!({ "reason": "password_login_disabled" }))
+        );
+
+        let non_exempt_log = non_exempt_events.lock().unwrap();
+        assert_eq!(non_exempt_log.len(), 1);
+        assert_eq!(
+            non_exempt_log[0].event_type,
+            SecurityEventType::LoginFailure
+        );
+        assert_eq!(non_exempt_log[0].actor_id, Some(alice_id));
+        assert_eq!(
+            non_exempt_log[0].details,
+            Some(serde_json::json!({ "reason": "password_login_disabled" }))
+        );
+    }
+
+    #[tokio::test]
+    async fn identify_allows_exempt_realm_and_client_role_holders() {
+        let realm = Realm::new("corp".to_string());
+        let client_role = test_role(realm.id, Some(Uuid::now_v7()));
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.password_login_enabled = false;
+        settings.password_login_exempt_role_id = Some(client_role.id);
+        let mut realm = realm;
+        realm.settings = Some(settings.clone());
+        let scope = RealmScope::from_realm(realm);
+
+        let admin = test_user(scope.id(), "breakglass", false);
+        let mut users = MockUserRepository::new();
+        users
+            .expect_find_by_username()
+            .times(1)
+            .return_once(move |_, _| Box::pin(async move { Ok(Some(admin)) }));
+        let mut roles = MockUserRoleRepository::new();
+        roles
+            .expect_get_user_roles()
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(vec![client_role]) }));
+        let mut events = MockSecurityEventRepository::new();
+        events.expect_store_event().never();
+
+        let out = identify_password_login(&users, &roles, &events, &scope, &settings, "breakglass")
+            .await
+            .expect("exempt client role holder may proceed to password");
+        assert_eq!(out.next_step, IdentifyNextStep::Password);
+    }
+
+    #[tokio::test]
+    async fn gate_blocks_non_exempt_federated_and_local_users_with_audit_and_dummy_hash() {
+        let (scope, settings) = test_realm_and_settings(false, Some(Uuid::now_v7()));
+        let ldap_user = test_user(scope.id(), "ldap-bob", true);
+        let ldap_user_id = ldap_user.id;
+
+        let mut roles = MockUserRoleRepository::new();
+        roles
+            .expect_get_user_roles()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(vec![]) }));
+        let hasher = dummy_hasher();
+        let (events, captured) = recording_events();
+
+        let err = check_password_login_gate(
+            &roles,
+            &hasher,
+            &events,
+            scope.id(),
+            &settings,
+            Some(&ldap_user),
+            "secret",
+        )
+        .await
+        .expect_err("non-exempt LDAP user must be rejected before LDAP verification");
+
+        assert!(matches!(err, CoreError::PasswordLoginDisabled));
+        let log = captured.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].event_type, SecurityEventType::LoginFailure);
+        assert_eq!(log[0].actor_id, Some(ldap_user_id));
+        assert_eq!(
+            log[0].details,
+            Some(serde_json::json!({ "reason": "password_login_disabled" }))
+        );
+    }
+
+    #[tokio::test]
+    async fn gate_allows_exempt_user_and_still_requires_otp_when_enrolled() {
+        let realm = Realm::new("corp".to_string());
+        let exempt_role = test_role(realm.id, None);
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.password_login_enabled = false;
+        settings.password_login_exempt_role_id = Some(exempt_role.id);
+
+        let user = test_user(realm.id, "breakglass", false);
+        let mut roles_repo = MockUserRoleRepository::new();
+        let role_clone = exempt_role.clone();
+        roles_repo
+            .expect_get_user_roles()
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(vec![role_clone]) }));
+        let mut hasher = MockHasherRepository::new();
+        hasher.expect_hash_password().never();
+        let mut events = MockSecurityEventRepository::new();
+        events.expect_store_event().never();
+
+        let preloaded = check_password_login_gate(
+            &roles_repo,
+            &hasher,
+            &events,
+            realm.id,
+            &settings,
+            Some(&user),
+            "secret",
+        )
+        .await
+        .expect("exempt user passes password login gate")
+        .expect("roles are returned for reuse");
+
+        let client = Client::new(ClientConfig {
+            realm_id: realm.id,
+            name: "app".to_string(),
+            client_id: "app".to_string(),
+            secret: None,
+            enabled: true,
+            protocol: AuthProtocol::OpenIdConnect,
+            public_client: true,
+            service_account_enabled: false,
+            client_type: ClientType::Public,
+            direct_access_grants_enabled: Some(true),
+            oauth_device_code_grant_enabled: None,
+            token_exchange_enabled: None,
+            access_token_lifetime: None,
+            refresh_token_lifetime: None,
+            id_token_lifetime: None,
+            temporary_token_lifetime: None,
+        });
+        let otp_cred = Credential {
+            id: Uuid::now_v7(),
+            salt: None,
+            credential_type: CredentialType::Otp,
+            user_id: user.id,
+            user_label: Some("Authenticator".to_string()),
+            secret_data: "secret".to_string(),
+            credential_data: CredentialData::Hash {
+                hash_iterations: 0,
+                algorithm: "totp".to_string(),
+            },
+            temporary: false,
+            webauthn_credential_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let context = LoginContext {
+            client: &client,
+            user,
+            federated_by: None,
+            credentials: vec![otp_cred],
+        };
+
+        assert_eq!(
+            context.pending_step(Some(&settings), &preloaded, None),
+            Some(PendingAuthStep::OtpChallenge)
+        );
+    }
+
+    #[test]
+    fn credentials_auth_error_preserves_password_login_disabled() {
+        assert!(matches!(
+            map_credentials_auth_error(CoreError::PasswordLoginDisabled),
+            CoreError::PasswordLoginDisabled
+        ));
+        assert!(matches!(
+            map_credentials_auth_error(CoreError::InvalidPassword),
+            CoreError::InvalidCredentials
+        ));
+    }
+
+    #[tokio::test]
+    async fn realm_settings_resolution_fails_closed_on_repository_error_or_missing_row() {
+        use crate::domain::realm::ports::MockRealmRepository;
+
+        let realm = Realm::new("corp".to_string());
+        let scope = RealmScope::from_realm(realm);
+
+        let mut repo_err = MockRealmRepository::new();
+        repo_err
+            .expect_get_realm_settings()
+            .times(1)
+            .return_once(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+        let err = resolve_realm_settings(&repo_err, &scope)
+            .await
+            .expect_err("transient DB error must fail closed");
+        assert!(matches!(err, CoreError::InternalServerError));
+
+        let mut repo_none = MockRealmRepository::new();
+        repo_none
+            .expect_get_realm_settings()
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(None) }));
+        let err = resolve_realm_settings(&repo_none, &scope)
+            .await
+            .expect_err("missing realm settings must fail closed");
+        assert!(matches!(err, CoreError::InvalidRealm));
+    }
+
+    #[test]
+    fn registration_is_refused_when_password_login_is_disabled() {
+        let realm = Realm::new("corp".to_string());
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.user_registration_enabled = true;
+        settings.password_login_enabled = false;
+
+        let err = ensure_registration_allowed(&settings)
+            .expect_err("self-registration must be rejected while password login is disabled");
+        assert!(matches!(err, CoreError::PasswordLoginDisabled));
+
+        settings.password_login_enabled = true;
+        ensure_registration_allowed(&settings)
+            .expect("self-registration is allowed when password login is enabled");
     }
 }
