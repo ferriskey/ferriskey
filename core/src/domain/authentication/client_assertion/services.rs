@@ -98,11 +98,17 @@ where
                 if !CLIENT_SECRET_JWT_ALGORITHMS.contains(&header.alg) {
                     return Err(ClientAssertionError::UnsupportedAlgorithm);
                 }
+                let now = Utc::now();
+                if !client.is_current_secret_valid_at(now) {
+                    return Err(ClientAssertionError::Rejected(
+                        "client secret has expired".to_string(),
+                    ));
+                }
                 let secret = client.secret_str().ok_or(ClientAssertionError::NoKeys)?;
                 let previous = client
                     .previous_secret
                     .as_ref()
-                    .filter(|previous| previous.is_valid_at(Utc::now()));
+                    .filter(|previous| previous.is_valid_at(now));
                 let claims = match (
                     verify(&DecodingKey::from_secret(secret.as_bytes())),
                     previous,
@@ -1071,6 +1077,38 @@ mod tests {
         );
         assert!(matches!(
             check(&verifier, &client, &sign_with(b"not-the-secret")).await,
+            Err(ClientAssertionError::Rejected(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn client_secret_jwt_is_refused_when_current_secret_is_expired() {
+        let mut client = client(false);
+        client.token_endpoint_auth_method = TokenEndpointAuthMethod::ClientSecretJwt;
+        client.secret_expires_at = Some(Utc::now() - chrono::Duration::seconds(1));
+        client.previous_secret = Some(PreviousClientSecret {
+            secret: maskass::Masked::new("0ld-s3cr3t".to_string()),
+            expires_at: Utc::now() + chrono::Duration::minutes(5),
+        });
+        let secret = client.secret_str().expect("secret").to_string();
+        let verifier = verifier(no_fetch(), accepting_store());
+
+        let sign_with = |key: &[u8]| {
+            let jwt = jsonwebtoken::encode(
+                &Header::new(Algorithm::HS256),
+                &claims("app"),
+                &EncodingKey::from_secret(key),
+            )
+            .expect("sign");
+            ClientAssertion::new(jwt, vec![AUDIENCE.to_string()])
+        };
+
+        assert!(matches!(
+            check(&verifier, &client, &sign_with(secret.as_bytes())).await,
+            Err(ClientAssertionError::Rejected(_))
+        ));
+        assert!(matches!(
+            check(&verifier, &client, &sign_with(b"0ld-s3cr3t")).await,
             Err(ClientAssertionError::Rejected(_))
         ));
     }

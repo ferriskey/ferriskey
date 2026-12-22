@@ -679,6 +679,8 @@ pub(crate) mod tests {
             enabled: true,
             client_id: "chatwoot".to_string(),
             secret: None,
+            secret_expires_at: None,
+            secret_lifetime_secs: None,
             previous_secret: None,
             realm_id,
             protocol: AuthProtocol::Saml,

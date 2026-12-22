@@ -497,6 +497,8 @@ where
                 public_client: true,
                 realm_id: realm.id,
                 secret: None,
+                secret_expires_at: None,
+                secret_lifetime_secs: None,
                 service_account_enabled: false,
                 require_pkce: false,
                 consent_required: false,
@@ -522,6 +524,8 @@ where
                 public_client: true,
                 realm_id: realm.id,
                 secret: None,
+                secret_expires_at: None,
+                secret_lifetime_secs: None,
                 service_account_enabled: false,
                 require_pkce: false,
                 consent_required: false,
@@ -556,6 +560,8 @@ where
                 public_client: true,
                 realm_id: realm.id,
                 secret: None,
+                secret_expires_at: None,
+                secret_lifetime_secs: None,
                 service_account_enabled: false,
                 require_pkce: true,
                 consent_required: false,
@@ -641,6 +647,8 @@ where
                 name: client_id.clone(),
                 client_id,
                 secret: Some(generate_random_string()),
+                secret_expires_at: None,
+                secret_lifetime_secs: None,
                 enabled: true,
                 protocol: AuthProtocol::OpenIdConnect,
                 public_client: true,
@@ -906,6 +914,13 @@ where
             "insufficient permissions",
         )?;
 
+        if let Some(lifetime) = input.client_secret_lifetime_secs {
+            crate::domain::client::entities::validate_realm_secret_lifetime(lifetime)?;
+        }
+        if let Some(grace) = input.client_secret_default_grace_secs {
+            crate::domain::client::entities::validate_secret_grace_period(grace)?;
+        }
+
         let RealmSettingUpdate {
             before,
             after: realm_setting,
@@ -952,6 +967,8 @@ where
                 input.require_client_certificate_authentication,
                 input.require_certificate_bound_access_tokens,
                 input.acr_loa_map,
+                input.client_secret_lifetime_secs,
+                input.client_secret_default_grace_secs,
             )
             .await?;
         self.record_certificate_rules(

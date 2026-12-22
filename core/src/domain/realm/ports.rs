@@ -224,6 +224,8 @@ pub struct UpdateRealmSettingInput {
     pub require_client_certificate_authentication: Option<bool>,
     pub require_certificate_bound_access_tokens: Option<bool>,
     pub acr_loa_map: Option<AcrLoaMap>,
+    pub client_secret_lifetime_secs: Option<Option<i64>>,
+    pub client_secret_default_grace_secs: Option<Option<i64>>,
 }
 
 pub struct DeleteRealmInput {
