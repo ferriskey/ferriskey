@@ -333,6 +333,9 @@ credentials:
     # manage-clients is a permission name — never translated.
     forbidden: 显示该密钥需要 manage-clients 权限。请向域管理员申请权限。
     failed: 无法显示该密钥。请重试。
+    expires: 于 {{date}} 过期
+    expired: 已于 {{date}} 过期。请轮换此密钥以使客户端恢复认证。
+    never_expires: 永不过期。
     rotation_hint: 轮换会替换该密钥。请选择当前密钥继续有效的时长，以便所有部署完成切换。再次轮换会立即终止之前保留的旧密钥。
   authentication:
     title: 客户端认证
@@ -389,6 +392,9 @@ credentials:
     description: 将生成新的密钥。仍在使用当前密钥的应用在您选择的宽限期内可继续使用，之后将失效。
     grace:
       label: 当前密钥继续有效的时长
+      realm_default: 域默认值（{{duration}}）
+      realm_default_none: 域默认值（立即替换）
+      realm_default_loading: 域默认值
       none: 不保留，立即替换
       one_hour: 1 小时
       one_day: 24 小时
@@ -399,6 +405,17 @@ credentials:
     cancel: 取消
     toast:
       rotated: 客户端密钥已轮换。
+  lifetime:
+    label: 密钥有效期
+    description: 控制此客户端的密钥是否过期以及何时过期。
+    mode:
+      inherit: 继承域策略
+      never: 永不过期
+      custom: 自定义时长
+    inherit_hint_configured: 使用域策略（{{duration}}）。
+    inherit_hint_none: 此域尚未配置客户端密钥有效期策略。
+    custom_placeholder: 自定义有效期
+    custom_error: 必须在 1 秒到 10 年之间。
   previous:
     label: 旧密钥
     description: 在过期前仍然有效，也可以提前撤销。

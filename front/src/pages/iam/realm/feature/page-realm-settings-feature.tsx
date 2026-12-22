@@ -44,7 +44,13 @@ import type { Schemas } from '@/api/api.client'
 import { REALM_SETTINGS_URL } from '@/routes/router'
 import PageRealmSettings from '../ui/page-realm-settings'
 import type { LoginDraft } from '../ui/realm-login-tab'
-import type { TokensDraft } from '../ui/realm-tokens-tab'
+import type { TokensDraft, TokensDraftErrors } from '../ui/realm-tokens-tab'
+import {
+  secretPolicyBody,
+  secretPolicyDirty,
+  validateRealmSecretDefaultGrace,
+  validateRealmSecretLifetime,
+} from '../client-secret-policy'
 import type { McpDraft } from '../ui/realm-mcp-tab'
 import type { PolicyDraft } from '../ui/realm-password-policy-tab'
 import {
@@ -104,6 +110,8 @@ const DEFAULT_TOKENS: TokensDraft = {
   refreshTokenLifetime: 86400,
   idTokenLifetime: 300,
   temporaryTokenLifetime: 300,
+  clientSecretLifetimeSecs: null,
+  clientSecretDefaultGraceSecs: null,
 }
 
 const OWNER_CLIENTS_LIMIT = 100
@@ -222,6 +230,8 @@ export default function PageRealmSettingsFeature() {
         refreshTokenLifetime: settings.refresh_token_lifetime,
         idTokenLifetime: settings.id_token_lifetime,
         temporaryTokenLifetime: settings.temporary_token_lifetime,
+        clientSecretLifetimeSecs: settings.client_secret_lifetime_secs ?? null,
+        clientSecretDefaultGraceSecs: settings.client_secret_default_grace_secs ?? null,
       }
     : DEFAULT_TOKENS
   const tokensDraft = useDraft(
@@ -327,11 +337,29 @@ export default function PageRealmSettingsFeature() {
     login.value.accountChooser !== pristineLogin.accountChooser ||
     login.value.accountChooserShowEmail !== pristineLogin.accountChooserShowEmail ||
     login.value.loginAliases.join() !== pristineLogin.loginAliases.join()
-  const tokensDirty =
+  const secretLifetimeIssue = validateRealmSecretLifetime(
+    tokensDraft.value.clientSecretLifetimeSecs
+  )
+  const secretGraceIssue = validateRealmSecretDefaultGrace(
+    tokensDraft.value.clientSecretDefaultGraceSecs
+  )
+  const tokensErrors: TokensDraftErrors = {
+    clientSecretLifetimeSecs: secretLifetimeIssue
+      ? t('tokens.client_secret.lifetime.error')
+      : undefined,
+    clientSecretDefaultGraceSecs: secretGraceIssue
+      ? t('tokens.client_secret.default_grace.error')
+      : undefined,
+  }
+  const tokensValid = !secretLifetimeIssue && !secretGraceIssue
+
+  const tokenLifetimesDirty =
     tokensDraft.value.accessTokenLifetime !== pristineTokens.accessTokenLifetime ||
     tokensDraft.value.refreshTokenLifetime !== pristineTokens.refreshTokenLifetime ||
     tokensDraft.value.idTokenLifetime !== pristineTokens.idTokenLifetime ||
     tokensDraft.value.temporaryTokenLifetime !== pristineTokens.temporaryTokenLifetime
+  const clientSecretPolicyDirty = secretPolicyDirty(tokensDraft.value, pristineTokens)
+  const tokensDirty = tokenLifetimesDirty || clientSecretPolicyDirty
   const rulesDirty =
     rules.value.requireCertificateAuthentication !== pristineRules.requireCertificateAuthentication ||
     rules.value.requireBoundAccessTokens !== pristineRules.requireBoundAccessTokens
@@ -360,7 +388,8 @@ export default function PageRealmSettingsFeature() {
     (mcpDirty ? 1 : 0) +
     (policyDirty ? 1 : 0)
 
-  const canSave = !displayNameError && !loginAliasesError && mcpValid && policyParsed.success
+  const canSave =
+    !displayNameError && !loginAliasesError && tokensValid && mcpValid && policyParsed.success
 
   const discard = () => {
     general.reset()
@@ -417,7 +446,7 @@ export default function PageRealmSettingsFeature() {
                 login_aliases: login.value.loginAliases,
               }
             : {}),
-          ...(tokensDirty
+          ...(tokenLifetimesDirty
             ? {
                 access_token_lifetime: tokensDraft.value.accessTokenLifetime,
                 refresh_token_lifetime: tokensDraft.value.refreshTokenLifetime,
@@ -425,6 +454,7 @@ export default function PageRealmSettingsFeature() {
                 temporary_token_lifetime: tokensDraft.value.temporaryTokenLifetime,
               }
             : {}),
+          ...secretPolicyBody(tokensDraft.value, pristineTokens),
           ...certificateRulesBody(rules.value, pristineRules),
           ...(mcpSettingsDirty
             ? {
@@ -560,6 +590,7 @@ export default function PageRealmSettingsFeature() {
       login={login.value}
       loginAliasesError={loginAliasesError}
       tokensValue={tokensDraft.value}
+      tokensErrors={tokensErrors}
       mcp={mcp.value}
       mcpOwnerClients={ownerClientOptions(ownerClientsData?.data ?? [])}
       policy={policy.value}
