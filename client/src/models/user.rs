@@ -20,6 +20,11 @@ pub struct User {
         skip_serializing_if = "Option::is_none"
     )]
     pub client_id: Option<Option<uuid::Uuid>>,
+    #[serde(
+        rename = "consecutive_lockouts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub consecutive_lockouts: Option<i32>,
     #[serde(rename = "created_at")]
     pub created_at: String,
     #[serde(rename = "email")]
@@ -28,12 +33,47 @@ pub struct User {
     pub email_verified: bool,
     #[serde(rename = "enabled")]
     pub enabled: bool,
+    #[serde(
+        rename = "failed_login_attempts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub failed_login_attempts: Option<i32>,
+    #[serde(
+        rename = "first_failed_login_at",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub first_failed_login_at: Option<Option<String>>,
+    #[serde(
+        rename = "first_lockout_at",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub first_lockout_at: Option<Option<String>>,
     #[serde(rename = "firstname")]
     pub firstname: String,
     #[serde(rename = "id")]
     pub id: uuid::Uuid,
     #[serde(rename = "lastname")]
     pub lastname: String,
+    #[serde(
+        rename = "locked_until",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub locked_until: Option<Option<String>>,
+    #[serde(rename = "permanently_locked", skip_serializing_if = "Option::is_none")]
+    pub permanently_locked: Option<bool>,
+    #[serde(
+        rename = "permanently_locked_at",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permanently_locked_at: Option<Option<String>>,
     #[serde(
         rename = "realm",
         default,
@@ -74,13 +114,20 @@ impl User {
     ) -> User {
         User {
             client_id: None,
+            consecutive_lockouts: None,
             created_at,
             email,
             email_verified,
             enabled,
+            failed_login_attempts: None,
+            first_failed_login_at: None,
+            first_lockout_at: None,
             firstname,
             id,
             lastname,
+            locked_until: None,
+            permanently_locked: None,
+            permanently_locked_at: None,
             realm: None,
             realm_id,
             required_actions,

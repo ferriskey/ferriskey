@@ -243,7 +243,10 @@ export default function PageIdentities({
       )
     },
     flags: (u) => [
-      { label: t('identities.list.card.flags.can_sign_in'), on: u.enabled },
+      {
+        label: t('identities.list.card.flags.can_sign_in'),
+        on: u.enabled && getUserLockoutState(u, lockoutNow).kind === 'unlocked',
+      },
       { label: t('identities.list.card.flags.email_verified'), on: u.email_verified },
       {
         label: t('identities.list.card.flags.nothing_required'),

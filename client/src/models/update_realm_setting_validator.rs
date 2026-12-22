@@ -21,12 +21,54 @@ pub struct UpdateRealmSettingValidator {
     )]
     pub default_signing_algorithm: Option<Option<String>>,
     #[serde(
+        rename = "failure_window_seconds",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub failure_window_seconds: Option<Option<i32>>,
+    #[serde(
         rename = "forgot_password_enabled",
         default,
         with = "::serde_with::rust::double_option",
         skip_serializing_if = "Option::is_none"
     )]
     pub forgot_password_enabled: Option<Option<bool>>,
+    #[serde(
+        rename = "lock_window_seconds",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_window_seconds: Option<Option<i32>>,
+    #[serde(
+        rename = "lockout_duration_seconds",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lockout_duration_seconds: Option<Option<i32>>,
+    #[serde(
+        rename = "lockout_max_wait_seconds",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lockout_max_wait_seconds: Option<Option<i32>>,
+    #[serde(
+        rename = "lockout_threshold",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lockout_threshold: Option<Option<i32>>,
+    #[serde(
+        rename = "lockout_wait_increment_seconds",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lockout_wait_increment_seconds: Option<Option<i32>>,
     #[serde(
         rename = "magic_link_enabled",
         default,
@@ -41,6 +83,13 @@ pub struct UpdateRealmSettingValidator {
         skip_serializing_if = "Option::is_none"
     )]
     pub magic_link_ttl: Option<Option<i32>>,
+    #[serde(
+        rename = "permanent_lockout_after",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permanent_lockout_after: Option<Option<i32>>,
     #[serde(
         rename = "remember_me_enabled",
         default,
@@ -61,9 +110,16 @@ impl UpdateRealmSettingValidator {
     pub fn new() -> UpdateRealmSettingValidator {
         UpdateRealmSettingValidator {
             default_signing_algorithm: None,
+            failure_window_seconds: None,
             forgot_password_enabled: None,
+            lock_window_seconds: None,
+            lockout_duration_seconds: None,
+            lockout_max_wait_seconds: None,
+            lockout_threshold: None,
+            lockout_wait_increment_seconds: None,
             magic_link_enabled: None,
             magic_link_ttl: None,
+            permanent_lockout_after: None,
             remember_me_enabled: None,
             user_registration_enabled: None,
         }

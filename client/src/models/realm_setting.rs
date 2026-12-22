@@ -20,14 +20,52 @@ pub struct RealmSetting {
         skip_serializing_if = "Option::is_none"
     )]
     pub default_signing_algorithm: Option<Option<String>>,
+    #[serde(
+        rename = "failure_window_seconds",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub failure_window_seconds: Option<Option<i32>>,
     #[serde(rename = "forgot_password_enabled")]
     pub forgot_password_enabled: bool,
     #[serde(rename = "id")]
     pub id: uuid::Uuid,
+    #[serde(
+        rename = "lock_window_seconds",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_window_seconds: Option<Option<i32>>,
+    #[serde(
+        rename = "lockout_duration_seconds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lockout_duration_seconds: Option<i32>,
+    #[serde(
+        rename = "lockout_max_wait_seconds",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lockout_max_wait_seconds: Option<Option<i32>>,
+    #[serde(rename = "lockout_threshold", skip_serializing_if = "Option::is_none")]
+    pub lockout_threshold: Option<i32>,
+    #[serde(
+        rename = "lockout_wait_increment_seconds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lockout_wait_increment_seconds: Option<i32>,
     #[serde(rename = "magic_link_enabled")]
     pub magic_link_enabled: bool,
     #[serde(rename = "magic_link_ttl")]
     pub magic_link_ttl: i32,
+    #[serde(
+        rename = "permanent_lockout_after",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permanent_lockout_after: Option<i32>,
     #[serde(rename = "realm_id")]
     pub realm_id: uuid::Uuid,
     #[serde(rename = "remember_me_enabled")]
@@ -51,10 +89,17 @@ impl RealmSetting {
     ) -> RealmSetting {
         RealmSetting {
             default_signing_algorithm: None,
+            failure_window_seconds: None,
             forgot_password_enabled,
             id,
+            lock_window_seconds: None,
+            lockout_duration_seconds: None,
+            lockout_max_wait_seconds: None,
+            lockout_threshold: None,
+            lockout_wait_increment_seconds: None,
             magic_link_enabled,
             magic_link_ttl,
+            permanent_lockout_after: None,
             realm_id,
             remember_me_enabled,
             updated_at,
