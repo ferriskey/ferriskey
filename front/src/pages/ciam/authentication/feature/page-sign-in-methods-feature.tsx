@@ -138,8 +138,12 @@ export default function PageSignInMethodsFeature() {
           remember_me_enabled: value.rememberMe,
           account_chooser_enabled: value.accountChooser,
           account_chooser_show_email: value.accountChooserShowEmail,
-          password_login_enabled: value.passwordLoginEnabled,
-          password_login_exempt_role_id: value.passwordLoginExemptRoleId,
+          ...(value.passwordLoginEnabled !== pristine.passwordLoginEnabled
+            ? { password_login_enabled: value.passwordLoginEnabled }
+            : {}),
+          ...(value.passwordLoginExemptRoleId !== pristine.passwordLoginExemptRoleId
+            ? { password_login_exempt_role_id: value.passwordLoginExemptRoleId }
+            : {}),
           lockout_threshold: value.lockoutThreshold,
           lockout_duration_seconds: value.lockoutDuration,
         },

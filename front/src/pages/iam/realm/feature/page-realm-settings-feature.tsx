@@ -459,8 +459,13 @@ export default function PageRealmSettingsFeature() {
                 magic_link_ttl: login.value.magicLinkTtl,
                 account_chooser_enabled: login.value.accountChooser,
                 account_chooser_show_email: login.value.accountChooserShowEmail,
-                password_login_enabled: login.value.passwordLoginEnabled,
-                password_login_exempt_role_id: login.value.passwordLoginExemptRoleId,
+                ...(login.value.passwordLoginEnabled !== pristineLogin.passwordLoginEnabled
+                  ? { password_login_enabled: login.value.passwordLoginEnabled }
+                  : {}),
+                ...(login.value.passwordLoginExemptRoleId !==
+                pristineLogin.passwordLoginExemptRoleId
+                  ? { password_login_exempt_role_id: login.value.passwordLoginExemptRoleId }
+                  : {}),
                 login_aliases: login.value.loginAliases,
               }
             : {}),
