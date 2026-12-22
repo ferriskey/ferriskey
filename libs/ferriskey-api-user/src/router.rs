@@ -14,6 +14,7 @@ use super::handlers::{
     delete_credential::{__path_delete_user_credential, delete_user_credential},
     delete_user::{__path_delete_user, delete_user},
     delete_user_attribute::{__path_delete_user_attribute, delete_user_attribute},
+    execute_actions_email::{__path_execute_actions_email, execute_actions_email},
     get_credentials::{__path_get_user_credentials, get_user_credentials},
     get_user::{__path_get_user, get_user},
     get_user_attributes::{__path_get_user_attributes, get_user_attributes},
@@ -42,6 +43,7 @@ use super::handlers::{
     bulk_delete_user,
     delete_user,
     reset_password,
+    execute_actions_email,
     import_password_credential,
     get_user_credentials,
     delete_user_credential,
@@ -114,6 +116,13 @@ pub fn user_routes(state: AppState) -> Router<AppState> {
                 state.args.server.root_path
             ),
             put(reset_password),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/users/{{user_id}}/execute-actions-email",
+                state.args.server.root_path
+            ),
+            put(execute_actions_email),
         )
         .route(
             &format!(
