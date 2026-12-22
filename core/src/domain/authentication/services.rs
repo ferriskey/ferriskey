@@ -1,21 +1,20 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::{Arc, LazyLock};
-use std::thread;
+use std::sync::Arc;
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use ferriskey_domain::device_session::entities::SelectedAccount;
+use ferriskey_security::SecurityError;
 use ferriskey_security::crypto::password_check::verify_password_credential;
 use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::ports::KeyStoreRepository;
-use jsonwebtoken::{Header, Validation};
+use ferriskey_security::jwt::token::{Expiry, JWT_TYP};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::sync::Semaphore;
 use tracing::{Instrument, error, info, info_span, instrument, warn};
 use uuid::Uuid;
 
@@ -52,6 +51,7 @@ use crate::domain::authentication::mapper_engine::{
 };
 use crate::domain::authentication::scope::resolve_requested_scope;
 use crate::domain::authentication::service_account_cache::{ServiceAccount, ServiceAccountCache};
+use crate::domain::authentication::token_signing::sign_token;
 use crate::domain::certificate::Confirmation;
 use crate::domain::maintenance::ports::{
     MaintenanceWhitelistRepository, RealmMaintenanceWhitelistRepository,
@@ -2482,9 +2482,7 @@ where
 
         let id_token = match (id_token, id_mapper_claims) {
             (IdTokenIssuance::FollowScope, Some(id_mapper_claims)) => {
-                // at_hash = base64url(left-half of SHA-256(access_token))
-                let digest = Sha256::digest(jwt.token.as_bytes());
-                let at_hash = Some(BASE64_URL_SAFE_NO_PAD.encode(&digest[..digest.len() / 2]));
+                let at_hash = Some(key.algorithm.at_hash(&jwt.token));
                 let mut id_claims = Self::build_id_token_claims(
                     &claims,
                     id_mapper_claims,
@@ -2755,48 +2753,31 @@ where
         token: String,
         realm_id: RealmId,
     ) -> Result<(JwtClaim, Option<UserSession>), CoreError> {
-        let mut validation = Validation::new(jsonwebtoken::Algorithm::RS256);
-
-        let kid = jsonwebtoken::decode_header(&token)
-            .map_err(|e| CoreError::TokenValidationError(format!("{:?}: {}", e.kind(), e)))?
-            .kid;
         let key_set = self
             .keystore_repository
             .get_key_set(realm_id)
             .await
             .map_err(|_| CoreError::InternalServerError)?;
-        let jwt_key_pair = key_set
-            .verification_key(kid.as_deref(), Utc::now())
-            .ok_or_else(|| CoreError::TokenValidationError("unknown signing key".to_string()))?;
-
-        validation.validate_aud = false;
-        let token_data =
-            jsonwebtoken::decode::<JwtClaim>(&token, &jwt_key_pair.decoding_key, &validation)
-                .map_err(|e| CoreError::TokenValidationError(format!("{:?}: {}", e.kind(), e)))?;
+        let claims: JwtClaim = key_set
+            .verify(&token, Expiry::Enforced, Utc::now())
+            .map_err(token_validation_error)?;
 
         let current_time = Utc::now().timestamp();
 
-        if let Some(exp) = token_data.claims.exp
+        if let Some(exp) = claims.exp
             && exp < current_time
         {
             return Err(CoreError::ExpiredToken);
         }
 
-        let session = self
-            .ensure_session_binding(token_data.claims.sid, realm_id)
-            .await?;
+        let session = self.ensure_session_binding(claims.sid, realm_id).await?;
 
         // Enforce immediate revocation: of this token, or of all the user's tokens.
-        if token_data.claims.typ == ClaimsTyp::Bearer {
+        if claims.typ == ClaimsTyp::Bearer {
             let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
             if self
                 .access_token_repository
-                .is_revoked(
-                    token_hash,
-                    token_data.claims.sub,
-                    token_data.claims.sid,
-                    token_data.claims.iat,
-                )
+                .is_revoked(token_hash, claims.sub, claims.sid, claims.iat)
                 .await
                 .map_err(|_| CoreError::InternalServerError)?
             {
@@ -2804,7 +2785,7 @@ where
             }
         }
 
-        Ok((token_data.claims, session))
+        Ok((claims, session))
     }
 
     async fn refuse_login_identifier_collision(
@@ -5360,34 +5341,20 @@ where
         realm_id: RealmId,
         expected_issuer: &str,
     ) -> Result<IdTokenClaims, CoreError> {
-        let mut validation = Validation::new(jsonwebtoken::Algorithm::RS256);
-        validation.validate_aud = false;
-        validation.validate_exp = false;
-
-        let kid = jsonwebtoken::decode_header(id_token_hint)
-            .map_err(|_| CoreError::InvalidToken)?
-            .kid;
         let key_set = self
             .keystore_repository
             .get_key_set(realm_id)
             .await
             .map_err(|_| CoreError::InternalServerError)?;
-        let jwt_key_pair = key_set
-            .verification_key(kid.as_deref(), Utc::now())
-            .ok_or(CoreError::InvalidToken)?;
+        let claims: IdTokenClaims = key_set
+            .verify(id_token_hint, Expiry::Ignored, Utc::now())
+            .map_err(|_| CoreError::InvalidToken)?;
 
-        let token_data = jsonwebtoken::decode::<IdTokenClaims>(
-            id_token_hint,
-            &jwt_key_pair.decoding_key,
-            &validation,
-        )
-        .map_err(|_| CoreError::InvalidToken)?;
-
-        if token_data.claims.iss != expected_issuer {
+        if claims.iss != expected_issuer {
             return Err(CoreError::InvalidToken);
         }
 
-        Ok(token_data.claims)
+        Ok(claims)
     }
 
     fn append_state_to_redirect_uri(redirect_uri: &str, state: Option<&str>) -> String {
@@ -7140,51 +7107,21 @@ where
     }
 }
 
-static SIGNING_PERMITS: LazyLock<Semaphore> =
-    LazyLock::new(|| Semaphore::new(thread::available_parallelism().map_or(1, usize::from)));
-
 async fn encode_token_with_key<T: Serialize>(
     claims: &T,
     expires_at: i64,
     key_pair: &JwtKeyPair,
 ) -> Result<Jwt, CoreError> {
-    let mut header = Header::new(jsonwebtoken::Algorithm::RS256);
-    header.kid = Some(key_pair.id.to_string());
-    let signing_input = signing_input(&header, claims).map_err(token_generation_error)?;
-
-    let permit = SIGNING_PERMITS
-        .acquire()
+    sign_token(key_pair, JWT_TYP, claims)
         .await
-        .map_err(token_generation_error)?;
-    let signer = key_pair.signer().map_err(token_generation_error)?;
-    let (signing_input, signature) = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        signer
-            .sign_rs256(signing_input.as_bytes())
-            .map(|signature| (signing_input, signature))
-    })
-    .await
-    .map_err(token_generation_error)?
-    .map_err(token_generation_error)?;
-
-    Ok(Jwt {
-        token: format!(
-            "{signing_input}.{}",
-            BASE64_URL_SAFE_NO_PAD.encode(signature)
-        ),
-        expires_at,
-    })
+        .map(|token| Jwt { token, expires_at })
 }
 
-fn signing_input<T: Serialize>(header: &Header, claims: &T) -> Result<String, String> {
-    let header = serde_json::to_vec(header).map_err(|e| e.to_string())?;
-    let claims = serde_json::to_vec(claims).map_err(|e| e.to_string())?;
-
-    Ok(format!(
-        "{}.{}",
-        BASE64_URL_SAFE_NO_PAD.encode(header),
-        BASE64_URL_SAFE_NO_PAD.encode(claims)
-    ))
+fn token_validation_error(error: SecurityError) -> CoreError {
+    CoreError::TokenValidationError(match error {
+        SecurityError::ValidationError(message) => message,
+        other => other.to_string(),
+    })
 }
 
 fn realm_name_from_issuer(issuer: &str) -> Option<&str> {
@@ -7192,16 +7129,8 @@ fn realm_name_from_issuer(issuer: &str) -> Option<&str> {
     (!name.is_empty() && !name.contains('/')).then_some(name)
 }
 
-fn token_generation_error(error: impl ToString) -> CoreError {
-    let message = error.to_string();
-    tracing::error!("JWT generation error: {}", message);
-
-    CoreError::TokenGenerationError(message)
-}
-
 #[cfg(test)]
 mod tests {
-    use ferriskey_security::jwt::algorithm::SigningAlgorithm;
     #[test]
     fn a_zero_max_age_always_demands_a_new_authentication() {
         let now = chrono::Utc::now();
@@ -7230,89 +7159,6 @@ mod tests {
             super::sso_token_hash("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-    }
-
-    #[tokio::test]
-    async fn an_offloaded_signature_equals_the_library_encoding_and_verifies() {
-        use ferriskey_security::jwt::entities::JwtKeyPair;
-        use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
-
-        let (private, public) =
-            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate a key");
-        let certificate =
-            JwtKeyPair::self_signed_certificate(&private, "test").expect("certificate");
-        let key = JwtKeyPair::from_pem(
-            SigningAlgorithm::Rs256,
-            &private,
-            &public,
-            Some(&certificate),
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-        )
-        .expect("key pair");
-        let claims = serde_json::json!({ "sub": "service-account", "exp": 4_102_444_800_i64 });
-
-        let jwt = super::encode_token_with_key(&claims, 4_102_444_800, &key)
-            .await
-            .expect("sign");
-
-        let mut header = Header::new(Algorithm::RS256);
-        header.kid = Some(key.id.to_string());
-        let reference = jsonwebtoken::encode(&header, &claims, &key.encoding_key).expect("encode");
-        assert_eq!(jwt.token, reference);
-        assert_eq!(jwt.expires_at, 4_102_444_800);
-
-        let decoding = DecodingKey::from_rsa_pem(public.as_bytes()).expect("public key");
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.validate_aud = false;
-        jsonwebtoken::decode::<serde_json::Value>(&jwt.token, &decoding, &validation)
-            .expect("the signature verifies");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn concurrent_signatures_all_verify_and_return_every_permit() {
-        use ferriskey_security::jwt::entities::JwtKeyPair;
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let (private, public) =
-            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate a key");
-        let certificate =
-            JwtKeyPair::self_signed_certificate(&private, "test").expect("certificate");
-        let key = JwtKeyPair::from_pem(
-            SigningAlgorithm::Rs256,
-            &private,
-            &public,
-            Some(&certificate),
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-        )
-        .expect("key pair");
-        let capacity = std::thread::available_parallelism().map_or(1, usize::from);
-        let signing = (0..capacity * 4).map(|n| {
-            let key = key.clone();
-            tokio::spawn(async move {
-                let claims = serde_json::json!({ "sub": n, "exp": 4_102_444_800_i64 });
-                super::encode_token_with_key(&claims, 4_102_444_800, &key).await
-            })
-        });
-
-        let decoding = DecodingKey::from_rsa_pem(public.as_bytes()).expect("public key");
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.validate_aud = false;
-        for task in signing.collect::<Vec<_>>() {
-            let jwt = task.await.expect("join").expect("sign");
-            jsonwebtoken::decode::<serde_json::Value>(&jwt.token, &decoding, &validation)
-                .expect("the signature verifies");
-        }
-
-        let every_permit = u32::try_from(capacity).expect("the capacity fits in a u32");
-        let _every_permit = tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            super::SIGNING_PERMITS.acquire_many(every_permit),
-        )
-        .await
-        .expect("every permit comes back")
-        .expect("the semaphore stays open");
     }
 
     #[test]

@@ -2,7 +2,11 @@ mod common;
 
 use axum_test::TestServer;
 use common::{TestApp, app, password_grant, rt};
-use ferriskey_security::jwt::{algorithm::SigningAlgorithm, entities::JwtKeyPair};
+use ferriskey_security::jwt::{
+    algorithm::SigningAlgorithm,
+    entities::JwtKeyPair,
+    token::{JWT_TYP, UnsignedToken},
+};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -193,5 +197,73 @@ fn spec_2098_8_tokens_are_signed_with_rs256_beside_a_newer_es256_key() {
         assert_eq!(profile.status_code(), 200, "{}", profile.text());
         let published = published_kids(&server, app).await;
         assert_eq!(published[..2], [rs256, es256.to_string()]);
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test signing_key_rotation_test -- --ignored"]
+fn spec_2099_7_the_api_accepts_a_token_of_every_active_key_under_its_own_algorithm_only() {
+    let app = common::forwarded_app();
+    rt().block_on(async {
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let claims = common::decode_unverified(&admin);
+        let mut keys = Vec::new();
+        for algorithm in [
+            SigningAlgorithm::Ps256,
+            SigningAlgorithm::Es256,
+            SigningAlgorithm::EdDsa,
+        ] {
+            let (private, public) = JwtKeyPair::generate(algorithm).expect("generate");
+            let kid = Uuid::new_v4();
+            let key = JwtKeyPair::from_pem(algorithm, &private, &public, None, app.realm_id, kid)
+                .expect("load");
+            sqlx::query(
+                "INSERT INTO jwt_keys (id, realm_id, private_key, public_key, created_at, algorithm) \
+                 VALUES ($1, $2, $3, $4, NOW(), $5)",
+            )
+            .bind(kid)
+            .bind(app.realm_id)
+            .bind(private)
+            .bind(public)
+            .bind(algorithm.as_str())
+            .execute(&app.pool)
+            .await
+            .expect("insert the key");
+            keys.push(key);
+        }
+        let rotated = server
+            .post(&app.path("/keys/rotate"))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(rotated.status_code(), 201, "{}", rotated.text());
+
+        for key in &keys {
+            let token = key
+                .token(JWT_TYP, &claims)
+                .and_then(UnsignedToken::sign)
+                .expect("sign");
+            let accepted = listed_keys(&server, app, &token).await;
+            assert_eq!(
+                accepted.status_code(),
+                200,
+                "{}: {}",
+                key.algorithm,
+                accepted.text()
+            );
+        }
+
+        let ps256 = &keys[0];
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some(ps256.id.to_string());
+        let mismatched = jsonwebtoken::encode(
+            &header,
+            &claims,
+            &jsonwebtoken::EncodingKey::from_rsa_pem(ps256.private_key.as_bytes())
+                .expect("encoding key"),
+        )
+        .expect("sign with another algorithm");
+        let refused = listed_keys(&server, app, &mismatched).await;
+        assert_eq!(refused.status_code(), 401, "{}", refused.text());
     });
 }

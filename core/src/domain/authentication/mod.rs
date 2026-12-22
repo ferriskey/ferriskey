@@ -13,6 +13,7 @@ pub mod scope;
 pub mod service_account_cache;
 pub mod services;
 pub mod token_exchange;
+pub mod token_signing;
 pub mod value_objects;
 
 pub use ferriskey_domain::authentication::assurance;
