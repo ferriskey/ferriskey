@@ -420,6 +420,17 @@ pub trait SsoSessionPort: Send + Sync {
         reauth_session_id: Option<Uuid>,
         factors: Vec<FactorUse>,
     ) -> impl Future<Output = Result<OpenedSsoSession, CoreError>> + Send;
+
+    /// Open a session after completing an email action link (e.g. execute-actions).
+    /// Uses the optional client's token lifetimes when a client was supplied, or
+    /// the realm's default lifetimes when redirecting to the account page.
+    fn open_for_action_link(
+        &self,
+        scope: &RealmScope,
+        user_id: Uuid,
+        client_id: Option<Uuid>,
+        factors: Vec<FactorUse>,
+    ) -> impl Future<Output = Result<OpenedSsoSession, CoreError>> + Send;
 }
 
 pub struct AdmitLoginInput {
