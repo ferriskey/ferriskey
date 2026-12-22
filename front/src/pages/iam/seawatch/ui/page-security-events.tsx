@@ -308,7 +308,7 @@ export default function PageSecurityEvents({
   const topErrorCode = dominant(failures.events.map((e) => eventReason(e)?.errorCode))
   const topFailingResource = dominant(
     failures.events.map(
-      (e) => e.resource ?? e.client_id ?? (e.target_type === 'client' ? e.target_id : null)
+      (e) => e.client_id ?? (e.target_type === 'client' ? e.target_id : null) ?? e.resource
     )
   )
 
@@ -429,7 +429,10 @@ export default function PageSecurityEvents({
                 : null,
               topErrorCode ? t('alerts.failures.error_code', { code: topErrorCode[0] }) : null,
               topFailingResource
-                ? t('alerts.failures.resource', { resource: topFailingResource[0] })
+                ? t('alerts.failures.resource', {
+                    resource:
+                      directory.label(topFailingResource[0], 'client') ?? topFailingResource[0],
+                  })
                 : null,
             ]
               .filter(Boolean)
