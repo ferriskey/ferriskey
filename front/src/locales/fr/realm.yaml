@@ -53,7 +53,7 @@ general:
   signing_algorithm:
     label: Algorithme de signature par défaut
     description: Algorithme utilisé pour signer les jetons émis par ce realm.
-    note: 'Lecture seule : la console n''envoie jamais ce paramètre, et le document de découverte OpenID de ce realm n''annonce qu''un seul algorithme.'
+    note: S'applique aux nouveaux jetons. Les jetons déjà signés restent valides jusqu'à leur expiration. Les documents SAML sont toujours signés avec la clé RS256.
   danger:
     label: Supprimer ce realm
     description: Une fois supprimés, tous les clients, comptes, rôles et sessions de ce realm sont définitivement effacés.
@@ -230,7 +230,7 @@ maintenance:
 
 keys:
   title: Clés de signature
-  description: Clés que ce realm utilise pour signer les jetons et les documents SAML. Une clé renouvelée reste publiée jusqu'à son retrait, de sorte que les jetons qu'elle a déjà signés continuent d'être vérifiés.
+  description: Clés que ce realm utilise pour signer les jetons et les documents SAML, avec une clé active par algorithme. Une clé renouvelée reste publiée jusqu'à son retrait, de sorte que les jetons qu'elle a déjà signés continuent d'être vérifiés.
   error:
     title: Échec du chargement des clés de signature
     description: La console n'a pas pu lire les clés de signature de ce realm.
@@ -250,7 +250,7 @@ keys:
   status:
     active:
       label: Active
-      description: Signe les nouveaux jetons de ce realm.
+      description: Signe les nouveaux jetons ou les documents SAML, selon son algorithme.
     passive:
       label: Passive
       description: Remplacée mais toujours publiée, de sorte que les jetons qu'elle a signés continuent d'être vérifiés jusqu'à son retrait.
@@ -265,12 +265,12 @@ keys:
   rotate:
     button: Renouveler la clé
     confirm_title: Renouveler la clé de signature ?
-    confirm_description: Une nouvelle clé devient active et signe chaque nouveau jeton. La clé précédente reste publiée jusqu'à son retrait, de sorte que les jetons qu'elle a déjà signés continuent d'être vérifiés.
+    confirm_description: Une nouvelle clé remplace la clé active de l'algorithme choisi. La clé précédente reste publiée jusqu'à son retrait, de sorte que les jetons qu'elle a déjà signés continuent d'être vérifiés.
     confirm_action: Renouveler
   revoke:
     button: Révoquer
     confirm_title: Révoquer cette clé de signature ?
-    confirm_description_active: Il s'agit de la clé active. La révoquer installe une nouvelle clé active, et les jetons signés par la clé révoquée cessent de fonctionner immédiatement.
+    confirm_description_active: Cette clé est active. La révoquer installe une nouvelle clé active du même algorithme, et les jetons signés par la clé révoquée cessent de fonctionner immédiatement.
     confirm_description_passive: Les jetons signés par cette clé cessent de fonctionner immédiatement, même si elle était encore publiée.
     consequence_tokens: Chaque jeton signé par cette clé est rejeté immédiatement.
     consequence_irreversible: Une clé révoquée ne peut pas être restaurée.

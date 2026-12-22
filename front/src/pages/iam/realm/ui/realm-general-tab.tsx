@@ -10,14 +10,16 @@ import {
 import { FieldRow, Section } from '@/components/kit'
 import { DangerZone } from '@/components/kit/danger-zone'
 import { REALM_NAMESPACE } from '../realm-namespace'
+import { SIGNING_ALGORITHMS, type SigningAlgorithm } from '../signing-algorithms'
 
 export interface RealmGeneralTabProps {
   realmName: string
   displayName: string
   displayNameError?: string
-  signingAlgorithm: string
+  signingAlgorithm: SigningAlgorithm
   isMaster: boolean
   onDisplayNameChange: (v: string) => void
+  onSigningAlgorithmChange: (v: SigningAlgorithm) => void
   onDelete: () => void
 }
 
@@ -28,6 +30,7 @@ export default function RealmGeneralTab({
   signingAlgorithm,
   isMaster,
   onDisplayNameChange,
+  onSigningAlgorithmChange,
   onDelete,
 }: RealmGeneralTabProps) {
   const { t } = useTranslation(REALM_NAMESPACE)
@@ -68,14 +71,22 @@ export default function RealmGeneralTab({
         <FieldRow
           label={t('general.signing_algorithm.label')}
           description={t('general.signing_algorithm.description')}
+          htmlFor='realm-signing-algorithm'
         >
           <div className='max-w-sm'>
-            <Select value={signingAlgorithm} disabled>
-              <SelectTrigger className='w-full'>
+            <Select
+              value={signingAlgorithm}
+              onValueChange={(v) => onSigningAlgorithmChange(v as SigningAlgorithm)}
+            >
+              <SelectTrigger id='realm-signing-algorithm' className='w-full'>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent position='popper'>
-                <SelectItem value={signingAlgorithm}>{signingAlgorithm}</SelectItem>
+                {SIGNING_ALGORITHMS.map((algorithm) => (
+                  <SelectItem key={algorithm} value={algorithm}>
+                    {algorithm}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
             <p className='mt-1.5 text-xs text-neutral-500 dark:text-neutral-400'>

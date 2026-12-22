@@ -62,7 +62,7 @@ general:
   signing_algorithm:
     label: 默认签名算法
     description: 用于对此域签发的令牌进行签名的算法。
-    note: '只读：控制台从不发送此设置，且此域的 OpenID 发现文档只公布一种算法。'
+    note: 适用于新签发的令牌。已签名的令牌在过期前仍然有效。SAML 文档始终使用 RS256 密钥签名。
   danger:
     label: 删除此域
     description: 一旦删除，此域的所有客户端、账户、角色和会话都将被永久移除。
@@ -233,7 +233,7 @@ maintenance:
 
 keys:
   title: 签名密钥
-  description: 此域用于签名令牌和 SAML 文档的密钥。轮换后的密钥在到期前仍会被发布，因此它已签发的令牌可继续通过验证。
+  description: 此域用于签名令牌和 SAML 文档的密钥，每种算法有一个活跃密钥。轮换后的密钥在到期前仍会被发布，因此它已签发的令牌可继续通过验证。
   error:
     title: 加载签名密钥失败
     description: 控制台无法读取此域的签名密钥。
@@ -253,7 +253,7 @@ keys:
   status:
     active:
       label: 活跃
-      description: 为此域新签发的令牌签名。
+      description: 根据其算法，为新签发的令牌或 SAML 文档签名。
     passive:
       label: 待退役
       description: 已被轮换，但仍会被发布，因此它签发的令牌在到期前可继续通过验证。
@@ -268,12 +268,12 @@ keys:
   rotate:
     button: 轮换密钥
     confirm_title: 轮换签名密钥？
-    confirm_description: 新密钥将成为活跃密钥，并为之后签发的所有令牌签名。上一个密钥在到期前仍会被发布，因此它已签发的令牌可继续通过验证。
+    confirm_description: 新密钥将替换所选算法的活跃密钥。上一个密钥在到期前仍会被发布，因此它已签发的令牌可继续通过验证。
     confirm_action: 轮换
   revoke:
     button: 撤销
     confirm_title: 撤销此签名密钥？
-    confirm_description_active: 这是当前活跃的密钥。撤销后将安装新的活跃密钥，被撤销密钥签发的令牌会立即失效。
+    confirm_description_active: 此密钥处于活跃状态。撤销后将安装相同算法的新活跃密钥，被撤销密钥签发的令牌会立即失效。
     confirm_description_passive: 此密钥签发的令牌会立即失效，即使它仍在被发布。
     consequence_tokens: 此密钥签发的所有令牌将立即被拒绝。
     consequence_irreversible: 已撤销的密钥无法恢复。
