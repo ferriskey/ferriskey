@@ -38,7 +38,7 @@ use axum_prometheus::PrometheusMetricLayer;
 use axum_prometheus::metrics_exporter_prometheus::PrometheusHandle;
 use ferriskey_api_core::cors::CorsOriginResolver;
 use ferriskey_api_health::health_routes;
-use ferriskey_core::application::create_service_with_secrets;
+use ferriskey_core::application::create_service_with_login_throttle;
 use ferriskey_core::domain::common::FerriskeyConfig;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::timeout::TimeoutLayer;
@@ -60,8 +60,12 @@ fn prometheus_pair() -> (PrometheusMetricLayer<'static>, PrometheusHandle) {
 
 pub async fn state(args: Arc<Args>) -> Result<AppState, anyhow::Error> {
     let ferriskey_config: FerriskeyConfig = FerriskeyConfig::from(args.as_ref().clone());
-    let service =
-        create_service_with_secrets(ferriskey_config, &args.secrets_encryption_keys).await?;
+    let service = create_service_with_login_throttle(
+        ferriskey_config,
+        &args.secrets_encryption_keys,
+        args.server.login_throttle_config(),
+    )
+    .await?;
 
     Ok(AppState::new(args, service))
 }

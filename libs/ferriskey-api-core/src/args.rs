@@ -1,11 +1,23 @@
 #![allow(deprecated)]
 
-use std::{fmt::Display, net::IpAddr, num::NonZeroUsize, path::PathBuf, time::Duration};
+use std::{
+    fmt::Display,
+    net::IpAddr,
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    path::PathBuf,
+    time::Duration,
+};
 
 use axum::http::HeaderName;
 use clap::{Parser, Subcommand, ValueEnum};
 use ferriskey_core::domain::common::{
     DatabaseConfig, FerriskeyConfig, PasswordHashingCost, RefreshTokenCommit, RefreshTokenFormat,
+    rate_limit::{
+        LOGIN_THROTTLE_BASE_DELAY_SECONDS, LOGIN_THROTTLE_FAILURE_THRESHOLD,
+        LOGIN_THROTTLE_MAX_DELAY_LIMIT_SECONDS, LOGIN_THROTTLE_MAX_DELAY_SECONDS,
+        LOGIN_THROTTLE_MAX_WINDOW_SECONDS, LOGIN_THROTTLE_WINDOW_SECONDS, LoginThrottleConfig,
+        MAX_TRACKED_ADDRESSES,
+    },
 };
 use url::Url;
 
@@ -290,6 +302,14 @@ pub const DEFAULT_DATABASE_MAX_CONNECTIONS: u32 = 20;
 pub const DEFAULT_DATABASE_MIN_CONNECTIONS: u32 = 2;
 pub const DEFAULT_DATABASE_STATEMENT_TIMEOUT_SECONDS: u64 = 30;
 pub const DEFAULT_SERVER_REQUEST_TIMEOUT_SECONDS: u64 = 60;
+pub const DEFAULT_LOGIN_THROTTLE_THRESHOLD: NonZeroU32 =
+    NonZeroU32::new(LOGIN_THROTTLE_FAILURE_THRESHOLD).expect("non-zero login throttle threshold");
+pub const DEFAULT_LOGIN_THROTTLE_BASE_DELAY_SECONDS: NonZeroU64 =
+    NonZeroU64::new(LOGIN_THROTTLE_BASE_DELAY_SECONDS).expect("non-zero login throttle base delay");
+pub const DEFAULT_LOGIN_THROTTLE_MAX_DELAY_SECONDS: NonZeroU64 =
+    NonZeroU64::new(LOGIN_THROTTLE_MAX_DELAY_SECONDS).expect("non-zero login throttle max delay");
+pub const DEFAULT_LOGIN_THROTTLE_WINDOW_SECONDS: NonZeroU64 =
+    NonZeroU64::new(LOGIN_THROTTLE_WINDOW_SECONDS).expect("non-zero login throttle window");
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct DatabaseArgs {
@@ -505,6 +525,41 @@ pub struct ServerArgs {
     )]
     pub trust_forwarded_for: bool,
     #[arg(
+        long = "server-login-throttle-threshold",
+        env = "SERVER_LOGIN_THROTTLE_THRESHOLD",
+        name = "SERVER_LOGIN_THROTTLE_THRESHOLD",
+        default_value_t = DEFAULT_LOGIN_THROTTLE_THRESHOLD,
+        long_help = "Consecutive authentication failures from one source IP (IPv4 address or IPv6 /64) before per-IP progressive throttling engages. Counts both known-user and unknown-username failures across password login, password grant, OTP, recovery codes, and re-authentication. Keep this below realm lockout_threshold so a single source IP is throttled before it can lock out an account."
+    )]
+    pub login_throttle_threshold: NonZeroU32,
+    #[arg(
+        long = "server-login-throttle-base-delay-seconds",
+        env = "SERVER_LOGIN_THROTTLE_BASE_DELAY_SECONDS",
+        name = "SERVER_LOGIN_THROTTLE_BASE_DELAY_SECONDS",
+        default_value_t = DEFAULT_LOGIN_THROTTLE_BASE_DELAY_SECONDS,
+        value_parser = parse_login_throttle_delay_seconds,
+        long_help = "Initial cooldown in seconds (1..=86400) applied once a source IP reaches SERVER_LOGIN_THROTTLE_THRESHOLD authentication failures. Each subsequent failure doubles the cooldown up to SERVER_LOGIN_THROTTLE_MAX_DELAY_SECONDS."
+    )]
+    pub login_throttle_base_delay_seconds: NonZeroU64,
+    #[arg(
+        long = "server-login-throttle-max-delay-seconds",
+        env = "SERVER_LOGIN_THROTTLE_MAX_DELAY_SECONDS",
+        name = "SERVER_LOGIN_THROTTLE_MAX_DELAY_SECONDS",
+        default_value_t = DEFAULT_LOGIN_THROTTLE_MAX_DELAY_SECONDS,
+        value_parser = parse_login_throttle_delay_seconds,
+        long_help = "Maximum progressive cooldown in seconds (1..=86400) enforced for a source IP after repeated authentication failures. Clamped to at least SERVER_LOGIN_THROTTLE_BASE_DELAY_SECONDS."
+    )]
+    pub login_throttle_max_delay_seconds: NonZeroU64,
+    #[arg(
+        long = "server-login-throttle-window-seconds",
+        env = "SERVER_LOGIN_THROTTLE_WINDOW_SECONDS",
+        name = "SERVER_LOGIN_THROTTLE_WINDOW_SECONDS",
+        default_value_t = DEFAULT_LOGIN_THROTTLE_WINDOW_SECONDS,
+        value_parser = parse_login_throttle_window_seconds,
+        long_help = "Quiet period in seconds (1..=604800) after which an idle source IP's authentication failure counter resets."
+    )]
+    pub login_throttle_window_seconds: NonZeroU64,
+    #[arg(
         long = "server-token-max-in-flight",
         env = "SERVER_TOKEN_MAX_IN_FLIGHT",
         name = "SERVER_TOKEN_MAX_IN_FLIGHT",
@@ -571,6 +626,10 @@ impl Default for ServerArgs {
             root_path: String::new(),
             public_url: None,
             trust_forwarded_for: false,
+            login_throttle_threshold: DEFAULT_LOGIN_THROTTLE_THRESHOLD,
+            login_throttle_base_delay_seconds: DEFAULT_LOGIN_THROTTLE_BASE_DELAY_SECONDS,
+            login_throttle_max_delay_seconds: DEFAULT_LOGIN_THROTTLE_MAX_DELAY_SECONDS,
+            login_throttle_window_seconds: DEFAULT_LOGIN_THROTTLE_WINDOW_SECONDS,
             token_max_in_flight: None,
             request_timeout_seconds: DEFAULT_SERVER_REQUEST_TIMEOUT_SECONDS,
             tls: None,
@@ -589,6 +648,20 @@ impl ServerArgs {
 
     pub fn client_certificates_enabled(&self) -> bool {
         self.client_certificate.is_some() || self.tls_client_auth.asks_for_a_certificate()
+    }
+
+    pub fn login_throttle_config(&self) -> LoginThrottleConfig {
+        let base_delay = Duration::from_secs(self.login_throttle_base_delay_seconds.get());
+        let max_delay =
+            Duration::from_secs(self.login_throttle_max_delay_seconds.get()).max(base_delay);
+
+        LoginThrottleConfig {
+            failure_threshold: self.login_throttle_threshold.get(),
+            base_delay,
+            max_delay,
+            window: Duration::from_secs(self.login_throttle_window_seconds.get()),
+            max_tracked: MAX_TRACKED_ADDRESSES,
+        }
     }
 }
 
@@ -704,6 +777,30 @@ fn parse_root_path(value: &str) -> Result<String, String> {
     } else {
         Ok(format!("/{value}"))
     }
+}
+
+fn parse_login_throttle_delay_seconds(value: &str) -> Result<NonZeroU64, String> {
+    let parsed: NonZeroU64 = value.parse().map_err(|_| {
+        format!("must be an integer between 1 and {LOGIN_THROTTLE_MAX_DELAY_LIMIT_SECONDS}")
+    })?;
+    if parsed.get() > LOGIN_THROTTLE_MAX_DELAY_LIMIT_SECONDS {
+        return Err(format!(
+            "must be at most {LOGIN_THROTTLE_MAX_DELAY_LIMIT_SECONDS} seconds"
+        ));
+    }
+    Ok(parsed)
+}
+
+fn parse_login_throttle_window_seconds(value: &str) -> Result<NonZeroU64, String> {
+    let parsed: NonZeroU64 = value.parse().map_err(|_| {
+        format!("must be an integer between 1 and {LOGIN_THROTTLE_MAX_WINDOW_SECONDS}")
+    })?;
+    if parsed.get() > LOGIN_THROTTLE_MAX_WINDOW_SECONDS {
+        return Err(format!(
+            "must be at most {LOGIN_THROTTLE_MAX_WINDOW_SECONDS} seconds"
+        ));
+    }
+    Ok(parsed)
 }
 
 impl From<Args> for FerriskeyConfig {
@@ -1037,6 +1134,130 @@ mod test {
         fn slash_api_slash() {
             let path = parse_root_path("/api/").unwrap();
             assert_eq!(path, "/api");
+        }
+    }
+
+    mod login_throttle {
+        use super::*;
+        use clap::{CommandFactory, FromArgMatches};
+
+        fn parse<const N: usize>(arguments: [&'static str; N]) -> Result<ServerArgs, clap::Error> {
+            let command = ServerOnly::command().mut_args(|argument| argument.env(None::<&str>));
+            let matches = command.try_get_matches_from(arguments)?;
+
+            ServerOnly::from_arg_matches(&matches).map(|parsed| parsed.server)
+        }
+
+        #[test]
+        fn defaults_match_core_login_throttle_config() {
+            let parsed = parse(["ferriskey"]).expect("parse defaults");
+
+            for server in [parsed, ServerArgs::default()] {
+                let config = server.login_throttle_config();
+                let expected = LoginThrottleConfig::default();
+                assert_eq!(config.failure_threshold, expected.failure_threshold);
+                assert_eq!(config.base_delay, expected.base_delay);
+                assert_eq!(config.max_delay, expected.max_delay);
+                assert_eq!(config.window, expected.window);
+                assert_eq!(config.max_tracked, expected.max_tracked);
+            }
+        }
+
+        #[test]
+        fn cli_flags_override_login_throttle_parameters() {
+            let server = parse([
+                "ferriskey",
+                "--server-login-throttle-threshold",
+                "3",
+                "--server-login-throttle-base-delay-seconds",
+                "4",
+                "--server-login-throttle-max-delay-seconds",
+                "60",
+                "--server-login-throttle-window-seconds",
+                "120",
+            ])
+            .expect("parse custom throttle flags");
+
+            let config = server.login_throttle_config();
+            assert_eq!(config.failure_threshold, 3);
+            assert_eq!(config.base_delay, Duration::from_secs(4));
+            assert_eq!(config.max_delay, Duration::from_secs(60));
+            assert_eq!(config.window, Duration::from_secs(120));
+        }
+
+        #[test]
+        fn max_delay_below_base_delay_is_clamped_to_base_delay() {
+            let server = parse([
+                "ferriskey",
+                "--server-login-throttle-base-delay-seconds",
+                "20",
+                "--server-login-throttle-max-delay-seconds",
+                "5",
+            ])
+            .expect("parse clamped max delay");
+
+            let config = server.login_throttle_config();
+            assert_eq!(config.base_delay, Duration::from_secs(20));
+            assert_eq!(config.max_delay, Duration::from_secs(20));
+        }
+
+        #[test]
+        fn zero_values_are_rejected() {
+            for flag in [
+                "--server-login-throttle-threshold",
+                "--server-login-throttle-base-delay-seconds",
+                "--server-login-throttle-max-delay-seconds",
+                "--server-login-throttle-window-seconds",
+            ] {
+                assert!(
+                    parse(["ferriskey", flag, "0"]).is_err(),
+                    "{flag}=0 must be rejected"
+                );
+            }
+        }
+
+        #[test]
+        fn values_above_duration_limits_are_rejected() {
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-login-throttle-base-delay-seconds",
+                    "86401"
+                ])
+                .is_err()
+            );
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-login-throttle-max-delay-seconds",
+                    "86401"
+                ])
+                .is_err()
+            );
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-login-throttle-window-seconds",
+                    "604801"
+                ])
+                .is_err()
+            );
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-login-throttle-max-delay-seconds",
+                    "86400"
+                ])
+                .is_ok()
+            );
+            assert!(
+                parse([
+                    "ferriskey",
+                    "--server-login-throttle-window-seconds",
+                    "604800"
+                ])
+                .is_ok()
+            );
         }
     }
 }
