@@ -86,10 +86,10 @@ pub async fn update_client(
                     require_pkce: payload.require_pkce,
                     require_pushed_authorization_requests: payload
                         .require_pushed_authorization_requests,
-                    access_token_lifetime: payload.access_token_lifetime,
-                    refresh_token_lifetime: payload.refresh_token_lifetime,
-                    id_token_lifetime: payload.id_token_lifetime,
-                    temporary_token_lifetime: payload.temporary_token_lifetime,
+                    access_token_lifetime: payload.access_token_lifetime.map(Some),
+                    refresh_token_lifetime: payload.refresh_token_lifetime.map(Some),
+                    id_token_lifetime: payload.id_token_lifetime.map(Some),
+                    temporary_token_lifetime: payload.temporary_token_lifetime.map(Some),
                     backchannel_logout_uri: payload.backchannel_logout_uri,
                     backchannel_logout_session_required: payload
                         .backchannel_logout_session_required,
@@ -103,6 +103,8 @@ pub async fn update_client(
                     certificate_subject: payload.certificate_subject,
                     tls_client_certificate_bound_access_tokens: payload
                         .tls_client_certificate_bound_access_tokens,
+                    secret_lifetime_secs: None,
+                    secret_expires_at: None,
                 },
             },
         )

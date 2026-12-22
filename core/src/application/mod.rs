@@ -310,16 +310,6 @@ pub async fn create_service_with_secrets(
             token_state_feed,
         );
     }
-    let cached_realm = CachedRealmRepository::new(
-        PostgresRealmRepository::new(postgres.get_db()),
-        config_cache_ttl,
-    );
-    let realm_caches = cached_realm.caches();
-    let realm = Arc::new(InvalidatingRealmRepository::new(
-        cached_realm,
-        token_state.clone(),
-    ));
-    let authz = Arc::new(PostgresAuthzRepository::new(postgres.get_db()));
     let cached_client = CachedClientRepository::new(
         PostgresClientRepository::with_cipher(postgres.get_db(), secret_cipher.clone()),
         config_cache_ttl,
@@ -329,6 +319,17 @@ pub async fn create_service_with_secrets(
         cached_client,
         token_state.clone(),
     ));
+    let cached_realm = CachedRealmRepository::new(
+        PostgresRealmRepository::new(postgres.get_db()),
+        config_cache_ttl,
+    )
+    .with_client_caches(client_caches.clone());
+    let realm_caches = cached_realm.caches();
+    let realm = Arc::new(InvalidatingRealmRepository::new(
+        cached_realm,
+        token_state.clone(),
+    ));
+    let authz = Arc::new(PostgresAuthzRepository::new(postgres.get_db()));
     let user_store = Arc::new(PostgresUserRepository::new(postgres.get_db()));
     let user = Arc::new(CachedUserRepository::new(
         Arc::clone(&user_store),
@@ -1260,6 +1261,8 @@ mod tests {
                     public_client: true,
                     realm_id: realm.id,
                     secret: None,
+                    secret_expires_at: None,
+                    secret_lifetime_secs: None,
                     service_account_enabled: false,
                     require_pkce: false,
                     consent_required: false,
@@ -1349,6 +1352,7 @@ mod tests {
                     jwks_uri: None,
                     certificate_subject: None,
                     tls_client_certificate_bound_access_tokens: false,
+                    secret_lifetime_secs: None,
                 },
             )
             .await

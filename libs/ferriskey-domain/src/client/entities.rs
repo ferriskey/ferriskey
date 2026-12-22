@@ -157,6 +157,11 @@ pub struct Client {
     pub enabled: bool,
     pub client_id: String,
     pub secret: Option<Masked<String>>,
+    /// When the current client secret expires. `None` means it does not expire.
+    pub secret_expires_at: Option<DateTime<Utc>>,
+    /// Per-client secret lifetime override in seconds.
+    /// `None` inherits the realm policy; `Some(0)` disables expiry; `Some(n)` sets a custom lifetime.
+    pub secret_lifetime_secs: Option<i64>,
     pub previous_secret: Option<PreviousClientSecret>,
     pub realm_id: RealmId,
     pub protocol: AuthProtocol,
@@ -233,6 +238,15 @@ impl Client {
         self.secret.as_ref().map(|secret| secret.expose().as_str())
     }
 
+    pub fn is_secret_expired_at(&self, now: DateTime<Utc>) -> bool {
+        self.secret_expires_at
+            .is_some_and(|expires_at| expires_at <= now)
+    }
+
+    pub fn is_current_secret_valid_at(&self, now: DateTime<Utc>) -> bool {
+        !self.is_secret_expired_at(now)
+    }
+
     pub fn key_source(&self) -> Option<ClientKeySource<'_>> {
         match (&self.jwks, &self.jwks_uri) {
             (Some(jwks), _) => Some(ClientKeySource::Inline(jwks)),
@@ -252,6 +266,8 @@ impl Client {
             enabled: config.enabled,
             client_id: config.client_id,
             secret: config.secret.map(Masked::new),
+            secret_expires_at: None,
+            secret_lifetime_secs: None,
             previous_secret: None,
             realm_id: config.realm_id,
             protocol: config.protocol,
@@ -296,6 +312,8 @@ impl Client {
             enabled: true,
             client_id: client_id.clone(),
             secret: Some(Masked::new(generate_random_string())),
+            secret_expires_at: None,
+            secret_lifetime_secs: None,
             previous_secret: None,
             realm_id,
             protocol: AuthProtocol::OpenIdConnect,

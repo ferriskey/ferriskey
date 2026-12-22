@@ -49,6 +49,9 @@ pub struct Model {
     pub certificate_subject_kind: Option<String>,
     pub certificate_subject_value: Option<String>,
     pub tls_client_certificate_bound_access_tokens: bool,
+    pub secret_expires_at: Option<DateTimeWithTimeZone>,
+    pub secret_lifetime_secs: Option<i64>,
+    pub secret_expired_event_at: Option<DateTimeWithTimeZone>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -89,6 +92,9 @@ pub enum Column {
     CertificateSubjectKind,
     CertificateSubjectValue,
     TlsClientCertificateBoundAccessTokens,
+    SecretExpiresAt,
+    SecretLifetimeSecs,
+    SecretExpiredEventAt,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -162,6 +168,9 @@ impl ColumnTrait for Column {
             Self::CertificateSubjectKind => ColumnType::Text.def().null(),
             Self::CertificateSubjectValue => ColumnType::Text.def().null(),
             Self::TlsClientCertificateBoundAccessTokens => ColumnType::Boolean.def(),
+            Self::SecretExpiresAt => ColumnType::TimestampWithTimeZone.def().null(),
+            Self::SecretLifetimeSecs => ColumnType::BigInteger.def().null(),
+            Self::SecretExpiredEventAt => ColumnType::TimestampWithTimeZone.def().null(),
         }
     }
 }

@@ -40,7 +40,10 @@ use crate::domain::{
 use crate::entity::{clients, redirect_uris};
 use crate::infrastructure::pagination::{SortColumn, contains, paginate, within_naive};
 use crate::infrastructure::user::repository::insert_user;
-use ferriskey_domain::client::commands::SecretRotation;
+use ferriskey_domain::client::commands::{
+    ExpiredSecretKind, SecretGracePeriod, SecretRotation, compute_previous_secret_expires_at,
+    effective_secret_lifetime_secs,
+};
 use sea_orm::SqlErr;
 
 impl SortColumn<clients::Entity> for ClientSortField {
@@ -244,8 +247,9 @@ impl PostgresClientRepository {
     fn build_client_active_model(
         &self,
         data: CreateClientRequest,
+        now: DateTime<Utc>,
+        secret_expires_at: Option<DateTime<Utc>>,
     ) -> Result<(Uuid, String, ActiveModel), CoreError> {
-        let (now, _) = generate_timestamp();
         let client_id_for_error = data.client_id.clone();
 
         let id = data.id.unwrap_or_else(generate_uuid_v7);
@@ -255,6 +259,9 @@ impl PostgresClientRepository {
             name: Set(data.name),
             client_id: Set(data.client_id),
             secret: Set(self.seal_secret(id, data.secret)?),
+            secret_expires_at: Set(secret_expires_at.map(|dt| dt.fixed_offset())),
+            secret_lifetime_secs: Set(data.secret_lifetime_secs),
+            secret_expired_event_at: Set(None),
             enabled: Set(data.enabled),
             protocol: Set(data.protocol.to_string()),
             public_client: Set(data.public_client),
@@ -347,6 +354,42 @@ impl PostgresClientRepository {
         Ok(Client::from(model))
     }
 
+    /// Reads the authoritative realm client secret lifetime and default grace
+    /// period directly from PostgreSQL under a `FOR SHARE` row lock, bypassing
+    /// any in-memory realm settings cache and serializing against concurrent
+    /// realm policy updates (`FOR UPDATE` in `PostgresRealmRepository`).
+    async fn lock_realm_secret_policy(
+        txn: &sea_orm::DatabaseTransaction,
+        realm_id: RealmId,
+    ) -> Result<(Option<i64>, Option<i64>), CoreError> {
+        let row = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT client_secret_lifetime_secs, client_secret_default_grace_secs \
+                 FROM realm_settings WHERE realm_id = $1 FOR SHARE",
+                [Uuid::from(realm_id).into()],
+            ))
+            .await
+            .map_err(|e| {
+                error!("failed to lock realm secret policy: {:?}", e);
+                CoreError::InternalServerError
+            })?;
+
+        let Some(row) = row else {
+            return Ok((None, None));
+        };
+
+        let read = |e: sea_orm::DbErr| CoreError::Database(e.to_string());
+        let lifetime = row
+            .try_get::<Option<i64>>("", "client_secret_lifetime_secs")
+            .map_err(read)?;
+        let default_grace = row
+            .try_get::<Option<i64>>("", "client_secret_default_grace_secs")
+            .map_err(read)?;
+
+        Ok((lifetime, default_grace))
+    }
+
     /// Every field but the secrets, which are never opened: a stored one reads as an
     /// empty placeholder, so the client still shows one is configured. For listing and
     /// for the result of an edit, which only reach the API (where the secret always
@@ -365,12 +408,33 @@ impl PostgresClientRepository {
 
 impl ClientRepository for PostgresClientRepository {
     async fn create_client(&self, data: CreateClientRequest) -> Result<Client, CoreError> {
-        let (_, client_id_for_error, payload) = self.build_client_active_model(data)?;
+        let transaction = self.db.begin().await.map_err(|e| {
+            error!("failed to begin client creation transaction: {:?}", e);
+            CoreError::InternalServerError
+        })?;
+        let (now, _) = generate_timestamp();
+
+        let secret_expires_at = if !data.public_client && data.secret.is_some() {
+            let (realm_lifetime, _) =
+                Self::lock_realm_secret_policy(&transaction, data.realm_id).await?;
+            effective_secret_lifetime_secs(data.secret_lifetime_secs, realm_lifetime)
+                .map(|secs| now + chrono::Duration::seconds(secs))
+        } else {
+            None
+        };
+
+        let (_, client_id_for_error, payload) =
+            self.build_client_active_model(data, now, secret_expires_at)?;
 
         let client = payload
-            .insert(&self.db)
+            .insert(&transaction)
             .await
             .map_err(|e| map_client_insert_error(e, client_id_for_error))?;
+
+        transaction.commit().await.map_err(|e| {
+            error!("failed to commit client creation transaction: {:?}", e);
+            CoreError::InternalServerError
+        })?;
 
         self.client_of(client)
     }
@@ -380,9 +444,6 @@ impl ClientRepository for PostgresClientRepository {
         data: CreateClientRequest,
         mut service_account: CreateUserRequest,
     ) -> Result<Client, CoreError> {
-        let (id, client_id_for_error, payload) = self.build_client_active_model(data)?;
-        service_account.client_id = Some(id);
-
         let transaction = self.db.begin().await.map_err(|e| {
             error!(
                 "Failed to begin transaction for client creation with service account: {}",
@@ -390,6 +451,20 @@ impl ClientRepository for PostgresClientRepository {
             );
             CoreError::InternalServerError
         })?;
+        let (now, _) = generate_timestamp();
+
+        let secret_expires_at = if !data.public_client && data.secret.is_some() {
+            let (realm_lifetime, _) =
+                Self::lock_realm_secret_policy(&transaction, data.realm_id).await?;
+            effective_secret_lifetime_secs(data.secret_lifetime_secs, realm_lifetime)
+                .map(|secs| now + chrono::Duration::seconds(secs))
+        } else {
+            None
+        };
+
+        let (id, client_id_for_error, payload) =
+            self.build_client_active_model(data, now, secret_expires_at)?;
+        service_account.client_id = Some(id);
 
         let client = payload
             .insert(&transaction)
@@ -521,6 +596,17 @@ impl ClientRepository for PostgresClientRepository {
             .begin()
             .await
             .map_err(|_| CoreError::InternalServerError)?;
+
+        // Lock realm_settings FOR SHARE before clients FOR UPDATE to match the
+        // lock order of realm policy updates and read the authoritative policy.
+        let realm_secret_lifetime = if data.secret_lifetime_secs.is_some() {
+            let (lifetime, _) =
+                Self::lock_realm_secret_policy(&transaction, client.get().realm_id).await?;
+            lifetime
+        } else {
+            None
+        };
+
         let client = ClientEntity::find()
             .filter(crate::entity::clients::Column::Id.eq(client.get().id))
             .filter(crate::entity::clients::Column::RealmId.eq(Uuid::from(client.get().realm_id)))
@@ -535,6 +621,11 @@ impl ClientRepository for PostgresClientRepository {
             data.merged_auth(&stored).validate(stored.public_client)?;
         }
 
+        let now = Utc::now();
+        let is_confidential_with_secret = !client.public_client && client.secret.is_some();
+        let existing_secret_expires_at = client.secret_expires_at.map(|dt| dt.with_timezone(&Utc));
+        let already_expired = existing_secret_expires_at.is_some_and(|exp| exp <= now);
+        let existing_previous_expires_at = client.previous_secret_expires_at;
         let mut client: ActiveModel = client.into();
         client.name = match data.name {
             Some(name) => Set(name),
@@ -613,10 +704,73 @@ impl ClientRepository for PostgresClientRepository {
             client.tls_client_certificate_bound_access_tokens = Set(bound);
         }
 
-        client.access_token_lifetime_secs = Set(data.access_token_lifetime.map(|v| v as i32));
-        client.refresh_token_lifetime_secs = Set(data.refresh_token_lifetime.map(|v| v as i32));
-        client.id_token_lifetime_secs = Set(data.id_token_lifetime.map(|v| v as i32));
-        client.temporary_token_lifetime_secs = Set(data.temporary_token_lifetime.map(|v| v as i32));
+        if let Some(secret_lifetime_secs) = data.secret_lifetime_secs {
+            client.secret_lifetime_secs = Set(secret_lifetime_secs);
+
+            // Recompute expiry authoritatively from DB realm policy, while
+            // never resurrecting an already-expired secret via PATCH.
+            if is_confidential_with_secret && !already_expired {
+                match effective_secret_lifetime_secs(secret_lifetime_secs, realm_secret_lifetime) {
+                    None => {
+                        client.secret_expires_at = Set(None);
+                        client.secret_expired_event_at = Set(None);
+                    }
+                    Some(secs) => {
+                        let candidate = now + chrono::Duration::seconds(secs);
+                        if existing_secret_expires_at.is_none_or(|existing| existing > candidate) {
+                            client.secret_expires_at = Set(Some(candidate.fixed_offset()));
+                            client.secret_expired_event_at = Set(None);
+                            if let Some(prev_exp) = existing_previous_expires_at
+                                && prev_exp.and_utc() > candidate
+                            {
+                                client.previous_secret_expires_at =
+                                    Set(Some(candidate.naive_utc()));
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(secret_expires_at) = data.secret_expires_at
+            && !already_expired
+        {
+            client.secret_expires_at = Set(secret_expires_at.map(|dt| dt.fixed_offset()));
+            client.secret_expired_event_at = Set(None);
+            if let (Some(new_exp), Some(prev_exp)) =
+                (secret_expires_at, existing_previous_expires_at)
+                && prev_exp.and_utc() > new_exp
+            {
+                client.previous_secret_expires_at = Set(Some(new_exp.naive_utc()));
+            }
+        }
+
+        if let Some(lifetime) = data.access_token_lifetime {
+            let secs = lifetime
+                .map(i32::try_from)
+                .transpose()
+                .map_err(|_| CoreError::Invalid)?;
+            client.access_token_lifetime_secs = Set(secs);
+        }
+        if let Some(lifetime) = data.refresh_token_lifetime {
+            let secs = lifetime
+                .map(i32::try_from)
+                .transpose()
+                .map_err(|_| CoreError::Invalid)?;
+            client.refresh_token_lifetime_secs = Set(secs);
+        }
+        if let Some(lifetime) = data.id_token_lifetime {
+            let secs = lifetime
+                .map(i32::try_from)
+                .transpose()
+                .map_err(|_| CoreError::Invalid)?;
+            client.id_token_lifetime_secs = Set(secs);
+        }
+        if let Some(lifetime) = data.temporary_token_lifetime {
+            let secs = lifetime
+                .map(i32::try_from)
+                .transpose()
+                .map_err(|_| CoreError::Invalid)?;
+            client.temporary_token_lifetime_secs = Set(secs);
+        }
 
         client.maintenance_enabled = match data.maintenance_enabled {
             Some(enabled) => Set(Some(enabled)),
@@ -667,13 +821,18 @@ impl ClientRepository for PostgresClientRepository {
         &self,
         client: &Scoped<Client>,
         new_secret: String,
-        grace_period: Option<chrono::Duration>,
+        grace_period: SecretGracePeriod,
     ) -> Result<SecretRotation, CoreError> {
         let id = client.get().id;
         let transaction = self.db.begin().await.map_err(|e| {
             error!("failed to begin a client secret rotation: {:?}", e);
             CoreError::InternalServerError
         })?;
+
+        // Lock realm_settings FOR SHARE before locking the client row FOR UPDATE
+        // so lock ordering matches realm policy updates and reads are authoritative.
+        let (realm_secret_lifetime_secs, realm_default_grace_secs) =
+            Self::lock_realm_secret_policy(&transaction, client.get().realm_id).await?;
 
         let row = ClientEntity::find()
             .filter(clients::Column::Id.eq(id))
@@ -685,17 +844,44 @@ impl ClientRepository for PostgresClientRepository {
             .ok_or(CoreError::NotFound)?;
 
         let now = Utc::now();
-        let replaced_expired = match (&row.previous_secret, row.previous_secret_expires_at) {
-            (Some(_), Some(expired_at)) if expired_at.and_utc() <= now => {
-                Some(ExpiredClientSecret {
-                    client_id: id,
-                    realm_id: RealmId::from(row.realm_id),
-                    expired_at: expired_at.and_utc(),
-                })
-            }
-            _ => None,
-        };
-        let previous_expires_at = grace_period.map(|grace| now + grace);
+        let mut replaced_expired = Vec::new();
+        if let (Some(_), Some(expired_at)) = (&row.previous_secret, row.previous_secret_expires_at)
+            && expired_at.and_utc() <= now
+        {
+            replaced_expired.push(ExpiredClientSecret {
+                client_id: id,
+                realm_id: RealmId::from(row.realm_id),
+                expired_at: expired_at.and_utc(),
+                kind: ExpiredSecretKind::Previous,
+            });
+        }
+
+        let old_current_expires_at = row
+            .secret_expires_at
+            .map(|expires_at| expires_at.with_timezone(&Utc));
+        if let Some(expired_at) = old_current_expires_at
+            && expired_at <= now
+            && row.secret_expired_event_at.is_none()
+        {
+            replaced_expired.push(ExpiredClientSecret {
+                client_id: id,
+                realm_id: RealmId::from(row.realm_id),
+                expired_at,
+                kind: ExpiredSecretKind::Current,
+            });
+        }
+
+        let new_secret_expires_at =
+            effective_secret_lifetime_secs(row.secret_lifetime_secs, realm_secret_lifetime_secs)
+                .map(|secs| now + chrono::Duration::seconds(secs));
+
+        let resolved_grace = grace_period.resolve(realm_default_grace_secs);
+        let previous_expires_at = compute_previous_secret_expires_at(
+            now,
+            resolved_grace,
+            old_current_expires_at,
+            new_secret_expires_at,
+        );
 
         let current = row
             .secret
@@ -711,6 +897,8 @@ impl ClientRepository for PostgresClientRepository {
 
         let mut active = row.into_active_model();
         active.secret = Set(self.seal_secret(id, Some(new_secret))?);
+        active.secret_expires_at = Set(new_secret_expires_at.map(|dt| dt.fixed_offset()));
+        active.secret_expired_event_at = Set(None);
         active.previous_secret = Set(previous.as_ref().map(|(secret, _)| secret.clone()));
         active.previous_secret_expires_at =
             Set(previous.map(|(_, expires_at)| expires_at.naive_utc()));
@@ -790,9 +978,131 @@ impl ClientRepository for PostgresClientRepository {
                     client_id: row.try_get("", "id").map_err(read)?,
                     realm_id: RealmId::from(row.try_get::<Uuid>("", "realm_id").map_err(read)?),
                     expired_at: expired_at.and_utc(),
+                    kind: ExpiredSecretKind::Previous,
                 })
             })
             .collect()
+    }
+
+    async fn expire_current_secrets(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<ExpiredClientSecret>, CoreError> {
+        let rows = self
+            .db
+            .query_all_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "WITH due AS (\
+                     SELECT id, realm_id, secret_expires_at AS expired_at FROM clients \
+                     WHERE secret IS NOT NULL \
+                       AND public_client = false \
+                       AND secret_expires_at IS NOT NULL \
+                       AND secret_expires_at <= $1 \
+                       AND secret_expired_event_at IS NULL \
+                     FOR UPDATE), \
+                 marked AS (\
+                     UPDATE clients SET secret_expired_event_at = $1 \
+                     FROM due WHERE clients.id = due.id RETURNING clients.id) \
+                 SELECT due.id, due.realm_id, due.expired_at FROM due JOIN marked ON marked.id = due.id",
+                [now.fixed_offset().into()],
+            ))
+            .await
+            .map_err(|e| {
+                error!("failed to expire current client secrets: {:?}", e);
+                CoreError::InternalServerError
+            })?;
+
+        rows.into_iter()
+            .map(|row| {
+                let read = |e: sea_orm::DbErr| CoreError::Database(e.to_string());
+                let expired_at: chrono::DateTime<chrono::FixedOffset> =
+                    row.try_get("", "expired_at").map_err(read)?;
+                Ok(ExpiredClientSecret {
+                    client_id: row.try_get("", "id").map_err(read)?,
+                    realm_id: RealmId::from(row.try_get::<Uuid>("", "realm_id").map_err(read)?),
+                    expired_at: expired_at.with_timezone(&Utc),
+                    kind: ExpiredSecretKind::Current,
+                })
+            })
+            .collect()
+    }
+
+    async fn mark_current_secret_expired(
+        &self,
+        realm_id: RealmId,
+        client_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ExpiredClientSecret>, CoreError> {
+        let row = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE clients \
+                 SET secret_expired_event_at = $3 \
+                 WHERE id = $1 \
+                   AND realm_id = $2 \
+                   AND secret IS NOT NULL \
+                   AND public_client = false \
+                   AND secret_expires_at IS NOT NULL \
+                   AND secret_expires_at <= $3 \
+                   AND secret_expired_event_at IS NULL \
+                 RETURNING id, realm_id, secret_expires_at AS expired_at",
+                [
+                    client_id.into(),
+                    Uuid::from(realm_id).into(),
+                    now.fixed_offset().into(),
+                ],
+            ))
+            .await
+            .map_err(|e| {
+                error!("failed to mark current client secret expired: {:?}", e);
+                CoreError::InternalServerError
+            })?;
+
+        row.map(|row| {
+            let read = |e: sea_orm::DbErr| CoreError::Database(e.to_string());
+            let expired_at: chrono::DateTime<chrono::FixedOffset> =
+                row.try_get("", "expired_at").map_err(read)?;
+            Ok(ExpiredClientSecret {
+                client_id: row.try_get("", "id").map_err(read)?,
+                realm_id: RealmId::from(row.try_get::<Uuid>("", "realm_id").map_err(read)?),
+                expired_at: expired_at.with_timezone(&Utc),
+                kind: ExpiredSecretKind::Current,
+            })
+        })
+        .transpose()
+    }
+
+    async fn unmark_current_secret_expired(
+        &self,
+        realm_id: RealmId,
+        client_id: Uuid,
+        marked_at: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE clients \
+                 SET secret_expired_event_at = NULL \
+                 WHERE id = $1 \
+                   AND realm_id = $2 \
+                   AND secret_expired_event_at = $3",
+                [
+                    client_id.into(),
+                    Uuid::from(realm_id).into(),
+                    marked_at.fixed_offset().into(),
+                ],
+            ))
+            .await
+            .map_err(|e| {
+                error!(
+                    "failed to roll back current client secret expiry marker: {:?}",
+                    e
+                );
+                CoreError::InternalServerError
+            })?;
+
+        Ok(())
     }
 
     async fn count_by_source(
@@ -1120,6 +1430,8 @@ mod sealed_secret_tests {
             name: client_id.to_string(),
             client_id: client_id.to_string(),
             secret: Some(secret.to_string()),
+            secret_expires_at: None,
+            secret_lifetime_secs: None,
             enabled: true,
             protocol: AuthProtocol::OpenIdConnect,
             public_client: false,
@@ -1295,6 +1607,8 @@ mod sealed_secret_tests {
                     jwks_uri: None,
                     certificate_subject: None,
                     tls_client_certificate_bound_access_tokens: None,
+                    secret_lifetime_secs: None,
+                    secret_expires_at: None,
                 },
             )
             .await
@@ -1332,6 +1646,8 @@ mod secret_rotation_tests {
             name: client_id.to_string(),
             client_id: client_id.to_string(),
             secret: Some("first-secret".to_string()),
+            secret_expires_at: None,
+            secret_lifetime_secs: None,
             enabled: true,
             protocol: AuthProtocol::OpenIdConnect,
             public_client: false,
@@ -1389,6 +1705,8 @@ mod secret_rotation_tests {
             jwks_uri: None,
             certificate_subject: None,
             tls_client_certificate_bound_access_tokens: None,
+            secret_lifetime_secs: None,
+            secret_expires_at: None,
         }
     }
 
@@ -1469,7 +1787,7 @@ mod secret_rotation_tests {
             .rotate_secret(
                 &client,
                 "second-secret".to_string(),
-                Some(Duration::hours(1)),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
             )
             .await
             .expect("rotate")
@@ -1503,7 +1821,7 @@ mod secret_rotation_tests {
             .rotate_secret(
                 &client,
                 "second-secret".to_string(),
-                Some(Duration::hours(1)),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
             )
             .await
             .expect("rotate")
@@ -1548,7 +1866,11 @@ mod secret_rotation_tests {
         let (repository, schema, client) = seeded("backend").await;
 
         let rotated = repository
-            .rotate_secret(&client, "second-secret".to_string(), None)
+            .rotate_secret(
+                &client,
+                "second-secret".to_string(),
+                SecretGracePeriod::Explicit(None),
+            )
             .await
             .expect("rotate")
             .client;
@@ -1569,7 +1891,7 @@ mod secret_rotation_tests {
             .rotate_secret(
                 &client,
                 "second-secret".to_string(),
-                Some(Duration::hours(1)),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
             )
             .await
             .expect("first rotation");
@@ -1578,7 +1900,7 @@ mod secret_rotation_tests {
             .rotate_secret(
                 &client,
                 "third-secret".to_string(),
-                Some(Duration::hours(1)),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
             )
             .await
             .expect("second rotation")
@@ -1603,7 +1925,7 @@ mod secret_rotation_tests {
             .rotate_secret(
                 &client,
                 "second-secret".to_string(),
-                Some(Duration::hours(1)),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
             )
             .await
             .expect("rotate");
@@ -1646,11 +1968,19 @@ mod secret_rotation_tests {
             .expect("in realm");
         let now = Utc::now();
         repository
-            .rotate_secret(&ended, "next".to_string(), Some(Duration::minutes(1)))
+            .rotate_secret(
+                &ended,
+                "next".to_string(),
+                SecretGracePeriod::Explicit(Some(Duration::minutes(1))),
+            )
             .await
             .expect("rotate the first");
         repository
-            .rotate_secret(&running, "next".to_string(), Some(Duration::hours(2)))
+            .rotate_secret(
+                &running,
+                "next".to_string(),
+                SecretGracePeriod::Explicit(Some(Duration::hours(2))),
+            )
             .await
             .expect("rotate the second");
 
@@ -1703,7 +2033,7 @@ mod secret_rotation_tests {
             .rotate_secret(
                 &client,
                 "second-secret".to_string(),
-                Some(Duration::hours(1)),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
             )
             .await
             .expect("rotate");
@@ -1731,7 +2061,7 @@ mod secret_rotation_tests {
             .rotate_secret(
                 &client,
                 "second-secret".to_string(),
-                Some(Duration::hours(1)),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
             )
             .await
             .expect("first rotation");
@@ -1741,23 +2071,30 @@ mod secret_rotation_tests {
             .rotate_secret(
                 &client,
                 "third-secret".to_string(),
-                Some(Duration::hours(1)),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
             )
             .await
             .expect("second rotation");
 
         let expired = rotation
             .replaced_expired
+            .into_iter()
+            .next()
             .expect("the ended secret is reported");
         assert_eq!(expired.client_id, client.get().id);
         assert_eq!(expired.realm_id, schema.realm.id());
+        assert_eq!(expired.kind, ExpiredSecretKind::Previous);
         assert!(expired.expired_at < Utc::now());
 
         let again = repository
-            .rotate_secret(&client, "fourth-secret".to_string(), None)
+            .rotate_secret(
+                &client,
+                "fourth-secret".to_string(),
+                SecretGracePeriod::Explicit(None),
+            )
             .await
             .expect("third rotation");
-        assert!(again.replaced_expired.is_none());
+        assert!(again.replaced_expired.is_empty());
     }
 
     #[tokio::test]
@@ -1768,7 +2105,7 @@ mod secret_rotation_tests {
             .rotate_secret(
                 &client,
                 "second-secret".to_string(),
-                Some(Duration::hours(1)),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
             )
             .await
             .expect("rotate");
@@ -1796,7 +2133,7 @@ mod secret_rotation_tests {
             .rotate_secret(
                 &client,
                 "second-secret".to_string(),
-                Some(Duration::hours(1)),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
             )
             .await
             .expect("rotate");
@@ -1851,5 +2188,79 @@ mod secret_rotation_tests {
         )
         .expect_err("256-char envelope must be rejected");
         assert!(matches!(err, CoreError::InvalidInitialClientSecret(_)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn rotating_clamps_previous_secret_grace_to_old_secret_expiry() {
+        let (repository, schema, client) = seeded("backend").await;
+        let old_expires_at = Utc::now() + Duration::seconds(60);
+        sqlx::query("UPDATE clients SET secret_expires_at = $1 WHERE id = $2")
+            .bind(old_expires_at)
+            .bind(client.get().id)
+            .execute(&schema.pool)
+            .await
+            .expect("set short expiry on current secret");
+
+        let rotated = repository
+            .rotate_secret(
+                &client,
+                "second-secret".to_string(),
+                SecretGracePeriod::Explicit(Some(Duration::hours(1))),
+            )
+            .await
+            .expect("rotate")
+            .client;
+
+        let previous = rotated
+            .previous_secret
+            .expect("previous secret kept during remaining validity");
+        assert!(
+            previous.expires_at <= old_expires_at + Duration::seconds(1),
+            "previous secret grace {} must not outlive original expiry {}",
+            previous.expires_at,
+            old_expires_at
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn unmarking_current_secret_expired_allows_retry() {
+        let (repository, schema, client) = seeded("backend").await;
+        let past = Utc::now() - Duration::minutes(5);
+        sqlx::query("UPDATE clients SET secret_expires_at = $1 WHERE id = $2")
+            .bind(past)
+            .bind(client.get().id)
+            .execute(&schema.pool)
+            .await
+            .expect("expire current secret");
+
+        let marked_at = Utc::now();
+        let first = repository
+            .mark_current_secret_expired(schema.realm.id(), client.get().id, marked_at)
+            .await
+            .expect("first mark");
+        assert!(first.is_some());
+
+        let second = repository
+            .mark_current_secret_expired(schema.realm.id(), client.get().id, marked_at)
+            .await
+            .expect("second mark before unmark");
+        assert!(second.is_none());
+
+        repository
+            .unmark_current_secret_expired(schema.realm.id(), client.get().id, marked_at)
+            .await
+            .expect("unmark");
+
+        let retried = repository
+            .mark_current_secret_expired(
+                schema.realm.id(),
+                client.get().id,
+                marked_at + Duration::seconds(1),
+            )
+            .await
+            .expect("retry mark after rollback");
+        assert!(retried.is_some());
     }
 }

@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::certificate::CertificateSubject;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -18,6 +19,8 @@ pub struct CreateClientRequest {
     pub name: String,
     pub client_id: String,
     pub secret: Option<String>,
+    pub secret_expires_at: Option<DateTime<Utc>>,
+    pub secret_lifetime_secs: Option<i64>,
     pub enabled: bool,
     pub protocol: AuthProtocol,
     pub public_client: bool,
@@ -87,6 +90,8 @@ impl CreateClientRequest {
             protocol: AuthProtocol::OpenIdConnect,
             public_client: true,
             secret: None,
+            secret_expires_at: None,
+            secret_lifetime_secs: None,
             service_account_enabled: false,
             require_pkce: false,
             consent_required: false,
@@ -109,10 +114,14 @@ pub struct UpdateClientRequest {
     pub require_pushed_authorization_requests: Option<bool>,
     pub backchannel_logout_uri: Option<Option<String>>,
     pub backchannel_logout_session_required: Option<bool>,
-    pub access_token_lifetime: Option<i64>,
-    pub refresh_token_lifetime: Option<i64>,
-    pub id_token_lifetime: Option<i64>,
-    pub temporary_token_lifetime: Option<i64>,
+    #[serde(default)]
+    pub access_token_lifetime: Option<Option<i64>>,
+    #[serde(default)]
+    pub refresh_token_lifetime: Option<Option<i64>>,
+    #[serde(default)]
+    pub id_token_lifetime: Option<Option<i64>>,
+    #[serde(default)]
+    pub temporary_token_lifetime: Option<Option<i64>>,
     pub maintenance_enabled: Option<bool>,
     pub maintenance_reason: Option<Option<String>>,
     pub maintenance_session_strategy: Option<MaintenanceSessionStrategy>,
@@ -122,6 +131,10 @@ pub struct UpdateClientRequest {
     pub jwks_uri: Option<Option<String>>,
     pub certificate_subject: Option<Option<CertificateSubject>>,
     pub tls_client_certificate_bound_access_tokens: Option<bool>,
+    #[serde(default)]
+    pub secret_lifetime_secs: Option<Option<i64>>,
+    #[serde(default)]
+    pub secret_expires_at: Option<Option<DateTime<Utc>>>,
 }
 
 impl UpdateClientRequest {
@@ -130,6 +143,7 @@ impl UpdateClientRequest {
             || self.jwks.is_some()
             || self.jwks_uri.is_some()
             || self.certificate_subject.is_some()
+            || self.secret_lifetime_secs.is_some()
     }
 
     /// The authentication settings `client` would have once this update applies.

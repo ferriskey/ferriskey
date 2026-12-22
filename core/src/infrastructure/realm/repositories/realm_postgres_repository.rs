@@ -1,6 +1,6 @@
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, EntityTrait,
-    QueryFilter, QueryTrait, Select, TransactionTrait,
+    QueryFilter, QuerySelect, QueryTrait, Select, TransactionTrait, sea_query::Expr,
 };
 
 use crate::{
@@ -294,10 +294,19 @@ impl RealmRepository for PostgresRealmRepository {
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
+        client_secret_lifetime_secs: Option<Option<i64>>,
+        client_secret_default_grace_secs: Option<Option<i64>>,
     ) -> Result<RealmSetting, CoreError> {
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+
         let realm_setting = crate::entity::realm_settings::Entity::find()
             .filter(crate::entity::realm_settings::Column::RealmId.eq::<Uuid>(realm_id.into()))
-            .one(&self.db)
+            .lock_exclusive()
+            .one(&txn)
             .await
             .map_err(|_| CoreError::InternalServerError)?
             .ok_or(CoreError::NotFound)?;
@@ -468,12 +477,12 @@ impl RealmRepository for PostgresRealmRepository {
                 Set(serde_json::to_value(&acr_loa_map)
                     .map_err(|_| CoreError::InternalServerError)?);
         }
-
-        let txn = self
-            .db
-            .begin()
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
+        if let Some(lifetime_secs) = client_secret_lifetime_secs {
+            realm_setting.client_secret_lifetime_secs = Set(lifetime_secs);
+        }
+        if let Some(grace_secs) = client_secret_default_grace_secs {
+            realm_setting.client_secret_default_grace_secs = Set(grace_secs);
+        }
 
         let realm_setting = realm_setting
             .update(&txn)
@@ -491,6 +500,37 @@ impl RealmRepository for PostgresRealmRepository {
                 .exec(&txn)
                 .await
                 .map_err(|_| CoreError::InternalServerError)?;
+        }
+
+        if let Some(Some(lifetime_secs)) = client_secret_lifetime_secs
+            && lifetime_secs > 0
+        {
+            let now = Utc::now();
+            let expires_at = now + chrono::Duration::seconds(lifetime_secs);
+            crate::entity::clients::Entity::update_many()
+                .col_expr(
+                    crate::entity::clients::Column::SecretExpiresAt,
+                    Expr::value(Some(expires_at.fixed_offset())),
+                )
+                .col_expr(
+                    crate::entity::clients::Column::SecretExpiredEventAt,
+                    Expr::value(Option::<chrono::DateTime<chrono::FixedOffset>>::None),
+                )
+                .col_expr(
+                    crate::entity::clients::Column::UpdatedAt,
+                    Expr::value(now.naive_utc()),
+                )
+                .filter(crate::entity::clients::Column::RealmId.eq::<Uuid>(realm_id.into()))
+                .filter(crate::entity::clients::Column::PublicClient.eq(false))
+                .filter(crate::entity::clients::Column::Secret.is_not_null())
+                .filter(crate::entity::clients::Column::SecretLifetimeSecs.is_null())
+                .filter(crate::entity::clients::Column::SecretExpiresAt.is_null())
+                .exec(&txn)
+                .await
+                .map_err(|e| {
+                    error!("failed to backfill client secret expiry for realm: {:?}", e);
+                    CoreError::InternalServerError
+                })?;
         }
 
         txn.commit()

@@ -10,6 +10,7 @@ use crate::domain::common::locale::SupportedLocales;
 use crate::domain::common::pagination::{Page, PageRequest};
 use crate::domain::realm::entities::{Realm, RealmFilter, RealmId, RealmSetting, RealmSortField};
 use crate::domain::realm::ports::RealmRepository;
+use crate::infrastructure::client::cache::ClientCaches;
 use crate::infrastructure::common::{Retention, TtlCache};
 
 #[derive(Debug, Clone)]
@@ -18,6 +19,7 @@ pub struct CachedRealmRepository<R> {
     by_name: Arc<TtlCache<String, Option<Realm>>>,
     by_id: Arc<TtlCache<Uuid, Option<Realm>>>,
     settings: Arc<TtlCache<Uuid, Option<RealmSetting>>>,
+    client_caches: Option<ClientCaches>,
 }
 
 fn retention_of<T>(found: &Option<T>) -> Retention {
@@ -34,7 +36,13 @@ impl<R> CachedRealmRepository<R> {
             by_name: Arc::new(TtlCache::new(ttl)),
             by_id: Arc::new(TtlCache::new(ttl)),
             settings: Arc::new(TtlCache::new(ttl)),
+            client_caches: None,
         }
+    }
+
+    pub fn with_client_caches(mut self, client_caches: ClientCaches) -> Self {
+        self.client_caches = Some(client_caches);
+        self
     }
 
     pub fn caches(&self) -> RealmCaches {
@@ -49,6 +57,12 @@ impl<R> CachedRealmRepository<R> {
         self.by_name.clear();
         self.by_id.clear();
         self.settings.clear();
+    }
+
+    fn invalidate_clients(&self) {
+        if let Some(client_caches) = &self.client_caches {
+            client_caches.clear();
+        }
     }
 }
 
@@ -186,7 +200,10 @@ impl<R: RealmRepository> RealmRepository for CachedRealmRepository<R> {
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
+        client_secret_lifetime_secs: Option<Option<i64>>,
+        client_secret_default_grace_secs: Option<Option<i64>>,
     ) -> Result<RealmSetting, CoreError> {
+        let secret_policy_changed = client_secret_lifetime_secs.is_some();
         let updated = self
             .inner
             .update_realm_setting(
@@ -230,9 +247,14 @@ impl<R: RealmRepository> RealmRepository for CachedRealmRepository<R> {
                 require_client_certificate_authentication,
                 require_certificate_bound_access_tokens,
                 acr_loa_map,
+                client_secret_lifetime_secs,
+                client_secret_default_grace_secs,
             )
             .await;
         self.invalidate();
+        if secret_policy_changed {
+            self.invalidate_clients();
+        }
         updated
     }
 
