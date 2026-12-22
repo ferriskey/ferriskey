@@ -568,4 +568,70 @@ mod tests {
             assert_eq!(remaining[0]["id"], body["id"]);
         });
     }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_policy_test -- --ignored"]
+    fn allow_refresh_token_defaults_to_false_and_round_trips_true() {
+        rt().block_on(async {
+            let server = make_server();
+            let master = master_token(&server).await;
+            let client = create_client(&server, &master, TENANT_A, "gateway").await;
+            let default_audience = create_client(&server, &master, TENANT_A, "orders").await;
+            let refresh_audience = create_client(&server, &master, TENANT_A, "billing").await;
+
+            let default_created = create_policy(
+                &server,
+                &master,
+                TENANT_A,
+                &client,
+                &default_audience.client_id,
+            )
+            .await;
+            assert_eq!(
+                default_created.status_code(),
+                201,
+                "{}",
+                default_created.text()
+            );
+            let default_body: Value = default_created.json();
+            assert_eq!(default_body["allow_refresh_token"], json!(false));
+
+            let enabled_created = server
+                .post(&policies_path(TENANT_A, &client))
+                .add_header("Authorization", auth_header(&master))
+                .json(&json!({
+                    "target_audience": refresh_audience.client_id,
+                    "allowed_scopes": ["profile"],
+                    "allow_impersonation": true,
+                    "allow_delegation": false,
+                    "allow_refresh_token": true,
+                }))
+                .await;
+            assert_eq!(
+                enabled_created.status_code(),
+                201,
+                "{}",
+                enabled_created.text()
+            );
+            let enabled_body: Value = enabled_created.json();
+            assert_eq!(enabled_body["allow_refresh_token"], json!(true));
+
+            let listed = list_policies(&server, &master, TENANT_A, &client).await;
+            assert_eq!(listed.len(), 2);
+            let by_audience = |aud: &str| {
+                listed
+                    .iter()
+                    .find(|p| p["target_audience"] == aud)
+                    .expect("policy listed")
+            };
+            assert_eq!(
+                by_audience(&default_audience.client_id)["allow_refresh_token"],
+                json!(false)
+            );
+            assert_eq!(
+                by_audience(&refresh_audience.client_id)["allow_refresh_token"],
+                json!(true)
+            );
+        });
+    }
 }

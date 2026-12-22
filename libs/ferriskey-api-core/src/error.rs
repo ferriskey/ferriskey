@@ -589,7 +589,7 @@ impl From<TokenExchangeError> for ApiError {
             },
             TokenExchangeError::UnsupportedTokenType => oauth(
                 "unsupported_token_type",
-                "Only access tokens can be exchanged or requested.",
+                "The requested or presented token type is not supported for this exchange.",
             ),
             TokenExchangeError::InvalidRequest => oauth(
                 "invalid_request",
