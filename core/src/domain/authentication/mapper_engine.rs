@@ -261,6 +261,8 @@ const RESERVED_CLAIMS: &[&str] = &[
     "scope",
     "exp",
     "client_id",
+    "sid",
+    "act",
     "cnf",
 ];
 
@@ -858,13 +860,20 @@ mod tests {
 
         let result = engine
             .apply_mappers(
-                &[hardcoded("cnf"), hardcoded("tenant")],
+                &[
+                    hardcoded("cnf"),
+                    hardcoded("sid"),
+                    hardcoded("act"),
+                    hardcoded("tenant"),
+                ],
                 &context,
                 TokenType::AccessToken,
             )
             .unwrap();
 
         assert_eq!(result.claims.get("cnf"), None);
+        assert_eq!(result.claims.get("sid"), None);
+        assert_eq!(result.claims.get("act"), None);
         assert_eq!(result.claims.get("tenant"), Some(&json!("forged")));
     }
 
