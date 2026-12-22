@@ -4,7 +4,7 @@ use sea_orm::{
     ActiveModelTrait,
     ActiveValue::Set,
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QueryTrait, Select,
+    QueryOrder, QuerySelect, QueryTrait, Select, TransactionTrait,
     sea_query::{Expr, SimpleExpr},
 };
 use tracing::instrument;
@@ -290,9 +290,55 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
         provider: &Scoped<IdentityProvider>,
         request: UpdateIdentityProviderRequest,
     ) -> Result<IdentityProvider, CoreError> {
+        let txn = self.db.begin().await.map_err(|e| {
+            tracing::error!(
+                "Failed to begin transaction for identity provider update: {}",
+                e
+            );
+            CoreError::InternalServerError
+        })?;
+
+        let provider_id: Uuid = provider.get().id.into();
+        let realm_id: Uuid = provider.get().realm_id.into();
+
+        if request.enabled == Some(false) {
+            let settings = crate::entity::realm_settings::Entity::find()
+                .filter(crate::entity::realm_settings::Column::RealmId.eq(realm_id))
+                .lock_exclusive()
+                .one(&txn)
+                .await
+                .map_err(|e| {
+                    tracing::error!(
+                        "Failed to lock realm settings for identity provider update: {}",
+                        e
+                    );
+                    CoreError::InternalServerError
+                })?;
+
+            if settings.as_ref().is_some_and(|s| !s.password_login_enabled) {
+                let other_enabled = IdentityProviderEntity::find()
+                    .filter(Column::RealmId.eq(realm_id))
+                    .filter(Column::Enabled.eq(true))
+                    .filter(Column::Id.ne(provider_id))
+                    .count(&txn)
+                    .await
+                    .map_err(|e| {
+                        tracing::error!(
+                            "Failed to count remaining enabled identity providers: {}",
+                            e
+                        );
+                        CoreError::InternalServerError
+                    })?;
+
+                if other_enabled == 0 {
+                    return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
+                }
+            }
+        }
+
         let existing = IdentityProviderEntity::find()
-            .filter(Column::Id.eq::<Uuid>(provider.get().id.into()))
-            .one(&self.db)
+            .filter(Column::Id.eq(provider_id))
+            .one(&txn)
             .await
             .map_err(|e| {
                 tracing::error!("Failed to find identity provider for update: {}", e);
@@ -340,8 +386,13 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
 
         identity_provider.updated_at = Set(chrono::Utc::now().fixed_offset());
 
-        let updated = identity_provider.update(&self.db).await.map_err(|e| {
+        let updated = identity_provider.update(&txn).await.map_err(|e| {
             tracing::error!("Failed to update identity provider: {}", e);
+            CoreError::InternalServerError
+        })?;
+
+        txn.commit().await.map_err(|e| {
+            tracing::error!("Failed to commit identity provider update: {}", e);
             CoreError::InternalServerError
         })?;
 
@@ -353,9 +404,63 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
         &self,
         provider: &Scoped<IdentityProvider>,
     ) -> Result<(), CoreError> {
+        let txn = self.db.begin().await.map_err(|e| {
+            tracing::error!(
+                "Failed to begin transaction for identity provider delete: {}",
+                e
+            );
+            CoreError::InternalServerError
+        })?;
+
+        let provider_id: Uuid = provider.get().id.into();
+        let realm_id: Uuid = provider.get().realm_id.into();
+
+        let settings = crate::entity::realm_settings::Entity::find()
+            .filter(crate::entity::realm_settings::Column::RealmId.eq(realm_id))
+            .lock_exclusive()
+            .one(&txn)
+            .await
+            .map_err(|e| {
+                tracing::error!(
+                    "Failed to lock realm settings for identity provider delete: {}",
+                    e
+                );
+                CoreError::InternalServerError
+            })?;
+
+        let existing = IdentityProviderEntity::find()
+            .filter(Column::Id.eq(provider_id))
+            .one(&txn)
+            .await
+            .map_err(|e| {
+                tracing::error!("Failed to find identity provider for delete: {}", e);
+                CoreError::InternalServerError
+            })?
+            .ok_or(CoreError::ProviderNotFound)?;
+
+        if existing.enabled && settings.as_ref().is_some_and(|s| !s.password_login_enabled) {
+            let other_enabled = IdentityProviderEntity::find()
+                .filter(Column::RealmId.eq(realm_id))
+                .filter(Column::Enabled.eq(true))
+                .filter(Column::Id.ne(provider_id))
+                .count(&txn)
+                .await
+                .map_err(|e| {
+                    tracing::error!(
+                        "Failed to count remaining enabled identity providers: {}",
+                        e
+                    );
+                    CoreError::InternalServerError
+                })?;
+
+            if other_enabled == 0 {
+                return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
+            }
+        }
+
         let result = IdentityProviderEntity::delete_many()
-            .filter(Column::Id.eq::<Uuid>(provider.get().id.into()))
-            .exec(&self.db)
+            .filter(Column::Id.eq(provider_id))
+            .exec(&txn)
             .await
             .map_err(|e| {
                 tracing::error!("Failed to delete identity provider: {}", e);
@@ -365,6 +470,11 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
         if result.rows_affected == 0 {
             return Err(CoreError::ProviderNotFound);
         }
+
+        txn.commit().await.map_err(|e| {
+            tracing::error!("Failed to commit identity provider delete: {}", e);
+            CoreError::InternalServerError
+        })?;
 
         Ok(())
     }

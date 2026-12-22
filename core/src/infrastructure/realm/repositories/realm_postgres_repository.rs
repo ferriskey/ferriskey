@@ -1,6 +1,6 @@
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, EntityTrait,
-    QueryFilter, QuerySelect, QueryTrait, Select, TransactionTrait, sea_query::LockType,
+    PaginatorTrait, QueryFilter, QuerySelect, QueryTrait, Select, TransactionTrait,
 };
 
 use crate::{
@@ -302,14 +302,29 @@ impl RealmRepository for PostgresRealmRepository {
             .begin()
             .await
             .map_err(|_| CoreError::InternalServerError)?;
+
         let realm_setting = crate::entity::realm_settings::Entity::find()
             .filter(crate::entity::realm_settings::Column::RealmId.eq::<Uuid>(realm_id.into()))
-            .lock(LockType::NoKeyUpdate)
+            .lock_exclusive()
             .one(&txn)
             .await
             .map_err(|_| CoreError::InternalServerError)?
             .ok_or(CoreError::NotFound)?;
         let before = RealmSetting::from(realm_setting.clone());
+
+        if password_login_enabled == Some(false) {
+            let enabled_idps = crate::entity::identity_providers::Entity::find()
+                .filter(
+                    crate::entity::identity_providers::Column::RealmId.eq::<Uuid>(realm_id.into()),
+                )
+                .filter(crate::entity::identity_providers::Column::Enabled.eq(true))
+                .count(&txn)
+                .await
+                .map_err(|_| CoreError::InternalServerError)?;
+            if enabled_idps == 0 {
+                return Err(CoreError::PasswordLoginRequiresIdentityProvider);
+            }
+        }
 
         let mut realm_setting: crate::entity::realm_settings::ActiveModel = realm_setting.into();
 

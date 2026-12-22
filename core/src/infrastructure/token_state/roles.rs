@@ -49,7 +49,9 @@ impl<R: RoleRepository> RoleRepository for InvalidatingRoleRepository<R> {
 
     async fn delete_by_id(&self, role: &Scoped<Role>) -> Result<(), CoreError> {
         let deleted = self.inner.delete_by_id(role).await;
-        self.state.changed(Change::Subjects).await;
+        // Deleting a role can also clear `realm_settings.password_login_exempt_role_id`
+        // via `ON DELETE SET NULL`, so invalidate realm caches alongside subjects.
+        self.state.changed(Change::Everything).await;
         deleted
     }
 
