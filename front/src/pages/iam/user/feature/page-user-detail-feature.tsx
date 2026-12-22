@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { useBulkDeleteUser, useGetUser, useUpdateUser } from '@/api/user.api'
+import { useBulkDeleteUser, useGetUser, useUnlockUser, useUpdateUser } from '@/api/user.api'
 import type { RouterParams } from '@/routes/router'
 import { useRouteTabs, type TabItem } from '@/components/kit'
 import { updateUserValidator } from '@/pages/iam/user/validators'
@@ -46,6 +46,7 @@ export default function PageUserDetailFeature() {
 
   const { data: userResponse, isLoading } = useGetUser({ realm, userId: user_id })
   const { mutate: updateUser } = useUpdateUser()
+  const { mutate: unlockUser, isPending: isUnlocking } = useUnlockUser()
   const { mutateAsync: deleteUser } = useBulkDeleteUser()
 
   const user = userResponse?.data
@@ -130,6 +131,18 @@ export default function PageUserDetailFeature() {
     )
   }
 
+  const handleUnlock = () => {
+    if (!user_id || !realm_name || isUnlocking) return
+    unlockUser(
+      { path: { realm_name, user_id } },
+      {
+        onSuccess: () => toast.success(t('detail.toast.unlocked')),
+        onError: (error) =>
+          toast.error(apiErrorMessage(error, t('detail.toast.unlock_failed'))),
+      }
+    )
+  }
+
   const handleDelete = async () => {
     if (!user_id || !realm_name) return
     try {
@@ -167,6 +180,8 @@ export default function PageUserDetailFeature() {
       onBack={() => navigate(USERS_URL(realm))}
       onDiscard={() => setDraft(pristine)}
       onSave={save}
+      onUnlock={handleUnlock}
+      isUnlocking={isUnlocking}
       onDelete={handleDelete}
     >
       {tab === 'credentials' && <UserCredentialsFeature />}

@@ -544,11 +544,26 @@ authentication:
       title: 登录保护
       description: 同一账户上反复失败后会发生什么。
       threshold_label: 锁定前允许的失败次数
-      threshold_description: 连续输错多少次密码会锁定账户。填 0 则永不锁定。
+      threshold_description: 连续输错多少次密码会锁定账户（1 至 100）。
       attempts: 次
       duration_label: 锁定时长
-      duration_description: 被锁定的账户在重新接受密码之前，拒绝所有密码多长时间。
+      duration_description: 被锁定的账户在重新接受密码之前，拒绝所有密码多长时间。填 0 则禁用锁定。
       seconds: 秒
+      wait_increment_label: 每次锁定的等待增量
+      wait_increment_description: 每次连续锁定时额外增加的等待秒数。填 0 则保持固定时长。
+      max_wait_label: 最长锁定时长
+      max_wait_description: 渐进式锁定等待时间的上限。留空表示不设上限。
+      max_wait_placeholder: 无上限
+      failure_window_label: 失败计数窗口
+      failure_window_description: 从首次失败起，失败尝试计入锁定的时间窗口。留空表示不限时间跨度。
+      failure_window_placeholder: 不限
+      permanent_after_label: 触发永久锁定的次数
+      permanent_after_description: 连续锁定多少次后，账户将保持锁定直至管理员手动解锁。填 0 则禁用永久锁定。
+      lockouts: 次锁定
+      lock_window_label: 锁定计数窗口
+      lock_window_description: 连续锁定计入递增和永久锁定的时间窗口。留空则复用失败计数窗口。
+      lock_window_placeholder: 与失败计数窗口相同
+      permanent_warning: '启用永久锁定后，任何人都可以通过反复提交错误密码来锁定合法账户所有者（包括管理员），直到管理员手动解锁。请配合按 IP 限流使用，或在缺少人工解锁流程时保持禁用。'
     summary:
       passkey_on: 提供通行密钥
       passkey_off: 隐藏通行密钥
@@ -568,7 +583,10 @@ authentication:
       aliases_required: 请至少选择一个标识符
       magic_link_ttl: 魔法链接的有效期至少为一分钟
       not_negative: 不能为负数
-      lockout_without_duration: 没有时长的锁定永远不会解除账户
+      threshold_range: 必须为 1 到 100 之间的整数
+      exceeds_maximum: 最大不能超过 2,147,483,647
+      positive_seconds: 必须至少为 1 秒
+      max_wait_below_duration: 最长锁定时长不能小于初始锁定时长
     toast:
       updated: 登录方式已更新。
       update_failed: 更新登录方式失败

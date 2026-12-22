@@ -25,6 +25,11 @@ export interface SignInDraft {
   accountChooserShowEmail: boolean
   lockoutThreshold: number
   lockoutDuration: number
+  lockoutWaitIncrement: number
+  lockoutMaxWait: number | null
+  failureWindow: number | null
+  permanentLockoutAfter: number
+  lockWindow: number | null
 }
 
 export type SignInErrors = Partial<Record<keyof SignInDraft, string>>
@@ -116,11 +121,14 @@ const access = (t: ConsoleTranslate): Capability[] => [
   },
 ]
 
+const MAX_I32 = 2_147_483_647
+
 function NumberField({
   id,
   value,
   unit,
   min,
+  max,
   error,
   onChange,
 }: {
@@ -128,6 +136,7 @@ function NumberField({
   value: number
   unit: string
   min: number
+  max?: number
   error?: string
   onChange: (v: number) => void
 }) {
@@ -138,8 +147,49 @@ function NumberField({
           id={id}
           type='number'
           min={min}
+          max={max}
           value={value}
           onChange={(e) => onChange(e.target.value === '' ? min : Number(e.target.value))}
+          className='tnum'
+          aria-invalid={Boolean(error)}
+        />
+        <span className='shrink-0 text-xs text-neutral-500 dark:text-neutral-400'>{unit}</span>
+      </div>
+      {error && <p className='mt-1.5 text-xs text-fk-danger'>{error}</p>}
+    </>
+  )
+}
+
+function OptionalNumberField({
+  id,
+  value,
+  unit,
+  min,
+  max,
+  placeholder,
+  error,
+  onChange,
+}: {
+  id: string
+  value: number | null
+  unit: string
+  min: number
+  max?: number
+  placeholder: string
+  error?: string
+  onChange: (v: number | null) => void
+}) {
+  return (
+    <>
+      <div className='flex max-w-[14rem] items-center gap-2'>
+        <Input
+          id={id}
+          type='number'
+          min={min}
+          max={max}
+          value={value ?? ''}
+          placeholder={placeholder}
+          onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
           className='tnum'
           aria-invalid={Boolean(error)}
         />
@@ -345,7 +395,8 @@ export default function PageSignInMethods({
               id='sign-in-lockout-threshold'
               value={value.lockoutThreshold}
               unit={t('authentication.sign_in.protection.attempts')}
-              min={0}
+              min={1}
+              max={100}
               error={errors.lockoutThreshold}
               onChange={(v) => onChange({ lockoutThreshold: v })}
             />
@@ -361,11 +412,107 @@ export default function PageSignInMethods({
               value={value.lockoutDuration}
               unit={t('authentication.sign_in.protection.seconds')}
               min={0}
+              max={MAX_I32}
               error={errors.lockoutDuration}
               onChange={(v) => onChange({ lockoutDuration: v })}
             />
           </FieldRow>
+
+          <FieldRow
+            label={t('authentication.sign_in.protection.wait_increment_label')}
+            description={t('authentication.sign_in.protection.wait_increment_description')}
+            htmlFor='sign-in-lockout-wait-increment'
+          >
+            <NumberField
+              id='sign-in-lockout-wait-increment'
+              value={value.lockoutWaitIncrement}
+              unit={t('authentication.sign_in.protection.seconds')}
+              min={0}
+              max={MAX_I32}
+              error={errors.lockoutWaitIncrement}
+              onChange={(v) => onChange({ lockoutWaitIncrement: v })}
+            />
+          </FieldRow>
+
+          <FieldRow
+            label={t('authentication.sign_in.protection.max_wait_label')}
+            description={t('authentication.sign_in.protection.max_wait_description')}
+            htmlFor='sign-in-lockout-max-wait'
+          >
+            <OptionalNumberField
+              id='sign-in-lockout-max-wait'
+              value={value.lockoutMaxWait}
+              unit={t('authentication.sign_in.protection.seconds')}
+              min={1}
+              max={MAX_I32}
+              placeholder={t('authentication.sign_in.protection.max_wait_placeholder')}
+              error={errors.lockoutMaxWait}
+              onChange={(v) => onChange({ lockoutMaxWait: v })}
+            />
+          </FieldRow>
+
+          <FieldRow
+            label={t('authentication.sign_in.protection.failure_window_label')}
+            description={t('authentication.sign_in.protection.failure_window_description')}
+            htmlFor='sign-in-failure-window'
+          >
+            <OptionalNumberField
+              id='sign-in-failure-window'
+              value={value.failureWindow}
+              unit={t('authentication.sign_in.protection.seconds')}
+              min={1}
+              max={MAX_I32}
+              placeholder={t('authentication.sign_in.protection.failure_window_placeholder')}
+              error={errors.failureWindow}
+              onChange={(v) => onChange({ failureWindow: v })}
+            />
+          </FieldRow>
+
+          <FieldRow
+            label={t('authentication.sign_in.protection.permanent_after_label')}
+            description={t('authentication.sign_in.protection.permanent_after_description')}
+            htmlFor='sign-in-permanent-lockout-after'
+          >
+            <NumberField
+              id='sign-in-permanent-lockout-after'
+              value={value.permanentLockoutAfter}
+              unit={t('authentication.sign_in.protection.lockouts')}
+              min={0}
+              max={MAX_I32}
+              error={errors.permanentLockoutAfter}
+              onChange={(v) => onChange({ permanentLockoutAfter: v })}
+            />
+          </FieldRow>
+
+          <FieldRow
+            label={t('authentication.sign_in.protection.lock_window_label')}
+            description={t('authentication.sign_in.protection.lock_window_description')}
+            htmlFor='sign-in-lock-window'
+          >
+            <OptionalNumberField
+              id='sign-in-lock-window'
+              value={value.lockWindow}
+              unit={t('authentication.sign_in.protection.seconds')}
+              min={1}
+              max={MAX_I32}
+              placeholder={t('authentication.sign_in.protection.lock_window_placeholder')}
+              error={errors.lockWindow}
+              onChange={(v) => onChange({ lockWindow: v })}
+            />
+          </FieldRow>
         </Section>
+
+        {value.permanentLockoutAfter > 0 && (
+          <div
+            role='alert'
+            className='flex items-start gap-2.5 rounded-sm border border-fk-amber-border bg-fk-amber-soft/50 px-4 py-3'
+          >
+            <AlertTriangle className='mt-0.5 size-4 shrink-0 text-fk-amber' strokeWidth={2} />
+            <p className='text-xs text-neutral-700 dark:text-neutral-300'>
+              {t('authentication.sign_in.protection.permanent_warning')}
+            </p>
+          </div>
+        )}
 
         <div className='flex flex-wrap gap-x-6 gap-y-1 text-xs text-neutral-400 dark:text-neutral-500'>
           <span className='inline-flex items-center gap-1.5'>
@@ -388,7 +535,7 @@ export default function PageSignInMethods({
           </span>
           <span className='inline-flex items-center gap-1.5'>
             <KeyRound className='size-3.5' strokeWidth={1.75} />
-            {value.lockoutThreshold > 0
+            {value.lockoutDuration > 0
               ? t('authentication.sign_in.summary.lockout_on', {
                   count: value.lockoutThreshold,
                 })

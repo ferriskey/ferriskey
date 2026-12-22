@@ -1,4 +1,4 @@
-import { MailCheck, MailX, Plus, UserCog } from 'lucide-react'
+import { Lock, MailCheck, MailX, Plus, Unlock, UserCog } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
 import { ListingPage, Pill, Squircle, StatusDot } from '@/components/kit'
@@ -8,9 +8,12 @@ import type {
   PagedListing,
   PaginationMetadata,
 } from '@/components/kit'
-import { formatRelative } from '@/utils/format-date'
+import { formatDateTime, formatRelative } from '@/utils/format-date'
 import { roleRelationSource } from '@/api/role.relation'
 import type { Schemas } from '@/api/api.client'
+import { getUserLockoutState } from '@/pages/iam/user/lockout'
+
+const IDENTITIES_NAMESPACES = ['console', 'user'] as const
 
 type User = Schemas.User
 
@@ -30,6 +33,8 @@ export interface PageIdentitiesProps {
   identityHref: (identity: User) => string
   onCreate: () => void
   onReviewPending: () => void
+  onUnlock: (identity: User) => void
+  unlockingUserId?: string | null
 }
 
 const displayName = (user: User) => {
@@ -52,8 +57,10 @@ export default function PageIdentities({
   identityHref,
   onCreate,
   onReviewPending,
+  onUnlock,
+  unlockingUserId,
 }: PageIdentitiesProps) {
-  const { t } = useTranslation('console')
+  const { t } = useTranslation(IDENTITIES_NAMESPACES)
 
   const columns: Column<User>[] = [
     {
@@ -100,27 +107,52 @@ export default function PageIdentities({
       key: 'status',
       header: t('identities.list.columns.status'),
       render: (u) => {
-        if (!u.enabled) {
-          return (
-            <span className='inline-flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-400'>
-              <StatusDot on={false} />
-              {t('identities.list.status.disabled')}
-            </span>
-          )
-        }
-        const pending = pendingCount(u)
-        if (pending > 0) {
-          return (
-            <Pill tone='amber'>
-              <UserCog className='size-3' strokeWidth={1.75} />
-              {t('identities.list.status.pending', { count: pending })}
-            </Pill>
-          )
-        }
-        return (
+        const lockout = getUserLockoutState(u)
+        const baseStatus = !u.enabled ? (
+          <span className='inline-flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-400'>
+            <StatusDot on={false} />
+            {t('identities.list.status.disabled')}
+          </span>
+        ) : pendingCount(u) > 0 ? (
+          <Pill tone='amber'>
+            <UserCog className='size-3' strokeWidth={1.75} />
+            {t('identities.list.status.pending', { count: pendingCount(u) })}
+          </Pill>
+        ) : (
           <span className='inline-flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-400'>
             <StatusDot on />
             {t('identities.list.status.active')}
+          </span>
+        )
+
+        if (lockout.kind === 'unlocked') return baseStatus
+
+        return (
+          <span className='inline-flex flex-wrap items-center gap-1.5'>
+            {baseStatus}
+            {lockout.kind === 'permanent' ? (
+              <Pill tone='danger'>
+                <Lock className='size-3' strokeWidth={2} />
+                {t('user:list.status.permanently_locked')}
+              </Pill>
+            ) : (
+              <Pill tone='amber'>
+                <Lock className='size-3' strokeWidth={2} />
+                {t('user:list.status.locked_until', {
+                  until: formatDateTime(lockout.lockedUntil),
+                })}
+              </Pill>
+            )}
+            <Button
+              variant='ghost'
+              size='sm'
+              className='h-6 px-1.5 text-xs'
+              disabled={unlockingUserId === u.id}
+              onClick={() => onUnlock(u)}
+            >
+              <Unlock className='size-3' strokeWidth={2} />
+              {t('user:list.status.unlock')}
+            </Button>
           </span>
         )
       },
@@ -174,24 +206,41 @@ export default function PageIdentities({
     avatar: (u) => <Squircle name={u.username} />,
     title: (u) => displayName(u),
     subtitle: (u) => u.email || u.username,
-    badges: (u) => (
-      <>
-        <Pill tone={u.enabled ? 'success' : 'neutral'}>
-          <StatusDot on={u.enabled} />
-          {u.enabled ? t('identities.list.card.active') : t('identities.list.card.disabled')}
-        </Pill>
-        <Pill tone={u.email_verified ? 'info' : 'amber'} mono>
-          {u.email_verified
-            ? t('identities.list.card.email_verified')
-            : t('identities.list.card.email_unverified')}
-        </Pill>
-        {pendingCount(u) > 0 && (
-          <Pill tone='amber'>
-            {t('identities.list.card.pending', { count: pendingCount(u) })}
+    badges: (u) => {
+      const lockout = getUserLockoutState(u)
+      return (
+        <>
+          <Pill tone={u.enabled ? 'success' : 'neutral'}>
+            <StatusDot on={u.enabled} />
+            {u.enabled ? t('identities.list.card.active') : t('identities.list.card.disabled')}
           </Pill>
-        )}
-      </>
-    ),
+          {lockout.kind === 'permanent' && (
+            <Pill tone='danger'>
+              <Lock className='size-3' strokeWidth={2} />
+              {t('user:list.status.permanently_locked')}
+            </Pill>
+          )}
+          {lockout.kind === 'temporary' && (
+            <Pill tone='amber'>
+              <Lock className='size-3' strokeWidth={2} />
+              {t('user:list.status.locked_until', {
+                until: formatDateTime(lockout.lockedUntil),
+              })}
+            </Pill>
+          )}
+          <Pill tone={u.email_verified ? 'info' : 'amber'} mono>
+            {u.email_verified
+              ? t('identities.list.card.email_verified')
+              : t('identities.list.card.email_unverified')}
+          </Pill>
+          {pendingCount(u) > 0 && (
+            <Pill tone='amber'>
+              {t('identities.list.card.pending', { count: pendingCount(u) })}
+            </Pill>
+          )}
+        </>
+      )
+    },
     flags: (u) => [
       { label: t('identities.list.card.flags.can_sign_in'), on: u.enabled },
       { label: t('identities.list.card.flags.email_verified'), on: u.email_verified },

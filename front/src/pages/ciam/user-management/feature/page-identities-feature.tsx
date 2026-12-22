@@ -1,6 +1,10 @@
+import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { useGetUsers, useUserCount, type UsersFilter, type UsersQuery } from '@/api/user.api'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import { useGetUsers, useUnlockUser, useUserCount, type UsersFilter, type UsersQuery } from '@/api/user.api'
 import { usePagedListing } from '@/components/kit'
+import { apiErrorMessage } from '@/lib/api-error'
 import type { RouterParams } from '@/routes/router'
 import type { Schemas } from '@/api/api.client'
 import { CONSOLE_IDENTITIES_URL, CONSOLE_IDENTITY_URL } from '../urls'
@@ -20,6 +24,7 @@ const IDENTITY_FILTER_KEYS = [
 ] as const
 
 export default function PageIdentitiesFeature() {
+  const { t } = useTranslation('user')
   const { realm_name } = useParams<RouterParams>()
   const navigate = useNavigate()
   const realm = realm_name ?? 'master'
@@ -30,6 +35,23 @@ export default function PageIdentitiesFeature() {
     query: { ...(listing.apiQuery as UsersQuery), ...IDENTITIES },
     keepPrevious: true,
   })
+  const { mutate: unlockUser } = useUnlockUser()
+  const [unlockingUserId, setUnlockingUserId] = useState<string | null>(null)
+
+  const handleUnlock = (identity: User) => {
+    if (unlockingUserId === identity.id) return
+    setUnlockingUserId(identity.id)
+    unlockUser(
+      { path: { realm_name: realm, user_id: identity.id } },
+      {
+        onSuccess: () => toast.success(t('detail.toast.unlocked')),
+        onError: (error) =>
+          toast.error(apiErrorMessage(error, t('detail.toast.unlock_failed'))),
+        onSettled: () =>
+          setUnlockingUserId((current) => (current === identity.id ? null : current)),
+      }
+    )
+  }
 
   const total = useUserCount({ realm, filter: IDENTITIES })
   const verified = useUserCount({ realm, filter: { ...IDENTITIES, email_verified: true } })
@@ -57,6 +79,8 @@ export default function PageIdentitiesFeature() {
         if (!firstPending) return
         navigate(`${CONSOLE_IDENTITY_URL(realm, firstPending.id)}/overview`)
       }}
+      onUnlock={handleUnlock}
+      unlockingUserId={unlockingUserId}
     />
   )
 }

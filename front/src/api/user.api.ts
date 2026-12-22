@@ -238,6 +238,31 @@ export const useUpdateUser = () => {
   })
 }
 
+export const useUnlockUser = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    ...window.tanstackApi.mutation('post', '/realms/{realm_name}/users/{user_id}/unlock')
+      .mutationOptions,
+    onSuccess: (_res, variables) => {
+      const { realm_name, user_id } = variables.path
+      const userDetailKey = window.tanstackApi.get('/realms/{realm_name}/users/{user_id}', {
+        path: {
+          realm_name,
+          user_id,
+        },
+      }).queryKey
+      const usersListKey = window.tanstackApi.get('/realms/{realm_name}/users', {
+        path: {
+          realm_name,
+        },
+        query: {},
+      }).queryKey
+      queryClient.invalidateQueries({ queryKey: userDetailKey })
+      queryClient.invalidateQueries({ queryKey: usersListKey })
+    },
+  })
+}
+
 export const useBulkDeleteUser = () => {
   const queryClient = useQueryClient()
   return useMutation({
