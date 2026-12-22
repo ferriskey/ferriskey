@@ -70,7 +70,6 @@ fn aad(purpose: &str, context: &str) -> Vec<u8> {
 
 fn valid_key_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= MAX_KEY_ID_LEN
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
@@ -97,7 +96,12 @@ impl SecretCipher {
 
             if !valid_key_id(id) {
                 return Err(SecretCipherError::InvalidKeyRing(format!(
-                    "key id {id:?} must be 1..={MAX_KEY_ID_LEN} ASCII letters, digits, '-' or '_'"
+                    "key id {id:?} must be non-empty ASCII letters, digits, '-' or '_'"
+                )));
+            }
+            if active.is_none() && id.len() > MAX_KEY_ID_LEN {
+                return Err(SecretCipherError::InvalidKeyRing(format!(
+                    "active key id {id:?} must be at most {MAX_KEY_ID_LEN} characters"
                 )));
             }
 
@@ -433,12 +437,20 @@ mod tests {
     }
 
     #[test]
-    fn key_id_longer_than_max_len_is_rejected() {
+    fn active_key_id_longer_than_max_len_is_rejected_but_legacy_decryption_key_loads() {
         let too_long = "k".repeat(MAX_KEY_ID_LEN + 1);
         let key_material = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
         assert!(matches!(
             SecretCipher::from_config(&format!("{too_long}:{key_material}")),
             Err(SecretCipherError::InvalidKeyRing(_))
         ));
+
+        // Legacy >86-char key retained as a secondary decryption key after rotation
+        // must still load so existing sealed envelopes remain readable.
+        let ring = SecretCipher::from_config(&format!(
+            "active-key:{key_material},{too_long}:{key_material}"
+        ))
+        .expect("legacy decryption key id longer than MAX_KEY_ID_LEN must load");
+        assert!(ring.is_enabled());
     }
 }
