@@ -718,7 +718,7 @@ where
             .get_live_enrollment(user.get().id, now)
             .await?
             .ok_or_else(|| {
-                CoreError::TotpVerificationFailed(
+                CoreError::InvalidActionEmailRequest(
                     "no pending OTP enrollment for this user".to_string(),
                 )
             })?;
@@ -726,7 +726,7 @@ where
         let secret = TotpSecret::from_base32(&enrollment.secret);
         let is_valid = verify_totp(&secret, &input.code)?;
         if !is_valid {
-            return Err(CoreError::TotpVerificationFailed(
+            return Err(CoreError::InvalidActionEmailRequest(
                 "failed to verify OTP".to_string(),
             ));
         }
@@ -736,7 +736,7 @@ where
             .consume_enrollment_by_id(enrollment.id, now)
             .await?;
         if !claimed {
-            return Err(CoreError::TotpVerificationFailed(
+            return Err(CoreError::InvalidActionEmailRequest(
                 "no pending OTP enrollment for this user".to_string(),
             ));
         }

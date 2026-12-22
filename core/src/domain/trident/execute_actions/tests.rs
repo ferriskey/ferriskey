@@ -1317,7 +1317,7 @@ async fn verify_otp_wrong_code_returns_401_and_allows_retry_without_burning_enro
         })
         .await
         .unwrap_err();
-    assert!(matches!(err, CoreError::TotpVerificationFailed(_)));
+    assert!(matches!(err, CoreError::InvalidActionEmailRequest(_)));
 
     let progress = service
         .execute_action_verify_otp(ExecuteActionVerifyOtpInput {
@@ -1334,7 +1334,7 @@ async fn verify_otp_wrong_code_returns_401_and_allows_retry_without_burning_enro
 }
 
 #[tokio::test]
-async fn verify_otp_missing_enrollment_returns_totp_verification_failed() {
+async fn verify_otp_missing_enrollment_returns_invalid_action_email_request() {
     let realm = realm_with_settings(false);
     let user = create_test_user_with_params_and_realm(
         &realm,
@@ -1389,7 +1389,7 @@ async fn verify_otp_missing_enrollment_returns_totp_verification_failed() {
         })
         .await
         .unwrap_err();
-    assert!(matches!(err, CoreError::TotpVerificationFailed(_)));
+    assert!(matches!(err, CoreError::InvalidActionEmailRequest(_)));
 }
 
 #[tokio::test]
