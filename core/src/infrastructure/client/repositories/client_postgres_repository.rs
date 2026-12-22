@@ -167,6 +167,21 @@ fn listing_select(realm_id: Uuid, filter: &ClientFilter) -> Select<clients::Enti
 
 pub const CLIENT_SECRET_PURPOSE: &str = "clients.secret";
 pub const CLIENT_PREVIOUS_SECRET_PURPOSE: &str = "clients.previous_secret";
+const CLIENT_SECRET_COLUMN_MAX_LEN: usize = 255;
+
+fn validate_sealed_client_secret_len(
+    sealed: &str,
+    map_err: impl FnOnce(String) -> CoreError,
+) -> Result<(), CoreError> {
+    if sealed.len() > CLIENT_SECRET_COLUMN_MAX_LEN {
+        return Err(map_err(format!(
+            "sealed client secret exceeds storage limit ({} > {CLIENT_SECRET_COLUMN_MAX_LEN} characters); use a shorter client secret or configure an active encryption key id of at most {} characters",
+            sealed.len(),
+            ferriskey_security::crypto::secret_cipher::MAX_KEY_ID_LEN,
+        )));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct PostgresClientRepository {
@@ -289,17 +304,23 @@ impl PostgresClientRepository {
     fn seal_secret(&self, id: Uuid, secret: Option<String>) -> Result<Option<String>, CoreError> {
         secret
             .map(|secret| {
-                self.cipher
+                let sealed = self
+                    .cipher
                     .seal(CLIENT_SECRET_PURPOSE, &id.to_string(), &secret)
-                    .map_err(|error| CoreError::Configuration(error.to_string()))
+                    .map_err(|error| CoreError::Configuration(error.to_string()))?;
+                validate_sealed_client_secret_len(&sealed, CoreError::InvalidInitialClientSecret)?;
+                Ok(sealed)
             })
             .transpose()
     }
 
     fn seal_previous_secret(&self, id: Uuid, secret: &str) -> Result<String, CoreError> {
-        self.cipher
+        let sealed = self
+            .cipher
             .seal(CLIENT_PREVIOUS_SECRET_PURPOSE, &id.to_string(), secret)
-            .map_err(|error| CoreError::Configuration(error.to_string()))
+            .map_err(|error| CoreError::Configuration(error.to_string()))?;
+        validate_sealed_client_secret_len(&sealed, CoreError::Configuration)?;
+        Ok(sealed)
     }
 
     fn open_secret(&self, purpose: &str, id: Uuid, stored: &str) -> Result<String, CoreError> {
@@ -1816,5 +1837,22 @@ mod secret_rotation_tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn rejects_sealed_client_secret_exceeding_column_limit() {
+        assert!(
+            validate_sealed_client_secret_len(
+                &"x".repeat(CLIENT_SECRET_COLUMN_MAX_LEN),
+                CoreError::InvalidInitialClientSecret,
+            )
+            .is_ok()
+        );
+        let err = validate_sealed_client_secret_len(
+            &"x".repeat(CLIENT_SECRET_COLUMN_MAX_LEN + 1),
+            CoreError::InvalidInitialClientSecret,
+        )
+        .expect_err("256-char envelope must be rejected");
+        assert!(matches!(err, CoreError::InvalidInitialClientSecret(_)));
     }
 }
