@@ -310,6 +310,7 @@ export default function PageClientsOverview({
                     clients: previewNames(withoutRedirect),
                   }),
                   action: t('list.alerts.no_redirect.action'),
+                  onAction: () => listing.setFilters({ has_redirect_uris: NO }),
                 },
               ]
             : []),
@@ -322,6 +323,7 @@ export default function PageClientsOverview({
                     clients: previewNames(inMaintenance),
                   }),
                   action: t('list.alerts.maintenance.action'),
+                  onAction: () => listing.setFilters({ maintenance_enabled: YES }),
                 },
               ]
             : []),

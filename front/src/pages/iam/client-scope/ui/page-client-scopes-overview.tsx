@@ -23,6 +23,7 @@ const PROTOCOLS = ['openid-connect', 'saml'] as const
 const NAME_SEPARATOR = ', '
 const TRUNCATION_MARK = '…'
 const YES = 'true'
+const NO = 'false'
 
 const mapperCount = (scope: ClientScope) => scope.protocol_mappers?.length ?? 0
 
@@ -291,6 +292,7 @@ export default function PageClientScopesOverview({
                     names: previewNames(withoutMappers),
                   }),
                   action: t('list.alerts.without_mappers.action'),
+                  onAction: () => listing.setFilters({ has_protocol_mappers: NO }),
                 },
               ]
             : []

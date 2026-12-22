@@ -41,6 +41,7 @@ export interface PageRolesOverviewProps {
 const NAME_SEPARATOR = ', '
 const TRUNCATION_MARK = '…'
 const YES = 'true'
+const NO = 'false'
 const REALM_SCOPE = 'realm'
 const CLIENT_SCOPE = 'client'
 
@@ -254,6 +255,7 @@ export default function PageRolesOverview({
                   names: withoutPermissionsNames,
                 }),
                 action: t('list.alerts.without_permissions.action'),
+                onAction: () => listing.setFilters({ has_permissions: NO }),
               },
             ]
           : []

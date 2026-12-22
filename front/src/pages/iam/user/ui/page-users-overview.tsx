@@ -272,6 +272,7 @@ export default function PageUsersOverview({
                 title: t('list.alerts.unverified_email.title', { count: unverified.total }),
                 detail: t('list.alerts.unverified_email.detail', { names: unverifiedNames }),
                 action: t('list.alerts.unverified_email.action'),
+                onAction: () => listing.setFilters({ email_verified: NO, service_account: NO }),
               },
             ]
           : []

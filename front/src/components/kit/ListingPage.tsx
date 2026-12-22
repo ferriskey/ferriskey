@@ -26,13 +26,15 @@ export interface ListingMetric {
   filter?: TileFilter
 }
 
-export interface ListingAlert {
+type ListingAlertAction =
+  | { action: string; onAction: () => void }
+  | { action?: never; onAction?: never }
+
+export type ListingAlert = {
   tone: 'warn' | 'error' | 'ok'
   title: string
   detail?: string
-  action?: string
-  onAction?: () => void
-}
+} & ListingAlertAction
 
 export interface ListingPageProps<T> {
   title: string
