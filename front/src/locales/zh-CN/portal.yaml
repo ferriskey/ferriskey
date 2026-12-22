@@ -117,7 +117,6 @@ themes:
     # REVIEW: "active" here means "the one currently in effect", not "recently used". Rendered with
     # the 启用 family rather than 活跃, which console.yaml uses for active users and sessions.
     active: 已启用
-    active_theme: 当前启用的主题
     # <num> wraps the "valid/total" counter so it can be rendered with tabular figures.
     pages_valid: <num>{{valid}}/{{total}}</num> 个页面有效
     no_layout: 无布局
@@ -125,9 +124,10 @@ themes:
     incomplete_pages_other: <num>{{count}}</num> 个页面不完整
     activation_blocked: '无法启用：{{detail}}'
     activate: 启用
+    deactivate: 停用
     export: 导出 {{name}}
     delete: 删除 {{name}}
-    delete_blocked: 已启用的主题无法删除。请先启用另一个主题。
+    delete_blocked: 已启用的主题无法删除。请先停用该主题。
     swatch: '{{token}} · {{value}}'
     swatch_default: 默认
   create_dialog:
@@ -148,6 +148,8 @@ themes:
     import_failed: 导入失败
     activated: 门户主题已启用
     activation_failed: 无法启用门户主题
+    deactivated: 门户主题已停用，已恢复内置页面
+    deactivation_failed: 无法停用门户主题
     deleted: 门户主题已删除
 
 layouts:
@@ -202,6 +204,8 @@ detail:
   draft: 草稿
   activate: 启用此主题
   activating: 启用中…
+  deactivate: 停用此主题
+  deactivating: 停用中…
   activation_blocked: 无法启用
   not_found:
     title: 未找到主题

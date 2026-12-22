@@ -113,7 +113,6 @@ themes:
       hint: types de pages
   row:
     active: actif
-    active_theme: thème actif
     # <num> entoure le compteur « valides/total » pour l'afficher avec des chiffres tabulaires. Ne
     # s'accorde jamais : ce sont deux compteurs bruts, d'où l'absence de {{count}}.
     pages_valid: <num>{{valid}}/{{total}}</num> pages valides
@@ -125,9 +124,10 @@ themes:
     incomplete_pages_other: <num>{{count}}</num> pages incomplètes
     activation_blocked: 'Activation impossible : {{detail}}'
     activate: Activer
+    deactivate: Désactiver
     export: Exporter {{name}}
     delete: Supprimer {{name}}
-    delete_blocked: Le thème actif ne peut pas être supprimé. Activez-en un autre d'abord.
+    delete_blocked: Le thème actif ne peut pas être supprimé. Désactivez-le d'abord.
     # Info-bulle sur une pastille de couleur. {{token}} est un nom de jeton de design et reste en anglais.
     swatch: '{{token}} · {{value}}'
     swatch_default: par défaut
@@ -152,6 +152,8 @@ themes:
     import_failed: Échec de l'import
     activated: Thème du portail activé
     activation_failed: Impossible d'activer le thème du portail
+    deactivated: Thème du portail désactivé, les pages intégrées sont de retour
+    deactivation_failed: Impossible de désactiver le thème du portail
     deleted: Thème du portail supprimé
 
 layouts:
@@ -211,6 +213,8 @@ detail:
   draft: brouillon
   activate: Activer ce thème
   activating: Activation…
+  deactivate: Désactiver ce thème
+  deactivating: Désactivation…
   activation_blocked: Activation bloquée
   not_found:
     title: Thème introuvable

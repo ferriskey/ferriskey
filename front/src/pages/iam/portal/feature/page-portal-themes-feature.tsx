@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import {
   useActivatePortalTheme,
   useCreatePortalTheme,
+  useDeactivatePortalTheme,
   useDeletePortalTheme,
   useGetActivePortalTheme,
   useGetPortalPageRequirements,
@@ -54,6 +55,7 @@ export default function PagePortalThemesFeature() {
   const { mutate: importTheme } = useImportPortalTheme()
   const { mutate: deleteTheme } = useDeletePortalTheme()
   const { mutate: activateTheme } = useActivatePortalTheme()
+  const { mutate: deactivateTheme, isPending: isDeactivating } = useDeactivatePortalTheme()
 
   const activeThemeId = activeData?.theme_id ?? null
 
@@ -123,11 +125,13 @@ export default function PagePortalThemesFeature() {
       }}
       isLoading={isLoading}
       isCreating={isCreating}
+      isDeactivating={isDeactivating}
       themeHref={(themeId) => `${portal.theme(themeId)}/theme`}
       onCreate={handleCreate}
       onActivate={(themeId) =>
         activateTheme({ path: { realm_name: realm, theme_id: themeId } })
       }
+      onDeactivate={() => deactivateTheme({ path: { realm_name: realm } })}
       onDelete={(themeId) => deleteTheme({ path: { realm_name: realm, theme_id: themeId } })}
       onExport={(themeId) =>
         downloadPortalThemeExport(realm, themeId).catch(() =>

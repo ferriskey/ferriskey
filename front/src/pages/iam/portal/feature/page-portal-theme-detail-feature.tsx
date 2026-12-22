@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import {
   describePortalPageError,
   useActivatePortalTheme,
+  useDeactivatePortalTheme,
   useDeletePortalTheme,
   useGetActivePortalTheme,
   useGetPortalPageRequirements,
@@ -66,6 +67,7 @@ export default function PagePortalThemeDetailFeature() {
         isLoading={isLoading}
         isActive={false}
         isActivating={false}
+        isDeactivating={false}
         isSaving={false}
         tab={tab}
         tabs={tabs}
@@ -77,6 +79,7 @@ export default function PagePortalThemeDetailFeature() {
         onNameChange={() => undefined}
         onLayoutChange={() => undefined}
         onActivate={() => undefined}
+        onDeactivate={() => undefined}
         onBack={() => navigate(portal.themes())}
         onDiscard={() => undefined}
         onSave={() => undefined}
@@ -132,6 +135,7 @@ function ThemeDetailInner({
 
   const { mutate: updateMetadata, isPending: isSaving } = useUpdatePortalThemeMetadata()
   const { mutate: activateTheme, isPending: isActivating } = useActivatePortalTheme()
+  const { mutate: deactivateTheme, isPending: isDeactivating } = useDeactivatePortalTheme()
   const { mutate: deleteTheme } = useDeletePortalTheme()
 
   const nameError =
@@ -187,6 +191,7 @@ function ThemeDetailInner({
       isLoading={false}
       isActive={isActive}
       isActivating={isActivating}
+      isDeactivating={isDeactivating}
       isSaving={isSaving}
       tab={tab}
       tabs={tabs}
@@ -199,6 +204,7 @@ function ThemeDetailInner({
       onNameChange={setName}
       onLayoutChange={setLayoutId}
       onActivate={() => activateTheme({ path: { realm_name: realm, theme_id: theme.id } })}
+      onDeactivate={() => deactivateTheme({ path: { realm_name: realm } })}
       onBack={() => navigate(portal.themes())}
       onDiscard={reset}
       onSave={save}
