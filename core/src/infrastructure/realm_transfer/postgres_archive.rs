@@ -558,13 +558,14 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
             return Err(CoreError::RealmBundleWithoutKeys);
         }
 
-        let password_login_disabled: bool = sqlx::query_scalar(
-            "SELECT COALESCE((SELECT NOT password_login_enabled FROM realm_settings WHERE realm_id = $1), false)",
+        let password_login_disabled = sqlx::query_scalar::<_, bool>(
+            "SELECT NOT password_login_enabled FROM realm_settings WHERE realm_id = $1 FOR UPDATE",
         )
         .bind(realm_id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(database)?;
+        .map_err(database)?
+        .unwrap_or(false);
 
         if password_login_disabled {
             let enabled_idps: i64 = sqlx::query_scalar(

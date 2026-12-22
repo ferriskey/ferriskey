@@ -4073,7 +4073,7 @@ export type post_Authenticate = {
       responses: {200: Schemas.AuthenticateResponse,
 400: Schemas.ApiError,
 401: Schemas.ApiError,
-403: Schemas.ApiError,
+403: Schemas.ApiErrorResponse,
 500: Schemas.ApiError,
 },
 
