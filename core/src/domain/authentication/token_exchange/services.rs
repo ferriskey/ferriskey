@@ -516,11 +516,11 @@ where
                     other => TokenExchangeError::ServerError(other.to_string()),
                 })?;
 
-            // RFC 8693 §2.2.1: `issued_token_type` describes the token returned in
-            // `access_token`, which is always an access token even when a
-            // companion `refresh_token` is also issued.
+            // Per the signed-off #2217 contract (Keycloak parity), when a
+            // refresh token is issued alongside the access token, report the
+            // refresh-token URN in `issued_token_type`.
             (
-                TokenType::AccessToken,
+                TokenType::RefreshToken,
                 Some(refresh_jwt.token),
                 Some((refresh_jwt.expires_at - now).max(0)),
             )
@@ -2269,7 +2269,7 @@ mod tests {
             .expect("exchange with allow_refresh_token should succeed");
 
         assert_eq!(output.access_token, "exchanged-token");
-        assert_eq!(output.issued_token_type, TokenType::AccessToken);
+        assert_eq!(output.issued_token_type, TokenType::RefreshToken);
         assert_eq!(
             output.refresh_token.as_deref(),
             Some("exchanged-refresh-token")
@@ -2313,7 +2313,7 @@ mod tests {
             .await
             .expect("delegated exchange with refresh token should succeed");
 
-        assert_eq!(output.issued_token_type, TokenType::AccessToken);
+        assert_eq!(output.issued_token_type, TokenType::RefreshToken);
         let (_, _, context) = harness
             .issued_refresh()
             .expect("refresh token should be issued");

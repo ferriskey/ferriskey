@@ -4475,7 +4475,7 @@ where
         requested_resource: Option<&str>,
         preloaded_policy: Option<TokenExchangePolicy>,
         preloaded_target: Option<Client>,
-    ) -> Result<(Client, Option<String>, UserSession), CoreError> {
+    ) -> Result<(Client, Option<String>, Option<String>, UserSession), CoreError> {
         let Some(session) = session else {
             self.audit_exchanged_refresh_failure(
                 realm,
@@ -4612,7 +4612,16 @@ where
             ));
         }
 
-        Ok((target_client, effective_scope, session.clone()))
+        let rotated_refresh_scope =
+            resolve_exchanged_scope(None, original_scope, policy.allowed_scopes.as_deref())
+                .unwrap_or_else(|_| effective_scope.clone());
+
+        Ok((
+            target_client,
+            effective_scope,
+            rotated_refresh_scope,
+            session.clone(),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4882,8 +4891,19 @@ where
                             .await?,
                         );
 
+                        // RFC 6749 §6: a narrowed `scope` parameter narrows the
+                        // issued access token without shrinking the replacement
+                        // refresh token's underlying grant scope (still capped by
+                        // the policy's current `allowed_scopes`).
+                        let rotated_refresh_scope = resolve_exchanged_scope(
+                            None,
+                            stored.scope.as_deref(),
+                            policy.allowed_scopes.as_deref(),
+                        )
+                        .unwrap_or_else(|_| effective.clone());
+
                         preloaded_policy = Some(policy);
-                        successor_scope = effective;
+                        successor_scope = rotated_refresh_scope;
                     }
                 } else if params.resource.is_some() {
                     effective_refresh_resource(
@@ -4987,7 +5007,7 @@ where
         }
 
         if let Some(exchange_ctx) = consumed.exchange_context.as_ref() {
-            let (target_client, effective_scope, session) = match self
+            let (target_client, effective_scope, _rotated_refresh_scope, session) = match self
                 .validate_exchanged_refresh(
                     &params.realm,
                     &client,
@@ -5177,7 +5197,7 @@ where
         let lifetimes = TokenLifetimes::resolve(&settings, &client);
 
         if let Some(exchange_ctx) = stored.exchange_context.as_ref() {
-            let (target_client, effective_scope, session) = self
+            let (target_client, effective_scope, rotated_refresh_scope, session) = self
                 .validate_exchanged_refresh(
                     &params.realm,
                     &client,
@@ -5228,7 +5248,7 @@ where
                     Some(plan.expires_at),
                     plan.hash(),
                     Some(params.client_id.clone()),
-                    effective_scope.clone(),
+                    rotated_refresh_scope,
                     bound_thumbprint(params.confirmation.as_ref()),
                 )
                 .await
@@ -6567,6 +6587,27 @@ where
             || !policy.allow_refresh_token
             || !mode_allowed
         {
+            return Ok(false);
+        }
+
+        let target_active = match self
+            .client_repository
+            .get_by_id(scope.id(), exchange_ctx.target_client_id)
+            .await
+        {
+            Ok(found) => found
+                .in_realm(scope)
+                .ok()
+                .map(Scoped::into_inner)
+                .is_some_and(|target| {
+                    target.enabled
+                        && target.id == exchange_ctx.target_client_id
+                        && target.client_id == exchange_ctx.audience
+                }),
+            Err(CoreError::NotFound) => false,
+            Err(_) => return Err(CoreError::InternalServerError),
+        };
+        if !target_active {
             return Ok(false);
         }
 

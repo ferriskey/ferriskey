@@ -285,7 +285,7 @@ export type StepStatus = ("success" | "failure" | "skipped")
 export type FlowStepName = ("authorize" | "credential_validation" | "mfa_challenge" | "token_exchange" | "idp_redirect" | "idp_callback" | "finalize" | "saml_authn_request" | "saml_assertion" | "subject_token_exchange" | "account_selection")
 export type CompassFlowStep = { details?: unknown, duration_ms?: (number | null), error_code?: (string | null), error_message?: (string | null), flow_id: FlowId, id: FlowStepId, started_at: string, status: StepStatus, step_name: FlowStepName }
 export type CompassFlow = { client_id?: (string | null), completed_at?: (string | null), duration_ms?: (number | null), grant_type: string, id: FlowId, ip_address?: (string | null), realm_id: RealmId, started_at: string, status: FlowStatus, steps: Array<CompassFlowStep>, user_agent?: (string | null), user_id?: (string | null) }
-export type JwtToken = { access_token: string, expires_in: number, id_token?: (string | null), refresh_expires_in?: (number | null), refresh_token?: (string | null), session_state?: (string | null), token_type: string }
+export type JwtToken = { access_token: string, expires_in: number, id_token?: (string | null), refresh_expires_in?: (number | null), refresh_token?: (string | null), scope?: (string | null), session_state?: (string | null), token_type: string }
 export type CompletePasswordResetResponse = (JwtToken & Partial<{
   /**
    * Present when the password reset happened inside an OAuth flow.
