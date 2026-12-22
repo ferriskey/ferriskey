@@ -83,6 +83,12 @@ pub enum SecurityEventType {
     AccountSelected,
     #[serde(rename = "account_selection_denied")]
     AccountSelectionDenied,
+    #[serde(rename = "account_lock_started")]
+    AccountLockStarted,
+    #[serde(rename = "account_lock_permanent")]
+    AccountLockPermanent,
+    #[serde(rename = "account_unlocked")]
+    AccountUnlocked,
     #[serde(rename = "device_session_created")]
     DeviceSessionCreated,
     #[serde(rename = "realm_exported")]
@@ -139,6 +145,9 @@ impl std::fmt::Display for SecurityEventType {
             Self::TokenExchanged => write!(f, "token_exchanged"),
             Self::AccountSelected => write!(f, "account_selected"),
             Self::AccountSelectionDenied => write!(f, "account_selection_denied"),
+            Self::AccountLockStarted => write!(f, "account_lock_started"),
+            Self::AccountLockPermanent => write!(f, "account_lock_permanent"),
+            Self::AccountUnlocked => write!(f, "account_unlocked"),
             Self::DeviceSessionCreated => write!(f, "device_session_created"),
             Self::RealmExported => write!(f, "realm_exported"),
             Self::RealmImported => write!(f, "realm_imported"),

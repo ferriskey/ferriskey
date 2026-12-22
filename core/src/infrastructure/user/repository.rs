@@ -405,6 +405,10 @@ impl UserRepository for PostgresUserRepository {
         Ok(Unscoped::new(user))
     }
 
+    async fn get_by_id_fresh(&self, id: Uuid) -> Result<Unscoped<User>, CoreError> {
+        self.get_by_id(id).await
+    }
+
     async fn get_by_id_without_relations(&self, id: Uuid) -> Result<Unscoped<User>, CoreError> {
         let user_model = crate::entity::users::Entity::find_by_id(id)
             .one(&self.db)
@@ -654,25 +658,29 @@ computed AS (
         is_actively_locked,
         next_attempts,
         next_first_failure,
-        (NOT is_actively_locked AND next_attempts >= $3::INT) AS triggers_lock,
+        (NOT is_actively_locked AND $4::INT > 0 AND next_attempts >= $3::INT) AS triggers_lock,
         LEAST(GREATEST(active_lockouts, 0), 2147483646) + 1 AS next_lockouts,
         active_first_lockout_at,
         (NOT is_actively_locked
+         AND $4::INT > 0
          AND next_attempts >= $3::INT
          AND $8::INT > 0
          AND active_lockouts >= $8::INT) AS becomes_permanent,
-        LEAST(
-            CASE
-                WHEN $6::INT IS NOT NULL THEN
-                    LEAST(
-                        GREATEST($4::BIGINT, 0) + (GREATEST(active_lockouts, 0)::BIGINT * GREATEST($5::BIGINT, 0)),
-                        GREATEST($6::BIGINT, 0)
-                    )
-                ELSE
-                    GREATEST($4::BIGINT, 0) + (GREATEST(active_lockouts, 0)::BIGINT * GREATEST($5::BIGINT, 0))
-            END,
-            2147483647::BIGINT
-        ) AS wait_seconds
+        CASE
+            WHEN $4::INT <= 0 THEN 0::BIGINT
+            ELSE LEAST(
+                CASE
+                    WHEN $6::INT IS NOT NULL THEN
+                        LEAST(
+                            GREATEST($4::BIGINT, 0) + (GREATEST(active_lockouts, 0)::BIGINT * GREATEST($5::BIGINT, 0)),
+                            GREATEST($6::BIGINT, 0)
+                        )
+                    ELSE
+                        GREATEST($4::BIGINT, 0) + (GREATEST(active_lockouts, 0)::BIGINT * GREATEST($5::BIGINT, 0))
+                END,
+                2147483647::BIGINT
+            )
+        END AS wait_seconds
     FROM state
 )
 UPDATE users u

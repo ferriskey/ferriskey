@@ -168,6 +168,14 @@ pub trait UserRepository: Send + Sync {
         user_id: Uuid,
     ) -> impl Future<Output = Result<Unscoped<User>, CoreError>> + Send;
 
+    /// Fetches the user directly from the backing store, bypassing any
+    /// subject read cache so security decisions (such as account lockout
+    /// enforcement) never rely on stale replica state.
+    fn get_by_id_fresh(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<Unscoped<User>, CoreError>> + Send;
+
     fn get_by_id_without_relations(
         &self,
         user_id: Uuid,
