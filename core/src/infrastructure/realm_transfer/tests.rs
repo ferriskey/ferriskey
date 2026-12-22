@@ -828,7 +828,13 @@ async fn password_login_settings_and_exempt_role_round_trip() {
         .unwrap();
     sqlx::query(
         "INSERT INTO identity_providers (id, realm_id, alias, provider_id, enabled, config) \
-         VALUES ($1, $2, 'upstream', 'oidc', true, jsonb_build_object('client_id', 'fk', 'client_secret', $3::text))",
+         VALUES ($1, $2, 'upstream', 'oidc', true, jsonb_build_object(\
+            'client_id', 'fk', \
+            'client_secret', $3::text, \
+            'authorization_url', 'https://idp.example.com/authorize', \
+            'token_url', 'https://idp.example.com/token', \
+            'scopes', jsonb_build_array('openid', 'email')\
+         ))",
     )
     .bind(provider_id)
     .bind(seeded.realm.id)

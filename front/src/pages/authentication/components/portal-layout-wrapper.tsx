@@ -537,7 +537,13 @@ export function PortalLayoutWrapper({
     )
   }
 
-  if (!pageIsValid || (layoutTree.length > 0 && !layoutIsValid)) {
+  // Custom portal login trees expect username+password immediately and do not
+  // yet implement the two-step identifier-first flow used when password login
+  // is disabled for the realm, so fall back to the standard login page.
+  const useIdentifierFirstFallback =
+    pageType === 'login' && loginSettings?.password_login_enabled === false
+
+  if (useIdentifierFirstFallback || !pageIsValid || (layoutTree.length > 0 && !layoutIsValid)) {
     return (
       <div style={pageSurface}>
         {responsiveStyle}

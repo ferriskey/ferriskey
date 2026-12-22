@@ -861,7 +861,14 @@ where
                 .identity_provider_repository
                 .list_identity_providers_by_realm(scope.id(), Some(true))
                 .await?;
-            if enabled_idps.is_empty() {
+            let has_usable_idp = enabled_idps.iter().any(|idp| {
+                !idp.link_only
+                    && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::try_from(
+                        idp.config.clone(),
+                    )
+                    .is_ok_and(|cfg| cfg.is_usable())
+            });
+            if !has_usable_idp {
                 return Err(CoreError::PasswordLoginRequiresIdentityProvider);
             }
         }
@@ -2098,11 +2105,14 @@ mod tests {
             add_read_token_role_on_create: false,
             trust_email: true,
             link_only: false,
-            config: crate::domain::abyss::identity_provider::entities::IdentityProviderConfig {
-                client_id: Some("client".to_string()),
-                client_secret: None,
-                extra: serde_json::json!({}),
-            },
+            config: serde_json::from_value(serde_json::json!({
+                "client_id": "client",
+                "client_secret": "secret",
+                "authorization_url": "https://idp.example.com/authorize",
+                "token_url": "https://idp.example.com/token",
+                "scopes": ["openid", "email"],
+            }))
+            .expect("valid enabled IdP config"),
             created_at: now,
             updated_at: now,
         }
@@ -2158,6 +2168,67 @@ mod tests {
             .update_realm_setting(identity, input)
             .await
             .expect_err("disabling password login without an enabled IdP must fail");
+        assert!(matches!(
+            err,
+            CoreError::PasswordLoginRequiresIdentityProvider
+        ));
+    }
+
+    #[tokio::test]
+    async fn disabling_password_login_rejects_enabled_idp_with_incomplete_config() {
+        let realm = create_test_realm_with_name("acme");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let user_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("expected user identity"),
+        };
+
+        let incomplete_idp = crate::domain::abyss::identity_provider::IdentityProvider::new(
+            crate::domain::abyss::identity_provider::IdentityProviderCreationConfig {
+                realm_id: realm.id,
+                alias: "broken-oidc".to_string(),
+                provider_id: "oidc".to_string(),
+                enabled: true,
+                display_name: None,
+                first_broker_login_flow_alias: None,
+                post_broker_login_flow_alias: None,
+                store_token: false,
+                add_read_token_role_on_create: false,
+                trust_email: false,
+                link_only: false,
+                config: crate::domain::abyss::identity_provider::IdentityProviderConfig {
+                    client_id: Some("client".to_string()),
+                    client_secret: None,
+                    extra: serde_json::json!({}),
+                },
+            },
+        );
+
+        let mut builder = RealmServiceTestBuilder::new()
+            .with_realm_by_name(realm.clone())
+            .with_user_permissions(user_id, vec![manage_realm_role(realm.id)]);
+        Arc::get_mut(&mut builder.identity_provider)
+            .unwrap()
+            .expect_list_identity_providers_by_realm()
+            .with(
+                mockall::predicate::eq(realm.id),
+                mockall::predicate::eq(Some(true)),
+            )
+            .times(1)
+            .return_once(move |_, _| Box::pin(async move { Ok(vec![incomplete_idp]) }));
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_update_realm_setting()
+            .never();
+
+        let service = builder.build();
+        let mut input = base_update_realm_setting_input(&realm.name);
+        input.password_login_enabled = Some(false);
+
+        let err = service
+            .update_realm_setting(identity, input)
+            .await
+            .expect_err("incomplete IdP config must not satisfy password-login guard");
         assert!(matches!(
             err,
             CoreError::PasswordLoginRequiresIdentityProvider

@@ -523,6 +523,17 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
             ));
         }
 
+        // Acquire the realm_settings row lock up front so concurrent admin
+        // updates (which lock realm_settings before identity_providers) follow
+        // the same lock ordering and cannot deadlock against a re-import.
+        let _ = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM realm_settings WHERE realm_id = $1 FOR UPDATE",
+        )
+        .bind(realm_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database)?;
+
         let mut import = Import {
             archive: self,
             realm_id,
@@ -568,15 +579,19 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
         .unwrap_or(false);
 
         if password_login_disabled {
-            let enabled_idps: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM identity_providers WHERE realm_id = $1 AND enabled = true",
+            let enabled_idp_configs: Vec<serde_json::Value> = sqlx::query_scalar(
+                "SELECT config FROM identity_providers WHERE realm_id = $1 AND enabled = true AND link_only = false",
             )
             .bind(realm_id)
-            .fetch_one(&mut *tx)
+            .fetch_all(&mut *tx)
             .await
             .map_err(database)?;
 
-            if enabled_idps == 0 {
+            let has_usable_idp = enabled_idp_configs.iter().any(
+                crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable,
+            );
+
+            if !has_usable_idp {
                 return Err(CoreError::PasswordLoginRequiresIdentityProvider);
             }
         }

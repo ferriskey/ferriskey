@@ -115,6 +115,7 @@ pub async fn send_magic_link(
         (status = 200, body = AuthenticateResponse, description = "Magic link verified successfully"),
         (status = 400, description = "Bad Request"),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden — password login is disabled for this realm"),
         (status = 404, description = "Not Found"),
         (status = 500, description = "Internal Server Error")
     )

@@ -1,6 +1,6 @@
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter, QuerySelect, QueryTrait, Select, TransactionTrait,
+    QueryFilter, QuerySelect, QueryTrait, Select, TransactionTrait,
 };
 
 use crate::{
@@ -317,10 +317,16 @@ impl RealmRepository for PostgresRealmRepository {
                     crate::entity::identity_providers::Column::RealmId.eq::<Uuid>(realm_id.into()),
                 )
                 .filter(crate::entity::identity_providers::Column::Enabled.eq(true))
-                .count(&txn)
+                .filter(crate::entity::identity_providers::Column::LinkOnly.eq(false))
+                .all(&txn)
                 .await
                 .map_err(|_| CoreError::InternalServerError)?;
-            if enabled_idps == 0 {
+            let has_usable_idp = enabled_idps.iter().any(|idp| {
+                crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                    &idp.config,
+                )
+            });
+            if !has_usable_idp {
                 return Err(CoreError::PasswordLoginRequiresIdentityProvider);
             }
         }
@@ -497,6 +503,8 @@ impl RealmRepository for PostgresRealmRepository {
         if let Some(exempt_role_id) = password_login_exempt_role_id {
             realm_setting.password_login_exempt_role_id = Set(exempt_role_id);
         }
+
+        realm_setting.updated_at = Set(Utc::now().naive_utc());
 
         let realm_setting = realm_setting
             .update(&txn)
