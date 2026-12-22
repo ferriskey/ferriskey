@@ -10,7 +10,41 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 const PASSWORD: &str = "Correct-Horse-Battery-Staple-99!";
+const OTP_SECRET: &str = "JBSWY3DPEHPK3PXP";
 const THROTTLE_THRESHOLD: u32 = 3;
+
+fn guaranteed_wrong_otp_code(secret_b32: &str) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha1::Sha1;
+    use std::collections::BTreeSet;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_secs()
+        / 30;
+    let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, secret_b32)
+        .expect("base32 secret");
+
+    let accepted: BTreeSet<String> = (now.saturating_sub(2)..=now + 2)
+        .map(|counter| {
+            let mut mac = Hmac::<Sha1>::new_from_slice(&secret).expect("hmac key");
+            mac.update(&counter.to_be_bytes());
+            let digest = mac.finalize().into_bytes();
+            let offset = (digest[19] & 0x0f) as usize;
+            let code = ((u32::from(digest[offset]) & 0x7f) << 24)
+                | (u32::from(digest[offset + 1]) << 16)
+                | (u32::from(digest[offset + 2]) << 8)
+                | u32::from(digest[offset + 3]);
+            format!("{:06}", code % 1_000_000)
+        })
+        .collect();
+
+    (0..1_000_000u32)
+        .map(|code| format!("{code:06}"))
+        .find(|code| !accepted.contains(code))
+        .expect("at least one 6-digit code is outside the TOTP acceptance window")
+}
 
 static FAST_FORWARDED_APP: OnceLock<TestApp> = OnceLock::new();
 static UNTRUSTED_PROXY_APP: OnceLock<TestApp> = OnceLock::new();
@@ -550,10 +584,11 @@ fn otp_challenge_failures_throttle_source_ip_without_locking_victim() {
 
         sqlx::query(
             "INSERT INTO credentials (id, credential_type, user_id, secret_data, credential_data, user_label)
-             VALUES ($1, 'otp', $2::uuid, 'JBSWY3DPEHPK3PXP', '{}'::jsonb, 'test-authenticator')",
+             VALUES ($1, 'otp', $2::uuid, $3, '{}'::jsonb, 'test-authenticator')",
         )
         .bind(Uuid::new_v4())
         .bind(&user.id)
+        .bind(OTP_SECRET)
         .execute(&app.pool)
         .await
         .expect("insert otp credential");
@@ -572,12 +607,13 @@ fn otp_challenge_failures_throttle_source_ip_without_locking_victim() {
         let step = login.cookie("FERRISKEY_LOGIN_ACTION").value().to_string();
         let cookie_header = format!("FERRISKEY_LOGIN_ACTION={step}; FERRISKEY_SESSION={session}");
 
+        let wrong_otp = guaranteed_wrong_otp_code(OTP_SECRET);
         for attempt in 0..THROTTLE_THRESHOLD {
             let challenge = server
                 .post(&app.path("/login-actions/challenge-otp"))
                 .add_header("x-forwarded-for", attacker_ip)
                 .add_header("Cookie", cookie_header.as_str())
-                .json(&json!({ "code": "000000" }))
+                .json(&json!({ "code": wrong_otp }))
                 .await;
             assert_eq!(
                 challenge.status_code(),
