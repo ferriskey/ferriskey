@@ -70,6 +70,19 @@ pub trait SecurityEventRepository: Send + Sync {
         after: Option<ChainCursor>,
         limit: u64,
     ) -> impl Future<Output = Result<ChainPage, CoreError>> + Send;
+
+    /// Compute the realm-scoped keyed HMAC-SHA256 digest of a typed login
+    /// identifier that did not match any account (`user_not_found`).
+    ///
+    /// Under `AuditPiiMode::Pseudonymise`, this uses the realm's configured
+    /// pseudonymisation key; under `Off` and `Mask`, it uses a dedicated
+    /// persistent per-realm audit key so hashes remain deterministic across
+    /// restarts and replicas.
+    fn hash_unknown_identifier(
+        &self,
+        realm_id: RealmId,
+        identifier: String,
+    ) -> impl Future<Output = Result<String, CoreError>> + Send;
 }
 
 pub trait SecurityEventPolicy: Send + Sync {

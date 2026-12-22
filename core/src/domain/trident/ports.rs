@@ -219,7 +219,7 @@ pub struct MagicLinkInput {
     pub session_code: Option<String>,
     /// The "remember me" choice, applied when the link completes the login.
     pub remember_me: bool,
-    pub user_agent: Option<String>,
+    pub origin: SessionOrigin,
 }
 
 pub struct VerifyMagicLinkInput {

@@ -72,10 +72,7 @@ pub async fn send_magic_link(
     cookie: CookieManager,
     ValidateJson(payload): ValidateJson<SendMagicLinkRequest>,
 ) -> Result<Response<SendMagicLinkResponse>, ApiError> {
-    debug!(
-        "Generating magic link for email: {} in realm: {}",
-        payload.email, realm_name
-    );
+    debug!(realm = %realm_name, "Processing magic link request");
 
     let session_code = cookie
         .get("FERRISKEY_SESSION")
@@ -85,15 +82,13 @@ pub async fn send_magic_link(
         .service
         .generate_magic_link(MagicLinkInput {
             realm_name,
-            email: payload.email.clone(),
+            email: payload.email,
             base_url,
             session_code,
             remember_me: payload.remember_me,
-            user_agent: context.user_agent,
+            origin: context.into(),
         })
         .await?;
-
-    debug!("Magic link created for email: {}", payload.email);
 
     Ok(Response::OK(SendMagicLinkResponse {
         message: "Magic link sent successfully. Check your email.".to_string(),

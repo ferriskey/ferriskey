@@ -142,6 +142,28 @@ pub fn pseudonymise(value: &str, key: &str) -> String {
     hex::encode(&result[..8])
 }
 
+const UNKNOWN_IDENTIFIER_DOMAIN: &[u8] = b"ferriskey:seawatch:unknown_identifier:v1:";
+
+/// Compute a keyed HMAC-SHA256 digest of a typed login identifier that did not
+/// match any account.
+///
+/// The identifier is trimmed and lowercased before hashing so spacing and case
+/// variants (`" Alice@Example.COM "` and `"alice@example.com"`) group together
+/// in audit logs without ever storing the raw identifier. A fixed domain
+/// separation prefix prevents collisions with IP/User-Agent pseudonyms computed
+/// under the same key.
+pub fn hash_unknown_identifier(identifier: &str, key: &str) -> String {
+    type HmacSha256 = Hmac<Sha256>;
+    let normalized = identifier.trim().to_lowercase();
+    let mut mac = match HmacSha256::new_from_slice(key.as_bytes()) {
+        Ok(mac) => mac,
+        Err(_) => unreachable!("HMAC-SHA256 accepts keys of any length"),
+    };
+    mac.update(UNKNOWN_IDENTIFIER_DOMAIN);
+    mac.update(normalized.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +289,31 @@ mod tests {
         let token = pseudonymise(value, "some-key");
         assert_ne!(token, value);
         assert!(!token.contains('.'));
+    }
+
+    #[test]
+    fn hash_unknown_identifier_groups_trimmed_and_lowercased_variants() {
+        let key = "realm-audit-key";
+        let baseline = hash_unknown_identifier("alice@example.com", key);
+        assert_eq!(baseline.len(), 64);
+        assert_eq!(
+            hash_unknown_identifier("  Alice@Example.COM \t\n", key),
+            baseline
+        );
+        assert_eq!(hash_unknown_identifier("ALICE@EXAMPLE.COM", key), baseline);
+        assert!(!baseline.contains("alice"));
+    }
+
+    #[test]
+    fn hash_unknown_identifier_separates_identifiers_keys_and_ip_pseudonyms() {
+        let key = "shared-key";
+        let a = hash_unknown_identifier("alice@example.com", key);
+        let b = hash_unknown_identifier("bob@example.com", key);
+        let other_key = hash_unknown_identifier("alice@example.com", "other-key");
+        let ip_pseudo = pseudonymise("alice@example.com", key);
+
+        assert_ne!(a, b);
+        assert_ne!(a, other_key);
+        assert!(!a.starts_with(&ip_pseudo));
     }
 }

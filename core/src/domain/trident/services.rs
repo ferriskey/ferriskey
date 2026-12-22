@@ -653,6 +653,61 @@ where
             });
     }
 
+    async fn record_unknown_account_login_failure(
+        &self,
+        realm_id: RealmId,
+        client_id: Option<Uuid>,
+        origin: &SessionOrigin,
+        attempted_identifier: &str,
+    ) {
+        let details = match self
+            .security_event_repository
+            .hash_unknown_identifier(realm_id, attempted_identifier.to_string())
+            .await
+        {
+            Ok(identifier_hash) => serde_json::json!({
+                "reason": "user_not_found",
+                "identifier_hash": identifier_hash,
+            }),
+            Err(error) => {
+                warn!(
+                    realm_id = %Uuid::from(realm_id),
+                    ?error,
+                    "Failed to compute keyed identifier hash for unknown-account login failure"
+                );
+                serde_json::json!({ "reason": "user_not_found" })
+            }
+        };
+
+        let mut event = SecurityEvent::without_actor(
+            realm_id,
+            SecurityEventType::LoginFailure,
+            EventStatus::Failure,
+        )
+        .with_context(
+            origin.ip_address.clone(),
+            origin.user_agent.clone(),
+            origin.trace_id.clone(),
+        )
+        .with_details(details);
+
+        if let Some(client_id) = client_id {
+            event = event.with_client(client_id);
+        }
+
+        let _ = self
+            .security_event_repository
+            .store_event(event)
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    reason = "user_not_found",
+                    error = ?e,
+                    "Failed to record an unknown-account login failure in the audit log"
+                )
+            });
+    }
+
     /// End a login: open the SSO session it completes into, stamp the
     /// authorization code, and bind the two so the code exchange joins that
     /// session instead of opening another one.
@@ -2295,6 +2350,11 @@ where
             return Err(CoreError::MagicLinkNotEnabled);
         }
 
+        let auth_session_code = input
+            .session_code
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+
         let user = match self
             .user_repository
             .get_by_email(&input.email, realm.id)
@@ -2303,6 +2363,23 @@ where
             Ok(Some(user)) => user,
             Ok(None) => {
                 warn!("User not found for magic link generation");
+                let client_id = match auth_session_code {
+                    Some(code) => self
+                        .auth_session_repository
+                        .get_by_session_code(code)
+                        .await
+                        .ok()
+                        .and_then(|s| s.in_realm(&scope).ok())
+                        .map(|s| s.into_inner().client_id),
+                    None => None,
+                };
+                self.record_unknown_account_login_failure(
+                    realm.id,
+                    client_id,
+                    &input.origin,
+                    &input.email,
+                )
+                .await;
                 return Ok(());
             }
             Err(e) => {
@@ -2325,10 +2402,6 @@ where
         let ttl_minutes = settings.magic_link_ttl;
         let requested_at = Utc::now();
         let expires_at = requested_at + Duration::minutes(ttl_minutes as i64);
-        let auth_session_code = input
-            .session_code
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok());
 
         // Recorded before the link exists: a failed write could otherwise leave
         // an earlier `true` in place, and the link would open a persistent
@@ -2367,7 +2440,7 @@ where
                 user.email.clone().unwrap_or_default(),
                 magic_token_id,
                 input.base_url,
-                input.user_agent,
+                input.origin.user_agent,
                 requested_at,
                 expires_at,
             ))
@@ -3158,7 +3231,11 @@ mod tests {
             base_url: "https://auth.example".to_string(),
             session_code: Some(session_code.to_string()),
             remember_me: false,
-            user_agent: Some("Mozilla/5.0 (test)".to_string()),
+            origin: SessionOrigin {
+                ip_address: None,
+                user_agent: Some("Mozilla/5.0 (test)".to_string()),
+                trace_id: None,
+            },
         }
     }
 
@@ -3280,14 +3357,22 @@ mod tests {
             });
 
         let events = Arc::clone(&probe.events);
-        Arc::get_mut(&mut builder.security_event_repo)
-            .unwrap()
-            .expect_store_event()
-            .returning(move |event| {
-                if let Ok(mut guard) = events.lock() {
-                    guard.push(event);
-                }
-                Box::pin(async { Ok(()) })
+        let sec_repo = Arc::get_mut(&mut builder.security_event_repo).unwrap();
+        sec_repo.expect_store_event().returning(move |event| {
+            if let Ok(mut guard) = events.lock() {
+                guard.push(event);
+            }
+            Box::pin(async { Ok(()) })
+        });
+        sec_repo
+            .expect_hash_unknown_identifier()
+            .returning(|_, identifier| {
+                Box::pin(async move {
+                    Ok(crate::domain::seawatch::pii::hash_unknown_identifier(
+                        &identifier,
+                        "test-audit-key",
+                    ))
+                })
             });
 
         let calls = Arc::clone(&probe.calls);
@@ -3462,7 +3547,11 @@ mod tests {
             base_url: "https://auth.example".to_string(),
             session_code: None,
             remember_me: false,
-            user_agent: Some("Mozilla/5.0 (test)".to_string()),
+            origin: SessionOrigin {
+                ip_address: None,
+                user_agent: Some("Mozilla/5.0 (test)".to_string()),
+                trace_id: None,
+            },
         }
     }
 
@@ -3558,6 +3647,105 @@ mod tests {
         assert!(result.is_ok());
         assert!(probe.mails().is_empty());
         assert!(probe.calls().is_empty());
+
+        let events = probe.events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, SecurityEventType::LoginFailure);
+        assert_eq!(events[0].actor_id, None);
+        assert_eq!(events[0].user_agent.as_deref(), Some("Mozilla/5.0 (test)"));
+        assert_eq!(
+            events[0].details.as_ref().and_then(|d| d.get("reason")),
+            Some(&serde_json::json!("user_not_found"))
+        );
+        assert_eq!(
+            events[0]
+                .details
+                .as_ref()
+                .and_then(|d| d.get("identifier_hash")),
+            Some(&serde_json::json!(
+                crate::domain::seawatch::pii::hash_unknown_identifier(
+                    "user@example.com",
+                    "test-audit-key"
+                )
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn generate_magic_link_unknown_email_attaches_origin_and_session_client_id() {
+        let probe = FlowProbe::new();
+        let mut builder = magic_flow_builder(&probe, true, None);
+        let realm = create_test_realm_with_name("test-realm");
+        let client_id = Uuid::new_v4();
+        let session_code = Uuid::new_v4();
+        let mut session = auth_session_with_challenge_issued_at(&realm, session_code, None);
+        session.client_id = client_id;
+
+        Arc::get_mut(&mut builder.realm_repo).unwrap().checkpoint();
+        let realm_id = realm.id;
+        let realm_clone = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = realm_clone.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let mut settings = create_test_realm_setting(realm_id, false);
+        settings.magic_link_enabled = true;
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(move |_| {
+                let s = settings.clone();
+                Box::pin(async move { Ok(Some(s)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .withf(move |code| *code == session_code)
+            .returning(move |_| {
+                let s = session.clone();
+                Box::pin(async move { Ok(Unscoped::new(s)) })
+            });
+
+        let result = builder
+            .build()
+            .generate_magic_link(MagicLinkInput {
+                realm_name: "test-realm".to_string(),
+                email: "Ghost.User@Example.COM".to_string(),
+                base_url: "https://auth.example".to_string(),
+                session_code: Some(session_code.to_string()),
+                remember_me: false,
+                origin: SessionOrigin {
+                    ip_address: Some("198.51.100.88".to_string()),
+                    user_agent: Some("MagicProbe/1.0".to_string()),
+                    trace_id: Some("trace-magic-unknown".to_string()),
+                },
+            })
+            .await;
+
+        assert!(result.is_ok(), "unknown email must still return Ok(())");
+        assert!(probe.mails().is_empty());
+
+        let events = probe.events();
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.event_type, SecurityEventType::LoginFailure);
+        assert_eq!(event.actor_id, None);
+        assert_eq!(event.client_id, Some(client_id));
+        assert_eq!(event.ip_address.as_deref(), Some("198.51.100.88"));
+        assert_eq!(event.user_agent.as_deref(), Some("MagicProbe/1.0"));
+        assert_eq!(event.trace_id.as_deref(), Some("trace-magic-unknown"));
+        let details = event.details.as_ref().expect("details");
+        assert_eq!(details["reason"], serde_json::json!("user_not_found"));
+        assert_eq!(
+            details["identifier_hash"],
+            serde_json::json!(crate::domain::seawatch::pii::hash_unknown_identifier(
+                "Ghost.User@Example.COM",
+                "test-audit-key"
+            ))
+        );
     }
 
     #[tokio::test]
