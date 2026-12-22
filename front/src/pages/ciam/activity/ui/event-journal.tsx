@@ -172,7 +172,7 @@ export const eventCard = (
   ],
   footer: (e) => (
     <>
-      <span className='truncate'>
+      <span className='truncate' title={eventDetailSummary(e) ?? undefined}>
         {eventDetailSummary(e) ?? e.user_agent ?? t('activity.event.no_detail')}
       </span>
       <span className='tnum shrink-0 pl-3 text-right'>{formatTimestamp(e.timestamp)}</span>

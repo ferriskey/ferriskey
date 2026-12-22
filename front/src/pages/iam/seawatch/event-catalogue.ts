@@ -2,6 +2,7 @@ export { formatRelative, formatTimestamp } from '@/utils/format-date'
 
 import { translate } from '@/lib/i18n'
 import type { Schemas } from '@/api/api.client'
+import { asRecord, detailSummary } from './event-details'
 
 type SecurityEvent = Schemas.Paginated_SecurityEvent['data'][number]
 type SecurityEventType = Schemas.SecurityEventType
@@ -122,11 +123,6 @@ export const isCredentialEvent = (event: SecurityEvent) =>
 export const isAdministrationEvent = (event: SecurityEvent) =>
   administrationEvents.includes(event.event_type)
 
-const asRecord = (details: unknown): Record<string, unknown> | null =>
-  typeof details === 'object' && details !== null && !Array.isArray(details)
-    ? (details as Record<string, unknown>)
-    : null
-
 export const eventReason = (event: SecurityEvent) => {
   const details = asRecord(event.details)
   if (!details) return null
@@ -138,15 +134,7 @@ export const eventReason = (event: SecurityEvent) => {
   }
 }
 
-export const eventDetailSummary = (event: SecurityEvent) => {
-  const details = asRecord(event.details)
-  if (!details) return null
-  const entries = Object.entries(details).filter(
-    ([key]) => key !== 'reason' && key !== 'error_code'
-  )
-  if (entries.length === 0) return null
-  return entries.map(([key, value]) => `${key}=${String(value)}`).join(' · ')
-}
+export const eventDetailSummary = (event: SecurityEvent) => detailSummary(event.details)
 
 export const actorLabel = (event: SecurityEvent) =>
   event.actor_id ?? event.target_id ?? null
