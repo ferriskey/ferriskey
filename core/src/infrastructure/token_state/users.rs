@@ -70,6 +70,10 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
             .await
     }
 
+    async fn get_by_id_fresh(&self, user_id: Uuid) -> Result<Unscoped<User>, CoreError> {
+        self.inner.get_by_id_fresh(user_id).await
+    }
+
     async fn get_by_id_without_relations(
         &self,
         user_id: Uuid,
@@ -227,6 +231,10 @@ impl<R: UserRepository> UserRepository for InvalidatingUserRepository<R> {
 
     async fn get_by_id(&self, user_id: Uuid) -> Result<Unscoped<User>, CoreError> {
         self.inner.get_by_id(user_id).await
+    }
+
+    async fn get_by_id_fresh(&self, user_id: Uuid) -> Result<Unscoped<User>, CoreError> {
+        self.inner.get_by_id_fresh(user_id).await
     }
 
     async fn get_by_id_without_relations(
@@ -1082,5 +1090,45 @@ mod tests {
             .clear_required_actions(stored.id)
             .await
             .expect("clear");
+    }
+
+    #[tokio::test]
+    async fn get_by_id_fresh_bypasses_warm_cache_to_observe_lockout() {
+        let state = synced_state();
+        let unlocked = user();
+        let mut locked = unlocked.clone();
+        locked.permanently_locked = true;
+        let user_id = unlocked.id;
+
+        let mut inner = MockUserRepository::new();
+        let u_cached = unlocked.clone();
+        inner.expect_get_by_id().times(1).returning(move |_| {
+            let u = u_cached.clone();
+            Box::pin(async move { Ok(Unscoped::new(u)) })
+        });
+        let u_fresh = locked.clone();
+        inner.expect_get_by_id_fresh().times(1).returning(move |_| {
+            let u = u_fresh.clone();
+            Box::pin(async move { Ok(Unscoped::new(u)) })
+        });
+
+        let repository = CachedUserRepository::new(Arc::new(inner), state);
+
+        // Warm the subject cache with the unlocked snapshot.
+        let cached = repository
+            .get_by_id(user_id)
+            .await
+            .expect("warm cache")
+            .across_realms();
+        assert!(!cached.permanently_locked);
+
+        // Even without receiving an async cross-replica invalidation yet,
+        // `get_by_id_fresh` must read directly from the backing store.
+        let fresh = repository
+            .get_by_id_fresh(user_id)
+            .await
+            .expect("fresh read")
+            .across_realms();
+        assert!(fresh.permanently_locked);
     }
 }

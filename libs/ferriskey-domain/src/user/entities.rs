@@ -104,8 +104,12 @@ impl LockoutPolicy {
 
     /// Compute wait duration in seconds for the `(prior_active_lockouts + 1)`-th
     /// temporary lock, clamped by `max_wait_seconds` when configured.
+    /// Returns `0` when `duration_seconds <= 0` (lockout disabled).
     pub fn wait_seconds_for(&self, prior_active_lockouts: i32) -> i64 {
-        let base = i64::from(self.duration_seconds.max(0));
+        if self.duration_seconds <= 0 {
+            return 0;
+        }
+        let base = i64::from(self.duration_seconds);
         let inc = i64::from(self.wait_increment_seconds.max(0));
         let prior = i64::from(prior_active_lockouts.max(0));
         let raw = base.saturating_add(prior.saturating_mul(inc));
@@ -291,6 +295,21 @@ mod tests {
         assert_eq!(policy.wait_seconds_for(29), 1800);
         assert_eq!(policy.wait_seconds_for(30), 1800);
         assert_eq!(policy.effective_lock_window_seconds(), Some(600));
+    }
+
+    #[test]
+    fn lockout_policy_wait_is_zero_when_base_duration_is_zero() {
+        let policy = LockoutPolicy {
+            threshold: 3,
+            duration_seconds: 0,
+            wait_increment_seconds: 60,
+            max_wait_seconds: Some(1800),
+            failure_window_seconds: Some(600),
+            permanent_lockout_after: 2,
+            lock_window_seconds: None,
+        };
+        assert_eq!(policy.wait_seconds_for(0), 0);
+        assert_eq!(policy.wait_seconds_for(3), 0);
     }
 
     #[test]

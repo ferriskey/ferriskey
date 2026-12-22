@@ -1028,7 +1028,7 @@ pub async fn create_service_with_secrets(
             identity_provider_link.clone(),
             client.clone(),
             redirect_uri.clone(),
-            user.clone(),
+            fresh_user.clone(),
             auth_session.clone(),
             oauth_client.clone(),
             login_admission.clone(),

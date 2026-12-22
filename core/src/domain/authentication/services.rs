@@ -809,7 +809,7 @@ where
         }
         None => {
             let user = users
-                .get_by_id(user_id)
+                .get_by_id_fresh(user_id)
                 .await?
                 .in_realm(scope)?
                 .into_inner();
@@ -5789,7 +5789,7 @@ where
 
         let user = self
             .user_repository
-            .get_by_id(input.user_id)
+            .get_by_id_fresh(input.user_id)
             .await?
             .in_realm(&input.scope)?
             .into_inner();
@@ -7238,7 +7238,7 @@ where
 
         let user = self
             .user_repository
-            .get_by_id(input.user_id)
+            .get_by_id_fresh(input.user_id)
             .await?
             .in_realm(&realm_scope)?
             .into_inner();
@@ -9744,7 +9744,7 @@ mod bound_session_tests {
         let sessions = MockUserSessionRepository::new();
         let mut users = ferriskey_domain::user::ports::MockUserRepository::new();
         users
-            .expect_get_by_id()
+            .expect_get_by_id_fresh()
             .withf(move |id| *id == user_id)
             .times(1)
             .return_once(move |_| Box::pin(async move { Ok(Unscoped::new(locked)) }));
@@ -9775,6 +9775,7 @@ mod bound_session_tests {
 
         let sessions = sessions_returning(Some(session));
         let mut users = ferriskey_domain::user::ports::MockUserRepository::new();
+        users.expect_get_by_id_fresh().never();
         users.expect_get_by_id().never();
 
         let binding = super::resolve_consent_session_binding(

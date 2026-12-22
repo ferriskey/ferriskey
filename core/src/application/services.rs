@@ -597,7 +597,7 @@ type ApplicationBrokerService = BrokerServiceImpl<
     IdentityProviderLinkRepo,
     ClientRepo,
     RedirectUriRepo,
-    UserRepo,
+    FreshUserRepo,
     AuthSessionRepo,
     OAuthClientImpl,
     ApplicationAuthService,
