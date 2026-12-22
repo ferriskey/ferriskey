@@ -120,6 +120,7 @@ where
         let client = self
             .client_repository
             .create_client(CreateClientRequest {
+                id: None,
                 realm_id: scope.id(),
                 name: validated.client_name.clone(),
                 client_id: client_id.clone(),

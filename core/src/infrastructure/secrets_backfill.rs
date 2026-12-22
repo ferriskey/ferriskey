@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::infrastructure::abyss::federation::repository::BIND_PASSWORD_PURPOSE;
 use crate::infrastructure::client::repositories::client_postgres_repository::{
-    CLIENT_PREVIOUS_SECRET_PURPOSE, CLIENT_SECRET_PURPOSE,
+    CLIENT_PREVIOUS_SECRET_PURPOSE, CLIENT_SECRET_COLUMN_MAX_LEN, CLIENT_SECRET_PURPOSE,
 };
 use crate::infrastructure::identity_provider::repositories::identity_provider_postgres_repository::IDENTITY_PROVIDER_SECRET_PURPOSE;
 use crate::infrastructure::realm::repositories::smtp_config_postgres_repository::SMTP_PASSWORD_PURPOSE;
@@ -36,6 +36,7 @@ struct SecretColumn {
     assign: &'static str,
     filter: &'static str,
     purpose: &'static str,
+    max_len: Option<usize>,
 }
 
 const SECRET_COLUMNS: [SecretColumn; 9] = [
@@ -45,6 +46,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
         assign: "private_key = $1",
         filter: "TRUE",
         purpose: PRIVATE_KEY_PURPOSE,
+        max_len: None,
     },
     SecretColumn {
         table: "credentials",
@@ -52,6 +54,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
         assign: "secret_data = $1",
         filter: "credential_type = 'otp'",
         purpose: OTP_SECRET_PURPOSE,
+        max_len: None,
     },
     SecretColumn {
         table: "otp_enrollments",
@@ -59,6 +62,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
         assign: "secret = $1",
         filter: "TRUE",
         purpose: ENROLLMENT_SECRET_PURPOSE,
+        max_len: None,
     },
     SecretColumn {
         table: "smtp_configs",
@@ -66,6 +70,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
         assign: "password = $1",
         filter: "TRUE",
         purpose: SMTP_PASSWORD_PURPOSE,
+        max_len: None,
     },
     SecretColumn {
         table: "clients",
@@ -73,6 +78,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
         assign: "secret = $1",
         filter: "secret IS NOT NULL",
         purpose: CLIENT_SECRET_PURPOSE,
+        max_len: Some(CLIENT_SECRET_COLUMN_MAX_LEN),
     },
     SecretColumn {
         table: "clients",
@@ -80,6 +86,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
         assign: "previous_secret = $1",
         filter: "previous_secret IS NOT NULL",
         purpose: CLIENT_PREVIOUS_SECRET_PURPOSE,
+        max_len: None,
     },
     SecretColumn {
         table: "identity_providers",
@@ -87,6 +94,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
         assign: "config = jsonb_set(config, '{client_secret}', to_jsonb($1::text))",
         filter: "jsonb_typeof(config #> '{client_secret}') = 'string'",
         purpose: IDENTITY_PROVIDER_SECRET_PURPOSE,
+        max_len: None,
     },
     SecretColumn {
         table: "user_federation_providers",
@@ -94,6 +102,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
         assign: "config = jsonb_set(config, '{bind,bind_password_encrypted}', to_jsonb($1::text))",
         filter: "jsonb_typeof(config #> '{bind,bind_password_encrypted}') = 'string'",
         purpose: BIND_PASSWORD_PURPOSE,
+        max_len: None,
     },
     SecretColumn {
         table: "webhooks",
@@ -101,6 +110,7 @@ const SECRET_COLUMNS: [SecretColumn; 9] = [
         assign: "secret = $1",
         filter: "TRUE",
         purpose: WEBHOOK_SECRET_PURPOSE,
+        max_len: None,
     },
 ];
 
@@ -164,6 +174,20 @@ async fn seal_column(
                     continue;
                 }
             };
+
+            if let Some(max_len) = spec.max_len
+                && resealed.len() > max_len
+            {
+                error!(
+                    table = spec.table,
+                    column = spec.value,
+                    %id,
+                    sealed_len = resealed.len(),
+                    max_len,
+                    "a sealed secret exceeds its column length limit; skipping row"
+                );
+                continue;
+            }
 
             let result = db
                 .execute_raw(Statement::from_sql_and_values(
@@ -574,5 +598,20 @@ mod tests {
             stored(&seeded.pool, "jwt_keys", "private_key", seeded.key_id).await,
             "PRIVATE-PEM"
         );
+    }
+
+    #[test]
+    fn clients_secret_column_enforces_max_len_while_previous_secret_is_unbounded() {
+        let client_secret = SECRET_COLUMNS
+            .iter()
+            .find(|spec| spec.table == "clients" && spec.value == "secret")
+            .expect("clients.secret spec");
+        assert_eq!(client_secret.max_len, Some(CLIENT_SECRET_COLUMN_MAX_LEN));
+
+        let previous_secret = SECRET_COLUMNS
+            .iter()
+            .find(|spec| spec.table == "clients" && spec.value == "previous_secret")
+            .expect("clients.previous_secret spec");
+        assert_eq!(previous_secret.max_len, None);
     }
 }

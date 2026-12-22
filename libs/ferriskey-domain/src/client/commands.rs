@@ -12,7 +12,69 @@ use crate::client::value_objects::{
 use crate::common::app_errors::CoreError;
 use crate::realm::RealmId;
 
+/// Prefix reserved by FerrisKey's sealed-secret envelope format (`fk1:<kid>:<ciphertext>`).
+pub const RESERVED_SECRET_ENVELOPE_PREFIX: &str = "fk1:";
+
+/// Shortest caller-supplied initial secret accepted at client creation.
+pub const MIN_SUPPLIED_CLIENT_SECRET_LEN: usize = 32;
+
+/// Longest caller-supplied initial secret accepted at client creation.
+/// A 95-byte plaintext seals under AES-256-GCM to `12 + 95 + 16 = 123` bytes
+/// (164 base64url chars), yielding `169 + key_id.len()` chars for the `fk1:`
+/// envelope — fitting inside `clients.secret VARCHAR(255)` for all valid key IDs
+/// up to `MAX_KEY_ID_LEN` (86 characters).
+pub const MAX_SUPPLIED_CLIENT_SECRET_LEN: usize = 95;
+
+/// Checks a caller-supplied UUID (`id` or `service_account_user_id`) is non-nil.
+///
+/// The nil UUID (`00000000-0000-0000-0000-000000000000`) is used as the initial
+/// exclusive cursor (`WHERE id > $cursor`) by background backfill passes, so
+/// persisting a nil primary key would exclude the row from secret backfills and
+/// key rotation.
+pub fn validate_supplied_uuid(field: &str, id: Uuid) -> Result<(), CoreError> {
+    if id.is_nil() {
+        return Err(CoreError::InvalidSuppliedId(format!(
+            "{field} cannot be the nil UUID"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Checks a caller-supplied initial client secret for length, printable ASCII,
+/// and absence of the reserved sealed-envelope prefix.
+pub fn validate_supplied_client_secret(secret: &str) -> Result<(), CoreError> {
+    if !(MIN_SUPPLIED_CLIENT_SECRET_LEN..=MAX_SUPPLIED_CLIENT_SECRET_LEN).contains(&secret.len()) {
+        return Err(CoreError::InvalidInitialClientSecret(format!(
+            "client secret must be between {MIN_SUPPLIED_CLIENT_SECRET_LEN} and {MAX_SUPPLIED_CLIENT_SECRET_LEN} printable ASCII characters"
+        )));
+    }
+
+    if !secret.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+        return Err(CoreError::InvalidInitialClientSecret(
+            "client secret must contain only printable ASCII characters".to_string(),
+        ));
+    }
+
+    if secret.trim().is_empty() {
+        return Err(CoreError::InvalidInitialClientSecret(
+            "client secret cannot be blank".to_string(),
+        ));
+    }
+
+    if secret.starts_with(RESERVED_SECRET_ENVELOPE_PREFIX) {
+        return Err(CoreError::InvalidInitialClientSecret(format!(
+            "client secret must not start with the reserved prefix '{RESERVED_SECRET_ENVELOPE_PREFIX}'"
+        )));
+    }
+
+    Ok(())
+}
+
 pub struct CreateClientInput {
+    pub id: Option<Uuid>,
+    pub service_account_user_id: Option<Uuid>,
+    pub secret: Option<String>,
     pub realm_name: String,
     pub name: String,
     pub client_id: String,
@@ -270,5 +332,50 @@ mod tests {
                 "{secs}"
             );
         }
+    }
+
+    #[test]
+    fn supplied_client_secret_accepts_printable_ascii_within_bounds() {
+        assert!(validate_supplied_client_secret(&"a".repeat(32)).is_ok());
+        assert!(validate_supplied_client_secret(&"x".repeat(95)).is_ok());
+        assert!(validate_supplied_client_secret("Ab0!@#$%^&*()-_=+[]{}|;:',.<>/?~ ").is_ok());
+    }
+
+    #[test]
+    fn supplied_client_secret_refuses_short_long_blank_prefix_or_non_printable_values() {
+        for bad in [
+            String::new(),
+            "a".repeat(31),
+            "a".repeat(96),
+            " ".repeat(32),
+            format!("fk1:{}", "a".repeat(32)),
+            format!("fk1:kid-a:{}", "a".repeat(32)),
+            format!("{}\n{}", "a".repeat(16), "b".repeat(16)),
+            format!("{}\t{}", "a".repeat(16), "b".repeat(16)),
+            format!("{}\0{}", "a".repeat(16), "b".repeat(16)),
+            format!("{}\x7f{}", "a".repeat(16), "b".repeat(16)),
+            format!("{}é{}", "a".repeat(16), "b".repeat(16)),
+        ] {
+            assert!(
+                matches!(
+                    validate_supplied_client_secret(&bad),
+                    Err(CoreError::InvalidInitialClientSecret(_))
+                ),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn supplied_uuid_rejects_nil_and_accepts_non_nil() {
+        assert!(matches!(
+            validate_supplied_uuid("id", Uuid::nil()),
+            Err(CoreError::InvalidSuppliedId(msg)) if msg.contains("id")
+        ));
+        assert!(matches!(
+            validate_supplied_uuid("service_account_user_id", Uuid::nil()),
+            Err(CoreError::InvalidSuppliedId(msg)) if msg.contains("service_account_user_id")
+        ));
+        assert!(validate_supplied_uuid("id", Uuid::new_v4()).is_ok());
     }
 }

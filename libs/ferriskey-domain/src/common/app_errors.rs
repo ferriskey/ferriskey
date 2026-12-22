@@ -251,8 +251,20 @@ pub enum CoreError {
     #[error("Failed to create client")]
     CreateClientError,
 
+    #[error("A client already exists with this id")]
+    ClientUuidAlreadyExists,
+
     #[error("A client with the id {0} already exists in this realm")]
     ClientIdAlreadyExists(String),
+
+    #[error("Invalid client secret: {0}")]
+    InvalidInitialClientSecret(String),
+
+    #[error("Invalid supplied id: {0}")]
+    InvalidSuppliedId(String),
+
+    #[error("service_account_user_id cannot be set when service_account_enabled is false")]
+    ServiceAccountUserIdNotAllowed,
 
     #[error("Service unavailable: {0}")]
     ServiceUnavailable(String),
@@ -587,7 +599,11 @@ impl CoreError {
             CoreError::WebhookDeliveryNotFound => "webhook_delivery_not_found",
             CoreError::WebhookDeliveryNotReplayable => "webhook_delivery_not_replayable",
             CoreError::CreateClientError => "create_client_error",
+            CoreError::ClientUuidAlreadyExists => "client_uuid_already_exists",
             CoreError::ClientIdAlreadyExists(_) => "client_id_already_exists",
+            CoreError::InvalidInitialClientSecret(_) => "invalid_initial_client_secret",
+            CoreError::InvalidSuppliedId(_) => "invalid_supplied_id",
+            CoreError::ServiceAccountUserIdNotAllowed => "service_account_user_id_not_allowed",
             CoreError::ServiceUnavailable(_) => "service_unavailable",
             CoreError::AuthorizationCodeStorageFailed => "authorization_code_storage_failed",
             CoreError::ProtocolNotSupported(_) => "protocol_not_supported",
@@ -877,8 +893,24 @@ mod tests {
             ),
             (CoreError::CreateClientError, "create_client_error"),
             (
+                CoreError::ClientUuidAlreadyExists,
+                "client_uuid_already_exists",
+            ),
+            (
                 CoreError::ClientIdAlreadyExists(payload.clone()),
                 "client_id_already_exists",
+            ),
+            (
+                CoreError::InvalidInitialClientSecret(payload.clone()),
+                "invalid_initial_client_secret",
+            ),
+            (
+                CoreError::InvalidSuppliedId(payload.clone()),
+                "invalid_supplied_id",
+            ),
+            (
+                CoreError::ServiceAccountUserIdNotAllowed,
+                "service_account_user_id_not_allowed",
             ),
             (
                 CoreError::ServiceUnavailable(payload.clone()),
@@ -1114,7 +1146,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 151);
+        assert_eq!(every_variant_with_expected_reason().len(), 155);
     }
 
     #[test]

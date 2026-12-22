@@ -16,6 +16,7 @@ use ferriskey_domain::role::ports::RoleRepository;
 use ferriskey_domain::role::value_objects::{
     CreateRoleRequest, UpdateRolePermissionsRequest, UpdateRoleRequest,
 };
+use ferriskey_domain::user::value_objects::CreateUserRequest;
 use uuid::Uuid;
 
 use super::change::Change;
@@ -104,6 +105,16 @@ impl<R> InvalidatingClientRepository<R> {
 impl<R: ClientRepository> ClientRepository for InvalidatingClientRepository<R> {
     async fn create_client(&self, data: CreateClientRequest) -> Result<Client, CoreError> {
         self.inner.create_client(data).await
+    }
+
+    async fn create_client_with_service_account(
+        &self,
+        data: CreateClientRequest,
+        service_account: CreateUserRequest,
+    ) -> Result<Client, CoreError> {
+        self.inner
+            .create_client_with_service_account(data, service_account)
+            .await
     }
 
     async fn get_by_client_id(

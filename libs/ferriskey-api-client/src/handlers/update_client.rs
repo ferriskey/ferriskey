@@ -40,6 +40,7 @@ pub struct UpdateClientResponse {
     request_body = UpdateClientValidator,
     responses(
         (status = 200, description = "Client updated successfully", body = UpdateClientResponse),
+        (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Realm not found", body = ApiErrorResponse),
         (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
         (status = 404, description = "Client not found", body = ApiErrorResponse),
@@ -52,6 +53,8 @@ pub async fn update_client(
     Extension(identity): Extension<Identity>,
     ValidateJson(payload): ValidateJson<UpdateClientValidator>,
 ) -> Result<Response<UpdateClientResponse>, ApiError> {
+    payload.reject_immutable_fields()?;
+
     check_certificate_method(&state.args.server, payload.token_endpoint_auth_method)?;
     check_certificate_bound_tokens(
         &state.args.server,

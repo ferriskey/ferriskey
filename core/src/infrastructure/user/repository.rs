@@ -119,6 +119,7 @@ fn listing_select(realm_id: Uuid, filter: &UserFilter) -> Select<users::Entity> 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UserUniqueViolation {
+    Id,
     Email,
     Username,
 }
@@ -126,7 +127,9 @@ enum UserUniqueViolation {
 fn classify_user_unique_violation_message(message: &str) -> Option<UserUniqueViolation> {
     let err_str = message.to_lowercase();
 
-    if err_str.contains("unique_username_realm_id")
+    if err_str.contains("users_pkey") || err_str.contains("key (id)") {
+        Some(UserUniqueViolation::Id)
+    } else if err_str.contains("unique_username_realm_id")
         || err_str.contains("unique_lower_username_per_realm")
         || err_str.contains("key (username")
         || err_str.contains("key (realm_id, lower(username")
@@ -241,54 +244,60 @@ fn user_with_required_actions(
     Ok(user)
 }
 
+pub(crate) async fn insert_user<C: ConnectionTrait>(
+    db: &C,
+    dto: CreateUserRequest,
+) -> Result<User, CoreError> {
+    let user = User::new(UserConfig {
+        id: dto.id,
+        client_id: dto.client_id,
+        email: dto.email,
+        email_verified: dto.email_verified,
+        enabled: dto.enabled,
+        firstname: dto.firstname,
+        lastname: dto.lastname,
+        username: dto.username,
+        realm_id: dto.realm_id,
+    });
+
+    let model = crate::entity::users::ActiveModel {
+        id: Set(user.id),
+        realm_id: Set(user.realm_id.into()),
+        username: Set(user.username),
+        firstname: Set(user.firstname),
+        lastname: Set(user.lastname),
+        email: Set(user.email),
+        email_verified: Set(user.email_verified),
+        enabled: Set(user.enabled),
+        client_id: Set(user.client_id),
+        created_at: Set(user.created_at.naive_utc()),
+        updated_at: Set(user.updated_at.naive_utc()),
+        failed_login_attempts: Set(0),
+        locked_until: Set(None),
+        federation_provider_id: Set(None),
+        locale: Set(user.locale),
+    };
+
+    let inserted =
+        model
+            .insert(db)
+            .await
+            .map_err(|e| match classify_user_unique_violation(&e) {
+                Some(UserUniqueViolation::Id) => CoreError::UserIdAlreadyExists,
+                Some(UserUniqueViolation::Email) => CoreError::EmailAlreadyExists,
+                Some(UserUniqueViolation::Username) => CoreError::UsernameAlreadyExists,
+                None => {
+                    error!("error creating user: {:?}", e);
+                    CoreError::InternalServerError
+                }
+            })?;
+
+    Ok(inserted.into())
+}
+
 impl UserRepository for PostgresUserRepository {
     async fn create_user(&self, dto: CreateUserRequest) -> Result<User, CoreError> {
-        let user = User::new(UserConfig {
-            id: dto.id,
-            client_id: dto.client_id,
-            email: dto.email,
-            email_verified: dto.email_verified,
-            enabled: dto.enabled,
-            firstname: dto.firstname,
-            lastname: dto.lastname,
-            username: dto.username,
-            realm_id: dto.realm_id,
-        });
-
-        let model = crate::entity::users::ActiveModel {
-            id: Set(user.id),
-            realm_id: Set(user.realm_id.into()),
-            username: Set(user.username),
-            firstname: Set(user.firstname),
-            lastname: Set(user.lastname),
-            email: Set(user.email),
-            email_verified: Set(user.email_verified),
-            enabled: Set(user.enabled),
-            client_id: Set(user.client_id),
-            created_at: Set(user.created_at.naive_utc()),
-            updated_at: Set(user.updated_at.naive_utc()),
-            failed_login_attempts: Set(0),
-            locked_until: Set(None),
-            federation_provider_id: Set(None),
-            locale: Set(user.locale),
-        };
-
-        let t =
-            model
-                .insert(&self.db)
-                .await
-                .map_err(|e| match classify_user_unique_violation(&e) {
-                    Some(UserUniqueViolation::Email) => CoreError::EmailAlreadyExists,
-                    Some(UserUniqueViolation::Username) => CoreError::UsernameAlreadyExists,
-                    None => {
-                        error!("error creating user: {:?}", e);
-                        CoreError::InternalServerError
-                    }
-                })?;
-
-        let user = t.into();
-
-        Ok(user)
+        insert_user(&self.db, dto).await
     }
 
     async fn find_by_username(
@@ -484,6 +493,7 @@ impl UserRepository for PostgresUserRepository {
         let updated_user =
             active_model.update(&self.db).await.map_err(
                 |e| match classify_user_unique_violation(&e) {
+                    Some(UserUniqueViolation::Id) => CoreError::UserIdAlreadyExists,
                     Some(UserUniqueViolation::Email) => CoreError::EmailAlreadyExists,
                     Some(UserUniqueViolation::Username) => CoreError::UsernameAlreadyExists,
                     None => {
@@ -534,6 +544,7 @@ impl UserRepository for PostgresUserRepository {
             .exec_with_returning(&self.db)
             .await
             .map_err(|e| match classify_user_unique_violation(&e) {
+                Some(UserUniqueViolation::Id) => CoreError::UserIdAlreadyExists,
                 Some(UserUniqueViolation::Email) => CoreError::EmailAlreadyExists,
                 Some(UserUniqueViolation::Username) => CoreError::UsernameAlreadyExists,
                 None => {
@@ -884,8 +895,19 @@ mod tests {
     }
 
     #[test]
-    fn ignores_unknown_unique_constraint_violation() {
+    fn classifies_id_unique_constraint_violation() {
         let message = r#"ERROR: duplicate key value violates unique constraint "users_pkey""#;
+
+        assert_eq!(
+            classify_user_unique_violation_message(message),
+            Some(UserUniqueViolation::Id)
+        );
+    }
+
+    #[test]
+    fn ignores_unknown_unique_constraint_violation() {
+        let message =
+            r#"ERROR: duplicate key value violates unique constraint "users_other_unique""#;
 
         assert_eq!(classify_user_unique_violation_message(message), None);
     }

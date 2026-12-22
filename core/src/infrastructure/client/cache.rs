@@ -12,6 +12,7 @@ use ferriskey_domain::common::app_errors::CoreError;
 use ferriskey_domain::common::pagination::{Page, PageRequest};
 use ferriskey_domain::realm::RealmId;
 use ferriskey_domain::realm::scope::{RealmScope, Scoped, Unscoped};
+use ferriskey_domain::user::value_objects::CreateUserRequest;
 use uuid::Uuid;
 
 use crate::infrastructure::common::{Retention, TtlCache};
@@ -47,6 +48,19 @@ impl ClientCaches {
 impl<R: ClientRepository> ClientRepository for CachedClientRepository<R> {
     async fn create_client(&self, data: CreateClientRequest) -> Result<Client, CoreError> {
         let created = self.inner.create_client(data).await;
+        self.by_client_id.clear();
+        created
+    }
+
+    async fn create_client_with_service_account(
+        &self,
+        data: CreateClientRequest,
+        service_account: CreateUserRequest,
+    ) -> Result<Client, CoreError> {
+        let created = self
+            .inner
+            .create_client_with_service_account(data, service_account)
+            .await;
         self.by_client_id.clear();
         created
     }

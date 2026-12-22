@@ -17,12 +17,24 @@ use ferriskey_core::domain::client::{entities::CreateClientInput, ports::ClientS
 use serde::Serialize;
 use utoipa::ToSchema;
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
 pub struct CreatedClientResponse {
     #[serde(flatten)]
     pub client: Client,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
+}
+
+impl std::fmt::Debug for CreatedClientResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedClientResponse")
+            .field("client", &self.client)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 #[utoipa::path(
@@ -31,10 +43,11 @@ pub struct CreatedClientResponse {
     summary = "Create a new client in a realm",
     description = "Creates a new client within the specified realm. This endpoint allows you to register a new client application that can interact with the realm's resources.",
     responses(
-        (status = 201, body = Client, description = "Client created successfully"),
+        (status = 201, body = CreatedClientResponse, description = "Client created successfully"),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),
+        (status = 409, description = "Conflict — a client or service account user with the supplied identifier already exists", body = ApiErrorResponse),
     ),
     params(
         ("realm_name" = String, Path, description = "Realm name"),
@@ -59,14 +72,17 @@ pub async fn create_client(
         .create_client(
             identity,
             CreateClientInput {
+                id: payload.id,
                 client_id: payload.client_id,
                 client_type: payload.client_type,
                 public_client: payload.public_client,
+                secret: payload.secret,
                 realm_name,
                 enabled: payload.enabled,
                 name: payload.name,
                 protocol: payload.protocol,
                 service_account_enabled: payload.service_account_enabled,
+                service_account_user_id: payload.service_account_user_id,
                 direct_access_grants_enabled: payload.direct_access_grants_enabled,
                 oauth_device_code_grant_enabled: payload.oauth_device_code_grant_enabled,
                 token_exchange_enabled: payload.token_exchange_enabled,
@@ -88,4 +104,26 @@ pub async fn create_client(
         client,
         client_secret,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferriskey_core::domain::realm::entities::RealmId;
+    use uuid::Uuid;
+
+    #[test]
+    fn debug_redacts_client_secret() {
+        let response = CreatedClientResponse {
+            client: Client::from_realm_and_client_id(
+                RealmId::from(Uuid::nil()),
+                "demo".to_string(),
+            ),
+            client_secret: Some("super-secret-value-1234567890".to_string()),
+        };
+
+        let formatted = format!("{response:?}");
+        assert!(!formatted.contains("super-secret-value-1234567890"));
+        assert!(formatted.contains("<redacted>"));
+    }
 }

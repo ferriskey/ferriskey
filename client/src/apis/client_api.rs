@@ -20,6 +20,7 @@ pub enum CreateClientError {
     Status400(models::ApiErrorResponse),
     Status401(models::ApiErrorResponse),
     Status403(models::ApiErrorResponse),
+    Status409(models::ApiErrorResponse),
     UnknownValue(serde_json::Value),
 }
 
@@ -130,6 +131,7 @@ pub enum GetRedirectUrisError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum UpdateClientError {
+    Status400(models::ApiErrorResponse),
     Status401(models::ApiErrorResponse),
     Status403(models::ApiErrorResponse),
     Status404(models::ApiErrorResponse),
@@ -160,7 +162,7 @@ pub async fn create_client(
     configuration: &configuration::Configuration,
     realm_name: &str,
     create_client_validator: models::CreateClientValidator,
-) -> Result<models::Client, Error<CreateClientError>> {
+) -> Result<models::CreatedClientResponse, Error<CreateClientError>> {
     // add a prefix to parameters to efficiently prevent name collisions
     let p_path_realm_name = realm_name;
     let p_body_create_client_validator = create_client_validator;
@@ -194,8 +196,8 @@ pub async fn create_client(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::Client`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::Client`")))),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::CreatedClientResponse`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::CreatedClientResponse`")))),
         }
     } else {
         let content = resp.text().await?;

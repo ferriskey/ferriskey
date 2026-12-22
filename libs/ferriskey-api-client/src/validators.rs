@@ -1,9 +1,12 @@
+use std::fmt;
+
+use ferriskey_api_core::api_entities::api_error::{ApiError, ApiErrorBody};
 use ferriskey_core::domain::authentication::entities::AuthProtocol;
 use ferriskey_core::domain::certificate::CertificateSubject;
 use ferriskey_core::domain::client::entities::ClientType;
 use ferriskey_core::domain::client::entities::auth_method::{ClientJwks, TokenEndpointAuthMethod};
 use ferriskey_core::domain::client::entities::saml::{NameIdFormat, SamlAttributeNameFormat};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use utoipa::ToSchema;
 use uuid::Uuid;
 use validator::Validate;
@@ -18,8 +21,12 @@ pub struct EvaluateScopesValidator {
     pub scope: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Validate, ToSchema)]
+#[derive(Serialize, Deserialize, Validate, ToSchema)]
 pub struct CreateClientValidator {
+    /// Optional non-nil primary-key UUID to assign to the client (useful for
+    /// migrations). When omitted, FerrisKey generates a UUID v7.
+    #[serde(default)]
+    pub id: Option<Uuid>,
     #[validate(length(min = 1, message = "name is required"))]
     #[serde(default)]
     pub name: String,
@@ -29,8 +36,19 @@ pub struct CreateClientValidator {
     pub client_type: ClientType,
     #[serde(default)]
     pub service_account_enabled: bool,
+    /// Optional non-nil UUID to assign to the client's service-account user
+    /// (useful for migrations). Only valid when `service_account_enabled` is
+    /// `true`.
+    #[serde(default)]
+    pub service_account_user_id: Option<Uuid>,
     #[serde(default)]
     pub public_client: bool,
+    /// Optional initial client secret for confidential clients: 32 to 95
+    /// printable ASCII characters, non-blank, and must not start with the
+    /// reserved `fk1:` prefix. Rejected on public clients; when omitted on a
+    /// confidential client, FerrisKey generates one.
+    #[serde(default)]
+    pub secret: Option<String>,
     #[serde(default)]
     pub protocol: AuthProtocol,
     #[serde(default)]
@@ -60,8 +78,52 @@ pub struct CreateClientValidator {
     pub tls_client_certificate_bound_access_tokens: bool,
 }
 
+impl fmt::Debug for CreateClientValidator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateClientValidator")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("client_id", &self.client_id)
+            .field("client_type", &self.client_type)
+            .field("service_account_enabled", &self.service_account_enabled)
+            .field("service_account_user_id", &self.service_account_user_id)
+            .field("public_client", &self.public_client)
+            .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .field("protocol", &self.protocol)
+            .field("enabled", &self.enabled)
+            .field(
+                "direct_access_grants_enabled",
+                &self.direct_access_grants_enabled,
+            )
+            .field(
+                "oauth_device_code_grant_enabled",
+                &self.oauth_device_code_grant_enabled,
+            )
+            .field("token_exchange_enabled", &self.token_exchange_enabled)
+            .field("consent_required", &self.consent_required)
+            .field("require_pkce", &self.require_pkce)
+            .field(
+                "token_endpoint_auth_method",
+                &self.token_endpoint_auth_method,
+            )
+            .field("jwks", &self.jwks)
+            .field("jwks_uri", &self.jwks_uri)
+            .field("certificate_subject", &self.certificate_subject)
+            .field(
+                "tls_client_certificate_bound_access_tokens",
+                &self.tls_client_certificate_bound_access_tokens,
+            )
+            .finish()
+    }
+}
+
 fn require_pkce_by_default() -> bool {
     true
+}
+
+fn mark_present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    IgnoredAny::deserialize(deserializer)?;
+    Ok(true)
 }
 
 #[derive(Debug, Serialize, Deserialize, Validate, ToSchema)]
@@ -135,6 +197,58 @@ pub struct UpdateClientValidator {
 
     #[serde(default)]
     pub tls_client_certificate_bound_access_tokens: Option<bool>,
+
+    #[serde(
+        default,
+        skip_serializing,
+        rename = "id",
+        deserialize_with = "mark_present"
+    )]
+    #[schema(ignore)]
+    pub(crate) supplied_id: bool,
+
+    #[serde(
+        default,
+        skip_serializing,
+        rename = "service_account_user_id",
+        deserialize_with = "mark_present"
+    )]
+    #[schema(ignore)]
+    pub(crate) supplied_service_account_user_id: bool,
+
+    #[serde(
+        default,
+        skip_serializing,
+        rename = "secret",
+        deserialize_with = "mark_present"
+    )]
+    #[schema(ignore)]
+    pub(crate) supplied_secret: bool,
+}
+
+impl UpdateClientValidator {
+    pub fn immutable_field_present(&self) -> Option<&'static str> {
+        if self.supplied_id {
+            Some("id")
+        } else if self.supplied_service_account_user_id {
+            Some("service_account_user_id")
+        } else if self.supplied_secret {
+            Some("secret")
+        } else {
+            None
+        }
+    }
+
+    pub fn reject_immutable_fields(&self) -> Result<(), ApiError> {
+        if let Some(field) = self.immutable_field_present() {
+            return Err(ApiError::BadRequest(ApiErrorBody::new(
+                format!("{field} cannot be modified on an existing client"),
+                "immutable_field",
+            )));
+        }
+
+        Ok(())
+    }
 }
 
 fn deserialize_optional_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -304,5 +418,142 @@ mod tests {
             serde_json::from_value(serde_json::json!({})).expect("valid payload");
 
         assert_eq!(payload.consent_required, None);
+    }
+
+    #[test]
+    fn create_payload_defaults_migration_fields_to_none_and_accepts_them_when_present() {
+        let minimal: CreateClientValidator = serde_json::from_value(serde_json::json!({
+            "name": "api",
+            "client_id": "api",
+            "client_type": "confidential",
+        }))
+        .expect("minimal payload");
+        assert!(minimal.id.is_none());
+        assert!(minimal.service_account_user_id.is_none());
+        assert!(minimal.secret.is_none());
+
+        let id = Uuid::new_v4();
+        let sa_id = Uuid::new_v4();
+        let secret = "migrated-secret-with-at-least-32-characters";
+        let full: CreateClientValidator = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": "api",
+            "client_id": "api",
+            "client_type": "confidential",
+            "service_account_enabled": true,
+            "service_account_user_id": sa_id,
+            "secret": secret,
+        }))
+        .expect("full payload");
+        assert_eq!(full.id, Some(id));
+        assert_eq!(full.service_account_user_id, Some(sa_id));
+        assert_eq!(full.secret.as_deref(), Some(secret));
+
+        let rendered = format!("{full:?}");
+        assert!(
+            !rendered.contains(secret),
+            "Debug output must redact client secret: {rendered}"
+        );
+        assert!(rendered.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn create_payload_ignores_unrelated_unknown_fields() {
+        let payload: CreateClientValidator = serde_json::from_value(serde_json::json!({
+            "name": "api",
+            "client_id": "api",
+            "client_type": "confidential",
+            "created_at": "2025-01-01T00:00:00Z",
+            "legacy_flag": true,
+        }))
+        .expect("unrelated unknown fields should be ignored");
+
+        assert_eq!(payload.name, "api");
+        assert_eq!(payload.client_id, "api");
+        assert!(payload.id.is_none());
+        assert!(payload.service_account_user_id.is_none());
+        assert!(payload.secret.is_none());
+    }
+
+    #[test]
+    fn update_payload_refuses_mutating_id_secret_or_service_account_user_id() {
+        for (expected_field, body) in [
+            ("id", serde_json::json!({ "id": Uuid::new_v4() })),
+            ("id", serde_json::json!({ "id": null })),
+            (
+                "service_account_user_id",
+                serde_json::json!({ "service_account_user_id": Uuid::new_v4() }),
+            ),
+            (
+                "secret",
+                serde_json::json!({ "secret": "migrated-secret-with-at-least-32-characters" }),
+            ),
+        ] {
+            let payload: UpdateClientValidator =
+                serde_json::from_value(body.clone()).expect("deserializes to check immutable keys");
+            assert_eq!(
+                payload.immutable_field_present(),
+                Some(expected_field),
+                "update payload must detect immutable field in {body}"
+            );
+            assert!(
+                matches!(
+                    payload.reject_immutable_fields(),
+                    Err(ApiError::BadRequest(_))
+                ),
+                "update payload must return 400 BadRequest for {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_payload_ignores_unrelated_unknown_fields() {
+        let payload: UpdateClientValidator = serde_json::from_value(serde_json::json!({
+            "name": "renamed-client",
+            "created_at": "2025-01-01T00:00:00Z",
+            "protocol": "openid-connect",
+            "public_client": false,
+        }))
+        .expect("unrelated unknown fields should be ignored");
+
+        assert_eq!(payload.name.as_deref(), Some("renamed-client"));
+        assert_eq!(payload.immutable_field_present(), None);
+        assert!(payload.reject_immutable_fields().is_ok());
+    }
+
+    #[test]
+    fn openapi_exposes_migration_fields_on_create_but_not_on_update() {
+        use utoipa::PartialSchema;
+
+        let create_schema =
+            serde_json::to_value(CreateClientValidator::schema()).expect("create schema");
+        let create_props = create_schema["properties"]
+            .as_object()
+            .expect("create properties");
+        for field in ["id", "service_account_user_id", "secret"] {
+            assert!(
+                create_props.contains_key(field),
+                "CreateClientValidator schema must expose {field}"
+            );
+        }
+
+        let update_schema =
+            serde_json::to_value(UpdateClientValidator::schema()).expect("update schema");
+        let update_props = update_schema["properties"]
+            .as_object()
+            .expect("update properties");
+        for field in [
+            "id",
+            "supplied_id",
+            "service_account_user_id",
+            "supplied_service_account_user_id",
+            "secret",
+            "supplied_secret",
+        ] {
+            assert!(
+                !update_props.contains_key(field),
+                "UpdateClientValidator schema must not expose {field}"
+            );
+        }
     }
 }

@@ -49,6 +49,24 @@ pub fn validate_registration(
     request: ClientRegistrationRequest,
     registrable_scopes: &HashSet<String>,
 ) -> Result<ValidatedRegistration, RegistrationError> {
+    if request.supplied_id {
+        return Err(RegistrationError::InvalidClientMetadata(
+            "id cannot be supplied during dynamic client registration",
+        ));
+    }
+
+    if request.supplied_service_account_user_id {
+        return Err(RegistrationError::InvalidClientMetadata(
+            "service_account_user_id cannot be supplied during dynamic client registration",
+        ));
+    }
+
+    if request.supplied_secret || request.supplied_client_secret {
+        return Err(RegistrationError::InvalidClientMetadata(
+            "client secret cannot be supplied during dynamic client registration",
+        ));
+    }
+
     if request.redirect_uris.is_empty() || request.redirect_uris.len() > MAX_REDIRECT_URIS {
         return Err(RegistrationError::InvalidRedirectUri(
             "redirect_uris must hold between 1 and 10 uris",
@@ -350,5 +368,88 @@ mod tests {
             effective_scope(&["openid".to_string(), "extra".to_string()]),
             "openid profile email roles extra"
         );
+    }
+
+    #[test]
+    fn admin_only_id_and_secret_fields_are_refused_in_dynamic_registration() {
+        let payloads = [
+            serde_json::json!({
+                "redirect_uris": ["https://app.example/callback"],
+                "id": "01950000-0000-7000-8000-000000000001"
+            }),
+            serde_json::json!({
+                "redirect_uris": ["https://app.example/callback"],
+                "id": null
+            }),
+            serde_json::json!({
+                "redirect_uris": ["https://app.example/callback"],
+                "service_account_user_id": "01950000-0000-7000-8000-000000000002"
+            }),
+            serde_json::json!({
+                "redirect_uris": ["https://app.example/callback"],
+                "secret": "a-supplied-secret-with-at-least-32-chars"
+            }),
+            serde_json::json!({
+                "redirect_uris": ["https://app.example/callback"],
+                "client_secret": "a-supplied-secret-with-at-least-32-chars"
+            }),
+        ];
+
+        for payload in payloads {
+            let req: ClientRegistrationRequest =
+                serde_json::from_value(payload.clone()).expect("deserializes");
+            assert!(
+                matches!(
+                    validate_registration(req, &scopes()),
+                    Err(RegistrationError::InvalidClientMetadata(_))
+                ),
+                "expected refusal for payload {payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn openapi_schema_hides_refused_admin_only_fields() {
+        use utoipa::PartialSchema;
+
+        fn collect_property_names(value: &serde_json::Value, out: &mut HashSet<String>) {
+            if let Some(obj) = value.as_object() {
+                if let Some(props) = obj.get("properties").and_then(|v| v.as_object()) {
+                    out.extend(props.keys().cloned());
+                }
+                for child in obj.values() {
+                    collect_property_names(child, out);
+                }
+            } else if let Some(arr) = value.as_array() {
+                for item in arr {
+                    collect_property_names(item, out);
+                }
+            }
+        }
+
+        let schema = serde_json::to_value(ClientRegistrationRequest::schema())
+            .expect("schema serializes to json");
+        let mut properties = HashSet::new();
+        collect_property_names(&schema, &mut properties);
+        assert!(
+            properties.contains("redirect_uris"),
+            "expected redirect_uris in schema: {schema}"
+        );
+
+        for hidden in [
+            "id",
+            "supplied_id",
+            "service_account_user_id",
+            "supplied_service_account_user_id",
+            "secret",
+            "supplied_secret",
+            "client_secret",
+            "supplied_client_secret",
+        ] {
+            assert!(
+                !properties.contains(hidden),
+                "dynamic registration OpenAPI schema should not expose {hidden}: {schema}"
+            );
+        }
     }
 }

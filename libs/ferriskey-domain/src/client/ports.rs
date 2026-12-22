@@ -35,6 +35,7 @@ use crate::common::pagination::{Page, PageRequest};
 use crate::realm::scope::{RealmScope, Scoped, Unscoped};
 use crate::realm::{Realm, RealmId};
 use crate::role::entities::Role;
+use crate::user::value_objects::CreateUserRequest;
 
 pub trait ClientService: Send + Sync {
     fn create_client(
@@ -206,6 +207,12 @@ pub trait ClientRepository: Send + Sync {
     fn create_client(
         &self,
         data: CreateClientRequest,
+    ) -> impl Future<Output = Result<Client, CoreError>> + Send;
+
+    fn create_client_with_service_account(
+        &self,
+        data: CreateClientRequest,
+        service_account: CreateUserRequest,
     ) -> impl Future<Output = Result<Client, CoreError>> + Send;
 
     fn get_by_client_id(

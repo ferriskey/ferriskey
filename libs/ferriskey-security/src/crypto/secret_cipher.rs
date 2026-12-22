@@ -7,10 +7,20 @@ use aws_lc_rs::rand::fill;
 use base64::{
     Engine as _, engine::general_purpose::STANDARD, engine::general_purpose::URL_SAFE_NO_PAD,
 };
+use ferriskey_domain::client::commands::RESERVED_SECRET_ENVELOPE_PREFIX;
 use thiserror::Error;
 
-const ENVELOPE_PREFIX: &str = "fk1:";
+const ENVELOPE_PREFIX: &str = RESERVED_SECRET_ENVELOPE_PREFIX;
 const KEY_LEN: usize = 32;
+/// Maximum length of an active keyring key identifier that guarantees a maximum-length
+/// supplied client secret (`MAX_SUPPLIED_CLIENT_SECRET_LEN` = 95 bytes -> 164 base64url chars)
+/// plus the `fk1:<id>:` framing (5 bytes) fits in `clients.secret VARCHAR(255)`
+/// (`5 + 86 + 164 = 255`).
+///
+/// `SecretCipher::from_config` intentionally allows longer key identifiers so existing
+/// deployments with legacy keyrings continue to boot; client-secret storage enforces the
+/// column limit when sealing client secrets.
+pub const MAX_KEY_ID_LEN: usize = 86;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SecretCipherError {
@@ -91,7 +101,7 @@ impl SecretCipher {
 
             if !valid_key_id(id) {
                 return Err(SecretCipherError::InvalidKeyRing(format!(
-                    "key id {id:?} may only hold letters, digits, '-' and '_'"
+                    "key id {id:?} must be non-empty ASCII letters, digits, '-' or '_'"
                 )));
             }
 
@@ -398,5 +408,55 @@ mod tests {
 
         assert!(!shown.contains("AAECAwQF"));
         assert!(shown.contains("kid-a"));
+    }
+
+    #[test]
+    fn max_supplied_client_secret_sealed_with_long_key_id_fits_in_varchar_255() {
+        use ferriskey_domain::client::commands::MAX_SUPPLIED_CLIENT_SECRET_LEN;
+
+        let long_key_id = "k".repeat(MAX_KEY_ID_LEN);
+        let key_material = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        let ring = SecretCipher::from_config(&format!("{long_key_id}:{key_material}"))
+            .expect("86-char key id is valid");
+        let plaintext = "s".repeat(MAX_SUPPLIED_CLIENT_SECRET_LEN);
+        let sealed = ring
+            .seal(
+                "clients.secret",
+                "01950000-0000-7000-8000-000000000001",
+                &plaintext,
+            )
+            .expect("seal succeeds");
+
+        assert!(sealed.starts_with(RESERVED_SECRET_ENVELOPE_PREFIX));
+        assert!(
+            sealed.len() <= 255,
+            "sealed envelope ({} chars) must fit in clients.secret VARCHAR(255)",
+            sealed.len()
+        );
+        assert_eq!(sealed.len(), 255);
+    }
+
+    #[test]
+    fn key_ids_longer_than_client_secret_budget_remain_loadable() {
+        let legacy_long = "k".repeat(MAX_KEY_ID_LEN + 1);
+        let key_material = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+
+        // Existing deployments with a >86-char active key ID must continue to boot.
+        let active_ring = SecretCipher::from_config(&format!("{legacy_long}:{key_material}"))
+            .expect("legacy active key id longer than MAX_KEY_ID_LEN must load");
+        assert_eq!(active_ring.active_key_id(), Some(legacy_long.as_str()));
+        let sealed = active_ring.seal("p", "c", "short-secret").unwrap();
+        assert_eq!(active_ring.open("p", "c", &sealed).unwrap(), "short-secret");
+
+        // Legacy >86-char key retained as a secondary decryption key after rotation
+        // must also load so existing sealed envelopes remain readable.
+        let rotated_ring = SecretCipher::from_config(&format!(
+            "active-key:{key_material},{legacy_long}:{key_material}"
+        ))
+        .expect("legacy decryption key id longer than MAX_KEY_ID_LEN must load");
+        assert_eq!(
+            rotated_ring.open("p", "c", &sealed).unwrap(),
+            "short-secret"
+        );
     }
 }
