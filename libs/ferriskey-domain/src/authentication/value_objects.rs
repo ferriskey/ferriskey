@@ -81,7 +81,7 @@ impl std::fmt::Debug for SessionOrigin {
                 "ip_address",
                 &self.ip_address.as_ref().map(|_| "[redacted]"),
             )
-            .field("trace_id", &self.trace_id)
+            .field("trace_id", &self.trace_id.as_ref().map(|_| "[redacted]"))
             .finish()
     }
 }

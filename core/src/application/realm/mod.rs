@@ -57,7 +57,27 @@ impl RealmService for ApplicationService {
         identity: Identity,
         input: DeleteRealmInput,
     ) -> Result<(), CoreError> {
-        self.realm_service.delete_realm(identity, input).await
+        let realm_id = self
+            .realm_service
+            .get_realm_by_name(
+                identity.clone(),
+                GetRealmInput {
+                    realm_name: input.realm_name.clone(),
+                },
+            )
+            .await
+            .ok()
+            .map(|realm| realm.id);
+
+        self.realm_service.delete_realm(identity, input).await?;
+
+        if let Some(realm_id) = realm_id {
+            self.security_event_repository
+                .invalidate_pii_config(realm_id.into());
+        } else {
+            self.security_event_repository.pii_cache().clear();
+        }
+        Ok(())
     }
 
     async fn get_login_settings(&self, realm_name: String) -> Result<RealmLoginSetting, CoreError> {
@@ -212,8 +232,11 @@ impl RealmTransferService for ApplicationService {
         B: AsRef<[u8]> + Send,
         E: Display + Send,
     {
-        self.realm_transfer_service
+        let report = self
+            .realm_transfer_service
             .import_realm(identity, passphrase, body)
-            .await
+            .await?;
+        self.security_event_repository.pii_cache().clear();
+        Ok(report)
     }
 }
