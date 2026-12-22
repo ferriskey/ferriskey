@@ -250,6 +250,11 @@ pub struct BrokeredUserInfo {
     /// IdP's unique user ID (subject claim)
     pub subject: String,
 
+    /// Whether `subject` was synthesized from a non-OIDC fallback claim (such as OAuth `id`)
+    /// instead of an explicit string `sub` claim.
+    #[serde(skip)]
+    pub subject_from_fallback: bool,
+
     /// User's email address
     pub email: Option<String>,
 

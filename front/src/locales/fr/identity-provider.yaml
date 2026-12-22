@@ -288,7 +288,7 @@ detail:
     description: Videz-la pour lire les claims uniquement depuis le jeton d'ID.
   email_verified_claim:
     label: Claim de vérification d'e-mail
-    description: Claim lu pour vérifier l'adresse e-mail dans le jeton d'ID et la réponse userinfo (email_verified par défaut). Ne configurez qu'un claim attestant la possession individuelle de la boîte mail, et non la seule vérification du domaine.
+    description: Claim lu pour vérifier l'adresse e-mail dans la réponse userinfo ainsi que dans le jeton d'ID lorsque l'émetteur (Issuer) et l'URL JWKS sont configurés (email_verified par défaut). Ne configurez qu'un claim attestant la possession individuelle de la boîte mail, et non la seule vérification du domaine.
   scopes:
     label: Scopes
     description: Demandés à chaque autorisation.

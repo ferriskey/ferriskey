@@ -436,7 +436,7 @@ where
                 .await;
             return Ok(match fetched {
                 Ok(from_userinfo) => {
-                    let same_subject = from_userinfo.subject == from_token.subject;
+                    let same_subject = userinfo_matches_oidc_subject(&from_token, &from_userinfo);
                     ExtractedUserInfo {
                         info: complete_email_from_userinfo_with_claim(
                             from_token,
@@ -579,6 +579,7 @@ fn user_info_from_claims(
             .as_str()
             .ok_or(CoreError::InvalidIdToken)?
             .to_string(),
+        subject_from_fallback: false,
         email: claims["email"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
@@ -609,12 +610,21 @@ fn complete_email_from_userinfo(
     complete_email_from_userinfo_with_claim(from_token, from_userinfo, "email_verified")
 }
 
+/// Per OIDC Core §5.3.2, a UserInfo response must contain an explicit string `sub`
+/// claim matching the ID token's `sub` before any UserInfo claims are merged.
+fn userinfo_matches_oidc_subject(
+    from_token: &BrokeredUserInfo,
+    from_userinfo: &BrokeredUserInfo,
+) -> bool {
+    !from_userinfo.subject_from_fallback && from_userinfo.subject == from_token.subject
+}
+
 fn complete_email_from_userinfo_with_claim(
     mut from_token: BrokeredUserInfo,
     from_userinfo: BrokeredUserInfo,
     email_verified_claim: &str,
 ) -> BrokeredUserInfo {
-    if from_userinfo.subject != from_token.subject {
+    if !userinfo_matches_oidc_subject(&from_token, &from_userinfo) {
         warn!("userinfo subject does not match the id_token subject, ignoring userinfo");
         return from_token;
     }
@@ -2912,6 +2922,18 @@ mod tests {
         let merged = complete_email_from_userinfo_with_claim(token, userinfo, "custom_verified");
         assert_eq!(merged.email.as_deref(), Some("jane@example.com"));
         assert_eq!(merged.email_verified, Some(false));
+    }
+
+    #[test]
+    fn userinfo_with_oauth_id_fallback_subject_is_ignored_for_oidc_merge() {
+        let token = brokered("42", None, Some(true));
+        let mut userinfo = brokered("42", Some("jane@example.com"), Some(true));
+        userinfo.subject_from_fallback = true;
+
+        assert!(!userinfo_matches_oidc_subject(&token, &userinfo));
+        let merged = complete_email_from_userinfo_with_claim(token, userinfo, "custom_verified");
+        assert_eq!(merged.email, None);
+        assert_eq!(merged.email_verified, Some(true));
     }
 
     #[test]

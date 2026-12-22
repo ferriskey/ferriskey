@@ -344,17 +344,23 @@ impl OAuthClient for ReqwestOAuthClient {
         let email_verified_claim =
             custom_email_verified_claim.unwrap_or(DEFAULT_EMAIL_VERIFIED_CLAIM);
 
+        let (subject, subject_from_fallback) = match json["sub"].as_str() {
+            Some(sub) => (sub.to_string(), false),
+            // GitHub and other OAuth-only providers return `id` (string or number) instead of `sub`.
+            None => match &json["id"] {
+                serde_json::Value::String(s) => (s.clone(), true),
+                serde_json::Value::Number(n) => (n.to_string(), true),
+                _ => {
+                    return Err(CoreError::IdpUserInfoFailed(
+                        "Missing subject claim".to_string(),
+                    ));
+                }
+            },
+        };
+
         let mut user_info = BrokeredUserInfo {
-            subject: json["sub"]
-                .as_str()
-                .map(|s| s.to_string())
-                // GitHub returns the user id as a JSON number, not a string.
-                .or_else(|| match &json["id"] {
-                    serde_json::Value::String(s) => Some(s.clone()),
-                    serde_json::Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                })
-                .ok_or_else(|| CoreError::IdpUserInfoFailed("Missing subject claim".to_string()))?,
+            subject,
+            subject_from_fallback,
             email: json["email"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
@@ -885,11 +891,34 @@ mod tests {
                 .unwrap();
 
             assert_eq!(user_info.subject, "42");
+            assert!(!user_info.subject_from_fallback);
             assert_eq!(user_info.email.as_deref(), Some("jane@example.com"));
             assert_eq!(
                 user_info.email_verified, expected,
                 "body={body} claim={claim:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_userinfo_marks_oauth_id_fallback_subject() {
+        let client = ReqwestOAuthClient::new(PrivateEndpoints::from_allowed(true));
+        let addr = spawn_mock_userinfo_server(
+            r#"{"id":42,"email":"jane@example.com","email_verified":true}"#.to_string(),
+        )
+        .await;
+
+        let user_info = client
+            .fetch_userinfo(
+                &format!("http://{addr}/userinfo"),
+                "access-token",
+                Some("oidc"),
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(user_info.subject, "42");
+        assert!(user_info.subject_from_fallback);
     }
 }
