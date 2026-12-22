@@ -24,7 +24,7 @@ pub struct UnlockUserResponse {
     path = "/{user_id}/unlock",
     tag = "user",
     summary = "Unlock a locked user account",
-    description = "Clears the lockout state (failed_login_attempts and locked_until) for the specified user. Requires manage-users permission.",
+    description = "Clears temporary and permanent lockout state, failure/lockout counters, and fixed windows for the specified user. Requires manage-users permission.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
         ("user_id" = Uuid, Path, description = "User ID"),

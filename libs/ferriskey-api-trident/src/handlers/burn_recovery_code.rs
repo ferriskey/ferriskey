@@ -6,6 +6,7 @@ use axum::{
 use axum_cookie::CookieManager;
 use ferriskey_core::domain::{
     authentication::value_objects::Identity,
+    common::entities::app_errors::CoreError,
     trident::ports::{BurnRecoveryCodeInput, TridentService},
     user::entities::RequiredAction,
 };
@@ -36,6 +37,15 @@ pub struct BurnRecoveryCodeResponse {
     login_url: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     required_actions: Vec<RequiredAction>,
+}
+
+fn burn_recovery_error(error: CoreError) -> ApiError {
+    match error {
+        CoreError::AccountLocked => ApiError::from(CoreError::RecoveryCodeBurnError(
+            "The provided code is invalid or has already been used".to_string(),
+        )),
+        other => ApiError::from(other),
+    }
 }
 
 #[utoipa::path(
@@ -87,7 +97,7 @@ pub async fn burn_recovery_code(
             },
         )
         .await
-        .map_err(ApiError::from)?;
+        .map_err(burn_recovery_error)?;
 
     let mut reply = LoginStepReply::new(result.progress, base_url.starts_with("https"))?;
     reply
@@ -107,4 +117,19 @@ pub async fn burn_recovery_code(
             required_actions: reply.required_actions,
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locked_account_matches_invalid_recovery_code() {
+        let locked = burn_recovery_error(CoreError::AccountLocked);
+        let invalid = burn_recovery_error(CoreError::RecoveryCodeBurnError(
+            "The provided code is invalid or has already been used".to_string(),
+        ));
+
+        assert_eq!(locked, invalid);
+    }
 }

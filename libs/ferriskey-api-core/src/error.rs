@@ -359,9 +359,9 @@ impl From<CoreError> for ApiError {
                 error_description: "No requested acr value is known to this realm.".into(),
             },
             CoreError::UserDisabled => Self::Forbidden("User account is disabled".into()),
-            CoreError::AccountLocked => Self::Unauthorized(
-                "Account is temporarily locked due to too many failed login attempts".into(),
-            ),
+            CoreError::AccountLocked => {
+                Self::Unauthorized(ApiErrorBody::new("Invalid credentials", "invalid_credentials"))
+            }
             CoreError::ClientUnderMaintenance(detail) => Self::ServiceUnavailable(detail.into()),
             CoreError::EmailTemplateNotFound => {
                 Self::NotFound("Email template not found".into())
@@ -964,5 +964,17 @@ mod tests {
             serialized_error(bad_id).await["reason"],
             json!("invalid_supplied_id")
         );
+    }
+
+    #[tokio::test]
+    async fn account_locked_is_indistinguishable_from_invalid_credentials() {
+        let locked_response = ApiError::from(CoreError::AccountLocked).into_response();
+        let invalid_response = ApiError::from(CoreError::InvalidCredentials).into_response();
+
+        assert_eq!(locked_response.status(), invalid_response.status());
+        let locked_body = serialized_error(locked_response).await;
+        let invalid_body = serialized_error(invalid_response).await;
+        assert_eq!(locked_body, invalid_body);
+        assert_ne!(locked_body["reason"], json!("account_locked"));
     }
 }

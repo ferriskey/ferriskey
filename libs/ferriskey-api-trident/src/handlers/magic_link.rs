@@ -4,8 +4,9 @@ use axum::{
     response::IntoResponse,
 };
 use axum_cookie::CookieManager;
-use ferriskey_core::domain::trident::ports::{
-    MagicLinkInput, TridentService, VerifyMagicLinkInput,
+use ferriskey_core::domain::{
+    common::entities::app_errors::CoreError,
+    trident::ports::{MagicLinkInput, TridentService, VerifyMagicLinkInput},
 };
 use serde::{Deserialize, Serialize};
 use tracing::debug;
@@ -100,6 +101,13 @@ pub async fn send_magic_link(
     }))
 }
 
+fn verify_magic_link_error(error: CoreError) -> ApiError {
+    match error {
+        CoreError::AccountLocked => ApiError::from(CoreError::InvalidMagicLink),
+        other => ApiError::from(other),
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/login-actions/verify-magic-link",
@@ -139,7 +147,8 @@ pub async fn verify_magic_link(
                 .get("FERRISKEY_SESSION")
                 .and_then(|cookie| Uuid::parse_str(cookie.value()).ok()),
         })
-        .await?;
+        .await
+        .map_err(verify_magic_link_error)?;
 
     debug!("Magic link verified");
 
@@ -173,4 +182,17 @@ pub async fn verify_magic_link(
         axum::Json(response),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locked_account_matches_invalid_magic_link() {
+        assert_eq!(
+            verify_magic_link_error(CoreError::AccountLocked),
+            verify_magic_link_error(CoreError::InvalidMagicLink)
+        );
+    }
 }
