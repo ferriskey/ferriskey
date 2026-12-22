@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::ports::KeyStoreRepository;
-use jsonwebtoken::{Algorithm, Header};
 
 use crate::domain::authentication::backchannel_logout::{
     LOGOUT_TOKEN_TYP, LogoutTokenClaims, LogoutTokenSigner,
 };
+use crate::domain::authentication::token_signing::sign_token;
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::realm::entities::RealmId;
 
@@ -35,12 +35,7 @@ impl<K: KeyStoreRepository> LogoutTokenSigner for KeystoreLogoutTokenSigner<K> {
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
-        let mut header = Header::new(Algorithm::RS256);
-        header.kid = Some(key_pair.id.to_string());
-        header.typ = Some(LOGOUT_TOKEN_TYP.to_string());
-
-        jsonwebtoken::encode(&header, &claims, &key_pair.encoding_key)
-            .map_err(|err| CoreError::TokenGenerationError(err.to_string()))
+        sign_token(&key_pair, LOGOUT_TOKEN_TYP, &claims).await
     }
 }
 
@@ -110,7 +105,8 @@ mod tests {
             .expect("logout token");
         let header = jsonwebtoken::decode_header(&token).expect("header");
 
-        assert_eq!(header.alg, Algorithm::RS256);
+        assert_eq!(header.alg, jsonwebtoken::Algorithm::RS256);
+        assert_eq!(header.typ.as_deref(), Some(LOGOUT_TOKEN_TYP));
         assert_eq!(header.kid, Some(rs256.id.to_string()));
     }
 }

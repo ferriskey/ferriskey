@@ -170,7 +170,8 @@ async fn boot() -> Harness {
     let base = format!("http://{address}");
     let idp = Arc::new(FakeIdp {
         issuer: base.clone(),
-        encoding: key_pair.encoding_key,
+        encoding: jsonwebtoken::EncodingKey::from_rsa_pem(private_pem.as_bytes())
+            .expect("encoding key"),
         jwks: json!({"keys": [{
             "kty": "RSA", "use": "sig", "kid": KID, "alg": "RS256",
             "n": public["n"], "e": public["e"],
