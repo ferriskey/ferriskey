@@ -10,7 +10,9 @@ use crate::domain::authentication::ports::AuthSessionRepository;
 use crate::domain::common::maintenance::MaintenanceLane;
 use crate::domain::device_session::ports::DeviceSessionRepository;
 use crate::domain::session::ports::UserSessionRepository;
-use crate::domain::trident::ports::{MagicLinkRepository, PasswordResetTokenRepository};
+use crate::domain::trident::ports::{
+    ActionTokenRepository, MagicLinkRepository, PasswordResetTokenRepository,
+};
 
 pub const EXPIRED_ROW_RETENTION_DAYS: i64 = 7;
 
@@ -31,9 +33,10 @@ pub struct Swept {
     pub device_sessions: u64,
     pub magic_links: u64,
     pub password_reset_tokens: u64,
+    pub action_tokens: u64,
 }
 
-pub struct ExpiringRows<A, R, S, L, V, B, D, M, P> {
+pub struct ExpiringRows<A, R, S, L, V, B, D, M, P, T> {
     pub access_tokens: A,
     pub refresh_tokens: R,
     pub user_sessions: S,
@@ -43,6 +46,7 @@ pub struct ExpiringRows<A, R, S, L, V, B, D, M, P> {
     pub device_sessions: D,
     pub magic_links: M,
     pub password_reset_tokens: P,
+    pub action_tokens: T,
 }
 
 pub(crate) async fn purge_in_batches<F, Fut, E>(table: &str, batch: u64, mut delete_batch: F) -> u64
@@ -76,8 +80,8 @@ where
     purged
 }
 
-pub async fn sweep_expired_rows<A, R, S, L, V, B, D, M, P>(
-    rows: &ExpiringRows<A, R, S, L, V, B, D, M, P>,
+pub async fn sweep_expired_rows<A, R, S, L, V, B, D, M, P, T>(
+    rows: &ExpiringRows<A, R, S, L, V, B, D, M, P, T>,
     before: DateTime<Utc>,
     batch: u64,
 ) -> Swept
@@ -91,6 +95,7 @@ where
     D: DeviceSessionRepository,
     M: MagicLinkRepository,
     P: PasswordResetTokenRepository,
+    T: ActionTokenRepository,
 {
     Swept {
         access_tokens: purge_in_batches("access_tokens", batch, || {
@@ -129,11 +134,15 @@ where
             rows.password_reset_tokens.delete_expired(before, batch)
         })
         .await,
+        action_tokens: purge_in_batches("action_tokens", batch, || {
+            rows.action_tokens.delete_expired(before, batch)
+        })
+        .await,
     }
 }
 
-pub async fn expired_rows_retention_task<A, R, S, L, V, B, D, M, P>(
-    rows: ExpiringRows<A, R, S, L, V, B, D, M, P>,
+pub async fn expired_rows_retention_task<A, R, S, L, V, B, D, M, P, T>(
+    rows: ExpiringRows<A, R, S, L, V, B, D, M, P, T>,
     lane: MaintenanceLane,
 ) where
     A: AccessTokenRepository,
@@ -145,6 +154,7 @@ pub async fn expired_rows_retention_task<A, R, S, L, V, B, D, M, P>(
     D: DeviceSessionRepository,
     M: MagicLinkRepository,
     P: PasswordResetTokenRepository,
+    T: ActionTokenRepository,
 {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -167,6 +177,7 @@ pub async fn expired_rows_retention_task<A, R, S, L, V, B, D, M, P>(
                 device_sessions = swept.device_sessions,
                 magic_links = swept.magic_links,
                 password_reset_tokens = swept.password_reset_tokens,
+                action_tokens = swept.action_tokens,
                 retention_days = EXPIRED_ROW_RETENTION_DAYS,
                 "Retention: purged rows expired past the retention window"
             );
@@ -199,9 +210,13 @@ mod db_tests {
     use crate::domain::realm::entities::RealmId;
     use crate::domain::session::entities::UserSession;
     use crate::domain::session::ports::UserSessionRepository;
-    use crate::domain::trident::entities::PasswordResetToken;
-    use crate::domain::trident::ports::{MagicLinkRepository, PasswordResetTokenRepository};
+    use crate::domain::trident::entities::{ActionToken, PasswordResetToken};
+    use crate::domain::trident::ports::{
+        ActionTokenRepository, MagicLinkRepository, PasswordResetTokenRepository,
+    };
+    use crate::domain::user::entities::RequiredAction;
     use crate::infrastructure::repositories::access_token_repository::PostgresAccessTokenRepository;
+    use crate::infrastructure::repositories::action_token_repository::PostgresActionTokenRepository;
     use crate::infrastructure::repositories::auth_session_repository::PostgresAuthSessionRepository;
     use crate::infrastructure::repositories::device_session_repository::PostgresDeviceSessionRepository;
     use crate::infrastructure::repositories::email_verification_token_repository::PostgresEmailVerificationTokenRepository;
@@ -221,6 +236,7 @@ mod db_tests {
             PostgresDeviceSessionRepository,
             PostgresMagicLinkRepository,
             PostgresPasswordResetTokenRepository,
+            PostgresActionTokenRepository,
         >,
         pool: sqlx::PgPool,
         realm_id: Uuid,
@@ -320,7 +336,8 @@ mod db_tests {
                 broker_auth_sessions: PostgresBrokerAuthSessionRepository::new(db.clone()),
                 device_sessions: PostgresDeviceSessionRepository::new(db.clone()),
                 magic_links: PostgresMagicLinkRepository::new(db.clone()),
-                password_reset_tokens: PostgresPasswordResetTokenRepository::new(db),
+                password_reset_tokens: PostgresPasswordResetTokenRepository::new(db.clone()),
+                action_tokens: PostgresActionTokenRepository::new(db),
             },
             pool,
             realm_id,
@@ -758,6 +775,35 @@ mod db_tests {
         token_id
     }
 
+    async fn action_token(fixture: &Fixture, expires_at: chrono::DateTime<Utc>) -> Uuid {
+        let token_id = Uuid::new_v4();
+        fixture
+            .rows
+            .action_tokens
+            .create(&ActionToken {
+                id: Uuid::new_v4(),
+                user_id: fixture.user_id,
+                realm_id: fixture.realm_id,
+                email: "user@example.com".to_string(),
+                token_id,
+                token_hash: "hash".to_string(),
+                actions: vec![RequiredAction::UpdatePassword],
+                remaining_actions: vec![RequiredAction::UpdatePassword],
+                client_id: None,
+                redirect_uri: None,
+                execution_token_hash: None,
+                webauthn_challenge: None,
+                webauthn_challenge_issued_at: None,
+                created_at: Utc::now(),
+                expires_at,
+                consumed_at: None,
+                completed_at: None,
+            })
+            .await
+            .expect("create action token");
+        token_id
+    }
+
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
     async fn a_sweep_removes_login_tokens_expired_before_the_cutoff_and_keeps_recent_ones() {
@@ -767,6 +813,8 @@ mod db_tests {
         let recent_link = magic_link(&fixture, now - Duration::hours(1)).await;
         let stale_reset = reset_token(&fixture, now - Duration::days(10)).await;
         let recent_reset = reset_token(&fixture, now - Duration::hours(1)).await;
+        let stale_action = action_token(&fixture, now - Duration::days(10)).await;
+        let recent_action = action_token(&fixture, now - Duration::hours(1)).await;
 
         let swept = sweep_expired_rows(&fixture.rows, now - Duration::days(7), 1).await;
 
@@ -775,6 +823,7 @@ mod db_tests {
             Swept {
                 magic_links: 1,
                 password_reset_tokens: 1,
+                action_tokens: 1,
                 ..Swept::default()
             }
         );
@@ -808,6 +857,21 @@ mod db_tests {
                 .expect("read")
                 .is_some()
         );
+        let actions = &fixture.rows.action_tokens;
+        assert!(
+            actions
+                .get_by_token_id(stale_action)
+                .await
+                .expect("read")
+                .is_none()
+        );
+        assert!(
+            actions
+                .get_by_token_id(recent_action)
+                .await
+                .expect("read")
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -815,7 +879,7 @@ mod db_tests {
     async fn the_login_token_expiry_columns_are_indexed() {
         let fixture = setup().await;
 
-        for table in ["magic_links", "password_reset_tokens"] {
+        for table in ["magic_links", "password_reset_tokens", "action_tokens"] {
             let definitions: Vec<String> = sqlx::query_scalar(
                 "SELECT indexdef FROM pg_indexes \
                  WHERE schemaname = current_schema() AND tablename = $1",

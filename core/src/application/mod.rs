@@ -168,6 +168,7 @@ use crate::{
         },
         repositories::{
             access_token_repository::PostgresAccessTokenRepository,
+            action_token_repository::PostgresActionTokenRepository,
             auth_session_repository::PostgresAuthSessionRepository,
             credential_repository::PostgresCredentialRepository,
             device_auth_repository::PostgresDeviceAuthRepository,
@@ -738,6 +739,7 @@ pub async fn create_service_with_secrets(
             ),
             magic_links: PostgresMagicLinkRepository::new(postgres.get_db()),
             password_reset_tokens: PostgresPasswordResetTokenRepository::new(postgres.get_db()),
+            action_tokens: PostgresActionTokenRepository::new(postgres.get_db()),
         },
         maintenance,
     ));

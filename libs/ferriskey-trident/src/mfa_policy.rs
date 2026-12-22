@@ -92,7 +92,11 @@ pub fn session_lacks_second_factor(
     has_otp_credential: bool,
     session_level: Option<LevelOfAssurance>,
 ) -> bool {
-    has_otp_credential && session_level == Some(LevelOfAssurance::SingleFactor)
+    has_otp_credential
+        && matches!(
+            session_level,
+            Some(LevelOfAssurance::EmailLink | LevelOfAssurance::SingleFactor)
+        )
 }
 
 #[cfg(test)]
@@ -431,6 +435,10 @@ mod tests {
         assert!(session_lacks_second_factor(
             true,
             Some(LevelOfAssurance::SingleFactor)
+        ));
+        assert!(session_lacks_second_factor(
+            true,
+            Some(LevelOfAssurance::EmailLink)
         ));
     }
 

@@ -81,6 +81,55 @@ impl OtpEnrollmentRepository for PostgresOtpEnrollmentRepository {
         self.model_to_domain(model)
     }
 
+    async fn get_live_enrollment(
+        &self,
+        user_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<OtpEnrollment>, CoreError> {
+        let naive_now = now.naive_utc();
+
+        let candidate = OtpEnrollmentEntity::find()
+            .filter(Column::UserId.eq(user_id))
+            .filter(Column::ConsumedAt.is_null())
+            .filter(Column::ExpiresAt.gt(naive_now))
+            .order_by_desc(Column::CreatedAt)
+            .one(&self.db)
+            .await
+            .map_err(|e| {
+                tracing::error!(user_id = %user_id, "failed to load live OTP enrollment: {e:?}");
+                CoreError::InternalServerError
+            })?;
+
+        candidate
+            .map(|model| self.model_to_domain(model))
+            .transpose()
+    }
+
+    async fn consume_enrollment_by_id(
+        &self,
+        enrollment_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<bool, CoreError> {
+        let naive_now = now.naive_utc();
+
+        let claimed = OtpEnrollmentEntity::update_many()
+            .col_expr(Column::ConsumedAt, Expr::value(naive_now))
+            .filter(Column::Id.eq(enrollment_id))
+            .filter(Column::ConsumedAt.is_null())
+            .filter(Column::ExpiresAt.gt(naive_now))
+            .exec(&self.db)
+            .await
+            .map_err(|e| {
+                tracing::error!(
+                    enrollment_id = %enrollment_id,
+                    "failed to consume OTP enrollment by id: {e:?}"
+                );
+                CoreError::InternalServerError
+            })?;
+
+        Ok(claimed.rows_affected == 1)
+    }
+
     async fn consume_enrollment(
         &self,
         user_id: Uuid,
@@ -295,6 +344,59 @@ mod tests {
         assert!(
             !matches!(&result, Ok(Some(enrollment)) if enrollment.secret == "JBSWY3DPEHPK3PXP"),
             "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn live_enrollment_can_be_inspected_before_single_use_consume_by_id() {
+        let (db, pool) = setup("otp_enrollment_test").await;
+        let user_id = insert_user(&pool).await;
+        let repository = sealing(db);
+
+        let started = repository
+            .start_enrollment(
+                user_id,
+                "JBSWY3DPEHPK3PXP".to_string(),
+                Utc::now() + chrono::Duration::minutes(5),
+            )
+            .await
+            .expect("start enrollment");
+
+        let live = repository
+            .get_live_enrollment(user_id, Utc::now())
+            .await
+            .expect("get live")
+            .expect("live enrollment exists");
+        assert_eq!(live.id, started.id);
+        assert_eq!(live.secret, "JBSWY3DPEHPK3PXP");
+
+        // Still live after read (supports retrying on a typo)
+        let still_live = repository
+            .get_live_enrollment(user_id, Utc::now())
+            .await
+            .expect("get live again");
+        assert!(still_live.is_some());
+
+        // Atomic consume_enrollment_by_id succeeds once and rejects replay
+        assert!(
+            repository
+                .consume_enrollment_by_id(started.id, Utc::now())
+                .await
+                .expect("consume first")
+        );
+        assert!(
+            !repository
+                .consume_enrollment_by_id(started.id, Utc::now())
+                .await
+                .expect("consume replay")
+        );
+        assert!(
+            repository
+                .get_live_enrollment(user_id, Utc::now())
+                .await
+                .expect("get after consume")
+                .is_none()
         );
     }
 }

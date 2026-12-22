@@ -186,6 +186,11 @@ pub async fn update_realm_setting(
                 reset_password_template_id: payload.reset_password_template_id,
                 magic_link_template_id: payload.magic_link_template_id,
                 email_verification_template_id: payload.email_verification_template_id,
+                required_actions_template_id: payload.required_actions_template_id,
+                action_token_max_lifespan_seconds: payload.action_token_max_lifespan_seconds,
+                action_token_default_lifespan_seconds: payload
+                    .action_token_default_lifespan_seconds,
+                password_reset_ttl: payload.password_reset_ttl,
                 email_verification_enabled: payload.email_verification_enabled,
                 email_verification_ttl_hours: payload.email_verification_ttl_hours,
                 lockout_threshold: payload.lockout_threshold,
