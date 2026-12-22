@@ -154,9 +154,10 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
         user_id: Uuid,
         threshold: i32,
         locked_until: DateTime<Utc>,
+        source: Option<ferriskey_domain::user::ports::FailedLoginSource>,
     ) -> Result<(), CoreError> {
         self.inner
-            .increment_failed_login_attempts(user_id, threshold, locked_until)
+            .increment_failed_login_attempts(user_id, threshold, locked_until, source)
             .await
     }
 
@@ -543,7 +544,7 @@ mod tests {
         inner
             .expect_increment_failed_login_attempts()
             .times(1)
-            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
         inner
             .expect_reset_failed_login_attempts()
             .times(1)
@@ -552,7 +553,7 @@ mod tests {
         read_both(&repository, stored.id).await;
 
         repository
-            .increment_failed_login_attempts(stored.id, 3, Utc::now())
+            .increment_failed_login_attempts(stored.id, 3, Utc::now(), None)
             .await
             .expect("increment");
         repository

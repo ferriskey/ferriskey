@@ -34,7 +34,11 @@ use crate::{
             services::{consent_error_redirect, format_auth_completion},
             value_objects::Identity,
         },
-        common::{entities::app_errors::CoreError, generate_random_string},
+        common::{
+            entities::app_errors::CoreError,
+            generate_random_string,
+            rate_limit::{LoginAttempt, LoginFailureOutcome, LoginThrottle, retry_after_seconds},
+        },
         credential::{
             entities::{Credential, CredentialData, CredentialType},
             ports::CredentialRepository,
@@ -45,7 +49,7 @@ use crate::{
             service::violations_to_core_error, validator,
         },
         realm::{
-            entities::{RealmId, RealmScope, Scoped, Unscoped, UnscopedOption},
+            entities::{RealmId, RealmScope, RealmSetting, Scoped, Unscoped, UnscopedOption},
             ports::RealmRepository,
         },
         seawatch::{
@@ -307,6 +311,7 @@ pub struct TridentServiceImpl<
     pub(crate) elevation_repository: Arc<EL>,
     pub(crate) admission: Arc<ADM>,
     pub(crate) flow_recorder: FlowRecorder,
+    pub(crate) login_throttle: Arc<LoginThrottle>,
 }
 
 impl<CR, RC, AS, H, URA, ML, UR, RR, LMO, PRT, SE, WH, PPR, OER, URR, TRV, SSO, EL, ADM>
@@ -396,7 +401,70 @@ where
             elevation_repository,
             admission,
             flow_recorder,
+            login_throttle: Arc::new(LoginThrottle::default()),
         }
+    }
+
+    #[must_use]
+    pub fn with_login_throttle(mut self, login_throttle: Arc<LoginThrottle>) -> Self {
+        self.login_throttle = login_throttle;
+        self
+    }
+
+    fn reserve_login_attempt(
+        &self,
+        realm_id: RealmId,
+        ip_address: Option<&str>,
+    ) -> Result<Option<LoginAttempt<'_>>, CoreError> {
+        self.login_throttle
+            .reserve_str(ip_address)
+            .map_err(|delay| {
+                let secs = retry_after_seconds(delay);
+                warn!(
+                    realm_id = ?realm_id,
+                    retry_after_seconds = secs,
+                    "Rejected an MFA verification attempt: source address is throttled"
+                );
+                CoreError::TooManyRequests {
+                    retry_after_seconds: secs,
+                }
+            })
+    }
+
+    async fn record_throttled_failure(
+        &self,
+        realm_id: RealmId,
+        ip_address: Option<&str>,
+        attempt: Option<LoginAttempt<'_>>,
+    ) -> Option<LoginFailureOutcome> {
+        let outcome = attempt?.failed();
+        if let Some(cooldown) = outcome.cooldown {
+            let secs = retry_after_seconds(cooldown);
+            warn!(
+                realm_id = ?realm_id,
+                retry_after_seconds = secs,
+                "Source address reached per-IP login failure throttle during MFA verification"
+            );
+            let event = SecurityEvent::without_actor(
+                realm_id,
+                SecurityEventType::LoginFailure,
+                EventStatus::Failure,
+            )
+            .with_context(ip_address.map(str::to_string), None, None)
+            .with_details(serde_json::json!({
+                "reason": "ip_throttled",
+                "retry_after_seconds": secs,
+            }));
+            if let Err(e) = self.security_event_repository.store_event(event).await {
+                warn!(
+                    realm_id = ?realm_id,
+                    retry_after_seconds = secs,
+                    error = ?e,
+                    "Failed to record a per-IP throttle event in the audit log"
+                );
+            }
+        }
+        Some(outcome)
     }
 
     /// `login` is the login the step belongs to: a level its client asked
@@ -407,6 +475,25 @@ where
         scope: &RealmScope,
         actions_satisfied_by_path: &[RequiredAction],
         login: Option<&AuthSession>,
+    ) -> Result<Option<PendingAuthStep>, CoreError> {
+        let settings = self.realm_repository.get_realm_settings(scope.id()).await?;
+        self.pending_auth_step_with_settings(
+            user_id,
+            scope,
+            actions_satisfied_by_path,
+            login,
+            settings.as_ref(),
+        )
+        .await
+    }
+
+    async fn pending_auth_step_with_settings(
+        &self,
+        user_id: Uuid,
+        scope: &RealmScope,
+        actions_satisfied_by_path: &[RequiredAction],
+        login: Option<&AuthSession>,
+        settings: Option<&RealmSetting>,
     ) -> Result<Option<PendingAuthStep>, CoreError> {
         let user = self
             .user_repository
@@ -428,11 +515,6 @@ where
 
         let roles = self.user_role_repository.get_user_roles(user_id).await?;
 
-        let settings = self
-            .realm_repository
-            .get_realm_settings(user.realm_id)
-            .await?;
-
         let persisted_actions = user
             .required_actions
             .into_iter()
@@ -440,13 +522,11 @@ where
             .collect::<Vec<RequiredAction>>();
 
         let default_acr_loa_map = AcrLoaMap::default();
-        let acr_loa_map = settings
-            .as_ref()
-            .map_or(&default_acr_loa_map, |settings| &settings.acr_loa_map);
+        let acr_loa_map = settings.map_or(&default_acr_loa_map, |settings| &settings.acr_loa_map);
 
         Ok(pending_auth_step(
             &persisted_actions,
-            settings.as_ref(),
+            settings,
             &roles,
             has_otp_credential,
             has_temporary_password,
@@ -509,12 +589,31 @@ where
         scope: &RealmScope,
         satisfied: &[RequiredAction],
     ) -> Result<LoginProgress, CoreError> {
+        let settings = self.realm_repository.get_realm_settings(scope.id()).await?;
+        self.progress_login_with_settings(step, user_id, scope, satisfied, settings.as_ref())
+            .await
+    }
+
+    async fn progress_login_with_settings(
+        &self,
+        step: LoginStep<'_>,
+        user_id: Uuid,
+        scope: &RealmScope,
+        satisfied: &[RequiredAction],
+        settings: Option<&RealmSetting>,
+    ) -> Result<LoginProgress, CoreError> {
         let session_code =
             Uuid::parse_str(step.session_code).map_err(|_| CoreError::SessionCreateError)?;
         let auth_session = self.login_of(session_code, scope).await?;
 
         match self
-            .pending_auth_step_for(user_id, scope, satisfied, Some(&auth_session))
+            .pending_auth_step_with_settings(
+                user_id,
+                scope,
+                satisfied,
+                Some(&auth_session),
+                settings,
+            )
             .await?
         {
             Some(PendingAuthStep::RequiredActions(actions)) => {
@@ -885,6 +984,8 @@ where
 
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
 
+        let attempt = self.reserve_login_attempt(scope.id(), input.ip_address.as_deref())?;
+
         let mut auth_session = self.login_of(session_code, &scope).await?;
 
         let user = self
@@ -892,6 +993,13 @@ where
             .get_by_id(identity.id())
             .await?
             .in_realm(&scope)?;
+
+        if user.get().is_locked(Utc::now()) {
+            self.record_throttled_failure(scope.id(), input.ip_address.as_deref(), attempt)
+                .await;
+            warn!(user_id = %user.get().id, "Refused a recovery code: the account is locked");
+            return Err(CoreError::AccountLocked);
+        }
 
         let user_credentials = self
             .credential_repository
@@ -957,11 +1065,13 @@ where
         // It is highly unlikely but a user may have multiple identical recovery codes
         // or it could also be a duplicate storage bug.
         // Anyway, this is not the place to check such a bug
-        let burnt_code = burnt_code.ok_or_else(|| {
-            CoreError::RecoveryCodeBurnError(
+        let Some(burnt_code) = burnt_code else {
+            self.record_throttled_failure(scope.id(), input.ip_address.as_deref(), attempt)
+                .await;
+            return Err(CoreError::RecoveryCodeBurnError(
                 "The provided code is invalid or has already been used".to_string(),
-            )
-        })?;
+            ));
+        };
 
         self
             .credential_repository
@@ -972,6 +1082,14 @@ where
                 CoreError::InternalServerError
             })?;
 
+        let settings = self.realm_repository.get_realm_settings(scope.id()).await?;
+        let lockout_threshold = settings.as_ref().map(|s| s.lockout_threshold).unwrap_or(10);
+        if user.get().needs_lockout_reset() || lockout_threshold <= 1 {
+            self.user_repository
+                .reset_failed_login_attempts(user.get().id)
+                .await?;
+        }
+
         self.record_factor(
             &mut auth_session,
             user.get().id,
@@ -980,7 +1098,7 @@ where
         .await?;
 
         let progress = self
-            .progress_login(
+            .progress_login_with_settings(
                 LoginStep {
                     session_code: &input.session_code,
                     webapp_base_url: &input.webapp_base_url,
@@ -989,6 +1107,7 @@ where
                 user.get().id,
                 &scope,
                 &[],
+                settings.as_ref(),
             )
             .await?;
 
@@ -1559,6 +1678,8 @@ where
                 .ok_or(CoreError::InvalidRealm)?,
         );
 
+        let attempt = self.reserve_login_attempt(scope.id(), input.ip_address.as_deref())?;
+
         let mut auth_session = self.login_of(session_code, &scope).await?;
 
         let user_credentials = self
@@ -1583,6 +1704,8 @@ where
 
         let now = Utc::now();
         if user.is_locked(now) {
+            self.record_throttled_failure(scope.id(), input.ip_address.as_deref(), attempt)
+                .await;
             warn!(user_id = %user.id, "Refused an OTP challenge: the account is locked");
             return Err(CoreError::AccountLocked);
         }
@@ -1600,28 +1723,38 @@ where
                 StepOutcome::failure("invalid_otp_code".to_string()),
             );
 
-            let settings = self
-                .realm_repository
-                .get_realm_settings(scope.id())
-                .await
-                .ok()
-                .flatten();
-            let threshold = settings.as_ref().map(|s| s.lockout_threshold).unwrap_or(10);
-            let duration = settings
-                .as_ref()
-                .map(|s| s.lockout_duration_seconds)
-                .unwrap_or(900);
+            let outcome = self
+                .record_throttled_failure(scope.id(), input.ip_address.as_deref(), attempt)
+                .await;
 
-            if let Err(e) = self
-                .user_repository
-                .increment_failed_login_attempts(
-                    user.id,
-                    threshold,
-                    now + Duration::seconds(duration as i64),
-                )
-                .await
-            {
-                error!(user_id = %user.id, error = %e, "Failed to count a wrong OTP code toward the lockout");
+            if !outcome.is_some_and(|outcome| outcome.already_throttled) {
+                let settings = self
+                    .realm_repository
+                    .get_realm_settings(scope.id())
+                    .await
+                    .ok()
+                    .flatten();
+                let threshold = settings.as_ref().map(|s| s.lockout_threshold).unwrap_or(10);
+                let duration = settings
+                    .as_ref()
+                    .map(|s| s.lockout_duration_seconds)
+                    .unwrap_or(900);
+                let source = self
+                    .login_throttle
+                    .failed_login_source(input.ip_address.as_deref(), threshold);
+
+                if let Err(e) = self
+                    .user_repository
+                    .increment_failed_login_attempts(
+                        user.id,
+                        threshold,
+                        now + Duration::seconds(duration as i64),
+                        source,
+                    )
+                    .await
+                {
+                    error!(user_id = %user.id, error = %e, "Failed to count a wrong OTP code toward the lockout");
+                }
             }
 
             return Err(CoreError::TotpVerificationFailed(
@@ -1635,7 +1768,9 @@ where
             StepOutcome::success(),
         );
 
-        if user.needs_lockout_reset() {
+        let settings = self.realm_repository.get_realm_settings(scope.id()).await?;
+        let lockout_threshold = settings.as_ref().map(|s| s.lockout_threshold).unwrap_or(10);
+        if user.needs_lockout_reset() || lockout_threshold <= 1 {
             self.user_repository
                 .reset_failed_login_attempts(user.id)
                 .await?;
@@ -1645,7 +1780,13 @@ where
             .await?;
 
         if let Some(PendingAuthStep::RequiredActions(actions)) = self
-            .pending_auth_step_for(user.id, &scope, &[], Some(&auth_session))
+            .pending_auth_step_with_settings(
+                user.id,
+                &scope,
+                &[],
+                Some(&auth_session),
+                settings.as_ref(),
+            )
             .await?
         {
             return Ok(ChallengeOtpOutput {
@@ -4969,7 +5110,7 @@ mod tests {
         Arc::get_mut(&mut builder.user_repo)
             .unwrap()
             .expect_increment_failed_login_attempts()
-            .returning(|_, _, _| Box::pin(async { Err(CoreError::InternalServerError) }));
+            .returning(|_, _, _, _| Box::pin(async { Err(CoreError::InternalServerError) }));
 
         let service = builder.build();
         let result = service
@@ -4979,6 +5120,7 @@ mod tests {
                     webapp_base_url: TEST_WEBAPP_URL.to_string(),
                     session_code: session_code.to_string(),
                     code: "000000".to_string(),
+                    ip_address: None,
                 },
             )
             .await;
@@ -5051,6 +5193,7 @@ mod tests {
                     webapp_base_url: TEST_WEBAPP_URL.to_string(),
                     session_code: session_code.to_string(),
                     code: current_code_for(SERVER_SECRET),
+                    ip_address: None,
                 },
             )
             .await;
@@ -5058,6 +5201,504 @@ mod tests {
         assert!(
             matches!(result.err(), Some(CoreError::AccountLocked)),
             "the lock in the store decides, not the copy the caller carries"
+        );
+    }
+
+    #[tokio::test]
+    async fn challenge_otp_throttles_source_ip_and_stops_incrementing_victim_lockout() {
+        use crate::domain::common::rate_limit::{LoginThrottle, LoginThrottleConfig};
+        use std::time::Duration as StdDuration;
+
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let session_code = Uuid::new_v4();
+        let mut builder = TridentTestBuilder::new();
+
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let realm = resolved.clone();
+                Box::pin(async move { Ok(Some(realm)) })
+            });
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(|_| Box::pin(async { Ok(None) }));
+
+        let session = auth_session_without_state(&realm, session_code);
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let session = session.clone();
+                Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+
+        let credential = otp_credential(user.id);
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(move |_| {
+                let credential = credential.clone();
+                Box::pin(async move { Ok(vec![credential]) })
+            });
+
+        let fetched = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let fetched = fetched.clone();
+                Box::pin(async move { Ok(Unscoped::new(fetched)) })
+            });
+        // Threshold is 2: each failure carries a per-source cap strictly below
+        // lockout_threshold; the 3rd attempt is rejected by the per-IP throttle
+        // before verifying OTP.
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_increment_failed_login_attempts()
+            .withf(|_, _, _, source| {
+                source
+                    .as_ref()
+                    .is_some_and(|s| s.ip_hash.len() == 64 && s.max_attempts_per_source == 2)
+            })
+            .times(2)
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let throttle = Arc::new(LoginThrottle::new(LoginThrottleConfig {
+            failure_threshold: 2,
+            base_delay: StdDuration::from_secs(30),
+            max_delay: StdDuration::from_secs(60),
+            window: StdDuration::from_secs(120),
+            max_tracked: 16,
+        }));
+        let service = builder.build().with_login_throttle(throttle);
+
+        for _ in 0..2 {
+            let err = service
+                .challenge_otp(
+                    Identity::User(user.clone()),
+                    ChallengeOtpInput {
+                        webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                        session_code: session_code.to_string(),
+                        code: "000000".to_string(),
+                        ip_address: Some("203.0.113.44".to_string()),
+                    },
+                )
+                .await
+                .err()
+                .expect("wrong OTP must fail");
+            assert!(matches!(err, CoreError::TotpVerificationFailed(_)));
+        }
+
+        let throttled = service
+            .challenge_otp(
+                Identity::User(user),
+                ChallengeOtpInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    session_code: session_code.to_string(),
+                    code: "000000".to_string(),
+                    ip_address: Some("203.0.113.44".to_string()),
+                },
+            )
+            .await
+            .err()
+            .expect("third attempt from same IP must be throttled");
+        assert!(matches!(
+            throttled,
+            CoreError::TooManyRequests {
+                retry_after_seconds
+            } if retry_after_seconds >= 1
+        ));
+    }
+
+    fn recovery_code_credential(user_id: Uuid) -> Credential {
+        Credential {
+            id: Uuid::new_v4(),
+            salt: Some("salt".to_string()),
+            credential_type: CredentialType::RecoveryCode,
+            user_id,
+            user_label: None,
+            secret_data: "recovery_hash".to_string(),
+            credential_data: CredentialData::new_hash(1, "argon2id".to_string()),
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn challenge_otp_resets_failed_login_sources_at_lockout_threshold_one() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        assert!(!user.needs_lockout_reset());
+        let session_code = Uuid::new_v4();
+        let mut builder = TridentTestBuilder::new();
+
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let realm = resolved.clone();
+                Box::pin(async move { Ok(Some(realm)) })
+            });
+
+        let session = auth_session_without_state(&realm, session_code);
+        let stored_session = session.clone();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let session = stored_session.clone();
+                Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_verified_factor()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let mut settings = create_test_realm_setting(realm.id, false);
+        settings.lockout_threshold = 1;
+        expect_pending_step_lookups(
+            &mut builder,
+            user.clone(),
+            vec![otp_credential(user.id)],
+            settings,
+        );
+        expect_authorization_code(&mut builder, session);
+
+        let expected_user_id = user.id;
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_reset_failed_login_attempts()
+            .withf(move |id| *id == expected_user_id)
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let result = builder
+            .build()
+            .challenge_otp(
+                Identity::User(user),
+                ChallengeOtpInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    session_code: session_code.to_string(),
+                    code: current_code_for(SERVER_SECRET),
+                    ip_address: Some("203.0.113.45".to_string()),
+                },
+            )
+            .await
+            .expect("valid OTP should complete login");
+        assert!(matches!(result.progress, LoginProgress::Completed { .. }));
+    }
+
+    #[tokio::test]
+    async fn challenge_otp_skips_lockout_reset_for_clean_user_at_default_threshold() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        assert!(!user.needs_lockout_reset());
+        let session_code = Uuid::new_v4();
+        let mut builder = TridentTestBuilder::new();
+
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let realm = resolved.clone();
+                Box::pin(async move { Ok(Some(realm)) })
+            });
+
+        let session = auth_session_without_state(&realm, session_code);
+        let stored_session = session.clone();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let session = stored_session.clone();
+                Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_verified_factor()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let mut settings = create_test_realm_setting(realm.id, false);
+        settings.lockout_threshold = 10;
+        expect_pending_step_lookups(
+            &mut builder,
+            user.clone(),
+            vec![otp_credential(user.id)],
+            settings,
+        );
+        expect_authorization_code(&mut builder, session);
+
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_reset_failed_login_attempts()
+            .never();
+
+        let result = builder
+            .build()
+            .challenge_otp(
+                Identity::User(user),
+                ChallengeOtpInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    session_code: session_code.to_string(),
+                    code: current_code_for(SERVER_SECRET),
+                    ip_address: Some("203.0.113.45".to_string()),
+                },
+            )
+            .await
+            .expect("valid OTP should complete login");
+        assert!(matches!(result.progress, LoginProgress::Completed { .. }));
+    }
+
+    #[tokio::test]
+    async fn burn_recovery_code_resets_failed_login_sources_at_lockout_threshold_one() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        assert!(!user.needs_lockout_reset());
+        let session_code = Uuid::new_v4();
+        let mut builder = TridentTestBuilder::new();
+
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let realm = resolved.clone();
+                Box::pin(async move { Ok(Some(realm)) })
+            });
+
+        let session = auth_session_without_state(&realm, session_code);
+        let stored_session = session.clone();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let session = stored_session.clone();
+                Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_verified_factor()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let recovery_cred = recovery_code_credential(user.id);
+        let recovery_cred_id = recovery_cred.id;
+        let mut settings = create_test_realm_setting(realm.id, false);
+        settings.lockout_threshold = 1;
+        expect_pending_step_lookups(
+            &mut builder,
+            user.clone(),
+            vec![otp_credential(user.id), recovery_cred],
+            settings,
+        );
+        expect_authorization_code(&mut builder, session);
+
+        Arc::get_mut(&mut builder.recovery_code_repo)
+            .unwrap()
+            .expect_verify()
+            .times(1)
+            .returning(|_, _, _, _, _| Box::pin(async { Ok(true) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_delete_by_id()
+            .withf(move |_, id| *id == recovery_cred_id)
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let expected_user_id = user.id;
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_reset_failed_login_attempts()
+            .withf(move |id| *id == expected_user_id)
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let code = format_code(
+            &MfaRecoveryCode::from_bytes(&[0xAB; 16]),
+            RecoveryCodeFormat::B32Split4,
+        );
+        let result = builder
+            .build()
+            .burn_recovery_code(
+                Identity::User(user),
+                BurnRecoveryCodeInput {
+                    realm_name: realm.name.clone(),
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    session_code: session_code.to_string(),
+                    code,
+                    format: "b32-split-4".to_string(),
+                    ip_address: Some("203.0.113.46".to_string()),
+                },
+            )
+            .await
+            .expect("valid recovery code should complete login");
+        assert!(matches!(result.progress, LoginProgress::Completed { .. }));
+    }
+
+    #[tokio::test]
+    async fn burn_recovery_code_skips_lockout_reset_for_clean_user_at_default_threshold() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        assert!(!user.needs_lockout_reset());
+        let session_code = Uuid::new_v4();
+        let mut builder = TridentTestBuilder::new();
+
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let realm = resolved.clone();
+                Box::pin(async move { Ok(Some(realm)) })
+            });
+
+        let session = auth_session_without_state(&realm, session_code);
+        let stored_session = session.clone();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let session = stored_session.clone();
+                Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_verified_factor()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let recovery_cred = recovery_code_credential(user.id);
+        let recovery_cred_id = recovery_cred.id;
+        let mut settings = create_test_realm_setting(realm.id, false);
+        settings.lockout_threshold = 10;
+        expect_pending_step_lookups(
+            &mut builder,
+            user.clone(),
+            vec![otp_credential(user.id), recovery_cred],
+            settings,
+        );
+        expect_authorization_code(&mut builder, session);
+
+        Arc::get_mut(&mut builder.recovery_code_repo)
+            .unwrap()
+            .expect_verify()
+            .times(1)
+            .returning(|_, _, _, _, _| Box::pin(async { Ok(true) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_delete_by_id()
+            .withf(move |_, id| *id == recovery_cred_id)
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_reset_failed_login_attempts()
+            .never();
+
+        let code = format_code(
+            &MfaRecoveryCode::from_bytes(&[0xCD; 16]),
+            RecoveryCodeFormat::B32Split4,
+        );
+        let result = builder
+            .build()
+            .burn_recovery_code(
+                Identity::User(user),
+                BurnRecoveryCodeInput {
+                    realm_name: realm.name.clone(),
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    session_code: session_code.to_string(),
+                    code,
+                    format: "b32-split-4".to_string(),
+                    ip_address: Some("203.0.113.46".to_string()),
+                },
+            )
+            .await
+            .expect("valid recovery code should complete login");
+        assert!(matches!(result.progress, LoginProgress::Completed { .. }));
+    }
+
+    #[tokio::test]
+    async fn burn_recovery_code_refuses_an_actively_locked_account_without_consuming_or_unlocking()
+    {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let session_code = Uuid::new_v4();
+        let mut builder = TridentTestBuilder::new();
+
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let realm = resolved.clone();
+                Box::pin(async move { Ok(Some(realm)) })
+            });
+
+        let session = auth_session_without_state(&realm, session_code);
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let session = session.clone();
+                Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+
+        let mut locked = user.clone();
+        locked.locked_until = Some(Utc::now() + Duration::minutes(15));
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .times(1)
+            .returning(move |_| {
+                let locked = locked.clone();
+                Box::pin(async move { Ok(Unscoped::new(locked)) })
+            });
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_reset_failed_login_attempts()
+            .never();
+        Arc::get_mut(&mut builder.recovery_code_repo)
+            .unwrap()
+            .expect_verify()
+            .never();
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_delete_by_id()
+            .never();
+
+        let code = format_code(
+            &MfaRecoveryCode::from_bytes(&[0xEF; 16]),
+            RecoveryCodeFormat::B32Split4,
+        );
+        let result = builder
+            .build()
+            .burn_recovery_code(
+                Identity::User(user),
+                BurnRecoveryCodeInput {
+                    realm_name: realm.name.clone(),
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    session_code: session_code.to_string(),
+                    code,
+                    format: "b32-split-4".to_string(),
+                    ip_address: Some("203.0.113.47".to_string()),
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::AccountLocked)),
+            "an actively locked account must not be unlocked or have its recovery code burnt"
         );
     }
 

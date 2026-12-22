@@ -109,6 +109,11 @@ pub enum ApiError {
     Conflict(ApiErrorBody),
     #[schema(value_type = String)]
     ServiceUnavailable(ApiErrorBody),
+    TooManyRequests {
+        #[schema(value_type = String)]
+        body: ApiErrorBody,
+        retry_after_seconds: u32,
+    },
     /// RFC 6749 §5.2 OAuth2 error response
     OAuthError {
         error: Cow<'static, str>,
@@ -159,6 +164,13 @@ impl ApiError {
             Self::ServiceUnavailable(body) => {
                 Self::ServiceUnavailable(body.with_default_reason(reason))
             }
+            Self::TooManyRequests {
+                body,
+                retry_after_seconds,
+            } => Self::TooManyRequests {
+                body: body.with_default_reason(reason),
+                retry_after_seconds,
+            },
             Self::UnProcessableEntity(errors) => Self::UnProcessableEntity(errors),
             Self::OAuthError {
                 error,
@@ -446,6 +458,22 @@ impl IntoResponse for ApiError {
                     Json(OAuth2ErrorResponse {
                         error: error.into(),
                         error_description: error_description.into(),
+                    }),
+                )
+                    .into_response();
+            }
+            ApiError::TooManyRequests {
+                body,
+                retry_after_seconds,
+            } => {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(header::RETRY_AFTER, retry_after_seconds.to_string())],
+                    Json(ApiErrorResponse {
+                        code: "E_TOO_MANY_REQUESTS".to_string(),
+                        status: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                        reason: body.reason.unwrap_or("too_many_requests").to_string(),
+                        message: body.message.into_owned(),
                     }),
                 )
                     .into_response();

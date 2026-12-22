@@ -425,6 +425,18 @@ impl LoginThrottle {
         (lockout_threshold - 1).min(ip_cap)
     }
 
+    pub fn failed_login_source(
+        &self,
+        ip_address: Option<&str>,
+        lockout_threshold: i32,
+    ) -> Option<crate::domain::user::ports::FailedLoginSource> {
+        let ip_hash = ip_address.and_then(canonical_ip_hash)?;
+        Some(crate::domain::user::ports::FailedLoginSource {
+            ip_hash,
+            max_attempts_per_source: self.max_lockout_attempts_per_source(lockout_threshold),
+        })
+    }
+
     /// Read-only check used to reject already-throttled requests early before
     /// opening audit/observability flows or touching the database.
     ///

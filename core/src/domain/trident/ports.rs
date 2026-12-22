@@ -127,6 +127,7 @@ pub struct ChallengeOtpInput {
     pub session_code: String,
     pub webapp_base_url: String,
     pub code: String,
+    pub ip_address: Option<String>,
 }
 
 pub struct ChallengeOtpOutput {
@@ -194,6 +195,7 @@ pub struct BurnRecoveryCodeInput {
     pub webapp_base_url: String,
     pub format: String,
     pub code: String,
+    pub ip_address: Option<String>,
 }
 
 pub struct BurnRecoveryCodeOutput {

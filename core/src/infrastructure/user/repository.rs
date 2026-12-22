@@ -4,7 +4,8 @@ use sea_orm::{
     ActiveModelTrait,
     ActiveValue::Set,
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait,
-    ModelTrait, QueryFilter, QuerySelect, QueryTrait, Select, SqlErr, Statement, UpdateMany,
+    ModelTrait, QueryFilter, QuerySelect, QueryTrait, Select, SqlErr, Statement, TransactionTrait,
+    UpdateMany,
     sea_query::{Expr, Func},
 };
 use tracing::{error, instrument};
@@ -18,7 +19,7 @@ use crate::domain::{
     realm::entities::{RealmId, RealmScope, Scoped, Unscoped},
     user::{
         entities::{RequiredAction, User, UserConfig, UserFilter, UserSortField},
-        ports::UserRepository,
+        ports::{FailedLoginSource, UserRepository},
         value_objects::{CreateUserRequest, EmailReconciliation, UpdateUserRequest},
     },
 };
@@ -157,19 +158,17 @@ fn classify_user_unique_violation(err: &DbErr) -> Option<UserUniqueViolation> {
     }
 }
 
-fn reset_lockout_update(user_id: Uuid) -> UpdateMany<users::Entity> {
-    users::Entity::update_many()
-        .col_expr(users::Column::FailedLoginAttempts, Expr::value(0))
-        .col_expr(
-            users::Column::LockedUntil,
-            Expr::value(None::<DateTime<FixedOffset>>),
-        )
-        .filter(users::Column::Id.eq(user_id))
-        .filter(
-            Condition::any()
-                .add(users::Column::FailedLoginAttempts.ne(0))
-                .add(users::Column::LockedUntil.is_not_null()),
-        )
+fn reset_lockout_statement(user_id: Uuid) -> Statement {
+    Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE users \
+         SET failed_login_attempts = 0, \
+             locked_until = NULL \
+         WHERE id = $1 \
+           AND (failed_login_attempts <> 0 OR locked_until IS NOT NULL) \
+           AND (locked_until IS NULL OR locked_until <= NOW())",
+        [user_id.into()],
+    )
 }
 
 fn reconcile_email_update(
@@ -577,52 +576,301 @@ impl UserRepository for PostgresUserRepository {
         user_id: Uuid,
         threshold: i32,
         locked_until: DateTime<Utc>,
+        source: Option<FailedLoginSource>,
     ) -> Result<(), CoreError> {
-        let result = self
-            .db
-            .execute_raw(Statement::from_sql_and_values(
+        let Some(source) = source else {
+            let result = self
+                .db
+                .execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE users SET \
+                     locked_until = CASE WHEN failed_login_attempts + 1 >= $2 THEN $3 ELSE locked_until END, \
+                     failed_login_attempts = CASE WHEN failed_login_attempts + 1 >= $2 THEN 0 ELSE failed_login_attempts + 1 END \
+                     WHERE id = $1",
+                    [
+                        user_id.into(),
+                        threshold.into(),
+                        locked_until.fixed_offset().into(),
+                    ],
+                ))
+                .await
+                .map_err(|e| {
+                    error!("error incrementing failed login attempts: {:?}", e);
+                    CoreError::InternalServerError
+                })?;
+
+            if result.rows_affected() == 0 {
+                return Err(CoreError::NotFound);
+            }
+
+            return Ok(());
+        };
+
+        let txn = self.db.begin().await.map_err(|e| {
+            error!("error starting lockout transaction: {:?}", e);
+            CoreError::InternalServerError
+        })?;
+
+        let Some(row) = txn
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                "UPDATE users SET \
-                 locked_until = CASE WHEN failed_login_attempts + 1 >= $2 THEN $3 ELSE locked_until END, \
-                 failed_login_attempts = CASE WHEN failed_login_attempts + 1 >= $2 THEN 0 ELSE failed_login_attempts + 1 END \
-                 WHERE id = $1",
-                [
-                    user_id.into(),
-                    threshold.into(),
-                    locked_until.fixed_offset().into(),
-                ],
+                "SELECT failed_login_attempts, locked_until FROM users WHERE id = $1 FOR UPDATE",
+                [user_id.into()],
             ))
             .await
             .map_err(|e| {
-                error!("error incrementing failed login attempts: {:?}", e);
+                error!("error locking user row for failed login: {:?}", e);
+                CoreError::InternalServerError
+            })?
+        else {
+            return Err(CoreError::NotFound);
+        };
+
+        let mut current_attempts: i32 = row.try_get("", "failed_login_attempts").map_err(|e| {
+            error!("error reading failed_login_attempts: {:?}", e);
+            CoreError::InternalServerError
+        })?;
+        let current_locked_until: Option<DateTime<FixedOffset>> =
+            row.try_get("", "locked_until").map_err(|e| {
+                error!("error reading locked_until: {:?}", e);
                 CoreError::InternalServerError
             })?;
 
-        if result.rows_affected() == 0 {
-            return Err(CoreError::NotFound);
+        let now = Utc::now();
+        if current_locked_until.is_some_and(|until| until.with_timezone(&Utc) > now) {
+            txn.commit().await.map_err(|e| {
+                error!("error committing lockout transaction: {:?}", e);
+                CoreError::InternalServerError
+            })?;
+            return Ok(());
         }
+
+        let is_expired_lock =
+            current_locked_until.is_some_and(|until| until.with_timezone(&Utc) <= now);
+        if is_expired_lock {
+            txn.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "DELETE FROM user_failed_login_sources WHERE user_id = $1",
+                [user_id.into()],
+            ))
+            .await
+            .map_err(|e| {
+                error!("error clearing expired lockout sources: {:?}", e);
+                CoreError::InternalServerError
+            })?;
+            current_attempts = 0;
+        }
+
+        if threshold <= 1 {
+            txn.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "INSERT INTO user_failed_login_sources (user_id, ip_hash, attempts, updated_at) \
+                 VALUES ($1, $2, 1, NOW()) \
+                 ON CONFLICT (user_id, ip_hash) \
+                 DO UPDATE SET attempts = user_failed_login_sources.attempts + 1, updated_at = NOW()",
+                [user_id.into(), source.ip_hash.into()],
+            ))
+            .await
+            .map_err(|e| {
+                error!("error recording failed login source: {:?}", e);
+                CoreError::InternalServerError
+            })?;
+
+            let distinct_sources: i64 = txn
+                .query_one_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT COUNT(*) AS count FROM user_failed_login_sources WHERE user_id = $1",
+                    [user_id.into()],
+                ))
+                .await
+                .map_err(|e| {
+                    error!("error counting failed login sources: {:?}", e);
+                    CoreError::InternalServerError
+                })?
+                .and_then(|row| row.try_get::<i64>("", "count").ok())
+                .unwrap_or(0);
+
+            if distinct_sources >= 2 {
+                txn.execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "WITH cleared AS (DELETE FROM user_failed_login_sources WHERE user_id = $1) \
+                     UPDATE users SET locked_until = $2, failed_login_attempts = 0 WHERE id = $1",
+                    [user_id.into(), locked_until.fixed_offset().into()],
+                ))
+                .await
+                .map_err(|e| {
+                    error!("error locking user after multi-source failure: {:?}", e);
+                    CoreError::InternalServerError
+                })?;
+            } else if is_expired_lock {
+                txn.execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = $1",
+                    [user_id.into()],
+                ))
+                .await
+                .map_err(|e| {
+                    error!("error clearing expired lock on user: {:?}", e);
+                    CoreError::InternalServerError
+                })?;
+            }
+        } else {
+            let max_per_ip = source.max_attempts_per_source.clamp(1, threshold - 1);
+            let source_update = txn
+                .execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO user_failed_login_sources (user_id, ip_hash, attempts, updated_at) \
+                     VALUES ($1, $2, 1, NOW()) \
+                     ON CONFLICT (user_id, ip_hash) \
+                     DO UPDATE SET attempts = user_failed_login_sources.attempts + 1, updated_at = NOW() \
+                     WHERE user_failed_login_sources.attempts < $3",
+                    [user_id.into(), source.ip_hash.into(), max_per_ip.into()],
+                ))
+                .await
+                .map_err(|e| {
+                    error!("error upserting failed login source: {:?}", e);
+                    CoreError::InternalServerError
+                })?;
+
+            if source_update.rows_affected() > 0 {
+                let next_attempts = current_attempts.saturating_add(1);
+                if next_attempts >= threshold {
+                    txn.execute_raw(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "WITH cleared AS (DELETE FROM user_failed_login_sources WHERE user_id = $1) \
+                         UPDATE users SET locked_until = $2, failed_login_attempts = 0 WHERE id = $1",
+                        [user_id.into(), locked_until.fixed_offset().into()],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        error!("error locking user after threshold reached: {:?}", e);
+                        CoreError::InternalServerError
+                    })?;
+                } else {
+                    txn.execute_raw(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "UPDATE users SET failed_login_attempts = $2, \
+                         locked_until = CASE WHEN $3 THEN NULL ELSE locked_until END \
+                         WHERE id = $1",
+                        [user_id.into(), next_attempts.into(), is_expired_lock.into()],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        error!("error updating failed_login_attempts: {:?}", e);
+                        CoreError::InternalServerError
+                    })?;
+                }
+            } else if is_expired_lock {
+                txn.execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = $1",
+                    [user_id.into()],
+                ))
+                .await
+                .map_err(|e| {
+                    error!("error clearing expired lock on user: {:?}", e);
+                    CoreError::InternalServerError
+                })?;
+            }
+        }
+
+        txn.commit().await.map_err(|e| {
+            error!("error committing lockout transaction: {:?}", e);
+            CoreError::InternalServerError
+        })?;
 
         Ok(())
     }
 
     #[instrument(skip(self), err)]
     async fn reset_failed_login_attempts(&self, user_id: Uuid) -> Result<(), CoreError> {
-        reset_lockout_update(user_id)
-            .exec(&self.db)
+        let txn = self.db.begin().await.map_err(|e| {
+            error!("error starting lockout reset transaction: {:?}", e);
+            CoreError::InternalServerError
+        })?;
+
+        let Some(row) = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT failed_login_attempts, locked_until FROM users WHERE id = $1 FOR UPDATE",
+                [user_id.into()],
+            ))
             .await
             .map_err(|e| {
-                error!("error resetting failed login attempts: {:?}", e);
+                error!("error locking user row for lockout reset: {:?}", e);
+                CoreError::InternalServerError
+            })?
+        else {
+            txn.commit().await.map_err(|e| {
+                error!("error committing empty lockout reset transaction: {:?}", e);
                 CoreError::InternalServerError
             })?;
+            return Ok(());
+        };
+
+        let current_attempts: i32 = row.try_get("", "failed_login_attempts").map_err(|e| {
+            error!("error reading failed_login_attempts on reset: {:?}", e);
+            CoreError::InternalServerError
+        })?;
+        let current_locked_until: Option<DateTime<FixedOffset>> =
+            row.try_get("", "locked_until").map_err(|e| {
+                error!("error reading locked_until on reset: {:?}", e);
+                CoreError::InternalServerError
+            })?;
+
+        // Never lift an active lock via counter reset; only `unlock_user`
+        // clears a future `locked_until`.
+        if current_locked_until.is_some_and(|until| until.with_timezone(&Utc) > Utc::now()) {
+            txn.commit().await.map_err(|e| {
+                error!(
+                    "error committing lockout reset transaction for locked user: {:?}",
+                    e
+                );
+                CoreError::InternalServerError
+            })?;
+            return Ok(());
+        }
+
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "DELETE FROM user_failed_login_sources WHERE user_id = $1",
+            [user_id.into()],
+        ))
+        .await
+        .map_err(|e| {
+            error!("error clearing failed login sources on reset: {:?}", e);
+            CoreError::InternalServerError
+        })?;
+
+        if current_attempts != 0 || current_locked_until.is_some() {
+            txn.execute_raw(reset_lockout_statement(user_id))
+                .await
+                .map_err(|e| {
+                    error!("error resetting failed login attempts: {:?}", e);
+                    CoreError::InternalServerError
+                })?;
+        }
+
+        txn.commit().await.map_err(|e| {
+            error!("error committing lockout reset transaction: {:?}", e);
+            CoreError::InternalServerError
+        })?;
 
         Ok(())
     }
 
     #[instrument(skip(self), err)]
     async fn unlock_user(&self, user: &Scoped<User>) -> Result<(), CoreError> {
+        let user_id = user.get().id;
+        let txn = self.db.begin().await.map_err(|e| {
+            error!("error starting unlock transaction: {:?}", e);
+            CoreError::InternalServerError
+        })?;
+
         let user = crate::entity::users::Entity::find()
-            .filter(crate::entity::users::Column::Id.eq(user.get().id))
-            .one(&self.db)
+            .filter(crate::entity::users::Column::Id.eq(user_id))
+            .lock_exclusive()
+            .one(&txn)
             .await
             .map_err(|e| {
                 error!("error finding user for unlock: {:?}", e);
@@ -634,8 +882,24 @@ impl UserRepository for PostgresUserRepository {
         active_model.failed_login_attempts = Set(0);
         active_model.locked_until = Set(None);
 
-        active_model.update(&self.db).await.map_err(|e| {
+        active_model.update(&txn).await.map_err(|e| {
             error!("error unlocking user: {:?}", e);
+            CoreError::InternalServerError
+        })?;
+
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "DELETE FROM user_failed_login_sources WHERE user_id = $1",
+            [user_id.into()],
+        ))
+        .await
+        .map_err(|e| {
+            error!("error clearing failed login sources on unlock: {:?}", e);
+            CoreError::InternalServerError
+        })?;
+
+        txn.commit().await.map_err(|e| {
+            error!("error committing unlock transaction: {:?}", e);
             CoreError::InternalServerError
         })?;
 
@@ -652,7 +916,7 @@ mod tests {
 
     use super::{
         EmailReconciliation, UserUniqueViolation, classify_user_unique_violation_message,
-        listing_select, reconcile_email_update, reset_lockout_update,
+        listing_select, reconcile_email_update, reset_lockout_statement,
     };
     use crate::domain::common::pagination::DateRange;
     use crate::domain::user::entities::UserFilter;
@@ -914,25 +1178,20 @@ mod tests {
 
     #[test]
     fn resetting_the_lockout_counter_is_a_single_conditional_update() {
-        let sql = reset_lockout_update(Uuid::nil())
-            .build(DbBackend::Postgres)
-            .to_string();
+        let sql = reset_lockout_statement(Uuid::nil()).sql;
 
-        assert!(str::starts_with(&sql, r#"UPDATE "users" SET"#), "{sql}");
-        assert!(
-            str::contains(&sql, r#""failed_login_attempts" = 0"#),
-            "{sql}"
-        );
-        assert!(str::contains(&sql, r#""locked_until" = NULL"#), "{sql}");
-        assert!(
-            str::contains(&sql, r#""id" = '00000000-0000-0000-0000-000000000000'"#),
-            "{sql}"
-        );
+        assert!(str::contains(&sql, "UPDATE users"), "{sql}");
+        assert!(str::contains(&sql, "failed_login_attempts = 0"), "{sql}");
+        assert!(str::contains(&sql, "locked_until = NULL"), "{sql}");
         assert!(
             str::contains(
                 &sql,
-                r#""failed_login_attempts" <> 0 OR "users"."locked_until" IS NOT NULL"#
+                "failed_login_attempts <> 0 OR locked_until IS NOT NULL"
             ),
+            "{sql}"
+        );
+        assert!(
+            str::contains(&sql, "locked_until IS NULL OR locked_until <= NOW()"),
             "{sql}"
         );
     }
@@ -1099,12 +1358,12 @@ mod tests {
             let fixture = setup().await;
             let (_, user_id) = insert_user(&fixture.pool).await;
             sqlx::query(
-                "UPDATE users SET failed_login_attempts = 3, locked_until = NOW() + INTERVAL '1 hour' WHERE id = $1",
+                "UPDATE users SET failed_login_attempts = 3, locked_until = NOW() - INTERVAL '1 minute' WHERE id = $1",
             )
             .bind(user_id)
             .execute(&fixture.pool)
             .await
-            .expect("lock the user");
+            .expect("set expired lock on the user");
 
             fixture
                 .repository
@@ -1119,9 +1378,57 @@ mod tests {
 
         #[tokio::test]
         #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn resetting_the_lockout_counter_does_not_unlock_an_active_lock() {
+            let fixture = setup().await;
+            let (_, user_id) = insert_user(&fixture.pool).await;
+            sqlx::query(
+                "UPDATE users SET failed_login_attempts = 3, locked_until = NOW() + INTERVAL '1 hour' WHERE id = $1",
+            )
+            .bind(user_id)
+            .execute(&fixture.pool)
+            .await
+            .expect("lock the user");
+            sqlx::query(
+                "INSERT INTO user_failed_login_sources (user_id, ip_hash, attempts) \
+                 VALUES ($1, 'source-a', 2)",
+            )
+            .bind(user_id)
+            .execute(&fixture.pool)
+            .await
+            .expect("insert failed login source");
+
+            fixture
+                .repository
+                .reset_failed_login_attempts(user_id)
+                .await
+                .expect("reset should be a no-op on active lock");
+
+            let (attempts, unlocked, _) = lockout_state(&fixture.pool, user_id).await;
+            let remaining_sources: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM user_failed_login_sources WHERE user_id = $1",
+            )
+            .bind(user_id)
+            .fetch_one(&fixture.pool)
+            .await
+            .expect("count failed login sources");
+            assert_eq!(attempts, 3);
+            assert!(!unlocked, "active lock must not be lifted by counter reset");
+            assert_eq!(remaining_sources, 1);
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
         async fn resetting_a_clean_counter_leaves_the_row_untouched() {
             let fixture = setup().await;
             let (_, user_id) = insert_user(&fixture.pool).await;
+            sqlx::query(
+                "INSERT INTO user_failed_login_sources (user_id, ip_hash, attempts) \
+                 VALUES ($1, 'source-a', 1)",
+            )
+            .bind(user_id)
+            .execute(&fixture.pool)
+            .await
+            .expect("insert failed login source");
             let (_, _, before) = lockout_state(&fixture.pool, user_id).await;
 
             fixture
@@ -1131,8 +1438,16 @@ mod tests {
                 .expect("reset");
 
             let (attempts, unlocked, after) = lockout_state(&fixture.pool, user_id).await;
+            let remaining_sources: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM user_failed_login_sources WHERE user_id = $1",
+            )
+            .bind(user_id)
+            .fetch_one(&fixture.pool)
+            .await
+            .expect("count remaining failed login sources");
             assert_eq!(attempts, 0);
             assert!(unlocked);
+            assert_eq!(remaining_sources, 0);
             assert_eq!(before, after, "the row version must not change");
         }
 

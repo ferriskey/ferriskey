@@ -118,13 +118,13 @@ pub async fn verify_password_credential<H, C>(
     credentials: &C,
     credential: Option<&Credential>,
     password: &str,
-) -> bool
+) -> Result<bool, CoreError>
 where
     H: HasherRepository,
     C: CredentialRepository,
 {
     let Some(credential) = credential else {
-        return false;
+        return Ok(false);
     };
 
     let CredentialData::Hash {
@@ -133,7 +133,7 @@ where
     } = &credential.credential_data
     else {
         warn!(user_id = %credential.user_id, "the password credential carries no hash");
-        return false;
+        return Ok(false);
     };
 
     let is_valid = match verify_password_hash(
@@ -154,7 +154,7 @@ where
         Ok(is_valid) => is_valid,
         Err(e) => {
             warn!(user_id = %credential.user_id, "password verification failed: {e}");
-            return false;
+            return Err(CoreError::InternalServerError);
         }
     };
 
@@ -171,7 +171,7 @@ where
         .await;
     }
 
-    is_valid
+    Ok(is_valid)
 }
 
 pub async fn has_local_password<C>(credentials: &C, user_id: Uuid) -> Result<bool, CoreError>
@@ -239,40 +239,43 @@ mod tests {
     async fn a_matching_password_is_valid() {
         let hasher = hasher_answering(Some(true));
 
-        assert!(
+        assert!(matches!(
             verify_password_credential(
                 &hasher,
                 &MockCredentialRepository::new(),
                 Some(&hashed()),
                 "secret",
             )
-            .await
-        );
+            .await,
+            Ok(true)
+        ));
     }
 
     #[tokio::test]
     async fn a_wrong_password_is_invalid() {
         let hasher = hasher_answering(Some(false));
 
-        assert!(
-            !verify_password_credential(
+        assert!(matches!(
+            verify_password_credential(
                 &hasher,
                 &MockCredentialRepository::new(),
                 Some(&hashed()),
                 "secret",
             )
-            .await
-        );
+            .await,
+            Ok(false)
+        ));
     }
 
     #[tokio::test]
     async fn an_account_without_a_password_credential_never_reaches_the_hasher() {
         let hasher = MockHasherRepository::new();
 
-        assert!(
-            !verify_password_credential(&hasher, &MockCredentialRepository::new(), None, "secret")
-                .await
-        );
+        assert!(matches!(
+            verify_password_credential(&hasher, &MockCredentialRepository::new(), None, "secret")
+                .await,
+            Ok(false)
+        ));
     }
 
     #[tokio::test]
@@ -283,29 +286,31 @@ mod tests {
             provider_type: "ldap".to_string(),
         });
 
-        assert!(
-            !verify_password_credential(
+        assert!(matches!(
+            verify_password_credential(
                 &hasher,
                 &MockCredentialRepository::new(),
                 Some(&federated),
                 "secret",
             )
-            .await
-        );
+            .await,
+            Ok(false)
+        ));
     }
 
     #[tokio::test]
-    async fn a_hasher_failure_is_treated_as_an_invalid_password() {
+    async fn a_hasher_failure_propagates_as_an_internal_error() {
         let hasher = hasher_answering(None);
 
-        assert!(
-            !verify_password_credential(
+        assert!(matches!(
+            verify_password_credential(
                 &hasher,
                 &MockCredentialRepository::new(),
                 Some(&hashed()),
                 "secret",
             )
-            .await
-        );
+            .await,
+            Err(ferriskey_domain::common::app_errors::CoreError::InternalServerError)
+        ));
     }
 }

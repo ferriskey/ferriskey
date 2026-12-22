@@ -58,6 +58,7 @@ pub struct AuthenticateRequest {
         (status = 400, description = "Invalid input", body = ApiError),
         (status = 401, description = "Missing session cookie", body = ApiError),
         (status = 401, description = "Invalid realm", body = ApiError),
+        (status = 429, description = "Too many failed login attempts from this address; retry after the `Retry-After` delay", body = ApiError),
         (status = 500, description = "Internal server error", body = ApiError)
     )
 )]

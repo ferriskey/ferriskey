@@ -14,6 +14,7 @@ pub struct RequestElevationInput {
     pub realm_name: String,
     pub session_id: Uuid,
     pub proof: ElevationProof,
+    pub ip_address: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
