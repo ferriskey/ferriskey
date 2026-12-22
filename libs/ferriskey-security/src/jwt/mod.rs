@@ -1,3 +1,4 @@
+pub mod algorithm;
 pub mod entities;
 pub mod opaque;
 pub mod ports;
