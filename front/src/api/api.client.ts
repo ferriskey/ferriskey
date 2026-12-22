@@ -308,6 +308,10 @@ export type CreateClientValidator = {
   consent_required?: boolean;
   direct_access_grants_enabled?: boolean;
   enabled?: boolean;
+  /**
+   * Optional non-nil primary-key UUID to assign to the client (useful for
+   * migrations). When omitted, FerrisKey generates a UUID v7.
+   */
   id?: (string | null);
   jwks?: (ClientJwks | null);
   /**
@@ -319,8 +323,19 @@ export type CreateClientValidator = {
   protocol?: AuthProtocol;
   public_client?: boolean;
   require_pkce?: boolean;
+  /**
+   * Optional initial client secret for confidential clients: 32 to 95
+   * printable ASCII characters, non-blank, and must not start with the
+   * reserved `fk1:` prefix. Rejected on public clients; when omitted on a
+   * confidential client, FerrisKey generates one.
+   */
   secret?: (string | null);
   service_account_enabled?: boolean;
+  /**
+   * Optional non-nil UUID to assign to the client's service-account user
+   * (useful for migrations). Only valid when `service_account_enabled` is
+   * `true`.
+   */
   service_account_user_id?: (string | null);
   tls_client_certificate_bound_access_tokens?: boolean;
   token_endpoint_auth_method?: (TokenEndpointAuthMethod | null);
@@ -451,6 +466,7 @@ export type WebhookSubscriber = { id: string, name: WebhookTrigger, webhook_id: 
 export type Webhook = { created_at: string, description?: (string | null), effective_retry_policy?: (RetryPolicyOverride | null), endpoint: string, id: string, name?: (string | null), retry_policy?: RetryPolicyOverride, subscribers: Array<WebhookSubscriber>, triggered_at?: (string | null), updated_at: string }
 export type CreateWebhookResponse = { data: Webhook }
 export type CreateWebhookValidator = Partial<{ description: (string | null), endpoint: string, headers: Record<string, string>, name: (string | null), retry_policy: (RetryPolicyOverride | null), subscribers: Array<WebhookTrigger> }>
+export type CreatedClientResponse = (Client & Partial<{ client_secret: (string | null) }>)
 export type CredentialDataOverview = ({ Hash: { algorithm: string, hash_iterations: number } } | "WebAuthn" | { Federated: { provider_id: string, provider_type: string } })
 export type CredentialOverview = { created_at: string, credential_data: CredentialDataOverview, credential_type: string, id: string, updated_at: string, user_id: string, user_label?: (string | null) }
 export type DailyActivityStats = { avg_login_duration_ms?: (number | null), date: string, expired_logins: number, login_failures: number, logins: number, pending_logins: number, signups: number, total_flows: number, unique_login_users: number }
@@ -2335,7 +2351,7 @@ export type post_Create_client = {
 
         body:  Schemas.CreateClientValidator,
           }
-      responses: {201: Schemas.Client & { client_secret?: string | null },
+      responses: {201: Schemas.CreatedClientResponse,
 400: Schemas.ApiErrorResponse,
 401: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
