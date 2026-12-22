@@ -39,9 +39,7 @@ pub struct ChallengeOtpResponse {
 
 fn challenge_error(error: CoreError) -> ApiError {
     match error {
-        CoreError::TotpVerificationFailed(_) | CoreError::AccountLocked => {
-            ApiError::BadRequest("Invalid OTP code".into())
-        }
+        CoreError::TotpVerificationFailed(_) => ApiError::BadRequest("Invalid OTP code".into()),
         other => ApiError::from(other),
     }
 }
@@ -59,7 +57,7 @@ fn challenge_error(error: CoreError) -> ApiError {
     responses(
         (status = 200, description = "Successfully challenged OTP", body = ChallengeOtpResponse),
         (status = 400, description = "Invalid request payload", body = ApiErrorResponse),
-        (status = 401, description = "Missing or invalid session cookie", body = ApiErrorResponse),
+        (status = 401, description = "Missing or invalid session cookie, or account locked", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
@@ -130,14 +128,11 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_account_matches_a_wrong_otp_code() {
-        let locked = challenge_error(CoreError::AccountLocked);
-        let wrong = challenge_error(CoreError::TotpVerificationFailed(
-            "failed to verify OTP".into(),
-        ));
-
-        assert_eq!(locked, wrong);
-        assert_eq!(locked.into_response().status(), StatusCode::BAD_REQUEST);
+    fn a_locked_account_is_a_client_error() {
+        assert_eq!(
+            status_of(CoreError::AccountLocked),
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     #[test]
