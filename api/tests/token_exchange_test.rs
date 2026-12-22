@@ -1407,7 +1407,7 @@ mod tests {
                 assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
                 let body: Value = exchanged.json();
 
-                assert_eq!(body["issued_token_type"], json!(ACCESS_TOKEN_URN));
+                assert_eq!(body["issued_token_type"], json!(REFRESH_TOKEN_URN));
                 assert_eq!(body["token_type"], json!("Bearer"));
                 let expires_in = body["expires_in"].as_i64().expect("expires_in");
                 let refresh_expires_in = body["refresh_expires_in"]
@@ -1911,9 +1911,9 @@ mod tests {
 
     #[test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test token_exchange_test -- --ignored"]
-    fn scope_narrowing_persists_irreversibly_across_exchanged_rotations() {
+    fn scope_narrowing_on_refresh_preserves_original_grant_and_blocks_widening() {
         rt().block_on(async {
-            for server in [make_server(), make_opaque_server()] {
+            for (is_jwt, server) in [(true, make_server()), (false, make_opaque_server())] {
                 let gateway = create_client(&server, "gateway", true).await;
                 let orders = create_client(&server, "orders", false).await;
                 create_policy_with_refresh(
@@ -1943,7 +1943,7 @@ mod tests {
                     .expect("rt1")
                     .to_string();
 
-                // Rotation 1: narrow from "openid profile" to "profile".
+                // Rotation 1: narrow the access token to "profile" (RFC 6749 §6).
                 let r1 = refresh_grant(&server, &gateway, &rt1, Some("profile"), None).await;
                 assert_eq!(r1.status_code(), 200, "{}", r1.text());
                 let r1_body: Value = r1.json();
@@ -1952,19 +1952,23 @@ mod tests {
                     json!("profile")
                 );
                 let rt2 = r1_body["refresh_token"].as_str().expect("rt2").to_string();
+                if is_jwt {
+                    assert_eq!(claims(&rt2)["scope"], json!("openid profile"));
+                }
 
-                // Trying to widen back to "openid profile" on rt2 must fail.
+                // Widening beyond the original grant ("email" was never granted) must fail
+                // without revoking rt2.
                 let widen =
-                    refresh_grant(&server, &gateway, &rt2, Some("openid profile"), None).await;
+                    refresh_grant(&server, &gateway, &rt2, Some("openid email"), None).await;
                 assert_oauth_error(&widen, 400, "invalid_grant");
 
-                // Rotation 2 without explicit scope must keep only "profile", not widen back.
+                // Rotation 2 without explicit scope restores the full original grant ("openid profile").
                 let r2 = refresh_grant(&server, &gateway, &rt2, None, None).await;
                 assert_eq!(r2.status_code(), 200, "{}", r2.text());
                 let r2_body: Value = r2.json();
                 assert_eq!(
                     claims(r2_body["access_token"].as_str().expect("at3"))["scope"],
-                    json!("profile")
+                    json!("openid profile")
                 );
             }
         });

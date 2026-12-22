@@ -4635,6 +4635,7 @@ where
         session: &UserSession,
         exchange_ctx: &RefreshTokenExchangeContext,
         effective_scope: Option<String>,
+        rotated_refresh_scope: Option<String>,
         response_scope: Option<String>,
         confirmation: Option<Confirmation>,
         lifetimes: TokenLifetimes,
@@ -4695,7 +4696,8 @@ where
         let rotated_refresh_token = match plan.opaque_token() {
             Some(token) => token,
             None => {
-                let refresh_claims = plan.exchanged_claims(&access_claims, Some(session.id));
+                let mut refresh_claims = plan.exchanged_claims(&access_claims, Some(session.id));
+                refresh_claims.scope = rotated_refresh_scope;
                 let jwt_key_pair = self
                     .keystore_repository
                     .get_or_generate_key(realm.id())
@@ -5007,7 +5009,7 @@ where
         }
 
         if let Some(exchange_ctx) = consumed.exchange_context.as_ref() {
-            let (target_client, effective_scope, _rotated_refresh_scope, session) = match self
+            let (target_client, effective_scope, rotated_refresh_scope, session) = match self
                 .validate_exchanged_refresh(
                     &params.realm,
                     &client,
@@ -5042,6 +5044,7 @@ where
                     &session,
                     exchange_ctx,
                     effective_scope,
+                    rotated_refresh_scope,
                     response_scope,
                     params.confirmation,
                     lifetimes,
@@ -5248,7 +5251,7 @@ where
                     Some(plan.expires_at),
                     plan.hash(),
                     Some(params.client_id.clone()),
-                    rotated_refresh_scope,
+                    rotated_refresh_scope.clone(),
                     bound_thumbprint(params.confirmation.as_ref()),
                 )
                 .await
@@ -5283,6 +5286,7 @@ where
                         &session,
                         exchange_ctx,
                         effective_scope,
+                        rotated_refresh_scope,
                         response_scope,
                         params.confirmation,
                         lifetimes,
