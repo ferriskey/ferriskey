@@ -244,6 +244,7 @@ impl UpstreamClaims {
                 self.0.remove("email_verified");
             }
             if email_verified_claim != "email_verified"
+                && !TOKEN_OWNED_CLAIMS.contains(&email_verified_claim)
                 && !userinfo.0.contains_key(email_verified_claim)
             {
                 self.0.remove(email_verified_claim);
@@ -254,9 +255,11 @@ impl UpstreamClaims {
             if TOKEN_OWNED_CLAIMS.contains(&name.as_str()) {
                 continue;
             }
-            // Do not attach a UserInfo email verification claim to an email
-            // that UserInfo did not assert (mirrors broker email merging).
-            if !userinfo_asserts_email && (name == "email_verified" || name == email_verified_claim)
+            // Do not overwrite a valid token email with a blank/null UserInfo
+            // email, and do not attach a UserInfo verification claim to an
+            // email that UserInfo did not assert.
+            if !userinfo_asserts_email
+                && (name == "email" || name == "email_verified" || name == email_verified_claim)
             {
                 continue;
             }
