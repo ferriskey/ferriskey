@@ -287,7 +287,7 @@ export default function PageExecuteActionsFeature() {
       otpQrCodeUrl={otpSetupData?.otpauth_url}
       otpSetupError={otpSetupError}
       onRetryOtpSetup={() => {
-        void refetchOtpSetup()
+        void refetchOtpSetup({ cancelRefetch: false })
       }}
       onSubmitOtp={onSubmitOtp}
       isOtpPending={isOtpPending}

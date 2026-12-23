@@ -4,7 +4,10 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use futures::stream::{FuturesUnordered, StreamExt};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, FromQueryResult, Statement};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseBackend,
+    DatabaseConnection, EntityTrait, FromQueryResult, QueryFilter, Statement, TransactionTrait,
+};
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tracing::error;
@@ -20,11 +23,15 @@ use crate::domain::{
     },
     seawatch::ports::SecurityEventRepository,
     trident::{
+        entities::ActionToken,
         login_mail::{LoginMailKind, QueuedLoginMail, pending_token_hash_pattern},
         login_mail_delivery::{LoginMailDelivery, MAX_IN_FLIGHT, MAX_IN_FLIGHT_PER_REALM},
         ports::LoginMailOutbox,
     },
     user::{entities::RequiredAction, ports::UserRepository},
+};
+use crate::entity::action_tokens::{
+    ActiveModel as ActionTokenActiveModel, Column as ActionTokenColumn, Entity as ActionTokenEntity,
 };
 
 const POLL_PERIOD: StdDuration = StdDuration::from_secs(5);
@@ -234,6 +241,106 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
             ))
             .await
             .map_err(internal("enqueue a login mail"))?;
+
+        self.wake.notify_one();
+
+        Ok(())
+    }
+
+    async fn enqueue_action_email(
+        &self,
+        token: &ActionToken,
+        mail: &QueuedLoginMail,
+    ) -> Result<(), CoreError> {
+        let actions = serde_json::to_value(&token.actions).map_err(|e| {
+            error!("Failed to serialize action_tokens.actions: {e}");
+            CoreError::InternalServerError
+        })?;
+        let remaining_actions = serde_json::to_value(&token.remaining_actions).map_err(|e| {
+            error!("Failed to serialize action_tokens.remaining_actions: {e}");
+            CoreError::InternalServerError
+        })?;
+        let webauthn_challenge = token
+            .webauthn_challenge
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|e| {
+                error!("Failed to serialize action_tokens.webauthn_challenge: {e}");
+                CoreError::InternalServerError
+            })?;
+        let attempt_count =
+            i32::try_from(mail.attempt_count).map_err(|_| CoreError::InternalServerError)?;
+        let metadata = if mail.actions.is_empty() {
+            None
+        } else {
+            Some(serde_json::json!({ "actions": mail.actions }))
+        };
+
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(internal("begin execute-actions mail transaction"))?;
+
+        ActionTokenEntity::delete_many()
+            .filter(ActionTokenColumn::UserId.eq(token.user_id))
+            .exec(&txn)
+            .await
+            .map_err(internal("delete prior action tokens for user"))?;
+
+        let active_model = ActionTokenActiveModel {
+            id: Set(token.id),
+            user_id: Set(token.user_id),
+            realm_id: Set(token.realm_id),
+            email: Set(token.email.clone()),
+            token_id: Set(token.token_id),
+            token_hash: Set(token.token_hash.clone()),
+            actions: Set(actions),
+            remaining_actions: Set(remaining_actions),
+            client_id: Set(token.client_id),
+            redirect_uri: Set(token.redirect_uri.clone()),
+            execution_token_hash: Set(token.execution_token_hash.clone()),
+            webauthn_challenge: Set(webauthn_challenge),
+            webauthn_challenge_issued_at: Set(token
+                .webauthn_challenge_issued_at
+                .map(|dt| dt.fixed_offset())),
+            created_at: Set(token.created_at.fixed_offset()),
+            expires_at: Set(token.expires_at.fixed_offset()),
+            consumed_at: Set(token.consumed_at.map(|dt| dt.fixed_offset())),
+            completed_at: Set(token.completed_at.map(|dt| dt.fixed_offset())),
+        };
+
+        active_model
+            .insert(&txn)
+            .await
+            .map_err(internal("insert replacement action token"))?;
+
+        txn.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            INSERT_SQL,
+            [
+                mail.id.into(),
+                Uuid::from(mail.realm_id).into(),
+                mail.user_id.into(),
+                mail.email.clone().into(),
+                mail.kind.email_type().into(),
+                mail.token_id.into(),
+                mail.base_url.clone().into(),
+                mail.user_agent.clone().into(),
+                mail.requested_at.into(),
+                mail.expires_at.into(),
+                attempt_count.into(),
+                mail.requested_at.into(),
+                metadata.into(),
+            ],
+        ))
+        .await
+        .map_err(internal("enqueue execute-actions mail"))?;
+
+        txn.commit()
+            .await
+            .map_err(internal("commit execute-actions mail transaction"))?;
 
         self.wake.notify_one();
 
@@ -516,6 +623,15 @@ mod tests {
 
     impl LoginMailOutbox for FakeOutbox {
         async fn enqueue(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
+            self.push(mail.clone());
+            Ok(())
+        }
+
+        async fn enqueue_action_email(
+            &self,
+            _token: &ActionToken,
+            mail: &QueuedLoginMail,
+        ) -> Result<(), CoreError> {
             self.push(mail.clone());
             Ok(())
         }

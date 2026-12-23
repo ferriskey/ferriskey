@@ -400,25 +400,20 @@ async fn send_works_even_when_forgot_password_disabled_invalidates_previous_and_
             let r = redirect_clone.clone();
             Box::pin(async move { Ok(vec![r]) })
         });
-    h.action_token_repo
-        .expect_delete_all_by_user_id()
+    h.outbox
+        .expect_enqueue_action_email()
         .times(1)
-        .withf(move |uid| *uid == target.id)
-        .returning(|_| Box::pin(async { Ok(()) }));
-    h.action_token_repo
-        .expect_create()
-        .times(1)
-        .withf(move |tok| {
-            tok.actions == vec![RequiredAction::UpdatePassword, RequiredAction::ConfigureOtp]
+        .withf(move |tok, _| {
+            tok.user_id == target.id
+                && tok.actions == vec![RequiredAction::UpdatePassword, RequiredAction::ConfigureOtp]
                 && tok.redirect_uri.as_deref() == Some("https://portal.example.com/welcome")
                 && tok.client_id == Some(client.id)
                 && is_pending_token_hash(&tok.token_hash)
         })
-        .returning(|_| Box::pin(async { Ok(()) }));
-    h.outbox.expect_enqueue().times(1).returning(move |mail| {
-        recorded_mails.lock().unwrap().push(mail.clone());
-        Box::pin(async { Ok(()) })
-    });
+        .returning(move |_, mail| {
+            recorded_mails.lock().unwrap().push(mail.clone());
+            Box::pin(async { Ok(()) })
+        });
     h.security_events
         .expect_store_event()
         .times(1)
@@ -2293,6 +2288,7 @@ async fn send_rejects_update_password_for_federated_user() {
     });
     h.action_token_repo.expect_create().never();
     h.outbox.expect_enqueue().never();
+    h.outbox.expect_enqueue_action_email().never();
 
     let err = h
         .build()
@@ -2374,4 +2370,103 @@ async fn execute_action_update_password_rejects_federated_user() {
         .expect_err("federated user must not update local password via execute-actions");
 
     assert!(matches!(err, CoreError::InvalidActionEmailRequest(_)));
+}
+
+#[tokio::test]
+async fn complete_action_flow_revokes_opened_session_when_finalization_fails() {
+    let realm = realm_with_settings(false);
+    let user = create_test_user_with_params_and_realm(
+        &realm,
+        "alice",
+        "alice@example.com".to_string(),
+        true,
+    );
+    let token_id = Uuid::now_v7();
+    let created_at = Utc::now() - Duration::seconds(5);
+    let action_token = ActionToken {
+        id: Uuid::now_v7(),
+        user_id: user.id,
+        realm_id: realm.id.into(),
+        email: "alice@example.com".to_string(),
+        token_id,
+        token_hash: "hashed-link-token".to_string(),
+        actions: vec![RequiredAction::VerifyEmail],
+        remaining_actions: vec![RequiredAction::VerifyEmail],
+        client_id: None,
+        redirect_uri: None,
+        execution_token_hash: None,
+        webauthn_challenge: None,
+        webauthn_challenge_issued_at: None,
+        created_at,
+        expires_at: Utc::now() + Duration::hours(1),
+        consumed_at: None,
+        completed_at: None,
+    };
+    let opened_session_id = Uuid::now_v7();
+
+    let mut h = Harness::new();
+    let realm_clone = realm.clone();
+    h.realm_repo.expect_get_by_name().returning(move |_| {
+        let r = realm_clone.clone();
+        Box::pin(async move { Ok(Some(r)) })
+    });
+    let tok_clone = action_token.clone();
+    h.action_token_repo
+        .expect_get_by_token_id()
+        .returning(move |_| {
+            let t = tok_clone.clone();
+            Box::pin(async move { Ok(Some(t)) })
+        });
+    h.hasher
+        .expect_verify_magic_token()
+        .returning(|_, _| Box::pin(async { Ok(true) }));
+    let user_clone = user.clone();
+    h.user_repo.expect_get_by_id().returning(move |_| {
+        let u = user_clone.clone();
+        Box::pin(async move { Ok(Unscoped::new(u)) })
+    });
+    h.credential_repo
+        .expect_get_credentials_by_user_id()
+        .returning(|_| Box::pin(async { Ok(vec![]) }));
+    h.required_action_repo
+        .expect_get_required_actions()
+        .returning(|_| Box::pin(async { Ok(vec![]) }));
+    h.action_token_repo
+        .expect_consume_link()
+        .times(1)
+        .returning(|_, _, _, _| Box::pin(async { Ok(true) }));
+    h.sso_session
+        .expect_open_for_action_link()
+        .times(1)
+        .returning(move |_, _, _, _| {
+            Box::pin(async move {
+                Ok(OpenedSsoSession {
+                    session_id: opened_session_id,
+                    max_age_secs: Some(3600),
+                    cookie: "sso-cookie-value".to_string(),
+                })
+            })
+        });
+    h.action_token_repo
+        .expect_complete_execution()
+        .times(1)
+        .returning(|_, _| Box::pin(async { Ok(false) }));
+    h.sso_session
+        .expect_revoke_opened_session()
+        .times(1)
+        .withf(move |_, sid| *sid == opened_session_id)
+        .returning(|_, _| Box::pin(async { Ok(()) }));
+
+    let err = h
+        .build()
+        .start_execute_actions(StartExecuteActionsInput {
+            realm_name: "acme".to_string(),
+            token_id,
+            token: "raw-token".to_string(),
+            webapp_base_url: "https://auth.example.com".to_string(),
+        })
+        .await
+        .expect_err("concurrent completion must return ActionTokenExpired");
+
+    assert!(matches!(err, CoreError::ActionTokenExpired));
 }

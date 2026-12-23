@@ -316,12 +316,43 @@ where
             .await?;
 
         let now = Utc::now();
-        let completed = self
+        let completed = match self
             .action_token_repository
             .complete_execution(action_token.token_id, now)
-            .await?;
+            .await
+        {
+            Ok(true) => true,
+            Ok(false) => false,
+            Err(err) => {
+                if let Err(revoke_err) = self
+                    .sso_session
+                    .revoke_opened_session(scope, sso_session.session_id)
+                    .await
+                {
+                    warn!(
+                        user_id = %user.id,
+                        session_id = %sso_session.session_id,
+                        error = ?revoke_err,
+                        "Failed to revoke opened SSO session after action-token finalization error"
+                    );
+                }
+                return Err(err);
+            }
+        };
 
         if !completed {
+            if let Err(revoke_err) = self
+                .sso_session
+                .revoke_opened_session(scope, sso_session.session_id)
+                .await
+            {
+                warn!(
+                    user_id = %user.id,
+                    session_id = %sso_session.session_id,
+                    error = ?revoke_err,
+                    "Failed to revoke opened SSO session after concurrent action-token completion"
+                );
+            }
             return Err(CoreError::ActionTokenExpired);
         }
 
@@ -417,7 +448,6 @@ where
         input: StartExecuteActionsInput,
     ) -> Result<ExecuteActionsProgress, CoreError> {
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
-        let now = Utc::now();
 
         let action_token = self
             .action_token_repository
@@ -503,12 +533,14 @@ where
             (Some(raw), Some(hashed.hash))
         };
 
-        // Atomically claim the single-use email link BEFORE mutating any user state.
+        // Atomically claim the single-use email link BEFORE mutating any user state,
+        // evaluating expiry at claim time and recording that same timestamp as `consumed_at`.
+        let claimed_at = Utc::now();
         let consumed = self
             .action_token_repository
             .consume_link(
                 action_token.token_id,
-                now,
+                claimed_at,
                 &remaining_actions,
                 execution_token_hash,
             )

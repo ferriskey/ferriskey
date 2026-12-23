@@ -321,31 +321,39 @@ export default function PageRealmSettingsFeature() {
     invalidEntries(mcp.value.cimdAllowedHosts, isValidCimdHost).length === 0 &&
     invalidEntries(mcp.value.allowedResources, isValidResource).length === 0
 
+  const normalizeWholeSeconds = (value: number) =>
+    Math.abs(value - Math.round(value)) < 1e-9 ? Math.round(value) : value
+
+  const normalizedMaxLifespan = normalizeWholeSeconds(
+    tokensDraft.value.actionTokenMaxLifespanSeconds
+  )
+  const normalizedDefaultLifespan = normalizeWholeSeconds(
+    tokensDraft.value.actionTokenDefaultLifespanSeconds
+  )
+  const normalizedPasswordResetTtl = normalizeWholeSeconds(
+    tokensDraft.value.passwordResetTtl
+  )
+
   const tokensErrors: TokensErrors = {}
-  if (!Number.isInteger(tokensDraft.value.actionTokenMaxLifespanSeconds)) {
+  if (!Number.isInteger(normalizedMaxLifespan)) {
     tokensErrors.actionTokenMaxLifespanSeconds = t('tokens.action_links.validation.whole_seconds')
-  } else if (tokensDraft.value.actionTokenMaxLifespanSeconds < 60) {
+  } else if (normalizedMaxLifespan < 60) {
     tokensErrors.actionTokenMaxLifespanSeconds = t('tokens.action_links.validation.min_seconds')
   }
-  if (!Number.isInteger(tokensDraft.value.actionTokenDefaultLifespanSeconds)) {
+  if (!Number.isInteger(normalizedDefaultLifespan)) {
     tokensErrors.actionTokenDefaultLifespanSeconds = t(
       'tokens.action_links.validation.whole_seconds'
     )
-  } else if (tokensDraft.value.actionTokenDefaultLifespanSeconds < 60) {
+  } else if (normalizedDefaultLifespan < 60) {
     tokensErrors.actionTokenDefaultLifespanSeconds = t('tokens.action_links.validation.min_seconds')
-  } else if (
-    tokensDraft.value.actionTokenDefaultLifespanSeconds >
-    tokensDraft.value.actionTokenMaxLifespanSeconds
-  ) {
+  } else if (normalizedDefaultLifespan > normalizedMaxLifespan) {
     tokensErrors.actionTokenDefaultLifespanSeconds = t('tokens.action_links.validation.exceeds_max')
   }
-  if (!Number.isInteger(tokensDraft.value.passwordResetTtl)) {
+  if (!Number.isInteger(normalizedPasswordResetTtl)) {
     tokensErrors.passwordResetTtl = t('tokens.action_links.validation.whole_seconds')
-  } else if (tokensDraft.value.passwordResetTtl < 60) {
+  } else if (normalizedPasswordResetTtl < 60) {
     tokensErrors.passwordResetTtl = t('tokens.action_links.validation.min_seconds')
-  } else if (
-    tokensDraft.value.passwordResetTtl > tokensDraft.value.actionTokenMaxLifespanSeconds
-  ) {
+  } else if (normalizedPasswordResetTtl > normalizedMaxLifespan) {
     tokensErrors.passwordResetTtl = t('tokens.action_links.validation.exceeds_max')
   }
   const tokensValid = Object.keys(tokensErrors).length === 0
@@ -367,11 +375,9 @@ export default function PageRealmSettingsFeature() {
     tokensDraft.value.refreshTokenLifetime !== pristineTokens.refreshTokenLifetime ||
     tokensDraft.value.idTokenLifetime !== pristineTokens.idTokenLifetime ||
     tokensDraft.value.temporaryTokenLifetime !== pristineTokens.temporaryTokenLifetime ||
-    tokensDraft.value.actionTokenMaxLifespanSeconds !==
-      pristineTokens.actionTokenMaxLifespanSeconds ||
-    tokensDraft.value.actionTokenDefaultLifespanSeconds !==
-      pristineTokens.actionTokenDefaultLifespanSeconds ||
-    tokensDraft.value.passwordResetTtl !== pristineTokens.passwordResetTtl
+    normalizedMaxLifespan !== pristineTokens.actionTokenMaxLifespanSeconds ||
+    normalizedDefaultLifespan !== pristineTokens.actionTokenDefaultLifespanSeconds ||
+    normalizedPasswordResetTtl !== pristineTokens.passwordResetTtl
   const rulesDirty =
     rules.value.requireCertificateAuthentication !== pristineRules.requireCertificateAuthentication ||
     rules.value.requireBoundAccessTokens !== pristineRules.requireBoundAccessTokens
@@ -464,11 +470,9 @@ export default function PageRealmSettingsFeature() {
                 refresh_token_lifetime: tokensDraft.value.refreshTokenLifetime,
                 id_token_lifetime: tokensDraft.value.idTokenLifetime,
                 temporary_token_lifetime: tokensDraft.value.temporaryTokenLifetime,
-                action_token_max_lifespan_seconds:
-                  tokensDraft.value.actionTokenMaxLifespanSeconds,
-                action_token_default_lifespan_seconds:
-                  tokensDraft.value.actionTokenDefaultLifespanSeconds,
-                password_reset_ttl: tokensDraft.value.passwordResetTtl,
+                action_token_max_lifespan_seconds: normalizedMaxLifespan,
+                action_token_default_lifespan_seconds: normalizedDefaultLifespan,
+                password_reset_ttl: normalizedPasswordResetTtl,
               }
             : {}),
           ...certificateRulesBody(rules.value, pristineRules),

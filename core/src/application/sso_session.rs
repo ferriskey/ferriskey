@@ -155,4 +155,26 @@ where
             cookie,
         })
     }
+
+    async fn revoke_opened_session(
+        &self,
+        scope: &RealmScope,
+        session_id: Uuid,
+    ) -> Result<(), CoreError> {
+        let Some(unscoped) = self
+            .session_repository
+            .find_by_id(session_id)
+            .await
+            .map_err(|_| CoreError::InternalServerError)?
+        else {
+            return Ok(());
+        };
+        let scoped = unscoped
+            .in_realm(scope)
+            .map_err(|_| CoreError::InternalServerError)?;
+        self.session_repository
+            .delete(&scoped)
+            .await
+            .map_err(|_| CoreError::InternalServerError)
+    }
 }

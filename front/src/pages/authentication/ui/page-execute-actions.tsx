@@ -337,6 +337,7 @@ export default function PageExecuteActions({
                             type='button'
                             variant='outline'
                             size='sm'
+                            aria-label={t('configure_otp.step_qr.copy_label')}
                             onClick={() => {
                               void copySecret()
                             }}

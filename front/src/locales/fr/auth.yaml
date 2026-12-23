@@ -143,6 +143,7 @@ configure_otp:
   step_qr:
     title: Scanner le code QR
     manual: 'Vous ne pouvez pas scanner  ? Saisissez ce secret manuellement :'
+    copy_label: Copier la clé de configuration
     regenerate: Générer un nouveau code QR
   step_verify:
     title: Vérifier et nommer votre appareil

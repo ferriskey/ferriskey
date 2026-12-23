@@ -593,6 +593,15 @@ pub trait LoginMailOutbox: Send + Sync {
     fn enqueue(&self, mail: &QueuedLoginMail)
     -> impl Future<Output = Result<(), CoreError>> + Send;
 
+    /// Atomically replace any prior execute-actions tokens for `token.user_id`,
+    /// insert the replacement `ActionToken`, and enqueue `mail` in one transaction
+    /// so an enqueue or insert failure never invalidates the recipient's previous link.
+    fn enqueue_action_email(
+        &self,
+        token: &ActionToken,
+        mail: &QueuedLoginMail,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
     fn claim_next(
         &self,
         lease: Duration,
