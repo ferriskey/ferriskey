@@ -1088,7 +1088,8 @@ fn each_client_of_a_shared_session_keeps_to_its_own_maximum_lifespan() {
             let (sso, long_tokens, plain_tokens) =
                 shared_login(app, &server, &user, &long, &plain).await;
             let id = sid(&long_tokens);
-            let long_tokens = granted(refresh_with(app, &server, &long, &long_tokens).await);
+            live_session(app, id).await.assert_ends_in(7_200);
+            let plain_tokens = granted(refresh_with(app, &server, &plain, &plain_tokens).await);
             live_session(app, id).await.assert_ends_in(7_200);
             elapse(app, id, 3_700).await;
             assert_invalid_grant(&refresh_with(app, &server, &plain, &plain_tokens).await);

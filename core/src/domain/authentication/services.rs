@@ -4788,6 +4788,22 @@ where
         let plan = RefreshPlan::new(self.refresh_token_format, window.refresh_token_lifetime)?;
         let authentication = session_authentication(session.as_ref(), &settings.acr_loa_map);
 
+        if let Err(error) = self
+            .slide_refreshed_session(session, &window, &params.realm)
+            .await
+        {
+            return Err(match error {
+                CoreError::SessionRevoked => {
+                    self.revoke_family_then(
+                        stored.family_id,
+                        revoked_session_is_an_invalid_grant(error),
+                    )
+                    .await
+                }
+                error => error,
+            });
+        }
+
         let outcome = self
             .refresh_token_repository
             .rotate(
@@ -4820,22 +4836,6 @@ where
                 ))
             }
             RotateOutcome::Rotated(new_stored) => {
-                if let Err(error) = self
-                    .slide_refreshed_session(session, &window, &params.realm)
-                    .await
-                {
-                    return Err(match error {
-                        CoreError::SessionRevoked => {
-                            self.revoke_family_then(
-                                stored.family_id,
-                                revoked_session_is_an_invalid_grant(error),
-                            )
-                            .await
-                        }
-                        error => error,
-                    });
-                }
-
                 let realm_id = Uuid::from(params.realm.id());
                 let user_id = user.id;
                 let session_id = claims.sid;

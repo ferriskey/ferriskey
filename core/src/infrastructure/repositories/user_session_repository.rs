@@ -355,7 +355,11 @@ impl UserSessionRepository for PostgresUserSessionRepository {
             )
             .col_expr(
                 crate::entity::user_sessions::Column::ExpiresAt,
-                Expr::value(session.expires_at.naive_utc()),
+                Func::greatest([
+                    Expr::col(crate::entity::user_sessions::Column::ExpiresAt),
+                    Expr::value(session.expires_at.naive_utc()),
+                ])
+                .into(),
             )
             .col_expr(
                 crate::entity::user_sessions::Column::Persistent,

@@ -114,11 +114,6 @@ pub enum SessionUse {
 pub struct SessionLifetimes {
     sso: SessionBounds,
     offline: SessionBounds,
-    /// The idle timeout the client sets for itself. The other clients of an SSO
-    /// session may keep it alive for longer.
-    client_sso_idle_timeout: Option<i64>,
-    /// The maximum lifespan every client of an SSO session shares.
-    realm_sso_max_lifespan: Option<i64>,
 }
 
 impl SessionLifetimes {
@@ -164,12 +159,7 @@ impl SessionLifetimes {
             offline.idle_timeout = Some(DEFAULT_OFFLINE_SESSION_IDLE_TIMEOUT);
         }
 
-        Self {
-            sso,
-            offline,
-            client_sso_idle_timeout: client.and_then(|c| c.sso_session_idle_timeout),
-            realm_sso_max_lifespan: realm.and_then(|r| r.sso_session_max_lifespan),
-        }
+        Self { sso, offline }
     }
 
     /// How long a new SSO session lasts, in seconds: one refresh token lifetime
@@ -213,7 +203,7 @@ impl SessionLifetimes {
             .map_or(session.authenticated_at, |seen| {
                 seen.max(session.authenticated_at)
             });
-        session.offline || over(last_use, self.client_sso_idle_timeout).is_none_or(|end| now <= end)
+        session.offline || over(last_use, self.sso.idle_timeout).is_none_or(|end| now <= end)
     }
 
     /// What using `session` at `now` does to it.
@@ -227,17 +217,23 @@ impl SessionLifetimes {
             return SessionUse::Unbounded;
         };
 
-        // A client may outlast its realm, never cut a session short for others.
-        let max_lifespan = if session.offline {
-            bounds.max_lifespan
-        } else {
-            self.realm_sso_max_lifespan
-                .map(|realm| bounds.max_lifespan.map_or(realm, |own| own.max(realm)))
-        };
+        // Shared SSO sessions only move forward on write (`admits` enforces each
+        // client's own maximum, including a lowered realm maximum, without
+        // shortening a session opened by a client with a longer override).
+        // Offline sessions belong to a single grant, so lowering their maximum
+        // brings their stored expiry forward too.
+        let no_later_than = session
+            .offline
+            .then(|| {
+                bounds
+                    .max_lifespan
+                    .and_then(|max| after(session.authenticated_at, max))
+            })
+            .flatten();
 
         SessionUse::Slides(SessionSlide {
             expires_at,
-            no_later_than: max_lifespan.and_then(|max| after(session.authenticated_at, max)),
+            no_later_than,
         })
     }
 
@@ -409,7 +405,8 @@ mod tests {
             realm.sso_session_idle_timeout = Some(600);
             realm.sso_session_max_lifespan = Some(5_100);
         });
-        let session = session(false, login);
+        let mut session = session(false, login);
+        session.last_seen_at = Some(now - Duration::seconds(100));
 
         assert_eq!(
             expiry(&idle_only, &session, now),
@@ -559,26 +556,34 @@ mod tests {
     }
 
     #[test]
-    fn only_the_realm_or_a_client_outlasting_it_ends_a_shared_session() {
-        let login = Utc::now();
-        let session = session(false, login);
-        let end = |lifetimes: SessionLifetimes| slide(&lifetimes, &session, login).no_later_than;
-        let at = |seconds| Some(login + Duration::seconds(seconds));
+    fn a_realm_idle_timeout_also_refuses_clients_without_an_override() {
+        let now = Utc::now();
+        let mut session = session(false, now - Duration::seconds(1_000));
+        session.last_seen_at = Some(now - Duration::seconds(700));
+        let inherited = sso([Some(600), None], [None, None]);
+        let longer = sso([Some(600), None], [Some(3_600), None]);
 
-        assert_eq!(end(sso([None, None], [Some(600), Some(900)])), None);
-        assert_eq!(end(sso([None, Some(3_600)], [None, None])), at(3_600));
-        assert_eq!(end(sso([None, Some(3_600)], [None, Some(900)])), at(3_600));
-        assert_eq!(
-            end(sso([None, Some(3_600)], [None, Some(7_200)])),
-            at(7_200)
-        );
+        assert_eq!(inherited.use_at(&session, now), SessionUse::Refused);
+        assert!(longer.admits(&session, now));
     }
 
     #[test]
-    fn a_maximum_lowered_since_the_login_brings_the_expiry_forward() {
+    fn shared_sso_slides_never_pull_the_expiry_backwards() {
+        let login = Utc::now();
+        let session = session(false, login);
+        let end = |lifetimes: SessionLifetimes| slide(&lifetimes, &session, login).no_later_than;
+
+        assert_eq!(end(sso([None, None], [Some(600), Some(900)])), None);
+        assert_eq!(end(sso([None, Some(3_600)], [None, None])), None);
+        assert_eq!(end(sso([None, Some(3_600)], [None, Some(900)])), None);
+        assert_eq!(end(sso([None, Some(3_600)], [None, Some(7_200)])), None);
+    }
+
+    #[test]
+    fn a_lowered_offline_maximum_brings_the_expiry_forward() {
         let now = Utc::now();
-        let session = session(false, now - Duration::seconds(1_000));
-        let lowered = sso([None, Some(3_600)], [None, None]);
+        let session = session(true, now - Duration::seconds(1_000));
+        let lowered = lifetimes(|realm| realm.offline_session_max_lifespan = Some(3_600));
 
         assert_eq!(
             slide(&lowered, &session, now).applied_to(now + Duration::days(1)),
