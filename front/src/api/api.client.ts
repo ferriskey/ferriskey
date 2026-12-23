@@ -1682,6 +1682,7 @@ export type post_Post_consent = {
         body:  Schemas.PostConsentRequest,
           }
       responses: {200: Schemas.PostConsentResponse,
+401: Schemas.ApiErrorResponse,
 404: Schemas.ApiErrorResponse,
 },
 
@@ -4252,6 +4253,7 @@ export type post_Reset_password_with_token = {
           }
       responses: {200: Schemas.CompletePasswordResetResponse,
 400: Schemas.ApiErrorResponse,
+401: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
