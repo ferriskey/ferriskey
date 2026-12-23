@@ -940,7 +940,7 @@ mod tests {
             .expect("configure lockout");
             sqlx::query(
                 "INSERT INTO credentials (id, credential_type, user_id, secret_data, credential_data, user_label)
-                 VALUES ($1, 'otp', $2::uuid, 'JBSWY3DPEHPK3PXP', '{}'::jsonb, 'test-authenticator')",
+                 VALUES ($1, 'otp', $2::uuid, 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', '{}'::jsonb, 'test-authenticator')",
             )
             .bind(uuid::Uuid::new_v4())
             .bind(&user.id)

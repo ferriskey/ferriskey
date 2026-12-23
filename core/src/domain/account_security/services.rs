@@ -929,7 +929,7 @@ mod tests {
         MockSecurityEventRepository,
     >;
 
-    const SECRET: &str = "JBSWY3DPEHPK3PXP";
+    const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
     struct Harness {
         credentials: MockCredentialRepository,
