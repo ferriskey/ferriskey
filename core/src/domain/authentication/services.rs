@@ -6483,25 +6483,31 @@ where
             return Ok(inactive);
         }
 
-        if let Some(exchange_ctx) = stored.exchange_context.as_ref()
-            && !self
-                .is_exchanged_refresh_policy_active(
+        let effective_scope = if let Some(exchange_ctx) = stored.exchange_context.as_ref() {
+            let Some(effective_scope) = self
+                .exchanged_refresh_policy_effective_scope(
                     scope,
                     client,
                     exchange_ctx,
                     stored.scope.as_deref(),
                 )
                 .await?
-        {
-            return Ok(inactive);
-        }
+            else {
+                return Ok(inactive);
+            };
+            effective_scope
+        } else {
+            stored.scope
+        };
 
         match self
             .ensure_session_binding(stored.session_id, scope.id())
             .await
         {
-            Ok(_) => {}
-            Err(CoreError::SessionRevoked) => return Ok(inactive),
+            Ok(session)
+                if stored.exchange_context.is_none()
+                    || session.as_ref().is_some_and(|s| s.sso_token_hash.is_some()) => {}
+            Ok(_) | Err(CoreError::SessionRevoked) => return Ok(inactive),
             Err(error) => return Err(error),
         }
 
@@ -6519,7 +6525,7 @@ where
 
         Ok(TokenIntrospectionResponse {
             active: true,
-            scope: stored.scope,
+            scope: effective_scope,
             client_id: stored.client_id,
             username: Some(user.username),
             sub: Some(stored.user_id.to_string()),
@@ -6554,18 +6560,18 @@ where
         .await
     }
 
-    async fn is_exchanged_refresh_policy_active(
+    async fn exchanged_refresh_policy_effective_scope(
         &self,
         scope: &RealmScope,
         client: &Client,
         exchange_ctx: &RefreshTokenExchangeContext,
         stored_scope: Option<&str>,
-    ) -> Result<bool, CoreError> {
+    ) -> Result<Option<Option<String>>, CoreError> {
         if !client.enabled
             || !client.token_exchange_enabled
             || client.registration_source != ClientRegistrationSource::Admin
         {
-            return Ok(false);
+            return Ok(None);
         }
 
         let policy = self
@@ -6579,7 +6585,7 @@ where
             .map(Scoped::into_inner);
 
         let Some(policy) = policy else {
-            return Ok(false);
+            return Ok(None);
         };
 
         let mode_allowed = match exchange_ctx.mode {
@@ -6591,7 +6597,7 @@ where
             || !policy.allow_refresh_token
             || !mode_allowed
         {
-            return Ok(false);
+            return Ok(None);
         }
 
         let target_active = match self
@@ -6612,15 +6618,18 @@ where
             Err(_) => return Err(CoreError::InternalServerError),
         };
         if !target_active {
-            return Ok(false);
+            return Ok(None);
         }
 
         let Ok(effective_scope) =
             resolve_exchanged_scope(None, stored_scope, policy.allowed_scopes.as_deref())
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok(!(stored_scope.is_some_and(|s| !s.trim().is_empty()) && effective_scope.is_none()))
+        if stored_scope.is_some_and(|s| !s.trim().is_empty()) && effective_scope.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(effective_scope))
     }
 
     fn claims_to_introspection_response(
@@ -7913,29 +7922,35 @@ where
                 return Ok(inactive);
             }
 
-            let (verified_claims, stored) = match self.verify_refresh_token(token, scope.id()).await
+            let (mut verified_claims, stored) = match self
+                .verify_refresh_token(token, scope.id())
+                .await
             {
-                Ok((c, stored, _))
+                Ok((c, stored, session))
                     if stored.status.is_active()
                         && (c.typ == ClaimsTyp::ExchangedRefresh)
-                            == stored.exchange_context.is_some() =>
+                            == stored.exchange_context.is_some()
+                        && (stored.exchange_context.is_none()
+                            || session.as_ref().is_some_and(|s| s.sso_token_hash.is_some())) =>
                 {
                     (c, stored)
                 }
                 _ => return Ok(inactive),
             };
 
-            if let Some(exchange_ctx) = stored.exchange_context.as_ref()
-                && !self
-                    .is_exchanged_refresh_policy_active(
+            if let Some(exchange_ctx) = stored.exchange_context.as_ref() {
+                let Some(effective_scope) = self
+                    .exchanged_refresh_policy_effective_scope(
                         &scope,
                         &client,
                         exchange_ctx,
                         stored.scope.as_deref(),
                     )
                     .await?
-            {
-                return Ok(inactive);
+                else {
+                    return Ok(inactive);
+                };
+                verified_claims.scope = effective_scope;
             }
 
             claims = verified_claims;
