@@ -231,7 +231,6 @@ where
                         token_exchange_enabled: false,
                         client_type: ClientType::Public,
                         secret: None,
-                        secret_expires_at: None,
                         secret_lifetime_secs: None,
                         require_pkce: true,
                         consent_required: false,
@@ -265,14 +264,6 @@ where
             Err(_) => {
                 tracing::info!("creating client {:}", master_realm_client_id.clone());
 
-                let master_secret_expires_at = self
-                    .realm_repository
-                    .get_realm_settings(realm.id)
-                    .await?
-                    .and_then(|settings| settings.client_secret_lifetime_secs)
-                    .filter(|&secs| secs > 0)
-                    .map(|secs| chrono::Utc::now() + chrono::Duration::seconds(secs));
-
                 let client = self
                     .client_repository
                     .create_client(CreateClientRequest {
@@ -289,7 +280,6 @@ where
                         token_exchange_enabled: false,
                         client_type: ClientType::Confidential,
                         secret: Some(generate_random_string()),
-                        secret_expires_at: master_secret_expires_at,
                         secret_lifetime_secs: None,
                         require_pkce: false,
                         consent_required: false,
@@ -332,7 +322,6 @@ where
                         token_exchange_enabled: false,
                         client_type: ClientType::System,
                         secret: None,
-                        secret_expires_at: None,
                         secret_lifetime_secs: None,
                         require_pkce: false,
                         consent_required: false,
@@ -522,7 +511,6 @@ where
                             token_exchange_enabled: false,
                             client_type: ClientType::Public,
                             secret: None,
-                            secret_expires_at: None,
                             secret_lifetime_secs: None,
                             require_pkce: true,
                             consent_required: false,
