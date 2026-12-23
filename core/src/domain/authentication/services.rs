@@ -1042,29 +1042,41 @@ where
         Err(_) => return CoreError::InternalServerError,
     };
 
-    if let Err(error) = ensure_refresh_binding(stored.certificate_thumbprint.as_deref(), binding) {
-        return error;
-    }
-
-    if stored.status.is_active() || stored.client_id.as_deref() != Some(client_id) {
+    if stored.client_id.as_deref() != Some(client_id) {
         return invalid();
     }
 
-    let refusal =
-        match find_session_binding(user_session_repository, stored.session_id, realm.id()).await {
-            Ok(_) => {
-                warn!(
-                    family_id = %stored.family_id,
-                    status = stored.status.as_str(),
-                    "refresh token reuse detected — revoking family"
-                );
-                CoreError::InvalidGrant("This refresh token has already been used.".to_string())
-            }
-            Err(error @ CoreError::SessionRevoked) => revoked_session_is_an_invalid_grant(error),
-            Err(error) => error,
-        };
+    let bound = stored.certificate_thumbprint.as_deref();
+    if let Err(error) = ensure_refresh_binding(bound, binding) {
+        return error;
+    }
 
-    revoke_family_then(refresh_token_repository, stored.family_id, refusal).await
+    if stored.status.is_active() {
+        return ensure_refresh_token_bound(bound, binding)
+            .err()
+            .unwrap_or_else(invalid);
+    }
+
+    if refresh_token_repository
+        .revoke_family(stored.family_id)
+        .await
+        .is_err()
+    {
+        return CoreError::InternalServerError;
+    }
+
+    match find_session_binding(user_session_repository, stored.session_id, realm.id()).await {
+        Ok(_) => {
+            warn!(
+                family_id = %stored.family_id,
+                status = stored.status.as_str(),
+                "refresh token reuse detected — revoking family"
+            );
+            CoreError::InvalidGrant("This refresh token has already been used.".to_string())
+        }
+        Err(error @ CoreError::SessionRevoked) => revoked_session_is_an_invalid_grant(error),
+        Err(error) => error,
+    }
 }
 
 /// Re-derive the required actions that gate the token-refresh path (FK-003).
