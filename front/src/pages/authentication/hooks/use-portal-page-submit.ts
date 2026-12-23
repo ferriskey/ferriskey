@@ -9,7 +9,7 @@ import {
   useRegistrationMutation,
   useResendVerificationEmailMutation,
 } from '@/api/auth.api'
-import { apiErrorMessage, apiErrorReason } from '@/lib/api-error'
+import { apiErrorMessage, apiErrorReason, validationErrorsFrom } from '@/lib/api-error'
 import { useForgotPassword, useResetPassword } from '@/api/password-reset.api'
 import { useChallengeOtp, useSendMagicLink, useSetupOtp, useVerifyOtp } from '@/api/trident.api'
 import { useDeviceVerify } from '@/api/device.api'
@@ -506,7 +506,13 @@ export function usePortalPageSubmit(
         { data: { code }, realm: realm_name },
         {
           onSuccess: (response) => continueLogin(response, navigate, realm_name),
-          onError: (error) => onFormError?.(apiErrorMessage(error, t('otp.invalid'))),
+          onError: (error) => {
+            const message =
+              apiErrorReason(error) === 'bad_request' && validationErrorsFrom(error).length === 0
+                ? t('otp.invalid')
+                : apiErrorMessage(error, t('otp.invalid'))
+            onFormError?.(message)
+          },
         },
       )
     },

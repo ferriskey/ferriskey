@@ -345,18 +345,52 @@ pub async fn authenticate(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::AuthenticateResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::AuthenticateResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::AuthenticateResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::AuthenticateResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
-        let entity: Option<AuthenticateError> = serde_json::from_str(&content).ok();
+        let entity = parse_authenticate_error(status, &content);
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
             entity,
         }))
     }
+}
+
+fn parse_authenticate_error(
+    status: reqwest::StatusCode,
+    content: &str,
+) -> Option<AuthenticateError> {
+    match status.as_u16() {
+        400 => serde_json::from_str(content)
+            .ok()
+            .map(AuthenticateError::Status400),
+        401 => serde_json::from_str(content)
+            .ok()
+            .map(AuthenticateError::Status401),
+        429 => serde_json::from_str(content)
+            .ok()
+            .map(AuthenticateError::Status429),
+        500 => serde_json::from_str(content)
+            .ok()
+            .map(AuthenticateError::Status500),
+        _ => None,
+    }
+    .or_else(|| {
+        serde_json::from_str(content)
+            .ok()
+            .map(AuthenticateError::UnknownValue)
+    })
 }
 
 /// Using a recovery code allows a user to bypass a MFA challenge
@@ -398,18 +432,58 @@ pub async fn burn_recovery_code(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::BurnRecoveryCodeResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::BurnRecoveryCodeResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::BurnRecoveryCodeResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::BurnRecoveryCodeResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
-        let entity: Option<BurnRecoveryCodeError> = serde_json::from_str(&content).ok();
+        let entity = parse_burn_recovery_code_error(status, &content);
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
             entity,
         }))
     }
+}
+
+fn parse_burn_recovery_code_error(
+    status: reqwest::StatusCode,
+    content: &str,
+) -> Option<BurnRecoveryCodeError> {
+    match status.as_u16() {
+        400 => serde_json::from_str(content)
+            .ok()
+            .map(BurnRecoveryCodeError::Status400),
+        401 => serde_json::from_str(content)
+            .ok()
+            .map(BurnRecoveryCodeError::Status401),
+        403 => serde_json::from_str(content)
+            .ok()
+            .map(BurnRecoveryCodeError::Status403),
+        404 => serde_json::from_str(content)
+            .ok()
+            .map(BurnRecoveryCodeError::Status404),
+        429 => serde_json::from_str(content)
+            .ok()
+            .map(BurnRecoveryCodeError::Status429),
+        500 => serde_json::from_str(content)
+            .ok()
+            .map(BurnRecoveryCodeError::Status500),
+        _ => None,
+    }
+    .or_else(|| {
+        serde_json::from_str(content)
+            .ok()
+            .map(BurnRecoveryCodeError::UnknownValue)
+    })
 }
 
 /// Challenges the user to provide a One-Time Password (OTP) for authentication. This is typically used in multi-factor authentication scenarios.
@@ -451,18 +525,52 @@ pub async fn challenge_otp(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::ChallengeOtpResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::ChallengeOtpResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::ChallengeOtpResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::ChallengeOtpResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
-        let entity: Option<ChallengeOtpError> = serde_json::from_str(&content).ok();
+        let entity = parse_challenge_otp_error(status, &content);
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
             entity,
         }))
     }
+}
+
+fn parse_challenge_otp_error(
+    status: reqwest::StatusCode,
+    content: &str,
+) -> Option<ChallengeOtpError> {
+    match status.as_u16() {
+        400 => serde_json::from_str(content)
+            .ok()
+            .map(ChallengeOtpError::Status400),
+        401 => serde_json::from_str(content)
+            .ok()
+            .map(ChallengeOtpError::Status401),
+        429 => serde_json::from_str(content)
+            .ok()
+            .map(ChallengeOtpError::Status429),
+        500 => serde_json::from_str(content)
+            .ok()
+            .map(ChallengeOtpError::Status500),
+        _ => None,
+    }
+    .or_else(|| {
+        serde_json::from_str(content)
+            .ok()
+            .map(ChallengeOtpError::UnknownValue)
+    })
 }
 
 /// Exchanges a token for a JWT token. This endpoint allows clients to exchange various types of tokens (like authorization codes, refresh tokens, etc.) for a JWT token.
@@ -504,8 +612,16 @@ pub async fn exchange_token(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::JwtToken`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::JwtToken`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::JwtToken`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::JwtToken`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -557,8 +673,16 @@ pub async fn generate_recovery_codes(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::GenerateRecoveryCodesResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::GenerateRecoveryCodesResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::GenerateRecoveryCodesResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::GenerateRecoveryCodesResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -605,8 +729,16 @@ pub async fn get_certs(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::GetCertsResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::GetCertsResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::GetCertsResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::GetCertsResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -653,8 +785,16 @@ pub async fn get_jwks_json(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::GetCertsResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::GetCertsResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::GetCertsResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::GetCertsResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -701,8 +841,16 @@ pub async fn get_openid_configuration(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::GetOpenIdConfigurationResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::GetOpenIdConfigurationResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::GetOpenIdConfigurationResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::GetOpenIdConfigurationResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -749,8 +897,16 @@ pub async fn get_userinfo(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::UserInfoResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::UserInfoResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::UserInfoResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::UserInfoResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -802,8 +958,16 @@ pub async fn introspect_token(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::TokenIntrospectionResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::TokenIntrospectionResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::TokenIntrospectionResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::TokenIntrospectionResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -954,8 +1118,16 @@ pub async fn registration_handler(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::JwtToken`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::JwtToken`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::JwtToken`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::JwtToken`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -1049,8 +1221,16 @@ pub async fn send_magic_link(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::SendMagicLinkResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::SendMagicLinkResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::SendMagicLinkResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::SendMagicLinkResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -1097,8 +1277,16 @@ pub async fn setup_otp(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::SetupOtpResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::SetupOtpResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::SetupOtpResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::SetupOtpResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -1149,8 +1337,16 @@ pub async fn update_password(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::UpdatePasswordResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::UpdatePasswordResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::UpdatePasswordResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::UpdatePasswordResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -1203,8 +1399,16 @@ pub async fn verify_magic_link(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::AuthenticateResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::AuthenticateResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::AuthenticateResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::AuthenticateResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -1256,8 +1460,16 @@ pub async fn verify_otp(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::VerifyOtpResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::VerifyOtpResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::VerifyOtpResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::VerifyOtpResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -1309,8 +1521,16 @@ pub async fn webauthn_public_key_authenticate(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::AuthenticationAttemptResponse`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::AuthenticationAttemptResponse`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `models::AuthenticationAttemptResponse`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::AuthenticationAttemptResponse`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -1363,8 +1583,16 @@ pub async fn webauthn_public_key_create(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `serde_json::Value`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `serde_json::Value`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -1413,8 +1641,16 @@ pub async fn webauthn_public_key_create_options(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `serde_json::Value`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `serde_json::Value`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -1464,8 +1700,16 @@ pub async fn webauthn_public_key_request_options(
         let content = resp.text().await?;
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+            ContentType::Text => {
+                return Err(Error::from(serde_json::Error::custom(
+                    "Received `text/plain` content type response that cannot be converted to `serde_json::Value`",
+                )));
+            }
+            ContentType::Unsupported(unknown_type) => {
+                return Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `serde_json::Value`"
+                ))));
+            }
         }
     } else {
         let content = resp.text().await?;
@@ -1476,5 +1720,63 @@ pub async fn webauthn_public_key_request_options(
             content,
             entity,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_API_ERROR_RESPONSE: &str = r#"{"code":"E_HTTP_429","status":429,"reason":"too_many_requests","message":"Too many requests"}"#;
+
+    #[test]
+    fn burn_recovery_code_error_dispatches_by_http_status() {
+        assert!(matches!(
+            parse_burn_recovery_code_error(
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                SAMPLE_API_ERROR_RESPONSE
+            ),
+            Some(BurnRecoveryCodeError::Status429(_))
+        ));
+        assert!(matches!(
+            parse_burn_recovery_code_error(
+                reqwest::StatusCode::BAD_REQUEST,
+                SAMPLE_API_ERROR_RESPONSE
+            ),
+            Some(BurnRecoveryCodeError::Status400(_))
+        ));
+        assert!(matches!(
+            parse_burn_recovery_code_error(
+                reqwest::StatusCode::BAD_GATEWAY,
+                SAMPLE_API_ERROR_RESPONSE
+            ),
+            Some(BurnRecoveryCodeError::UnknownValue(_))
+        ));
+    }
+
+    #[test]
+    fn challenge_otp_error_dispatches_by_http_status() {
+        assert!(matches!(
+            parse_challenge_otp_error(
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                SAMPLE_API_ERROR_RESPONSE
+            ),
+            Some(ChallengeOtpError::Status429(_))
+        ));
+        assert!(matches!(
+            parse_challenge_otp_error(reqwest::StatusCode::UNAUTHORIZED, SAMPLE_API_ERROR_RESPONSE),
+            Some(ChallengeOtpError::Status401(_))
+        ));
+    }
+
+    #[test]
+    fn authenticate_error_dispatches_429_to_status_429() {
+        assert!(matches!(
+            parse_authenticate_error(
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                SAMPLE_API_ERROR_RESPONSE
+            ),
+            Some(AuthenticateError::Status429(_))
+        ));
     }
 }
