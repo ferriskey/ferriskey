@@ -46,6 +46,10 @@ export interface ApplicationSettingsDraft {
   refreshTokenLifetime: number | null
   idTokenLifetime: number | null
   temporaryTokenLifetime: number | null
+  ssoSessionIdleTimeout: number | null
+  ssoSessionMaxLifespan: number | null
+  offlineSessionIdleTimeout: number | null
+  offlineSessionMaxLifespan: number | null
 }
 
 export interface ApplicationSettingsTabProps {
@@ -70,6 +74,10 @@ const LIFETIMES = [
   { key: 'refreshTokenLifetime', catalog: 'refresh_token' },
   { key: 'idTokenLifetime', catalog: 'id_token' },
   { key: 'temporaryTokenLifetime', catalog: 'temporary_token' },
+  { key: 'ssoSessionIdleTimeout', catalog: 'sso_idle' },
+  { key: 'ssoSessionMaxLifespan', catalog: 'sso_max' },
+  { key: 'offlineSessionIdleTimeout', catalog: 'offline_idle' },
+  { key: 'offlineSessionMaxLifespan', catalog: 'offline_max' },
 ] as const
 
 export default function ApplicationSettingsTab({

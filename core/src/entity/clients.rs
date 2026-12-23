@@ -49,6 +49,10 @@ pub struct Model {
     pub certificate_subject_kind: Option<String>,
     pub certificate_subject_value: Option<String>,
     pub tls_client_certificate_bound_access_tokens: bool,
+    pub sso_session_idle_timeout_secs: Option<i32>,
+    pub sso_session_max_lifespan_secs: Option<i32>,
+    pub offline_session_idle_timeout_secs: Option<i32>,
+    pub offline_session_max_lifespan_secs: Option<i32>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -89,6 +93,10 @@ pub enum Column {
     CertificateSubjectKind,
     CertificateSubjectValue,
     TlsClientCertificateBoundAccessTokens,
+    SsoSessionIdleTimeoutSecs,
+    SsoSessionMaxLifespanSecs,
+    OfflineSessionIdleTimeoutSecs,
+    OfflineSessionMaxLifespanSecs,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -162,6 +170,10 @@ impl ColumnTrait for Column {
             Self::CertificateSubjectKind => ColumnType::Text.def().null(),
             Self::CertificateSubjectValue => ColumnType::Text.def().null(),
             Self::TlsClientCertificateBoundAccessTokens => ColumnType::Boolean.def(),
+            Self::SsoSessionIdleTimeoutSecs => ColumnType::Integer.def().null(),
+            Self::SsoSessionMaxLifespanSecs => ColumnType::Integer.def().null(),
+            Self::OfflineSessionIdleTimeoutSecs => ColumnType::Integer.def().null(),
+            Self::OfflineSessionMaxLifespanSecs => ColumnType::Integer.def().null(),
         }
     }
 }

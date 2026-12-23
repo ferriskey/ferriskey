@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use ferriskey_domain::authentication::assurance::AcrLoaMap;
 use ferriskey_domain::realm::LoginAliases;
+use ferriskey_domain::token_lifetime::SessionLifetimesUpdate;
 use uuid::Uuid;
 
 use crate::domain::common::entities::app_errors::CoreError;
@@ -159,6 +160,7 @@ impl<R: RealmRepository> RealmRepository for CachedRealmRepository<R> {
         refresh_token_lifetime: Option<i64>,
         id_token_lifetime: Option<i64>,
         temporary_token_lifetime: Option<i64>,
+        session_lifetimes: SessionLifetimesUpdate,
         reset_password_template_id: Option<Option<Uuid>>,
         magic_link_template_id: Option<Option<Uuid>>,
         email_verification_template_id: Option<Option<Uuid>>,
@@ -203,6 +205,7 @@ impl<R: RealmRepository> RealmRepository for CachedRealmRepository<R> {
                 refresh_token_lifetime,
                 id_token_lifetime,
                 temporary_token_lifetime,
+                session_lifetimes,
                 reset_password_template_id,
                 magic_link_template_id,
                 email_verification_template_id,

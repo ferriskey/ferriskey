@@ -35,6 +35,10 @@ const pristineDraft = (application: Client): Draft => ({
   refreshTokenLifetime: application.refresh_token_lifetime ?? null,
   idTokenLifetime: application.id_token_lifetime ?? null,
   temporaryTokenLifetime: application.temporary_token_lifetime ?? null,
+  ssoSessionIdleTimeout: application.sso_session_idle_timeout ?? null,
+  ssoSessionMaxLifespan: application.sso_session_max_lifespan ?? null,
+  offlineSessionIdleTimeout: application.offline_session_idle_timeout ?? null,
+  offlineSessionMaxLifespan: application.offline_session_max_lifespan ?? null,
 })
 
 export interface ApplicationSettingsTabFeatureProps {
@@ -96,6 +100,10 @@ export default function ApplicationSettingsTabFeature({
         refresh_token_lifetime: current.refreshTokenLifetime,
         id_token_lifetime: current.idTokenLifetime,
         temporary_token_lifetime: current.temporaryTokenLifetime,
+        sso_session_idle_timeout: current.ssoSessionIdleTimeout,
+        sso_session_max_lifespan: current.ssoSessionMaxLifespan,
+        offline_session_idle_timeout: current.offlineSessionIdleTimeout,
+        offline_session_max_lifespan: current.offlineSessionMaxLifespan,
       },
       path: { client_id: application.id, realm_name: realm },
     })

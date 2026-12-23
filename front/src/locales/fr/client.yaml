@@ -290,6 +290,21 @@ settings:
     temporary_token:
       label: Durée de vie du jeton temporaire
       description: Durée pendant laquelle les jetons temporaires (réinitialisation de mot de passe, par exemple) restent valides.
+  session_lifetimes:
+    title: Durées de vie des sessions
+    description: Laissez vide pour hériter de la valeur par défaut du realm.
+    sso_idle:
+      label: Délai d'inactivité de la session SSO
+      description: Durée pendant laquelle une session peut rester inutilisée avant que l'utilisateur doive se reconnecter.
+    sso_max:
+      label: Durée maximale de la session SSO
+      description: Durée maximale d'une session après la connexion, même si elle est utilisée.
+    offline_idle:
+      label: Délai d'inactivité de la session hors ligne
+      description: Durée pendant laquelle une session ayant obtenu offline_access peut rester inutilisée.
+    offline_max:
+      label: Durée maximale de la session hors ligne
+      description: Durée maximale d'une session ayant obtenu offline_access, même si elle est utilisée.
   danger:
     label: Supprimer ce client
     description: Une fois supprimés, tous les jetons, rôles et configurations associés seront définitivement retirés.

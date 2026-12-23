@@ -143,6 +143,14 @@ pub trait RefreshTokenRepository: Send + Sync {
         binding: RefreshBinding,
     ) -> impl Future<Output = Result<ConsumeOutcome, SecurityError>> + Send;
 
+    /// Move the expiry of the current token `jti`, for one stored before its
+    /// lifetime was known.
+    fn set_expires_at(
+        &self,
+        jti: Uuid,
+        expires_at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), SecurityError>> + Send;
+
     fn get_by_hash(
         &self,
         hash: RefreshTokenHash,

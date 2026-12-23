@@ -106,8 +106,16 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
         self.inner.delete_expired(before, limit).await
     }
 
-    async fn update_last_seen(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
-        self.inner.update_last_seen(session).await
+    async fn update_last_seen(
+        &self,
+        session: &Scoped<UserSession>,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Result<(), SessionError> {
+        let updated = self.inner.update_last_seen(session, expires_at).await;
+        if expires_at.is_some() {
+            self.state.changed(Change::Session(session.get().id)).await;
+        }
+        updated
     }
 
     async fn set_sso_token_hash(
@@ -233,6 +241,7 @@ mod tests {
             soft_expiry_duration: None,
             sso_token_hash: None,
             persistent: false,
+            offline: false,
             authenticated_at: Utc::now(),
             device_session_id: None,
             authentication_factors: Vec::new(),

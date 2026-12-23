@@ -461,6 +461,18 @@ applications:
       temporary_token:
         label: Jeton temporaire
         description: 'Durée pendant laquelle un lien à usage unique, comme une réinitialisation de mot de passe, reste valide.'
+      sso_idle:
+        label: Session inactive
+        description: Durée pendant laquelle un utilisateur peut laisser l'application inutilisée avant de devoir se reconnecter.
+      sso_max:
+        label: Session la plus longue
+        description: Durée maximale pendant laquelle un utilisateur reste connecté, même s'il utilise l'application.
+      offline_idle:
+        label: Accès hors ligne inactif
+        description: Durée pendant laquelle une application ayant obtenu offline_access peut rester inutilisée avant que l'utilisateur doive se reconnecter.
+      offline_max:
+        label: Accès hors ligne le plus long
+        description: Durée maximale de offline_access, même si l'application l'utilise.
     danger:
       label: Supprimer cette application
       description: Tous les jetons qu'elle a émis cessent d'être acceptés et l'intégration se casse immédiatement. Cette action est irréversible.

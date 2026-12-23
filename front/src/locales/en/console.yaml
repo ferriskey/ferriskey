@@ -449,6 +449,18 @@ applications:
       temporary_token:
         label: Temporary token
         description: 'How long a one-off link, such as a password reset, keeps working.'
+      sso_idle:
+        label: Idle session
+        description: How long a user may leave the application unused before signing in again.
+      sso_max:
+        label: Longest session
+        description: How long a user stays signed in at most, however much they use the application.
+      offline_idle:
+        label: Idle offline access
+        description: How long an application granted offline_access may go unused before the user must sign in again.
+      offline_max:
+        label: Longest offline access
+        description: How long offline_access lasts at most, however much the application uses it.
     danger:
       label: Delete this application
       description: Every token it issued stops being accepted and the integration breaks immediately. This cannot be undone.

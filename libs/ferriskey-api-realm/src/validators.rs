@@ -47,6 +47,42 @@ pub struct UpdateRealmSettingValidator {
     pub refresh_token_lifetime: Option<i64>,
     pub id_token_lifetime: Option<i64>,
     pub temporary_token_lifetime: Option<i64>,
+    /// Seconds. Absent keeps the current value, `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[validate(range(
+        min = 1,
+        max = 2147483647,
+        message = "sso_session_idle_timeout must be between 1 and 2147483647 seconds"
+    ))]
+    #[schema(value_type = Option<i64>)]
+    pub sso_session_idle_timeout: Option<Option<i64>>,
+    /// Seconds. Absent keeps the current value, `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[validate(range(
+        min = 1,
+        max = 2147483647,
+        message = "sso_session_max_lifespan must be between 1 and 2147483647 seconds"
+    ))]
+    #[schema(value_type = Option<i64>)]
+    pub sso_session_max_lifespan: Option<Option<i64>>,
+    /// Seconds. Absent keeps the current value, `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[validate(range(
+        min = 1,
+        max = 2147483647,
+        message = "offline_session_idle_timeout must be between 1 and 2147483647 seconds"
+    ))]
+    #[schema(value_type = Option<i64>)]
+    pub offline_session_idle_timeout: Option<Option<i64>>,
+    /// Seconds. Absent keeps the current value, `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[validate(range(
+        min = 1,
+        max = 2147483647,
+        message = "offline_session_max_lifespan must be between 1 and 2147483647 seconds"
+    ))]
+    #[schema(value_type = Option<i64>)]
+    pub offline_session_max_lifespan: Option<Option<i64>>,
 
     #[serde(default, deserialize_with = "deserialize_optional_field")]
     #[schema(value_type = Option<Uuid>)]

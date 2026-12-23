@@ -145,8 +145,12 @@ where
         self.inner.delete_expired(before, limit).await
     }
 
-    async fn update_last_seen(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
-        self.inner.update_last_seen(session).await
+    async fn update_last_seen(
+        &self,
+        session: &Scoped<UserSession>,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Result<(), SessionError> {
+        self.inner.update_last_seen(session, expires_at).await
     }
 
     async fn set_sso_token_hash(

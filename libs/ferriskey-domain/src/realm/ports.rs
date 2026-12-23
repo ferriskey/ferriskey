@@ -9,6 +9,7 @@ use crate::realm::{
     LoginAliases, Realm, RealmFilter, RealmId, RealmSetting, RealmSortField, ResourceOwner,
     SmtpConfig,
 };
+use crate::token_lifetime::SessionLifetimesUpdate;
 
 pub trait RealmPolicy: Send + Sync {
     fn can_create_realm(
@@ -89,6 +90,7 @@ pub trait RealmRepository: Send + Sync {
         refresh_token_lifetime: Option<i64>,
         id_token_lifetime: Option<i64>,
         temporary_token_lifetime: Option<i64>,
+        session_lifetimes: SessionLifetimesUpdate,
         reset_password_template_id: Option<Option<Uuid>>,
         magic_link_template_id: Option<Option<Uuid>>,
         email_verification_template_id: Option<Option<Uuid>>,

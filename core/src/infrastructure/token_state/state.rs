@@ -282,6 +282,7 @@ mod tests {
                     soft_expiry_duration: None,
                     sso_token_hash: None,
                     persistent: false,
+                    offline: false,
                     authenticated_at: now,
                     device_session_id: None,
                     authentication_factors: Vec::new(),

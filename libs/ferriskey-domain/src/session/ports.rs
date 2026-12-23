@@ -1,4 +1,4 @@
-use chrono::Duration;
+use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
 use crate::auth::Identity;
@@ -116,9 +116,13 @@ pub trait UserSessionRepository: Send + Sync {
         limit: u64,
     ) -> impl Future<Output = Result<u64, SessionError>> + Send;
 
+    /// Record a use of the session, and move its expiry to `expires_at` when
+    /// given. A session that is gone or already expired is never brought back:
+    /// moving its expiry fails with `SessionError::NotFound`.
     fn update_last_seen(
         &self,
         session: &Scoped<UserSession>,
+        expires_at: Option<DateTime<Utc>>,
     ) -> impl Future<Output = Result<(), SessionError>> + Send;
 
     fn set_sso_token_hash(

@@ -29,6 +29,10 @@ export interface ClientSettingsDraft {
   refreshTokenLifetime: number | null
   idTokenLifetime: number | null
   temporaryTokenLifetime: number | null
+  ssoSessionIdleTimeout: number | null
+  ssoSessionMaxLifespan: number | null
+  offlineSessionIdleTimeout: number | null
+  offlineSessionMaxLifespan: number | null
   backchannelLogoutUri: string
   backchannelLogoutSessionRequired: boolean
 }
@@ -58,6 +62,13 @@ const LIFETIMES = [
   { key: 'refreshTokenLifetime', field: 'refresh_token' },
   { key: 'idTokenLifetime', field: 'id_token' },
   { key: 'temporaryTokenLifetime', field: 'temporary_token' },
+] as const
+
+const SESSION_LIFETIMES = [
+  { key: 'ssoSessionIdleTimeout', field: 'sso_idle' },
+  { key: 'ssoSessionMaxLifespan', field: 'sso_max' },
+  { key: 'offlineSessionIdleTimeout', field: 'offline_idle' },
+  { key: 'offlineSessionMaxLifespan', field: 'offline_max' },
 ] as const
 
 export default function ClientSettingsTab({
@@ -295,6 +306,30 @@ export default function ClientSettingsTab({
               key={lifetime.key}
               label={label}
               description={t(`settings.lifetimes.${lifetime.field}.description`)}
+            >
+              <DurationInput
+                label={label}
+                value={draft[lifetime.key]}
+                onChange={(seconds) => onDraftChange({ [lifetime.key]: seconds })}
+                nullable
+              />
+            </FieldRow>
+          )
+        })}
+      </Section>
+
+      <Section
+        title={t('settings.session_lifetimes.title')}
+        description={t('settings.session_lifetimes.description')}
+      >
+        {SESSION_LIFETIMES.map((lifetime) => {
+          const label = t(`settings.session_lifetimes.${lifetime.field}.label`)
+
+          return (
+            <FieldRow
+              key={lifetime.key}
+              label={label}
+              description={t(`settings.session_lifetimes.${lifetime.field}.description`)}
             >
               <DurationInput
                 label={label}

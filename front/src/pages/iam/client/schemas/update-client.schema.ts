@@ -14,6 +14,10 @@ export const updateClientSchema = z.object({
   refreshTokenLifetime: z.number().nullable().optional(),
   idTokenLifetime: z.number().nullable().optional(),
   temporaryTokenLifetime: z.number().nullable().optional(),
+  ssoSessionIdleTimeout: z.number().nullable().optional(),
+  ssoSessionMaxLifespan: z.number().nullable().optional(),
+  offlineSessionIdleTimeout: z.number().nullable().optional(),
+  offlineSessionMaxLifespan: z.number().nullable().optional(),
   backchannelLogoutUri: z
     .string()
     .refine((value) => value.trim() === '' || /^https?:\/\//i.test(value.trim()), {

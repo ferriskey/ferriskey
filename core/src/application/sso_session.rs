@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ferriskey_domain::token_lifetime::TokenLifetimes;
+use ferriskey_domain::token_lifetime::{SessionLifetimes, TokenLifetimes};
 use uuid::Uuid;
 
 use crate::domain::authentication::assurance::FactorUse;
@@ -82,7 +82,10 @@ where
             .map_err(|_| CoreError::InvalidClient)?
             .into_inner();
 
-        let lifetimes = TokenLifetimes::resolve(&realm_settings, &client);
+        let refresh_token_lifetime =
+            TokenLifetimes::resolve(&realm_settings, &client).refresh_token;
+        let lifetime_seconds = SessionLifetimes::resolve(&realm_settings, &client)
+            .sso_lifetime(refresh_token_lifetime);
 
         let (session, cookie) = open_or_reauthenticate_session(
             self.session_repository.as_ref(),
@@ -91,7 +94,7 @@ where
             user_id,
             scope,
             NewSession {
-                lifetime_seconds: lifetimes.refresh_token,
+                lifetime_seconds,
                 persistent: remember_me && realm_settings.remember_me_enabled,
                 origin: &SessionOrigin::default(),
             },

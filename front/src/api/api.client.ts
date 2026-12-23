@@ -243,6 +243,8 @@ export type Client = {
    * this disabled; only browserless devices (CLI, IoT, TVs) need it.
    */
   oauth_device_code_grant_enabled: boolean;
+  offline_session_idle_timeout?: (number | null);
+  offline_session_max_lifespan?: (number | null);
   previous_secret?: (PreviousClientSecret | null);
   protocol: AuthProtocol;
   public_client: boolean;
@@ -258,6 +260,11 @@ export type Client = {
   require_pushed_authorization_requests: boolean;
   secret?: (Masked_String | null);
   service_account_enabled: boolean;
+  /**
+   * Overrides of the realm's session lifetimes, in seconds.
+   */
+  sso_session_idle_timeout?: (number | null);
+  sso_session_max_lifespan?: (number | null);
   temporary_token_lifetime?: (number | null);
   tls_client_certificate_bound_access_tokens: boolean;
   token_endpoint_auth_method: TokenEndpointAuthMethod;
@@ -409,6 +416,14 @@ export type RealmSetting = {
   magic_link_enabled: boolean;
   magic_link_template_id?: (string | null);
   magic_link_ttl: number;
+  /**
+   * How long an `offline_access` session may go unused, in seconds.
+   */
+  offline_session_idle_timeout?: (number | null);
+  /**
+   * The longest an `offline_access` session may last, in seconds.
+   */
+  offline_session_max_lifespan?: (number | null);
   passkey_enabled: boolean;
   realm_id: RealmId;
   refresh_token_lifetime: number;
@@ -423,6 +438,16 @@ export type RealmSetting = {
   require_pushed_authorization_requests: boolean;
   reset_password_template_id?: (string | null);
   seawatch_pii_mode: string;
+  /**
+   * How long an SSO session may go unused, in seconds. While this and the
+   * maximum lifespan are both unset, a session lasts one refresh token
+   * lifetime and never slides.
+   */
+  sso_session_idle_timeout?: (number | null);
+  /**
+   * The longest an SSO session may last after a login, in seconds.
+   */
+  sso_session_max_lifespan?: (number | null);
   supported_locales: Array<string>;
   temporary_token_lifetime: number;
   updated_at: string;
@@ -867,6 +892,8 @@ export type Paginated_Client = {
      * this disabled; only browserless devices (CLI, IoT, TVs) need it.
      */
     oauth_device_code_grant_enabled: boolean;
+    offline_session_idle_timeout?: (number | null);
+    offline_session_max_lifespan?: (number | null);
     previous_secret?: (PreviousClientSecret | null);
     protocol: AuthProtocol;
     public_client: boolean;
@@ -882,6 +909,11 @@ export type Paginated_Client = {
     require_pushed_authorization_requests: boolean;
     secret?: (Masked_String | null);
     service_account_enabled: boolean;
+    /**
+     * Overrides of the realm's session lifetimes, in seconds.
+     */
+    sso_session_idle_timeout?: (number | null);
+    sso_session_max_lifespan?: (number | null);
     temporary_token_lifetime?: (number | null);
     tls_client_certificate_bound_access_tokens: boolean;
     token_endpoint_auth_method: TokenEndpointAuthMethod;
@@ -910,6 +942,11 @@ export type Paginated_OwnSessionDto = {
     id: string;
     ip_address?: (string | null);
     last_seen_at?: (string | null);
+    /**
+     * Whether the session backs an `offline_access` grant rather than a
+     * browser login.
+     */
+    offline: boolean;
     persistent: boolean;
     user_agent?: (string | null);
   }>;
@@ -967,7 +1004,7 @@ export type Paginated_SecurityEvent = {
   metadata: PageMetadata;
 }
 export type Paginated_User = { data: Array<{ client_id?: (string | null), created_at: string, email?: (string | null), email_verified: boolean, enabled: boolean, failed_login_attempts: number, federation_provider_id?: (string | null), firstname?: (string | null), id: string, lastname?: (string | null), locale?: (string | null), locked_until?: (string | null), realm?: (Realm | null), realm_id: RealmId, required_actions: Array<RequiredAction>, roles?: (Array<Role> | null), updated_at: string, username: string }>, metadata: PageMetadata }
-export type Paginated_UserSessionDto = { data: Array<{ created_at: string, expires_at: string, id: string, ip_address?: (string | null), last_seen_at?: (string | null), persistent: boolean, realm_id: string, user_agent?: (string | null), user_id: string }>, metadata: PageMetadata }
+export type Paginated_UserSessionDto = { data: Array<{ created_at: string, expires_at: string, id: string, ip_address?: (string | null), last_seen_at?: (string | null), offline: boolean, persistent: boolean, realm_id: string, user_agent?: (string | null), user_id: string }>, metadata: PageMetadata }
 export type Paginated_Webhook = { data: Array<{ created_at: string, description?: (string | null), effective_retry_policy?: (RetryPolicyOverride | null), endpoint: string, id: string, name?: (string | null), retry_policy?: RetryPolicyOverride, subscribers: Array<WebhookSubscriber>, triggered_at?: (string | null), updated_at: string }>, metadata: PageMetadata }
 export type PasskeyAuthenticateResponse = { login_url: string, status: string }
 /**
@@ -1250,12 +1287,28 @@ export type UpdateClientValidator = Partial<{
   jwks_uri: (string | null);
   name: (string | null);
   oauth_device_code_grant_enabled: (boolean | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
+  offline_session_idle_timeout: (number | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
+  offline_session_max_lifespan: (number | null);
   refresh_token_lifetime: (number | null);
   require_pkce: (boolean | null);
   /**
    * Refuse `/auth` requests that were not pushed first (RFC 9126 §6).
    */
   require_pushed_authorization_requests: (boolean | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
+  sso_session_idle_timeout: (number | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
+  sso_session_max_lifespan: (number | null);
   temporary_token_lifetime: (number | null);
   tls_client_certificate_bound_access_tokens: (boolean | null);
   token_endpoint_auth_method: (TokenEndpointAuthMethod | null);
@@ -1326,6 +1379,14 @@ export type UpdateRealmSettingValidator = Partial<{
   magic_link_enabled: (boolean | null);
   magic_link_template_id: (string | null);
   magic_link_ttl: (number | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
+  offline_session_idle_timeout: (number | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
+  offline_session_max_lifespan: (number | null);
   passkey_enabled: (boolean | null);
   refresh_token_lifetime: (number | null);
   remember_me_enabled: (boolean | null);
@@ -1339,6 +1400,14 @@ export type UpdateRealmSettingValidator = Partial<{
   reset_password_template_id: (string | null);
   seawatch_pii_mode: (string | null);
   seawatch_pseudo_key: (string | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
+  sso_session_idle_timeout: (number | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
+  sso_session_max_lifespan: (number | null);
   supported_locales: (Array<string> | null);
   temporary_token_lifetime: (number | null);
   user_registration_enabled: (boolean | null);

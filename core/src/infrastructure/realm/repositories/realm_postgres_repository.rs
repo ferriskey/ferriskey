@@ -20,9 +20,11 @@ use crate::domain::realm::{
     ports::RealmRepository,
 };
 use crate::entity::realms;
+use crate::infrastructure::common::stored_lifetime;
 use crate::infrastructure::pagination::{SortColumn, contains, paginate};
 use ferriskey_domain::authentication::assurance::AcrLoaMap;
 use ferriskey_domain::realm::LoginAliases;
+use ferriskey_domain::token_lifetime::SessionLifetimesUpdate;
 use tracing::{error, info_span};
 
 impl SortColumn<realms::Entity> for RealmSortField {
@@ -267,6 +269,7 @@ impl RealmRepository for PostgresRealmRepository {
         refresh_token_lifetime: Option<i64>,
         id_token_lifetime: Option<i64>,
         temporary_token_lifetime: Option<i64>,
+        session_lifetimes: SessionLifetimesUpdate,
         reset_password_template_id: Option<Option<Uuid>>,
         magic_link_template_id: Option<Option<Uuid>>,
         email_verification_template_id: Option<Option<Uuid>>,
@@ -355,6 +358,22 @@ impl RealmRepository for PostgresRealmRepository {
         if let Some(lifetime) = temporary_token_lifetime {
             realm_setting.temporary_token_lifetime_secs =
                 Set(i32::try_from(lifetime).map_err(|_| CoreError::Invalid)?);
+        }
+
+        if let Some(lifetime) = session_lifetimes.sso_session_idle_timeout {
+            realm_setting.sso_session_idle_timeout_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = session_lifetimes.sso_session_max_lifespan {
+            realm_setting.sso_session_max_lifespan_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = session_lifetimes.offline_session_idle_timeout {
+            realm_setting.offline_session_idle_timeout_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = session_lifetimes.offline_session_max_lifespan {
+            realm_setting.offline_session_max_lifespan_secs = Set(stored_lifetime(lifetime)?);
         }
 
         if let Some(value) = reset_password_template_id {

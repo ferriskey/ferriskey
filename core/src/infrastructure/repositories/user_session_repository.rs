@@ -1,4 +1,5 @@
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
+use sea_orm::sea_query::CaseStatement;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, EntityTrait,
     QueryFilter, QueryTrait, Select, prelude::Expr,
@@ -83,6 +84,7 @@ impl From<crate::entity::user_sessions::Model> for UserSession {
             soft_expiry_duration: None,
             sso_token_hash: model.sso_token_hash,
             persistent: model.persistent,
+            offline: model.offline,
             authenticated_at: model.authenticated_at.with_timezone(&Utc),
             device_session_id: model.device_session_id,
             authentication_factors: serde_json::from_value(model.authentication_factors)
@@ -118,6 +120,7 @@ impl UserSessionRepository for PostgresUserSessionRepository {
             last_seen_at: Set(session.last_seen_at.map(|dt| dt.naive_utc())),
             sso_token_hash: Set(session.sso_token_hash.clone()),
             persistent: Set(session.persistent),
+            offline: Set(session.offline),
             authenticated_at: Set(session.authenticated_at.fixed_offset()),
             device_session_id: Set(session.device_session_id),
             authentication_factors: Set(factors_json(session)?),
@@ -266,20 +269,42 @@ impl UserSessionRepository for PostgresUserSessionRepository {
         Ok(result.rows_affected)
     }
 
-    async fn update_last_seen(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
-        crate::entity::user_sessions::Entity::update_many()
-            .col_expr(
-                crate::entity::user_sessions::Column::LastSeenAt,
-                Expr::value(Utc::now().naive_utc()),
-            )
-            .filter(crate::entity::user_sessions::Column::Id.eq(session.get().id))
-            .filter(crate::entity::user_sessions::Column::RealmId.eq(session.get().realm_id))
-            .exec(&self.db)
-            .await
-            .map_err(|e| {
-                error!("Error updating last_seen_at for user session: {:?}", e);
-                SessionError::DeleteError
-            })?;
+    async fn update_last_seen(
+        &self,
+        session: &Scoped<UserSession>,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Result<(), SessionError> {
+        use crate::entity::user_sessions::{Column, Entity};
+
+        let session = session.get();
+        let now = Utc::now().naive_utc();
+        let mut update = Entity::update_many()
+            .col_expr(Column::LastSeenAt, Expr::value(now))
+            .filter(Column::Id.eq(session.id))
+            .filter(Column::RealmId.eq(session.realm_id));
+
+        if let Some(expires_at) = expires_at {
+            // `expires_at` was worked out from the login this session was read
+            // with. A login recorded since then set a later expiry: keep it.
+            let expiry = CaseStatement::new()
+                .case(
+                    Column::AuthenticatedAt.gt(session.authenticated_at.fixed_offset()),
+                    Expr::col(Column::ExpiresAt),
+                )
+                .finally(Expr::value(expires_at.naive_utc()));
+            update = update
+                .col_expr(Column::ExpiresAt, expiry.into())
+                .filter(Column::ExpiresAt.gt(now));
+        }
+
+        let result = update.exec(&self.db).await.map_err(|e| {
+            error!("Error recording a use of a user session: {:?}", e);
+            SessionError::UpdateError
+        })?;
+
+        if expires_at.is_some() && result.rows_affected == 0 {
+            return Err(SessionError::NotFound);
+        }
 
         Ok(())
     }

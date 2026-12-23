@@ -221,6 +221,16 @@ pub struct RealmSetting {
     pub refresh_token_lifetime: i64,
     pub id_token_lifetime: i64,
     pub temporary_token_lifetime: i64,
+    /// How long an SSO session may go unused, in seconds. While this and the
+    /// maximum lifespan are both unset, a session lasts one refresh token
+    /// lifetime and never slides.
+    pub sso_session_idle_timeout: Option<i64>,
+    /// The longest an SSO session may last after a login, in seconds.
+    pub sso_session_max_lifespan: Option<i64>,
+    /// How long an `offline_access` session may go unused, in seconds.
+    pub offline_session_idle_timeout: Option<i64>,
+    /// The longest an `offline_access` session may last, in seconds.
+    pub offline_session_max_lifespan: Option<i64>,
     pub reset_password_template_id: Option<Uuid>,
     pub magic_link_template_id: Option<Uuid>,
     pub email_verification_template_id: Option<Uuid>,
@@ -284,6 +294,10 @@ impl RealmSetting {
             refresh_token_lifetime: 86400,
             id_token_lifetime: 300,
             temporary_token_lifetime: 300,
+            sso_session_idle_timeout: None,
+            sso_session_max_lifespan: None,
+            offline_session_idle_timeout: None,
+            offline_session_max_lifespan: None,
             reset_password_template_id: None,
             magic_link_template_id: None,
             email_verification_template_id: None,

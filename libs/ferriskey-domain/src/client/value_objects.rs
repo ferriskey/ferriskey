@@ -10,6 +10,7 @@ use crate::client::entities::auth_method::{
 };
 use crate::client::entities::{ClientRegistrationSource, ClientType, MaintenanceSessionStrategy};
 use crate::realm::RealmId;
+use crate::token_lifetime::SessionLifetimesUpdate;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CreateClientRequest {
@@ -113,6 +114,8 @@ pub struct UpdateClientRequest {
     pub refresh_token_lifetime: Option<i64>,
     pub id_token_lifetime: Option<i64>,
     pub temporary_token_lifetime: Option<i64>,
+    #[serde(default)]
+    pub session_lifetimes: SessionLifetimesUpdate,
     pub maintenance_enabled: Option<bool>,
     pub maintenance_reason: Option<Option<String>>,
     pub maintenance_session_strategy: Option<MaintenanceSessionStrategy>,

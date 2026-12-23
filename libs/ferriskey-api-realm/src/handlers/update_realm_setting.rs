@@ -14,6 +14,7 @@ use axum::extract::{Path, State};
 use ferriskey_core::domain::authentication::value_objects::Identity;
 use ferriskey_core::domain::common::locale::{Locale, LocaleError, SupportedLocales};
 use ferriskey_core::domain::realm::entities::Realm;
+use ferriskey_core::domain::token_lifetime::SessionLifetimesUpdate;
 use ferriskey_core::domain::webhook::entities::retry_policy::{RetryPolicy, RetryPolicyOverride};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -183,6 +184,12 @@ pub async fn update_realm_setting(
                 refresh_token_lifetime: payload.refresh_token_lifetime,
                 id_token_lifetime: payload.id_token_lifetime,
                 temporary_token_lifetime: payload.temporary_token_lifetime,
+                session_lifetimes: SessionLifetimesUpdate {
+                    sso_session_idle_timeout: payload.sso_session_idle_timeout,
+                    sso_session_max_lifespan: payload.sso_session_max_lifespan,
+                    offline_session_idle_timeout: payload.offline_session_idle_timeout,
+                    offline_session_max_lifespan: payload.offline_session_max_lifespan,
+                },
                 reset_password_template_id: payload.reset_password_template_id,
                 magic_link_template_id: payload.magic_link_template_id,
                 email_verification_template_id: payload.email_verification_template_id,

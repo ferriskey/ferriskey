@@ -458,6 +458,18 @@ applications:
       temporary_token:
         label: 临时令牌
         description: '一次性链接（例如密码重置链接）可以使用多长时间。'
+      sso_idle:
+        label: 会话空闲时长
+        description: 用户可以多长时间不使用该应用，超过后需要重新登录。
+      sso_max:
+        label: 会话最长时长
+        description: 无论使用多频繁，用户最多可以保持登录多长时间。
+      offline_idle:
+        label: 离线访问空闲时长
+        description: 获得 offline_access 的应用可以多长时间不被使用，超过后用户需要重新登录。
+      offline_max:
+        label: 离线访问最长时长
+        description: 无论应用使用多频繁，offline_access 最多可以持续多长时间。
     danger:
       label: 删除该应用
       description: 它签发过的所有令牌都将不再被接受，集成会立即中断。此操作无法撤销。

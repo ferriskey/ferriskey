@@ -126,7 +126,7 @@ use crate::domain::{
     },
 };
 use crate::infrastructure::common::Retention;
-use ferriskey_domain::token_lifetime::TokenLifetimes;
+use ferriskey_domain::token_lifetime::{SessionLifetimes, TokenLifetimes};
 use ferriskey_security::jwt::entities::DEFAULT_TEMPORARY_TOKEN_LIFETIME;
 
 use crate::infrastructure::abyss::federation::ldap::LdapClientImpl;
@@ -225,6 +225,12 @@ fn effective_direct_grant_resource(
         }
         Some(_) => Err(CoreError::InvalidTarget),
     }
+}
+
+fn grants_offline_access(scope: &str) -> bool {
+    scope
+        .split_whitespace()
+        .any(|name| name == OidcScope::OfflineAccess.as_str())
 }
 
 fn narrow_scope_to_consented(
@@ -708,7 +714,7 @@ where
 
     let session_duration = Duration::try_seconds(session_lifetime_seconds).ok_or_else(|| {
         warn!(
-            "Refusing to re-authenticate a session: refresh token lifetime {} is out of range",
+            "Refusing to re-authenticate a session: its lifetime of {} seconds is out of range",
             session_lifetime_seconds
         );
         CoreError::SessionCreateError
@@ -876,10 +882,8 @@ where
 /// in the audit trail. Returns the session with the cookie secret whose hash it
 /// stores.
 ///
-/// The session is given the same lifetime as the refresh token, so that the
-/// window in which a user can keep renewing tokens is exactly the window in
-/// which their session is alive. A dedicated realm-level SSO session lifetime
-/// would be a better fit and is left for follow-up.
+/// `session_lifetime_seconds` comes from [`SessionLifetimes::sso_lifetime`]: the
+/// refresh token lifetime unless the realm or the client bounds its sessions.
 ///
 /// `origin` carries the browser's `user_agent` and `ip_address` when the caller
 /// has them; the logins that complete outside the credential request leave
@@ -899,12 +903,64 @@ where
     S: UserSessionRepository,
     E: SecurityEventRepository,
 {
+    let mut session = new_session(user_id, realm_id, session_lifetime_seconds, origin, factors)?;
+
+    let sso_token = generate_random_token();
+    session.sso_token_hash = Some(sso_token_hash(&sso_token));
+    session.persistent = persistent;
+
+    store_session(sessions, events, &session, realm_id, LoginRecord::Record).await?;
+
+    Ok((session, sso_token))
+}
+
+/// Whether opening a session is also the login the audit trail must show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginRecord {
+    Record,
+    AlreadyRecorded,
+}
+
+/// Open the session that backs the refresh tokens of an `offline_access` grant.
+///
+/// It has no SSO secret and no device, so nothing in the browser resumes it or
+/// ends it: it lives until it goes unused for too long or is revoked.
+#[allow(clippy::too_many_arguments)]
+async fn open_offline_session<S, E>(
+    sessions: &S,
+    events: &E,
+    user_id: Uuid,
+    realm_id: RealmId,
+    session_lifetime_seconds: i64,
+    origin: &SessionOrigin,
+    factors: &[FactorUse],
+    login: LoginRecord,
+) -> Result<UserSession, CoreError>
+where
+    S: UserSessionRepository,
+    E: SecurityEventRepository,
+{
+    let mut session = new_session(user_id, realm_id, session_lifetime_seconds, origin, factors)?;
+    session.offline = true;
+
+    store_session(sessions, events, &session, realm_id, login).await?;
+
+    Ok(session)
+}
+
+fn new_session(
+    user_id: Uuid,
+    realm_id: RealmId,
+    session_lifetime_seconds: i64,
+    origin: &SessionOrigin,
+    factors: &[FactorUse],
+) -> Result<UserSession, CoreError> {
     // The lifetime comes from realm/client settings, so it is operator-supplied.
     // `Duration::seconds` panics out of range — never let a bad setting take the
     // token endpoint down.
     let session_duration = Duration::try_seconds(session_lifetime_seconds).ok_or_else(|| {
         warn!(
-            "Refusing to open a session: refresh token lifetime {} is out of range",
+            "Refusing to open a session: its lifetime of {} seconds is out of range",
             session_lifetime_seconds
         );
         CoreError::SessionCreateError
@@ -918,13 +974,25 @@ where
         session_duration,
         None,
     );
-
-    let sso_token = generate_random_token();
-    session.sso_token_hash = Some(sso_token_hash(&sso_token));
-    session.persistent = persistent;
     session.authentication_factors = factors.to_vec();
 
-    sessions.create(&session).await.map_err(|e| {
+    Ok(session)
+}
+
+async fn store_session<S, E>(
+    sessions: &S,
+    events: &E,
+    session: &UserSession,
+    realm_id: RealmId,
+    login: LoginRecord,
+) -> Result<(), CoreError>
+where
+    S: UserSessionRepository,
+    E: SecurityEventRepository,
+{
+    let user_id = session.user_id;
+
+    sessions.create(session).await.map_err(|e| {
         warn!(
             "Failed to create user session for user {}: {:?}",
             user_id, e
@@ -932,10 +1000,9 @@ where
         CoreError::SessionCreateError
     })?;
 
-    // The session exists at this point, so an audit outage must not turn a
-    // completed login into a failure, as for the SSO resume path.
-    let recorded = events
-        .store_events(vec![
+    let mut recorded_events = Vec::with_capacity(2);
+    if login == LoginRecord::Record {
+        recorded_events.push(
             SecurityEvent::new(
                 realm_id,
                 SecurityEventType::LoginSuccess,
@@ -944,16 +1011,21 @@ where
             )
             .with_actor(user_id, ActorType::User)
             .with_target("session".to_string(), session.id, None),
-            SecurityEvent::new(
-                realm_id,
-                SecurityEventType::SessionCreated,
-                EventStatus::Success,
-                user_id,
-            )
-            .with_target("session".to_string(), session.id, None),
-        ])
-        .await;
-    if let Err(e) = recorded {
+        );
+    }
+    recorded_events.push(
+        SecurityEvent::new(
+            realm_id,
+            SecurityEventType::SessionCreated,
+            EventStatus::Success,
+            user_id,
+        )
+        .with_target("session".to_string(), session.id, None),
+    );
+
+    // The session exists at this point, so an audit outage must not turn a
+    // completed login into a failure, as for the SSO resume path.
+    if let Err(e) = events.store_events(recorded_events).await {
         warn!(
             session_id = %session.id,
             error = %e,
@@ -961,7 +1033,78 @@ where
         );
     }
 
-    Ok((session, sso_token))
+    Ok(())
+}
+
+/// Where using `session` at `now` moves its expiry, `None` when it stays put.
+///
+/// A session past its maximum lifespan is over even if the row says otherwise,
+/// which happens when the limit was set or lowered after the login.
+fn moved_expiry(
+    session: &UserSession,
+    lifetimes: &SessionLifetimes,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, CoreError> {
+    match lifetimes.expiry_after_use(session, now) {
+        Some(expires_at) if expires_at <= now => {
+            warn!(session_id = %session.id, "Refusing a session past its maximum lifespan");
+            Err(CoreError::SessionRevoked)
+        }
+        moved => Ok(moved.filter(|expires_at| *expires_at != session.expires_at)),
+    }
+}
+
+fn remaining_seconds(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
+    (expires_at - now).num_seconds().max(1)
+}
+
+/// What a refresh does to the session behind the token, and how long the token
+/// it issues lasts.
+#[derive(Debug, PartialEq, Eq)]
+struct RefreshWindow {
+    session_expiry: Option<DateTime<Utc>>,
+    refresh_token_lifetime: i64,
+}
+
+impl RefreshWindow {
+    fn new(
+        session: Option<&UserSession>,
+        sessions: &SessionLifetimes,
+        refresh_token_lifetime: i64,
+        now: DateTime<Utc>,
+    ) -> Result<Self, CoreError> {
+        let Some(session) = session else {
+            return Ok(Self {
+                session_expiry: None,
+                refresh_token_lifetime,
+            });
+        };
+
+        let session_expiry = moved_expiry(session, sessions, now)?;
+        Ok(Self {
+            session_expiry,
+            refresh_token_lifetime: if session.offline {
+                remaining_seconds(session_expiry.unwrap_or(session.expires_at), now)
+            } else {
+                refresh_token_lifetime
+            },
+        })
+    }
+}
+
+/// A session opened for a grant, with the lifetime of the refresh token it backs.
+struct GrantSession {
+    session: UserSession,
+    refresh_token_lifetime: i64,
+}
+
+impl GrantSession {
+    fn offline(session: UserSession) -> Self {
+        Self {
+            refresh_token_lifetime: remaining_seconds(session.expires_at, Utc::now()),
+            session,
+        }
+    }
 }
 
 /// Translate a revoked-session rejection into the token endpoint's vocabulary.
@@ -1336,19 +1479,28 @@ struct RefreshPlan {
 
 impl RefreshPlan {
     fn new(format: RefreshTokenFormat, lifetime: i64) -> Result<Self, CoreError> {
-        let expires_at = Utc
-            .timestamp_opt(Utc::now().timestamp() + lifetime, 0)
-            .single()
-            .ok_or(CoreError::InternalServerError)?;
-
         Ok(Self {
             jti: Uuid::new_v4(),
-            expires_at,
+            expires_at: Self::expiry(lifetime)?,
             lifetime,
             opaque: match format {
                 RefreshTokenFormat::Jwt => None,
                 RefreshTokenFormat::Opaque => Some(OpaqueRefreshToken::generate()),
             },
+        })
+    }
+
+    fn expiry(lifetime: i64) -> Result<DateTime<Utc>, CoreError> {
+        Utc.timestamp_opt(Utc::now().timestamp() + lifetime, 0)
+            .single()
+            .ok_or(CoreError::InternalServerError)
+    }
+
+    fn lasting(self, lifetime: i64) -> Result<Self, CoreError> {
+        Ok(Self {
+            expires_at: Self::expiry(lifetime)?,
+            lifetime,
+            ..self
         })
     }
 
@@ -2629,6 +2781,189 @@ where
         .await
     }
 
+    /// Open the session a grant that reuses no other is bound to: an offline one
+    /// when `offline_access` was granted, an SSO one otherwise.
+    async fn open_grant_session(
+        &self,
+        user_id: Uuid,
+        realm_id: RealmId,
+        granted_scope: &str,
+        settings: &RealmSetting,
+        client: &Client,
+        factors: &[FactorUse],
+    ) -> Result<GrantSession, CoreError> {
+        let sessions = SessionLifetimes::resolve(settings, client);
+
+        if grants_offline_access(granted_scope) {
+            return open_offline_session(
+                self.user_session_repository.as_ref(),
+                self.security_event_repository.as_ref(),
+                user_id,
+                realm_id,
+                sessions.offline_lifetime(),
+                &SessionOrigin::default(),
+                factors,
+                LoginRecord::Record,
+            )
+            .await
+            .map(GrantSession::offline);
+        }
+
+        let refresh_token_lifetime = TokenLifetimes::resolve(settings, client).refresh_token;
+        let (session, _) = self
+            .create_user_session(
+                user_id,
+                realm_id,
+                sessions.sso_lifetime(refresh_token_lifetime),
+                false,
+                factors,
+            )
+            .await?;
+
+        Ok(GrantSession {
+            session,
+            refresh_token_lifetime,
+        })
+    }
+
+    /// Open the offline session of a code whose login already has an SSO
+    /// session, which is left as it is. The code is bound to the offline session
+    /// from then on, so that replaying it revokes the tokens it issued.
+    async fn open_offline_session_beside(
+        &self,
+        login: &UserSession,
+        auth_session: &AuthSession,
+        scope: &RealmScope,
+        sessions: &SessionLifetimes,
+    ) -> Result<GrantSession, CoreError> {
+        let session = open_offline_session(
+            self.user_session_repository.as_ref(),
+            self.security_event_repository.as_ref(),
+            login.user_id,
+            scope.id(),
+            sessions.offline_lifetime(),
+            &SessionOrigin {
+                user_agent: login.user_agent.clone(),
+                ip_address: login.ip_address.clone(),
+            },
+            &login.authentication_factors,
+            LoginRecord::AlreadyRecorded,
+        )
+        .await?;
+
+        self.auth_session_repository
+            .bind_user_session(auth_session.id, session.id)
+            .await
+            .map_err(|e| {
+                warn!(session_id = %session.id, error = ?e, "Failed to bind a code to its offline session");
+                CoreError::InternalServerError
+            })?;
+
+        Ok(GrantSession::offline(session))
+    }
+
+    /// End an offline session just opened from the SSO session `login_id` if that
+    /// one was revoked meanwhile: a revocation of everything the user holds may
+    /// have run before the offline session existed.
+    async fn end_offline_session_unless_login_survived(
+        &self,
+        login_id: Uuid,
+        offline: &UserSession,
+        scope: &RealmScope,
+    ) -> Result<(), CoreError> {
+        if find_live_bound_session(self.user_session_repository.as_ref(), login_id, scope)
+            .await
+            .is_some()
+        {
+            return Ok(());
+        }
+
+        warn!(
+            session_id = %login_id,
+            offline_session_id = %offline.id,
+            "SSO session revoked during a code exchange, ending the offline session just opened"
+        );
+        let offline = Unscoped::new(offline.clone()).in_realm(scope)?;
+        revoke_session_and_its_tokens(
+            self.user_session_repository.as_ref(),
+            self.access_token_repository.as_ref(),
+            self.refresh_token_repository.as_ref(),
+            &offline,
+        )
+        .await?;
+
+        Err(CoreError::InvalidAuthorizationCode)
+    }
+
+    /// Move the expiry of a session a refresh just used. Fails when the session
+    /// ended since it was read.
+    async fn slide_refreshed_session(
+        &self,
+        session: Option<UserSession>,
+        window: &RefreshWindow,
+        scope: &RealmScope,
+    ) -> Result<(), CoreError> {
+        let (Some(session), Some(expires_at)) = (session, window.session_expiry) else {
+            return Ok(());
+        };
+        let session_id = session.id;
+        let session = Unscoped::new(session).in_realm(scope)?;
+
+        match self
+            .user_session_repository
+            .update_last_seen(&session, Some(expires_at))
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(SessionError::NotFound) => Err(CoreError::SessionRevoked),
+            Err(e) => {
+                warn!(session_id = %session_id, error = ?e, "Failed to slide the session of a refresh token");
+                Ok(())
+            }
+        }
+    }
+
+    /// Where a resume by `client` moves the expiry of an SSO session.
+    async fn resumed_expiry(
+        &self,
+        session: &UserSession,
+        client: &Client,
+        scope: &RealmScope,
+    ) -> Result<Option<DateTime<Utc>>, CoreError> {
+        let settings = self.realm_settings_of(scope).await?;
+
+        moved_expiry(
+            session,
+            &SessionLifetimes::resolve(&settings, client),
+            Utc::now(),
+        )
+        .map_err(|_| CoreError::SessionExpired)
+    }
+
+    /// Record that an SSO session was resumed, moving its expiry when given.
+    async fn record_resume(
+        &self,
+        session: Scoped<UserSession>,
+        expires_at: Option<DateTime<Utc>>,
+        scope: &RealmScope,
+    ) -> Result<Scoped<UserSession>, CoreError> {
+        if let Err(e) = self
+            .user_session_repository
+            .update_last_seen(&session, expires_at)
+            .await
+        {
+            warn!(session_id = %session.get().id, error = ?e, "Failed to record the resume of an SSO session");
+            return Ok(session);
+        }
+
+        let Some(expires_at) = expires_at else {
+            return Ok(session);
+        };
+        let mut session = session.into_inner();
+        session.expires_at = expires_at;
+        Unscoped::new(session).in_realm(scope)
+    }
+
     async fn revoke_session_cascade(
         &self,
         session: &Scoped<UserSession>,
@@ -3398,7 +3733,7 @@ where
         let bound_session = self
             .bound_session_for_exchange(auth_session, &params.realm)
             .await?;
-        let is_bound = bound_session.is_some();
+        let login_session_id = bound_session.as_ref().map(|session| session.id);
 
         let login_level = match &bound_session {
             Some(session) => LevelOfAssurance::of(&session.authentication_factors),
@@ -3412,19 +3747,9 @@ where
             );
             return Err(CoreError::InvalidAuthorizationCode);
         }
-        let user_session = match bound_session {
-            Some(session) => session,
-            None => {
-                self.create_user_session(
-                    user.id,
-                    params.realm.id(),
-                    lifetimes.refresh_token,
-                    false,
-                    &auth_session.factors_of(user.id),
-                )
-                .await?
-                .0
-            }
+        let login_factors = match &bound_session {
+            Some(session) => session.authentication_factors.clone(),
+            None => auth_session.factors_of(user.id),
         };
 
         // An essential `acr` is met or the request fails (OIDC Core 5.5.1.1):
@@ -3432,16 +3757,50 @@ where
         if auth_session.acr_essential
             && !auth_session.acr_request().is_satisfied_by(
                 &realm_settings.acr_loa_map,
-                LevelOfAssurance::of(&user_session.authentication_factors),
+                LevelOfAssurance::of(&login_factors),
             )
         {
             warn!(
                 user_id = %user_id,
-                session_id = %user_session.id,
+                session_id = ?login_session_id,
                 "Refused a code exchange: the session no longer meets the essential acr"
             );
             return Err(CoreError::InvalidAuthorizationCode);
         }
+
+        let login_time = bound_session
+            .as_ref()
+            .map(|session| session.authenticated_at);
+        let GrantSession {
+            session: user_session,
+            refresh_token_lifetime,
+        } = match bound_session {
+            Some(login) if grants_offline_access(&final_scope) => {
+                self.open_offline_session_beside(
+                    &login,
+                    auth_session,
+                    &params.realm,
+                    &SessionLifetimes::resolve(&realm_settings, &client),
+                )
+                .await?
+            }
+            Some(session) => GrantSession {
+                session,
+                refresh_token_lifetime: lifetimes.refresh_token,
+            },
+            None => {
+                self.open_grant_session(
+                    user.id,
+                    params.realm.id(),
+                    &final_scope,
+                    &realm_settings,
+                    &client,
+                    &login_factors,
+                )
+                .await?
+            }
+        };
+        let auth_time = login_time.unwrap_or(user_session.authenticated_at);
 
         let (jwt, refresh_token, id_token) = self
             .create_jwt(
@@ -3460,11 +3819,11 @@ where
                     username: user.username.clone(),
                     scope: Some(final_scope.clone()),
                     access_token_lifetime: lifetimes.access_token,
-                    refresh_token_lifetime: lifetimes.refresh_token,
+                    refresh_token_lifetime,
                     id_token_lifetime: lifetimes.id_token,
                     nonce: auth_session.nonce.clone(),
                     session_id: Some(user_session.id),
-                    auth_time: Some(user_session.authenticated_at.timestamp()),
+                    auth_time: Some(auth_time.timestamp()),
                     authentication: AuthenticationContext::resolve(
                         &user_session.authentication_factors,
                         &realm_settings.acr_loa_map,
@@ -3492,16 +3851,25 @@ where
                 e
             })?;
 
-        if is_bound {
-            revoke_tokens_unless_bound_session_survived(
-                self.user_session_repository.as_ref(),
-                self.refresh_token_repository.as_ref(),
-                self.access_token_repository.as_ref(),
-                user_session.id,
-                &params.realm,
-            )
-            .await
-            .inspect_err(|e| {
+        if let Some(login_id) = login_session_id {
+            let survived = if user_session.offline {
+                self.end_offline_session_unless_login_survived(
+                    login_id,
+                    &user_session,
+                    &params.realm,
+                )
+                .await
+            } else {
+                revoke_tokens_unless_bound_session_survived(
+                    self.user_session_repository.as_ref(),
+                    self.refresh_token_repository.as_ref(),
+                    self.access_token_repository.as_ref(),
+                    user_session.id,
+                    &params.realm,
+                )
+                .await
+            };
+            survived.inspect_err(|e| {
                 let duration = (Utc::now() - step_start).num_milliseconds();
                 self.flow_recorder.record_step(
                     flow_id.clone(),
@@ -4009,12 +4377,16 @@ where
 
         let lifetimes = TokenLifetimes::resolve(realm_settings, &client);
 
-        let (user_session, _) = self
-            .create_user_session(
+        let GrantSession {
+            session: user_session,
+            refresh_token_lifetime,
+        } = self
+            .open_grant_session(
                 user.id,
                 params.realm.id(),
-                lifetimes.refresh_token,
-                false,
+                &final_scope,
+                realm_settings,
+                &client,
                 &[FactorUse::now(AuthenticationFactor::Password)],
             )
             .await?;
@@ -4042,7 +4414,7 @@ where
                     username: user.username,
                     scope: Some(final_scope),
                     access_token_lifetime: lifetimes.access_token,
-                    refresh_token_lifetime: lifetimes.refresh_token,
+                    refresh_token_lifetime,
                     id_token_lifetime: lifetimes.id_token,
                     nonce: None,
                     session_id: Some(user_session.id),
@@ -4170,11 +4542,7 @@ where
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
-        let ConsumeOutcome::Rotated {
-            consumed,
-            successor,
-        } = outcome
-        else {
+        let ConsumeOutcome::Rotated { consumed, .. } = outcome else {
             return Err(self
                 .refusal_for_unconsumed_refresh_token(hash, &binding)
                 .await);
@@ -4241,6 +4609,43 @@ where
         let user_id = user.id;
         let session_id = consumed.session_id;
 
+        let is_offline = session.as_ref().is_some_and(|session| session.offline);
+        let slid = async {
+            let window = RefreshWindow::new(
+                session.as_ref(),
+                &SessionLifetimes::resolve(&settings, &client),
+                lifetimes.refresh_token,
+                Utc::now(),
+            )?;
+            self.slide_refreshed_session(session, &window, &params.realm)
+                .await?;
+            Ok(window)
+        }
+        .await;
+        let window = match slid {
+            Ok(window) => window,
+            Err(error @ CoreError::SessionRevoked) => {
+                return Err(self
+                    .revoke_family_then(family_id, revoked_session_is_an_invalid_grant(error))
+                    .await);
+            }
+            Err(error) => return Err(error),
+        };
+
+        // The successor was stored before its session was known. Only an offline
+        // one gives it another lifetime.
+        let plan = if is_offline {
+            let plan = plan.lasting(window.refresh_token_lifetime)?;
+            self.refresh_token_repository
+                .set_expires_at(plan.jti, plan.expires_at)
+                .await
+                .map_err(|_| CoreError::InternalServerError)?;
+            plan
+        } else {
+            plan
+        };
+        let refresh_expires_at = plan.expires_at.timestamp();
+
         let (jwt, refresh_token, id_token) = self
             .mint_token_set(
                 &client_scopes,
@@ -4258,7 +4663,7 @@ where
                     username: user.username,
                     scope: consumed.scope,
                     access_token_lifetime: lifetimes.access_token,
-                    refresh_token_lifetime: lifetimes.refresh_token,
+                    refresh_token_lifetime: window.refresh_token_lifetime,
                     id_token_lifetime: lifetimes.id_token,
                     nonce: None,
                     session_id: consumed.session_id,
@@ -4279,7 +4684,7 @@ where
             "Bearer".to_string(),
             refresh_token.token,
             Self::expires_in_from(jwt.expires_at),
-            Self::expires_in_from(successor.expires_at.map(|dt| dt.timestamp()).unwrap_or(0)),
+            Self::expires_in_from(refresh_expires_at),
             None,
             id_token.map(|token| token.token),
         ))
@@ -4360,7 +4765,14 @@ where
             .await
             .unwrap_or_default();
 
-        let plan = RefreshPlan::new(self.refresh_token_format, lifetimes.refresh_token)?;
+        let window = RefreshWindow::new(
+            session.as_ref(),
+            &SessionLifetimes::resolve(&settings, &client),
+            lifetimes.refresh_token,
+            Utc::now(),
+        )
+        .map_err(revoked_session_is_an_invalid_grant)?;
+        let plan = RefreshPlan::new(self.refresh_token_format, window.refresh_token_lifetime)?;
         let authentication = session_authentication(session.as_ref(), &settings.acr_loa_map);
 
         let outcome = self
@@ -4395,6 +4807,18 @@ where
                 ))
             }
             RotateOutcome::Rotated(new_stored) => {
+                if let Err(error) = self
+                    .slide_refreshed_session(session, &window, &params.realm)
+                    .await
+                {
+                    return Err(self
+                        .revoke_family_then(
+                            stored.family_id,
+                            revoked_session_is_an_invalid_grant(error),
+                        )
+                        .await);
+                }
+
                 let realm_id = Uuid::from(params.realm.id());
                 let user_id = user.id;
                 let session_id = claims.sid;
@@ -4416,7 +4840,7 @@ where
                             username: user.username,
                             scope: claims.scope.clone(),
                             access_token_lifetime: lifetimes.access_token,
-                            refresh_token_lifetime: lifetimes.refresh_token,
+                            refresh_token_lifetime: window.refresh_token_lifetime,
                             id_token_lifetime: lifetimes.id_token,
                             nonce: None,
                             session_id: claims.sid,
@@ -4966,7 +5390,10 @@ where
             SsoSessionBinding::Keep { session } => (*session, None),
             SsoSessionBinding::Open => {
                 let settings = self.realm_settings_of(scope).await?;
-                let lifetimes = TokenLifetimes::resolve(&settings, client);
+                let refresh_token_lifetime =
+                    TokenLifetimes::resolve(&settings, client).refresh_token;
+                let lifetime_seconds = SessionLifetimes::resolve(&settings, client)
+                    .sso_lifetime(refresh_token_lifetime);
                 let persistent = auth_session.remember_me && settings.remember_me_enabled;
 
                 let (session, cookie) = open_or_reauthenticate_session(
@@ -4976,7 +5403,7 @@ where
                     user_id,
                     scope,
                     NewSession {
-                        lifetime_seconds: lifetimes.refresh_token,
+                        lifetime_seconds,
                         persistent,
                         origin: &origin,
                     },
@@ -5268,13 +5695,8 @@ where
             .await?;
         let user_session_id = session.get().id;
 
-        if let Err(e) = self
-            .user_session_repository
-            .update_last_seen(&session)
-            .await
-        {
-            warn!(session_id = %user_session_id, error = ?e, "Failed to slide the SSO session last_seen_at");
-        }
+        let expires_at = self.resumed_expiry(session.get(), &client, &scope).await?;
+        let session = self.record_resume(session, expires_at, &scope).await?;
 
         self.security_event_repository
             .store_event(
@@ -5401,6 +5823,16 @@ where
         let client = self.client_of_session(scope, &auth_session).await?;
         let rotated_secret = selected.new_sso_secret.clone();
 
+        let (session, cookie_max_age) =
+            match self.resumed_expiry(session.get(), &client, scope).await? {
+                Some(expires_at) => {
+                    let session = self.record_resume(session, Some(expires_at), scope).await?;
+                    let max_age = session.get().cookie_max_age();
+                    (session, max_age)
+                }
+                None => (session, selected.cookie_max_age),
+            };
+
         let mut output = self
             .resume_into_flow(
                 ResumedSession {
@@ -5418,7 +5850,7 @@ where
 
         if output.sso_cookie.is_none() {
             output.sso_cookie = Some(rotated_secret);
-            output.sso_session_max_age_secs = selected.cookie_max_age;
+            output.sso_session_max_age_secs = cookie_max_age;
         }
 
         Ok(output)
@@ -7032,12 +7464,20 @@ where
         };
 
         let mut ended_session_id = None;
+        let mut offline_user_id = None;
 
         if let Some((session, user_id)) = hinted_session {
             self.revoke_session_cascade(&session, scope.id(), user_id)
                 .await?;
             ended_session_id = Some(session.get().id);
-        } else if let Some(cookie) = input.sso_cookie.as_deref() {
+            offline_user_id = session.get().offline.then_some(user_id);
+        }
+
+        // The ID token of an `offline_access` grant names its offline session. A
+        // user who logs out of the application is logged out of the browser too.
+        if (ended_session_id.is_none() || offline_user_id.is_some())
+            && let Some(cookie) = input.sso_cookie.as_deref()
+        {
             let session = self
                 .user_session_repository
                 .find_by_sso_token_hash(&sso_token_hash(cookie))
@@ -7046,7 +7486,8 @@ where
                     warn!(error = ?e, "Failed to load the session an SSO cookie names");
                     CoreError::InternalServerError
                 })?
-                .in_realm(&scope)?;
+                .in_realm(&scope)?
+                .filter(|session| offline_user_id.is_none_or(|id| id == session.get().user_id));
 
             if let Some(session) = session {
                 let user_id = session.get().user_id;
@@ -7174,20 +7615,19 @@ where
             .ok_or(CoreError::InvalidRealm)?;
         let realm_scope = RealmScope::from_realm(realm);
 
-        let lifetimes = match input.client_id {
-            Some(client_uuid) => {
-                self.resolve_token_lifetimes_of(&realm_scope, client_uuid)
-                    .await?
-            }
-            None => {
-                let realm_settings = self
-                    .realm_repository
-                    .get_realm_settings(realm_scope.id())
-                    .await?
-                    .ok_or(CoreError::InvalidRealm)?;
-                TokenLifetimes::from_realm(&realm_settings)
-            }
+        let client = match input.client_id {
+            Some(client_uuid) => Some(
+                self.client_repository
+                    .get_by_id(realm_scope.id(), client_uuid)
+                    .await
+                    .map_err(|_| CoreError::InvalidClient)?
+                    .in_realm(&realm_scope)
+                    .map_err(|_| CoreError::InvalidClient)?
+                    .into_inner(),
+            ),
+            None => None,
         };
+        let realm_settings = self.realm_settings_of(&realm_scope).await?;
 
         let user = self
             .user_repository
@@ -7227,34 +7667,14 @@ where
             return Err(error);
         }
 
-        let client = match input.client_id {
-            Some(client_uuid) => Some(
-                self.client_repository
-                    .get_by_id(realm_scope.id(), client_uuid)
-                    .await?
-                    .in_realm(&realm_scope)?
-                    .into_inner(),
-            ),
-            None => None,
-        };
-
         if let Some(client) = &client {
             self.enforce_maintenance_mode(realm_scope.id(), client, user.id, &user.username)
                 .await?;
         }
 
-        let (user_session, _) = self
-            .create_user_session(
-                user.id,
-                realm_scope.id(),
-                lifetimes.refresh_token,
-                false,
-                &[],
-            )
-            .await?;
-
         if let Some(client) = client {
             let client_uuid = client.id;
+            let lifetimes = TokenLifetimes::resolve(&realm_settings, &client);
             let confirmation = match input.confirmation {
                 None if client.tls_client_certificate_bound_access_tokens => {
                     return Err(CoreError::InvalidRequest);
@@ -7263,6 +7683,20 @@ where
             };
             let (scope, client_scopes) = self
                 .resolve_client_scopes(client_uuid, input.scope.as_deref())
+                .await?;
+
+            let GrantSession {
+                session: user_session,
+                refresh_token_lifetime,
+            } = self
+                .open_grant_session(
+                    user.id,
+                    realm_scope.id(),
+                    &scope,
+                    &realm_settings,
+                    &client,
+                    &[],
+                )
                 .await?;
 
             let (jwt, refresh_token, id_token) = self
@@ -7282,7 +7716,7 @@ where
                         email: user.email.clone().unwrap_or_default(),
                         scope: Some(scope),
                         access_token_lifetime: lifetimes.access_token,
-                        refresh_token_lifetime: lifetimes.refresh_token,
+                        refresh_token_lifetime,
                         id_token_lifetime: lifetimes.id_token,
                         nonce: None,
                         session_id: Some(user_session.id),
@@ -7299,11 +7733,22 @@ where
                 "Bearer".to_string(),
                 refresh_token.token,
                 lifetimes.access_token as u32,
-                lifetimes.refresh_token as u32,
+                refresh_token_lifetime as u32,
                 None,
                 id_token.map(|token| token.token),
             ));
         }
+
+        let lifetimes = TokenLifetimes::from_realm(&realm_settings);
+        let (user_session, _) = self
+            .create_user_session(
+                user.id,
+                realm_scope.id(),
+                SessionLifetimes::from_realm(&realm_settings).sso_lifetime(lifetimes.refresh_token),
+                false,
+                &[],
+            )
+            .await?;
 
         let azp = String::new();
         let scope = None;
@@ -8177,6 +8622,10 @@ mod tests {
             refresh_token_lifetime: None,
             id_token_lifetime: None,
             temporary_token_lifetime: None,
+            sso_session_idle_timeout: None,
+            sso_session_max_lifespan: None,
+            offline_session_idle_timeout: None,
+            offline_session_max_lifespan: None,
             maintenance_enabled: false,
             maintenance_reason: None,
             maintenance_session_strategy: MaintenanceSessionStrategy::default(),
@@ -8556,6 +9005,7 @@ mod tests {
             soft_expiry_duration: None,
             sso_token_hash: None,
             persistent: false,
+            offline: false,
             authenticated_at: chrono::Utc::now(),
             device_session_id: None,
             authentication_factors: Vec::new(),
@@ -9237,6 +9687,7 @@ mod bound_session_tests {
             soft_expiry_duration: None,
             sso_token_hash: Some("hash".to_string()),
             persistent: false,
+            offline: false,
             authenticated_at: chrono::Utc::now(),
             device_session_id: None,
             authentication_factors: Vec::new(),

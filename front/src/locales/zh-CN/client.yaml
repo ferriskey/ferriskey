@@ -297,6 +297,21 @@ settings:
     temporary_token:
       label: 临时令牌有效期
       description: 临时令牌（例如密码重置令牌）保持有效的时长。
+  session_lifetimes:
+    title: 会话有效期
+    description: 留空则继承域的默认值。
+    sso_idle:
+      label: SSO 会话空闲超时
+      description: 会话可以多长时间不被使用，超过后用户必须重新登录。
+    sso_max:
+      label: SSO 会话最长时长
+      description: 无论使用多频繁，会话在用户登录后最多可以持续的时长。
+    offline_idle:
+      label: 离线会话空闲超时
+      description: 获得 offline_access 的会话可以多长时间不被使用。
+    offline_max:
+      label: 离线会话最长时长
+      description: 无论使用多频繁，获得 offline_access 的会话最多可以持续的时长。
   danger:
     label: 删除该客户端
     description: 一旦删除，所有关联的令牌、角色和配置都将被永久移除。

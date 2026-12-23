@@ -37,6 +37,10 @@ const pristineDraft = (client: Client): Draft => ({
   refreshTokenLifetime: client.refresh_token_lifetime ?? null,
   idTokenLifetime: client.id_token_lifetime ?? null,
   temporaryTokenLifetime: client.temporary_token_lifetime ?? null,
+  ssoSessionIdleTimeout: client.sso_session_idle_timeout ?? null,
+  ssoSessionMaxLifespan: client.sso_session_max_lifespan ?? null,
+  offlineSessionIdleTimeout: client.offline_session_idle_timeout ?? null,
+  offlineSessionMaxLifespan: client.offline_session_max_lifespan ?? null,
   backchannelLogoutUri: client.backchannel_logout_uri ?? '',
   backchannelLogoutSessionRequired: client.backchannel_logout_session_required ?? true,
 })
@@ -116,6 +120,10 @@ export default function ClientSettingsTabFeature({ client, realm }: ClientSettin
           refresh_token_lifetime: current.refreshTokenLifetime,
           id_token_lifetime: current.idTokenLifetime,
           temporary_token_lifetime: current.temporaryTokenLifetime,
+          sso_session_idle_timeout: current.ssoSessionIdleTimeout,
+          sso_session_max_lifespan: current.ssoSessionMaxLifespan,
+          offline_session_idle_timeout: current.offlineSessionIdleTimeout,
+          offline_session_max_lifespan: current.offlineSessionMaxLifespan,
           ...(client.protocol === 'openid-connect' && {
             backchannel_logout_uri: current.backchannelLogoutUri.trim() || null,
             backchannel_logout_session_required: current.backchannelLogoutSessionRequired,

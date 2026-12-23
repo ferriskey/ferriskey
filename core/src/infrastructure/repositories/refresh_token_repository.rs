@@ -363,6 +363,20 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
         })
     }
 
+    async fn set_expires_at(&self, jti: Uuid, expires_at: DateTime<Utc>) -> Result<(), JwtError> {
+        crate::entity::refresh_tokens::Entity::update_many()
+            .col_expr(
+                crate::entity::refresh_tokens::Column::ExpiresAt,
+                Expr::value(expires_at.naive_utc()),
+            )
+            .filter(crate::entity::refresh_tokens::Column::Jti.eq(jti))
+            .exec(&self.issued_db)
+            .await
+            .map_err(|e| JwtError::GenerationError(e.to_string()))?;
+
+        Ok(())
+    }
+
     async fn get_by_hash(&self, hash: RefreshTokenHash) -> Result<Option<RefreshToken>, JwtError> {
         let model = crate::entity::refresh_tokens::Entity::find()
             .filter(
