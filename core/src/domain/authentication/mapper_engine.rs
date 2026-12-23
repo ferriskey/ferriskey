@@ -1,11 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ferriskey_aegis::entities::ProtocolMapper;
 use ferriskey_organization::OrganizationId;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::domain::{common::entities::app_errors::CoreError, realm::entities::RealmId};
+use crate::domain::{
+    common::entities::app_errors::CoreError, jwt::entities::JwtClaim, realm::entities::RealmId,
+};
 
 use super::mappers::{
     audience_mapper::AudienceMapper, full_name_mapper::FullNameMapper,
@@ -101,6 +103,7 @@ impl ClaimSources {
 pub enum TokenType {
     AccessToken,
     IdToken,
+    Introspection,
 }
 
 /// The result of mapper execution. Separates flat claims from audience additions
@@ -271,21 +274,309 @@ pub fn resolve_claim_name<'a>(config: &'a Value, fallback: &'a str) -> &'a str {
         .unwrap_or(fallback)
 }
 
-/// Check if a mapper should apply to the given token type based on its config.
-pub fn should_apply_to_token(config: &Value, token_type: TokenType) -> bool {
-    let key = match token_type {
-        TokenType::AccessToken => "access.token.claim",
-        TokenType::IdToken => "id.token.claim",
-    };
+fn parse_bool_flag(config: &Value, key: &str) -> Option<bool> {
+    config.get(key).and_then(|v| match v {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => Some(s == "true"),
+        _ => None,
+    })
+}
 
-    config
-        .get(key)
-        .and_then(|v| match v {
-            Value::Bool(b) => Some(*b),
-            Value::String(s) => Some(s == "true"),
-            _ => None,
-        })
-        .unwrap_or(true)
+/// Check if a mapper should apply to the given token type based on its config.
+///
+/// For `TokenType::Introspection`, `introspection.token.claim` takes precedence;
+/// when unset, it falls back to `access.token.claim`, and defaults to `true`.
+pub fn should_apply_to_token(config: &Value, token_type: TokenType) -> bool {
+    match token_type {
+        TokenType::AccessToken => parse_bool_flag(config, "access.token.claim").unwrap_or(true),
+        TokenType::IdToken => parse_bool_flag(config, "id.token.claim").unwrap_or(true),
+        TokenType::Introspection => parse_bool_flag(config, "introspection.token.claim")
+            .or_else(|| parse_bool_flag(config, "access.token.claim"))
+            .unwrap_or(true),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum MapperClaimTarget {
+    ClaimPath(String),
+    Audience(String),
+    ClientRole(Option<String>),
+    OrgMembership(String),
+    OrgRoles(String),
+}
+
+fn mapper_target(mapper: &ProtocolMapper) -> Option<MapperClaimTarget> {
+    let config = &mapper.config;
+    match mapper.mapper_type.as_str() {
+        "oidc-usermodel-property-mapper" => {
+            let user_attribute = config
+                .get("user.attribute")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let claim_name = resolve_claim_name(config, user_attribute);
+            (!claim_name.is_empty()).then(|| MapperClaimTarget::ClaimPath(claim_name.to_string()))
+        }
+        "oidc-full-name-mapper" => Some(MapperClaimTarget::ClaimPath("name".to_string())),
+        "oidc-hardcoded-claim-mapper" => {
+            let claim_name = resolve_claim_name(config, "");
+            (!claim_name.is_empty()).then(|| MapperClaimTarget::ClaimPath(claim_name.to_string()))
+        }
+        "oidc-audience-mapper" => {
+            let audience = config
+                .get("included.client.audience")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            (!audience.is_empty()).then(|| MapperClaimTarget::Audience(audience.to_string()))
+        }
+        "oidc-usermodel-attribute-mapper" => {
+            let user_attribute = config
+                .get("user.attribute")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let claim_name = resolve_claim_name(config, user_attribute);
+            (!claim_name.is_empty() && !user_attribute.is_empty())
+                .then(|| MapperClaimTarget::ClaimPath(claim_name.to_string()))
+        }
+        "oidc-usermodel-realm-role-mapper" => {
+            let claim_name = resolve_claim_name(config, "realm_access.roles");
+            (!claim_name.is_empty()).then(|| MapperClaimTarget::ClaimPath(claim_name.to_string()))
+        }
+        "oidc-usermodel-client-role-mapper" => {
+            let client_id_filter = config
+                .get("client.id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            Some(MapperClaimTarget::ClientRole(client_id_filter))
+        }
+        "oidc-organization-membership-mapper" => {
+            let claim_name = config
+                .get("claim.name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("organizations");
+            (!claim_name.is_empty())
+                .then(|| MapperClaimTarget::OrgMembership(claim_name.to_string()))
+        }
+        "oidc-organization-detail-mapper" => {
+            let claim_name = config
+                .get("claim.name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("organization");
+            (!claim_name.is_empty()).then(|| MapperClaimTarget::ClaimPath(claim_name.to_string()))
+        }
+        "oidc-group-membership-mapper" => {
+            let claim_name = config
+                .get("claim.name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("groups");
+            (!claim_name.is_empty()).then(|| MapperClaimTarget::ClaimPath(claim_name.to_string()))
+        }
+        "oidc-organization-role-mapper" => {
+            let claim_name = config
+                .get("claim.name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("organizations");
+            (!claim_name.is_empty()).then(|| MapperClaimTarget::OrgRoles(claim_name.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Remove claims emitted into an access token by mappers that disable
+/// introspection (`introspection.token.claim = "false"`).
+///
+/// Mappers disabled for access tokens as well are skipped since they did not
+/// populate the access token. Conflicts are resolved with deny-wins: if any
+/// active access-token mapper targeting a claim disables introspection, that
+/// claim is stripped from the introspection response so an overwritten value
+/// cannot leak.
+pub fn filter_claims_for_introspection(protocol_mappers: &[ProtocolMapper], claims: &mut JwtClaim) {
+    let mut excluded = HashSet::new();
+    let mut included = HashSet::new();
+
+    for mapper in protocol_mappers {
+        if !should_apply_to_token(&mapper.config, TokenType::AccessToken) {
+            continue;
+        }
+        let Some(target) = mapper_target(mapper) else {
+            continue;
+        };
+        if should_apply_to_token(&mapper.config, TokenType::Introspection) {
+            included.insert(target);
+        } else {
+            excluded.insert(target);
+        }
+    }
+
+    if excluded.is_empty() {
+        return;
+    }
+
+    for target in &excluded {
+        match target {
+            MapperClaimTarget::ClaimPath(path) => {
+                remove_claim_at_path(claims, path);
+            }
+            MapperClaimTarget::Audience(aud) => {
+                // Preserve index 0, which holds the token's primary grant, RFC 8707
+                // resource, or token-exchange audience; `oidc-audience-mapper` only
+                // appends additional audiences after it.
+                let mut index = 1;
+                while index < claims.aud.len() {
+                    if claims.aud[index] == *aud {
+                        claims.aud.remove(index);
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
+            MapperClaimTarget::ClientRole(client_id) => {
+                remove_client_roles(claims, client_id.as_deref());
+            }
+            MapperClaimTarget::OrgMembership(path) => {
+                let roles_target = MapperClaimTarget::OrgRoles(path.clone());
+                if included.contains(&roles_target) && !excluded.contains(&roles_target) {
+                    strip_org_subfields_at_path(
+                        claims,
+                        path,
+                        &["id", "name", "alias", "domain", "attributes"],
+                    );
+                } else {
+                    remove_claim_at_path(claims, path);
+                }
+            }
+            MapperClaimTarget::OrgRoles(path) => {
+                let membership_target = MapperClaimTarget::OrgMembership(path.clone());
+                if included.contains(&membership_target) && !excluded.contains(&membership_target) {
+                    strip_org_subfields_at_path(claims, path, &["roles", "clients"]);
+                } else {
+                    remove_claim_at_path(claims, path);
+                }
+            }
+        }
+    }
+}
+
+fn remove_client_roles(claims: &mut JwtClaim, client_id: Option<&str>) {
+    let remove_root = match claims.additional_claims.get_mut("resource_access") {
+        Some(Value::Object(resource_access)) => {
+            match client_id {
+                Some(client_id) => {
+                    let remove_client = match resource_access.get_mut(client_id) {
+                        Some(Value::Object(client_obj)) => {
+                            client_obj.remove("roles");
+                            client_obj.is_empty()
+                        }
+                        _ => false,
+                    };
+                    if remove_client {
+                        resource_access.remove(client_id);
+                    }
+                }
+                None => {
+                    for entry in resource_access.values_mut() {
+                        if let Value::Object(client_obj) = entry {
+                            client_obj.remove("roles");
+                        }
+                    }
+                    resource_access
+                        .retain(|_, v| !matches!(v, Value::Object(obj) if obj.is_empty()));
+                }
+            }
+            resource_access.is_empty()
+        }
+        _ => false,
+    };
+    if remove_root {
+        claims.additional_claims.remove("resource_access");
+    }
+}
+
+fn remove_claim_at_path(claims: &mut JwtClaim, path: &str) {
+    if !claim_name_is_acceptable(path) {
+        return;
+    }
+
+    if path == "preferred_username" {
+        claims.preferred_username = None;
+        claims.additional_claims.remove("preferred_username");
+        return;
+    }
+
+    if path == "email" {
+        claims.email = None;
+        claims.additional_claims.remove("email");
+        return;
+    }
+
+    let parts: Vec<&str> = path.split('.').collect();
+    if parts.len() == 1 {
+        claims.additional_claims.remove(parts[0]);
+        return;
+    }
+
+    let root = parts[0];
+    let remove_root = match claims.additional_claims.get_mut(root) {
+        Some(Value::Object(obj)) => remove_nested_key(obj, &parts[1..]) && obj.is_empty(),
+        _ => false,
+    };
+    if remove_root {
+        claims.additional_claims.remove(root);
+    }
+}
+
+fn remove_nested_key(obj: &mut serde_json::Map<String, Value>, parts: &[&str]) -> bool {
+    if parts.len() == 1 {
+        return obj.remove(parts[0]).is_some();
+    }
+    let Some(child) = obj.get_mut(parts[0]) else {
+        return false;
+    };
+    let remove_child = match child {
+        Value::Object(child_obj) => {
+            remove_nested_key(child_obj, &parts[1..]) && child_obj.is_empty()
+        }
+        _ => false,
+    };
+    if remove_child {
+        obj.remove(parts[0]);
+        true
+    } else {
+        false
+    }
+}
+
+fn get_object_at_path_mut<'a>(
+    claims: &'a mut HashMap<String, Value>,
+    path: &str,
+) -> Option<&'a mut serde_json::Map<String, Value>> {
+    let mut parts = path.split('.');
+    let root = parts.next()?;
+    let mut current = claims.get_mut(root)?;
+    for segment in parts {
+        current = current.as_object_mut()?.get_mut(segment)?;
+    }
+    current.as_object_mut()
+}
+
+fn strip_org_subfields_at_path(claims: &mut JwtClaim, path: &str, subfields: &[&str]) {
+    let empty = {
+        let Some(orgs) = get_object_at_path_mut(&mut claims.additional_claims, path) else {
+            return;
+        };
+        for entry in orgs.values_mut() {
+            if let Value::Object(org_obj) = entry {
+                for field in subfields {
+                    org_obj.remove(*field);
+                }
+            }
+        }
+        orgs.retain(|_, v| !matches!(v, Value::Object(obj) if obj.is_empty()));
+        orgs.is_empty()
+    };
+    if empty {
+        remove_claim_at_path(claims, path);
+    }
 }
 
 /// Set a claim value at a dot-notation path, creating intermediate objects as needed.
@@ -830,5 +1121,407 @@ mod tests {
         ]);
         assert!(both.organizations && both.user_attributes);
         assert!(!ClaimSources::needed_by(&[]).user_attributes);
+    }
+
+    fn mapper_with_config(mapper_type: &str, config: Value) -> ProtocolMapper {
+        ProtocolMapper {
+            id: Uuid::new_v4(),
+            client_scope_id: Uuid::new_v4(),
+            name: mapper_type.to_string(),
+            mapper_type: mapper_type.to_string(),
+            config,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    fn sample_access_claims() -> JwtClaim {
+        use crate::domain::jwt::entities::ClaimsTyp;
+
+        JwtClaim::new(
+            Uuid::new_v4(),
+            "service-account-billing".to_string(),
+            "https://auth.example/realms/acme".to_string(),
+            vec!["acme-realm".to_string(), "account".to_string()],
+            ClaimsTyp::Bearer,
+            "billing-client".to_string(),
+            Some("billing@example.com".to_string()),
+            Some("openid profile email".to_string()),
+            300,
+        )
+    }
+
+    #[test]
+    fn introspection_claim_defaults_to_access_token_claim_when_unset() {
+        assert!(should_apply_to_token(&json!({}), TokenType::Introspection));
+        assert!(should_apply_to_token(
+            &json!({ "access.token.claim": "true" }),
+            TokenType::Introspection
+        ));
+        assert!(!should_apply_to_token(
+            &json!({ "access.token.claim": "false" }),
+            TokenType::Introspection
+        ));
+        assert!(should_apply_to_token(
+            &json!({ "access.token.claim": true }),
+            TokenType::Introspection
+        ));
+        assert!(!should_apply_to_token(
+            &json!({ "access.token.claim": false }),
+            TokenType::Introspection
+        ));
+    }
+
+    #[test]
+    fn introspection_claim_overrides_access_token_claim_when_explicitly_set() {
+        let excluded = json!({
+            "access.token.claim": "true",
+            "introspection.token.claim": "false",
+        });
+        assert!(should_apply_to_token(&excluded, TokenType::AccessToken));
+        assert!(!should_apply_to_token(&excluded, TokenType::Introspection));
+
+        let included = json!({
+            "access.token.claim": "false",
+            "introspection.token.claim": "true",
+        });
+        assert!(!should_apply_to_token(&included, TokenType::AccessToken));
+        assert!(should_apply_to_token(&included, TokenType::Introspection));
+    }
+
+    #[test]
+    fn filter_claims_for_introspection_preserves_primary_grant_audience() {
+        let mut claims = sample_access_claims();
+        claims.aud = vec!["billing-api".to_string(), "extra-excluded-api".to_string()];
+
+        let mappers = vec![
+            mapper_with_config(
+                "oidc-audience-mapper",
+                json!({
+                    "included.client.audience": "billing-api",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+            mapper_with_config(
+                "oidc-audience-mapper",
+                json!({
+                    "included.client.audience": "extra-excluded-api",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+        ];
+
+        filter_claims_for_introspection(&mappers, &mut claims);
+        assert_eq!(claims.aud, vec!["billing-api".to_string()]);
+    }
+
+    #[test]
+    fn filter_claims_for_introspection_excludes_disabled_mappers_and_keeps_others() {
+        let mut claims = sample_access_claims();
+        claims.aud.push("internal-only-api".to_string());
+        claims
+            .additional_claims
+            .insert("tenant".to_string(), json!("acme"));
+        claims
+            .additional_claims
+            .insert("secret_hint".to_string(), json!("keep-out-of-introspect"));
+        claims.additional_claims.insert(
+            "realm_access".to_string(),
+            json!({ "roles": ["admin", "writer"] }),
+        );
+        claims.additional_claims.insert(
+            "custom".to_string(),
+            json!({ "visible": "yes", "hidden": "no" }),
+        );
+        claims.additional_claims.insert(
+            "resource_access".to_string(),
+            json!({
+                "svc.alpha": { "roles": ["read"] },
+                "svc.beta": { "roles": ["write"] }
+            }),
+        );
+
+        let mappers = vec![
+            mapper_with_config(
+                "oidc-hardcoded-claim-mapper",
+                json!({
+                    "claim.name": "tenant",
+                    "claim.value": "acme",
+                    "access.token.claim": "true",
+                }),
+            ),
+            mapper_with_config(
+                "oidc-hardcoded-claim-mapper",
+                json!({
+                    "claim.name": "secret_hint",
+                    "claim.value": "keep-out-of-introspect",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+            mapper_with_config(
+                "oidc-hardcoded-claim-mapper",
+                json!({
+                    "claim.name": "custom.hidden",
+                    "claim.value": "no",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+            mapper_with_config(
+                "oidc-usermodel-realm-role-mapper",
+                json!({
+                    "claim.name": "realm_access.roles",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+            mapper_with_config(
+                "oidc-usermodel-property-mapper",
+                json!({
+                    "user.attribute": "email",
+                    "claim.name": "email",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+            mapper_with_config(
+                "oidc-audience-mapper",
+                json!({
+                    "included.client.audience": "internal-only-api",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+            mapper_with_config(
+                "oidc-usermodel-client-role-mapper",
+                json!({
+                    "client.id": "svc.beta",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+        ];
+
+        filter_claims_for_introspection(&mappers, &mut claims);
+
+        assert_eq!(claims.additional_claims.get("tenant"), Some(&json!("acme")));
+        assert!(!claims.additional_claims.contains_key("secret_hint"));
+        assert!(!claims.additional_claims.contains_key("realm_access"));
+        assert_eq!(
+            claims.additional_claims.get("custom"),
+            Some(&json!({ "visible": "yes" }))
+        );
+        assert_eq!(
+            claims.additional_claims.get("resource_access"),
+            Some(&json!({ "svc.alpha": { "roles": ["read"] } }))
+        );
+        assert_eq!(
+            claims.preferred_username.as_deref(),
+            Some("service-account-billing")
+        );
+        assert_eq!(claims.email, None);
+        assert_eq!(claims.aud, vec!["acme-realm", "account"]);
+    }
+
+    #[test]
+    fn filter_claims_for_introspection_ignores_id_token_only_mappers() {
+        let mut claims = sample_access_claims();
+        claims
+            .additional_claims
+            .insert("from_access".to_string(), json!("kept"));
+
+        let mappers = vec![
+            // Disabled for access token (ID-token-only) -> must not strip `from_access`.
+            mapper_with_config(
+                "oidc-hardcoded-claim-mapper",
+                json!({
+                    "claim.name": "from_access",
+                    "claim.value": "id-only",
+                    "access.token.claim": "false",
+                    "id.token.claim": "true",
+                }),
+            ),
+        ];
+
+        filter_claims_for_introspection(&mappers, &mut claims);
+
+        assert_eq!(
+            claims.additional_claims.get("from_access"),
+            Some(&json!("kept"))
+        );
+    }
+
+    #[test]
+    fn filter_claims_for_introspection_applies_deny_wins_on_conflicting_mappers() {
+        let engine = MapperEngine::new();
+        let context = MapperContext {
+            user_id: Uuid::new_v4(),
+            username: "alice".to_string(),
+            email: "alice@example.com".to_string(),
+            email_verified: true,
+            firstname: String::new(),
+            lastname: String::new(),
+            realm_roles: vec![],
+            client_roles: HashMap::new(),
+            client_id: "billing-client".to_string(),
+            client_uuid: Uuid::new_v4(),
+            realm_name: "acme".to_string(),
+            realm_id: RealmId::new(Uuid::new_v4()),
+            user_attributes: HashMap::new(),
+            organizations: vec![],
+            groups: vec![],
+        };
+
+        let public_mapper = mapper_with_config(
+            "oidc-hardcoded-claim-mapper",
+            json!({
+                "claim.name": "tenant",
+                "claim.value": "public",
+                "access.token.claim": "true",
+                "introspection.token.claim": "true",
+            }),
+        );
+        let confidential_mapper = mapper_with_config(
+            "oidc-hardcoded-claim-mapper",
+            json!({
+                "claim.name": "tenant",
+                "claim.value": "confidential",
+                "access.token.claim": "true",
+                "introspection.token.claim": "false",
+            }),
+        );
+
+        // Included mapper runs first, excluded mapper overwrites JWT with "confidential".
+        let mappers = vec![public_mapper.clone(), confidential_mapper.clone()];
+        let access_output = engine
+            .apply_mappers(&mappers, &context, TokenType::AccessToken)
+            .expect("apply access mappers");
+        let mut claims = sample_access_claims();
+        claims.additional_claims = access_output.claims;
+        assert_eq!(
+            claims.additional_claims.get("tenant"),
+            Some(&json!("confidential"))
+        );
+
+        filter_claims_for_introspection(&mappers, &mut claims);
+        assert!(
+            !claims.additional_claims.contains_key("tenant"),
+            "deny-wins must prevent confidential value from leaking on introspection"
+        );
+
+        // Reverse order must also exclude the conflicting claim.
+        let reversed = vec![confidential_mapper, public_mapper];
+        let mut reversed_claims = sample_access_claims();
+        reversed_claims
+            .additional_claims
+            .insert("tenant".to_string(), json!("public"));
+        filter_claims_for_introspection(&reversed, &mut reversed_claims);
+        assert!(!reversed_claims.additional_claims.contains_key("tenant"));
+    }
+
+    #[test]
+    fn filter_claims_for_introspection_surgically_removes_client_roles_only() {
+        let mut claims = sample_access_claims();
+        claims.additional_claims.insert(
+            "resource_access".to_string(),
+            json!({
+                "svc.beta": {
+                    "roles": ["write"],
+                    "permissions": ["approve"]
+                },
+                "svc.gamma": {
+                    "roles": ["read"]
+                }
+            }),
+        );
+
+        let mappers = vec![
+            mapper_with_config(
+                "oidc-usermodel-client-role-mapper",
+                json!({
+                    "client.id": "svc.beta",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+            mapper_with_config(
+                "oidc-usermodel-client-role-mapper",
+                json!({
+                    "client.id": "svc.gamma",
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+        ];
+
+        filter_claims_for_introspection(&mappers, &mut claims);
+
+        // svc.beta keeps its sibling key; svc.gamma had only roles and is pruned.
+        assert_eq!(
+            claims.additional_claims.get("resource_access"),
+            Some(&json!({
+                "svc.beta": { "permissions": ["approve"] }
+            }))
+        );
+
+        // When no sibling keys remain, resource_access itself is pruned.
+        let mut only_roles = sample_access_claims();
+        only_roles.additional_claims.insert(
+            "resource_access".to_string(),
+            json!({
+                "svc.gamma": { "roles": ["read"] }
+            }),
+        );
+        filter_claims_for_introspection(&mappers, &mut only_roles);
+        assert!(!only_roles.additional_claims.contains_key("resource_access"));
+    }
+
+    #[test]
+    fn filter_claims_for_introspection_handles_org_membership_and_roles_independently() {
+        let mut claims = sample_access_claims();
+        claims.additional_claims.insert(
+            "organizations".to_string(),
+            json!({
+                "acme": {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "name": "Acme",
+                    "alias": "acme",
+                    "roles": ["org-admin"],
+                    "clients": { "api": { "roles": ["writer"] } }
+                }
+            }),
+        );
+
+        let mappers = vec![
+            mapper_with_config(
+                "oidc-organization-membership-mapper",
+                json!({
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "true",
+                }),
+            ),
+            mapper_with_config(
+                "oidc-organization-role-mapper",
+                json!({
+                    "access.token.claim": "true",
+                    "introspection.token.claim": "false",
+                }),
+            ),
+        ];
+
+        filter_claims_for_introspection(&mappers, &mut claims);
+
+        assert_eq!(
+            claims.additional_claims.get("organizations"),
+            Some(&json!({
+                "acme": {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "name": "Acme",
+                    "alias": "acme"
+                }
+            }))
+        );
     }
 }
