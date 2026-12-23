@@ -86,8 +86,18 @@ impl PostgresWebhookRepository {
         private_endpoints: PrivateEndpoints,
         cipher: SecretCipher,
     ) -> Self {
+        let security_events =
+            PostgresSecurityEventRepository::with_cipher(db.clone(), cipher.clone());
+        Self::with_cipher_and_security_events(db, private_endpoints, cipher, security_events)
+    }
+
+    pub fn with_cipher_and_security_events(
+        db: DatabaseConnection,
+        private_endpoints: PrivateEndpoints,
+        cipher: SecretCipher,
+        security_events: PostgresSecurityEventRepository,
+    ) -> Self {
         let deliveries = PostgresWebhookDeliveryRepository::new(db.clone());
-        let security_events = PostgresSecurityEventRepository::new(db.clone());
         let delivery_sender = delivery::spawn_dispatcher(deliveries.clone(), security_events);
 
         Self {
