@@ -179,9 +179,19 @@ RETURNING id",
 }
 
 struct PiiCacheState {
-    generation: u64,
+    global_generation: u64,
+    realm_generations: HashMap<Uuid, u64>,
     entries: HashMap<Uuid, (PiiConfig, Instant)>,
     audit_keys: HashMap<Uuid, (String, Instant)>,
+}
+
+impl PiiCacheState {
+    fn generation_for(&self, realm_id: Uuid) -> (u64, u64) {
+        (
+            self.global_generation,
+            self.realm_generations.get(&realm_id).copied().unwrap_or(0),
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -208,7 +218,8 @@ impl SecurityEventPiiCache {
     pub(crate) fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(PiiCacheState {
-                generation: 0,
+                global_generation: 0,
+                realm_generations: HashMap::new(),
                 entries: HashMap::new(),
                 audit_keys: HashMap::new(),
             })),
@@ -217,7 +228,8 @@ impl SecurityEventPiiCache {
 
     pub fn invalidate(&self, realm_id: Uuid) {
         if let Ok(mut state) = self.state.lock() {
-            state.generation = state.generation.wrapping_add(1);
+            let generation = state.realm_generations.entry(realm_id).or_insert(0);
+            *generation = generation.wrapping_add(1);
             state.entries.remove(&realm_id);
             state.audit_keys.remove(&realm_id);
         }
@@ -225,7 +237,8 @@ impl SecurityEventPiiCache {
 
     pub fn clear(&self) {
         if let Ok(mut state) = self.state.lock() {
-            state.generation = state.generation.wrapping_add(1);
+            state.global_generation = state.global_generation.wrapping_add(1);
+            state.realm_generations.clear();
             state.entries.clear();
             state.audit_keys.clear();
         }
@@ -253,6 +266,10 @@ impl fmt::Debug for PostgresSecurityEventRepository {
 impl PostgresSecurityEventRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self::with_cipher_and_ttl(db, SecretCipher::disabled(), PII_CONFIG_TTL)
+    }
+
+    pub fn with_cipher(db: DatabaseConnection, cipher: SecretCipher) -> Self {
+        Self::with_cipher_and_ttl(db, cipher, PII_CONFIG_TTL)
     }
 
     pub fn with_ttl(db: DatabaseConnection, pii_config_ttl: Duration) -> Self {
@@ -298,7 +315,7 @@ impl PostgresSecurityEventRepository {
                 {
                     return Ok(config.clone());
                 }
-                Some(state.generation)
+                Some(state.generation_for(realm_id))
             } else {
                 None
             };
@@ -312,7 +329,7 @@ impl PostgresSecurityEventRepository {
                 ));
             };
             if let Ok(mut state) = self.pii_configs.state.lock() {
-                if state.generation == read_generation {
+                if state.generation_for(realm_id) == read_generation {
                     if !self.pii_config_ttl.is_zero() {
                         state
                             .entries
@@ -380,7 +397,7 @@ impl PostgresSecurityEventRepository {
             {
                 return Ok(cached.clone());
             }
-            Some(state.generation)
+            Some(state.generation_for(realm_id))
         } else {
             None
         };
@@ -460,7 +477,7 @@ impl PostgresSecurityEventRepository {
         if let Some(read_generation) = read_generation
             && !self.pii_config_ttl.is_zero()
             && let Ok(mut state) = self.pii_configs.state.lock()
-            && state.generation == read_generation
+            && state.generation_for(realm_id) == read_generation
         {
             state
                 .audit_keys
@@ -1243,6 +1260,64 @@ mod tests {
                 .entries
                 .contains_key(&realm_id),
             "failed resolution must not cache stale Off config"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_pii_config_ignores_unrelated_realm_invalidations() {
+        use std::time::Duration;
+
+        use sea_orm::SqlxPostgresConnector;
+        use sqlx::postgres::PgPoolOptions;
+
+        use super::PostgresSecurityEventRepository;
+        use crate::domain::seawatch::pii::{AuditPiiMode, PiiConfig};
+
+        let unreached_pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unreached")
+            .expect("lazy pool");
+        let repo = PostgresSecurityEventRepository::with_ttl(
+            SqlxPostgresConnector::from_sqlx_postgres_pool(unreached_pool),
+            Duration::from_secs(60),
+        );
+        let realm_a = Uuid::new_v4();
+        let realm_b = Uuid::new_v4();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let cache = repo.pii_cache();
+
+        let resolved = repo
+            .resolve_pii_config_with(realm_b, move || {
+                calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let cache = cache.clone();
+                async move {
+                    // Repeated invalidations for realm A must not abort or retry
+                    // realm B's in-flight policy lookup.
+                    for _ in 0..8 {
+                        cache.invalidate(realm_a);
+                    }
+                    Ok(Some(PiiConfig {
+                        mode: AuditPiiMode::Mask,
+                        pseudo_key: None,
+                    }))
+                }
+            })
+            .await
+            .expect("unrelated realm invalidations must not abort realm B");
+
+        assert_eq!(resolved.mode, AuditPiiMode::Mask);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            repo.pii_configs
+                .state
+                .lock()
+                .unwrap()
+                .entries
+                .get(&realm_b)
+                .map(|(cfg, _)| cfg.mode.clone()),
+            Some(AuditPiiMode::Mask),
+            "realm B config should be cached despite realm A invalidations"
         );
     }
 
