@@ -11071,10 +11071,24 @@ where
         return Err(CoreError::PasswordLoginDisabled);
     };
 
-    let roles = user_role_repository
-        .get_user_roles(user.id)
-        .await
-        .map_err(|_| CoreError::InternalServerError)?;
+    let roles = match user_role_repository.get_user_roles(user.id).await {
+        Ok(roles) => roles,
+        Err(err) => {
+            tracing::error!(
+                user_id = %user.id,
+                error = ?err,
+                "Failed to load user roles for password-login exemption check"
+            );
+            store_login_failure_event(
+                security_event_repository,
+                scope.id(),
+                Some(user.id),
+                "password_login_disabled",
+            )
+            .await;
+            return Err(CoreError::PasswordLoginDisabled);
+        }
+    };
 
     if !settings.allows_password_login_for(&roles) {
         store_login_failure_event(
@@ -11150,10 +11164,25 @@ where
         return Ok(None);
     }
 
-    let roles = user_role_repository
-        .get_user_roles(user.id)
-        .await
-        .map_err(|_| CoreError::InternalServerError)?;
+    let roles = match user_role_repository.get_user_roles(user.id).await {
+        Ok(roles) => roles,
+        Err(err) => {
+            tracing::error!(
+                user_id = %user.id,
+                error = ?err,
+                "Failed to load user roles for password-login exemption check"
+            );
+            store_login_failure_event(
+                security_event_repository,
+                realm_id,
+                Some(user.id),
+                "password_login_disabled",
+            )
+            .await;
+            let _ = hasher_repository.hash_password(password).await;
+            return Err(CoreError::PasswordLoginDisabled);
+        }
+    };
     let allowed = settings.allows_password_login_for(&roles);
 
     if !allowed {
@@ -11546,5 +11575,50 @@ mod password_login_disabled_tests {
         settings.password_login_enabled = true;
         ensure_registration_allowed(&settings)
             .expect("self-registration is allowed when password login is enabled");
+    }
+
+    #[tokio::test]
+    async fn identify_password_login_hides_role_lookup_errors_as_password_login_disabled() {
+        use crate::domain::seawatch::ports::MockSecurityEventRepository;
+        use crate::domain::user::ports::{MockUserRepository, MockUserRoleRepository};
+
+        let realm = Realm::new("corp".to_string());
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.password_login_enabled = false;
+        let scope = RealmScope::from_realm(realm);
+
+        let user = test_user(scope.id(), "alice", false);
+        let expected_user_id = user.id;
+
+        let mut user_repo = MockUserRepository::new();
+        user_repo
+            .expect_find_by_username()
+            .times(1)
+            .return_once(move |_, _| Box::pin(async move { Ok(Some(user)) }));
+
+        let mut user_role_repo = MockUserRoleRepository::new();
+        user_role_repo
+            .expect_get_user_roles()
+            .times(1)
+            .return_once(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+
+        let mut event_repo = MockSecurityEventRepository::new();
+        event_repo
+            .expect_store_event()
+            .times(1)
+            .withf(move |ev| ev.actor_id == Some(expected_user_id))
+            .return_once(|_| Box::pin(async { Ok(()) }));
+
+        let err = identify_password_login(
+            &user_repo,
+            &user_role_repo,
+            &event_repo,
+            &scope,
+            &settings,
+            "alice",
+        )
+        .await
+        .expect_err("role lookup errors must fail closed without leaking user existence");
+        assert!(matches!(err, CoreError::PasswordLoginDisabled));
     }
 }

@@ -74,6 +74,10 @@ general:
     confirm_description: '此操作将永久删除域“{{name}}”及其所有数据，包括用户、客户端和角色。'
 
 login:
+  error:
+    title: 加载登录设置失败
+    description: 控制台无法读取此域的登录设置。
+    retry: 重试
   password_login:
     title: 密码登录
     description: 要求普通账户使用单点登录，并可选择保留一个允许使用密码登录的应急豁免角色。

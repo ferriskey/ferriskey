@@ -366,16 +366,13 @@ where
 
         let next_enabled = request.enabled.unwrap_or(provider.get().enabled);
         let next_link_only = request.link_only.unwrap_or(provider.get().link_only);
-        let next_config_usable = if let Some(ref cfg) = request.config {
-            crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::try_from(
-                cfg.clone(),
-            )
-            .is_ok_and(|parsed| parsed.is_usable())
-        } else {
-            // If only patching or leaving config untouched, preserve usability check
-            // (the transactional repository guard validates the final resolved config).
-            true
-        };
+        let stored_config = provider.get().config.to_raw_json();
+        let resolved_config = request.resolve_config(&stored_config)?;
+        let effective_config = resolved_config.as_ref().unwrap_or(&stored_config);
+        let next_config_usable =
+            crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                effective_config,
+            );
         if !next_enabled || next_link_only || !next_config_usable {
             self.ensure_password_login_retains_identity_provider(&scope, provider.get())
                 .await?;

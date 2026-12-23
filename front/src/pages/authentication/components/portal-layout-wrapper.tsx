@@ -92,7 +92,9 @@ export function PortalLayoutWrapper({
   // Pulled separately from the auth feature so portal pages that don't render
   // the React `<PageLogin />` fallback still have the realm's configured
   // identity providers available to the `identity_providers` block.
-  const { data: loginSettings } = useGetLoginSettings({ realm })
+  const { data: loginSettings, isLoading: isLoginSettingsLoading } = useGetLoginSettings({
+    realm,
+  })
   // Passed to every render of the tree: links keep the application's sign-in query, and "Email
   // verified" offers a sign-in only when that query names the client to sign in to.
   const flowOptions = {
@@ -356,7 +358,8 @@ export function PortalLayoutWrapper({
   if (
     isThemeLoading ||
     (layoutId && isLayoutLoading) ||
-    isRequirementsLoading
+    isRequirementsLoading ||
+    (pageType === 'login' && isLoginSettingsLoading)
   ) {
     // While the active theme / layout / requirements resolve, paint a themed
     // (background-only) surface instead of the hardcoded React fallback —

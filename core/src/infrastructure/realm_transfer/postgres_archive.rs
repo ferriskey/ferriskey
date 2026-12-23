@@ -579,17 +579,28 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
         .unwrap_or(false);
 
         if password_login_disabled {
-            let enabled_idp_configs: Vec<serde_json::Value> = sqlx::query_scalar(
-                "SELECT config FROM identity_providers WHERE realm_id = $1 AND enabled = true AND link_only = false",
+            let enabled_idps: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
+                "SELECT id, config FROM identity_providers WHERE realm_id = $1 AND enabled = true AND link_only = false",
             )
             .bind(realm_id)
             .fetch_all(&mut *tx)
             .await
             .map_err(database)?;
 
-            let has_usable_idp = enabled_idp_configs.iter().any(
-                crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable,
-            );
+            let mut has_usable_idp = false;
+            for (idp_id, config) in enabled_idps {
+                let opened = crate::infrastructure::identity_provider::repositories::identity_provider_postgres_repository::open_identity_provider_config(
+                    &self.cipher,
+                    idp_id,
+                    config,
+                )?;
+                if crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                    &opened,
+                ) {
+                    has_usable_idp = true;
+                    break;
+                }
+            }
 
             if !has_usable_idp {
                 return Err(CoreError::PasswordLoginRequiresIdentityProvider);

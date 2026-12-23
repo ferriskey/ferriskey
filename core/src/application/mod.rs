@@ -311,7 +311,7 @@ pub async fn create_service_with_secrets(
         );
     }
     let cached_realm = CachedRealmRepository::new(
-        PostgresRealmRepository::new(postgres.get_db()),
+        PostgresRealmRepository::with_cipher(postgres.get_db(), secret_cipher.clone()),
         config_cache_ttl,
     );
     let realm_caches = cached_realm.caches();

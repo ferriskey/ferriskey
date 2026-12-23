@@ -20,9 +20,11 @@ use crate::domain::realm::{
     ports::RealmRepository,
 };
 use crate::entity::realms;
+use crate::infrastructure::identity_provider::repositories::identity_provider_postgres_repository::open_identity_provider_config;
 use crate::infrastructure::pagination::{SortColumn, contains, paginate};
 use ferriskey_domain::authentication::assurance::AcrLoaMap;
 use ferriskey_domain::realm::LoginAliases;
+use ferriskey_security::crypto::secret_cipher::SecretCipher;
 use tracing::{error, info_span};
 
 impl SortColumn<realms::Entity> for RealmSortField {
@@ -69,11 +71,16 @@ fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
 #[derive(Debug, Clone)]
 pub struct PostgresRealmRepository {
     pub db: DatabaseConnection,
+    cipher: SecretCipher,
 }
 
 impl PostgresRealmRepository {
     pub fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+        Self::with_cipher(db, SecretCipher::disabled())
+    }
+
+    pub fn with_cipher(db: DatabaseConnection, cipher: SecretCipher) -> Self {
+        Self { db, cipher }
     }
 }
 
@@ -321,11 +328,16 @@ impl RealmRepository for PostgresRealmRepository {
                 .all(&txn)
                 .await
                 .map_err(|_| CoreError::InternalServerError)?;
-            let has_usable_idp = enabled_idps.iter().any(|idp| {
-                crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
-                    &idp.config,
-                )
-            });
+            let mut has_usable_idp = false;
+            for idp in enabled_idps {
+                let opened = open_identity_provider_config(&self.cipher, idp.id, idp.config)?;
+                if crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                    &opened,
+                ) {
+                    has_usable_idp = true;
+                    break;
+                }
+            }
             if !has_usable_idp {
                 return Err(CoreError::PasswordLoginRequiresIdentityProvider);
             }

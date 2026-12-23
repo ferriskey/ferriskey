@@ -71,11 +71,16 @@ export default function PageSignInMethodsFeature() {
   const draft = useDraft(settings ? `${settings.id}:${settings.updated_at}` : '', pristine)
   const value = draft.value
 
-  const { count: enabledIdpCount, isLoading: enabledIdpLoading } = useIdentityProviderCount({
+  const {
+    count: enabledIdpCount,
+    isLoading: enabledIdpLoading,
+    isError: enabledIdpError,
+  } = useIdentityProviderCount({
     realm,
     filter: { enabled: true },
   })
-  const hasEnabledIdentityProvider = enabledIdpLoading || enabledIdpCount > 0
+  const hasEnabledIdentityProvider =
+    enabledIdpLoading || enabledIdpError || enabledIdpCount > 0
 
   const exemptRoleId = value.passwordLoginExemptRoleId
   const {
