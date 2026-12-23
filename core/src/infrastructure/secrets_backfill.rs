@@ -131,6 +131,7 @@ const SECRET_COLUMNS: [SecretColumn; 10] = [
         assign: "audit_key = $1",
         filter: "TRUE",
         purpose: AUDIT_KEY_PURPOSE,
+        max_len: None,
     },
 ];
 
