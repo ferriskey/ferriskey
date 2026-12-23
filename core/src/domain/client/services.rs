@@ -3614,6 +3614,7 @@ mod tests {
                 jwks_uri: None,
                 certificate_subject: None,
                 tls_client_certificate_bound_access_tokens: false,
+                secret_lifetime_secs: None,
             }
         }
 
