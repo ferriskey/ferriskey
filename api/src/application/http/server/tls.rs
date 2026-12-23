@@ -192,13 +192,26 @@ where
     }
 }
 
-/// Time in-flight requests get to finish after a termination signal.
-/// Docker sends SIGKILL 10 s after `docker stop`, so stay under that.
-pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(8);
+/// How long the listeners keep accepting after a termination signal. On Kubernetes the
+/// pod stays in the Service endpoints for a few seconds after SIGTERM; closing the
+/// listener at once would refuse those connections.
+pub const SHUTDOWN_DELAY: Duration = Duration::from_secs(3);
 
-/// Stops the listeners that share `handle` on SIGTERM or SIGINT: they stop accepting,
-/// let in-flight requests finish for [`SHUTDOWN_GRACE`], then close what is left.
-/// The signal handlers are installed before this returns.
+/// Time in-flight requests get to finish once the listeners stop accepting.
+/// Docker sends SIGKILL 10 s after `docker stop`, so [`SHUTDOWN_DELAY`] plus this
+/// stays under that, and well under Kubernetes' default 30 s grace period.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+/// Keeps accepting for `delay`, then stops the listeners that share `handle`: they let
+/// in-flight requests finish for `grace` and close what is left.
+async fn drain(handle: Handle<SocketAddr>, delay: Duration, grace: Duration) {
+    tokio::time::sleep(delay).await;
+    handle.graceful_shutdown(Some(grace));
+}
+
+/// Drains the listeners that share `handle` on SIGTERM or SIGINT: they keep accepting
+/// for [`SHUTDOWN_DELAY`], then stop and let in-flight requests finish for
+/// [`SHUTDOWN_GRACE`]. The signal handlers are installed before this returns.
 pub fn shutdown_on_signal(handle: Handle<SocketAddr>) -> io::Result<()> {
     #[cfg(unix)]
     let signalled = {
@@ -220,8 +233,10 @@ pub fn shutdown_on_signal(handle: Handle<SocketAddr>) -> io::Result<()> {
 
     tokio::spawn(async move {
         signalled.await;
-        info!("shutting down, in-flight requests have {SHUTDOWN_GRACE:?} to finish");
-        handle.graceful_shutdown(Some(SHUTDOWN_GRACE));
+        info!(
+            "shutting down, accepting for {SHUTDOWN_DELAY:?} more, then {SHUTDOWN_GRACE:?} for in-flight requests"
+        );
+        drain(handle, SHUTDOWN_DELAY, SHUTDOWN_GRACE).await;
     });
     Ok(())
 }
@@ -413,6 +428,7 @@ mod tests {
                     }
                 }),
             )
+            .route("/ok", get(|| async { "ok" }))
             .route(
                 "/stuck",
                 get({
@@ -511,5 +527,28 @@ mod tests {
             .expect("clean stop");
         let response = stuck.await.expect("client").unwrap_or_default();
         assert!(!response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+
+    #[tokio::test]
+    async fn drain_keeps_serving_during_the_delay_then_refuses_connections() {
+        let Running { addr, handle, .. } = running().await;
+
+        tokio::spawn(drain(
+            handle,
+            Duration::from_millis(500),
+            Duration::from_secs(5),
+        ));
+
+        let response = get_over_tcp(addr, "/ok")
+            .await
+            .expect("served during the delay");
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        timeout(Duration::from_secs(5), async {
+            while TcpStream::connect(addr).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the listener keeps accepting once the delay is over");
     }
 }
