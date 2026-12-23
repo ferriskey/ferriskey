@@ -56,9 +56,11 @@ export interface PagePortalThemesProps {
   counts: PortalThemeCounts
   isLoading: boolean
   isCreating: boolean
+  isDeactivating: boolean
   themeHref: (themeId: string) => string
   onCreate: (name: string) => void
   onActivate: (themeId: string) => void
+  onDeactivate: () => void
   onDelete: (themeId: string) => void
   onExport: (themeId: string) => void
   onImport: (file: File) => void
@@ -112,9 +114,11 @@ export default function PagePortalThemes({
   counts,
   isLoading,
   isCreating,
+  isDeactivating,
   themeHref,
   onCreate,
   onActivate,
+  onDeactivate,
   onDelete,
   onExport,
   onImport,
@@ -246,9 +250,9 @@ export default function PagePortalThemes({
       render: ({ theme, isActive, failures }) => (
         <div className='flex items-center justify-end gap-1'>
           {isActive ? (
-            <span className='px-2 text-xs text-neutral-400 dark:text-neutral-500'>
-              {t('themes.row.active_theme')}
-            </span>
+            <Button variant='outline' size='sm' onClick={onDeactivate} disabled={isDeactivating}>
+              {t('themes.row.deactivate')}
+            </Button>
           ) : failures.length > 0 ? (
             <Tooltip>
               <TooltipTrigger asChild>

@@ -59,6 +59,7 @@ function signInCard(): BuilderNode[] {
             node('email_input'),
             node('password_input'),
             node('submit_button', { content: 'Continue' }),
+            node('passkey_button'),
             node('forgot_password_link'),
             node('register_link'),
             node('identity_providers'),

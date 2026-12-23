@@ -22,6 +22,7 @@ export interface PagePortalThemeDetailProps {
   isLoading: boolean
   isActive: boolean
   isActivating: boolean
+  isDeactivating: boolean
   isSaving: boolean
   tab: string
   tabs: TabItem[]
@@ -34,6 +35,7 @@ export interface PagePortalThemeDetailProps {
   onNameChange: (value: string) => void
   onLayoutChange: (value: string) => void
   onActivate: () => void
+  onDeactivate: () => void
   onBack: () => void
   onDiscard: () => void
   onSave: () => void
@@ -47,6 +49,7 @@ export default function PagePortalThemeDetail({
   isLoading,
   isActive,
   isActivating,
+  isDeactivating,
   isSaving,
   tab,
   tabs,
@@ -59,6 +62,7 @@ export default function PagePortalThemeDetail({
   onNameChange,
   onLayoutChange,
   onActivate,
+  onDeactivate,
   onBack,
   onDiscard,
   onSave,
@@ -141,6 +145,11 @@ export default function PagePortalThemeDetail({
         }
         meta={
           <div className='flex shrink-0 items-center gap-3'>
+            {isActive && (
+              <Button variant='outline' onClick={onDeactivate} disabled={isDeactivating}>
+                {isDeactivating ? t('detail.deactivating') : t('detail.deactivate')}
+              </Button>
+            )}
             {!isActive &&
               (failures.length === 0 ? (
                 <Button variant='outline' onClick={onActivate} disabled={isActivating}>

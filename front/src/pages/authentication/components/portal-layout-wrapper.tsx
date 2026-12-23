@@ -89,11 +89,16 @@ export function PortalLayoutWrapper({
   const { realm_name } = useParams<RouterParams>()
   const realm = realm_name ?? 'master'
   const { search } = useLocation()
+  // Pulled separately from the auth feature so portal pages that don't render
+  // the React `<PageLogin />` fallback still have the realm's configured
+  // identity providers available to the `identity_providers` block.
+  const { data: loginSettings } = useGetLoginSettings({ realm })
   // Passed to every render of the tree: links keep the application's sign-in query, and "Email
   // verified" offers a sign-in only when that query names the client to sign in to.
   const flowOptions = {
     authFlowSearch: search,
     hideSignInLink: pageType === 'email_verified' && !hasAuthFlowClient(search),
+    passkeyEnabled: loginSettings?.passkey_enabled,
     pageType,
   }
 
@@ -118,10 +123,6 @@ export function PortalLayoutWrapper({
   })
   const { data: requirementsData, isLoading: isRequirementsLoading } =
     useGetPortalPageRequirements({ realm })
-  // Pulled separately from the auth feature so portal pages that don't render
-  // the React `<PageLogin />` fallback still have the realm's configured
-  // identity providers available to the `identity_providers` block.
-  const { data: loginSettings } = useGetLoginSettings({ realm })
   const identityProviders = loginSettings?.identity_providers ?? []
   usePortalDocumentTitle(
     pageType,

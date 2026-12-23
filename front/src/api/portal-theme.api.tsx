@@ -342,6 +342,25 @@ export const useActivatePortalTheme = () => {
   })
 }
 
+export const useDeactivatePortalTheme = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    ...window.tanstackApi.mutation('post', '/realms/{realm_name}/portal/themes/deactivate')
+      .mutationOptions,
+    onSuccess: async (_, variables) => {
+      await queryClient.invalidateQueries({
+        queryKey: activeThemeQueryKey(variables.path.realm_name),
+      })
+      toast.success(translate('portal:themes.toast.deactivated'))
+    },
+    onError: (error) => {
+      toast.error(translate('portal:themes.toast.deactivation_failed'), {
+        description: error.message,
+      })
+    },
+  })
+}
+
 export const useDeletePortalTheme = () => {
   const queryClient = useQueryClient()
   return useMutation({

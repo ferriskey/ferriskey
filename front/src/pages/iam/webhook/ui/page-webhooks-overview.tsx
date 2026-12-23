@@ -224,6 +224,7 @@ export default function PageWebhooksOverview({
                 title: t('list.alerts.silent.title', { count: silent.total }),
                 detail: t('list.alerts.silent.detail', { names: previewNames(silent) }),
                 action: t('list.alerts.silent.action'),
+                onAction: () => listing.setFilters({ has_subscribers: NO }),
               },
             ]
           : []),
@@ -234,6 +235,7 @@ export default function PageWebhooksOverview({
                 title: t('list.alerts.insecure.title', { count: insecure.total }),
                 detail: t('list.alerts.insecure.detail', { names: previewNames(insecure) }),
                 action: t('list.alerts.insecure.action'),
+                onAction: () => listing.setFilters({ secure_endpoint: NO }),
               },
             ]
           : []),
