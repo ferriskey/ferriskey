@@ -383,6 +383,36 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
         }))
     }
 
+    async fn get_by_hash_in_realm(
+        &self,
+        hash: RefreshTokenHash,
+        realm_id: Uuid,
+    ) -> Result<Option<RefreshToken>, JwtError> {
+        let realm_users = Query::select()
+            .column(crate::entity::users::Column::Id)
+            .from(crate::entity::users::Entity)
+            .and_where(crate::entity::users::Column::RealmId.eq(realm_id))
+            .to_owned();
+        let model = crate::entity::refresh_tokens::Entity::find()
+            .filter(
+                Condition::any()
+                    .add(crate::entity::refresh_tokens::Column::TokenHash.eq(hash.0.to_vec()))
+                    .add(
+                        crate::entity::refresh_tokens::Column::PreviousTokenHash
+                            .eq(hash.0.to_vec()),
+                    ),
+            )
+            .filter(crate::entity::refresh_tokens::Column::UserId.in_subquery(realm_users))
+            .one(&self.db)
+            .await
+            .map_err(|e| JwtError::GenerationError(e.to_string()))?;
+
+        Ok(model.map(|model| {
+            let current = model.token_hash.as_deref() == Some(hash.0.as_slice());
+            as_presented(model, current)
+        }))
+    }
+
     async fn revoke_by_hash(
         &self,
         hash: RefreshTokenHash,

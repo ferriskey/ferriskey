@@ -148,6 +148,12 @@ pub trait RefreshTokenRepository: Send + Sync {
         hash: RefreshTokenHash,
     ) -> impl Future<Output = Result<Option<RefreshToken>, SecurityError>> + Send;
 
+    fn get_by_hash_in_realm(
+        &self,
+        hash: RefreshTokenHash,
+        realm_id: Uuid,
+    ) -> impl Future<Output = Result<Option<RefreshToken>, SecurityError>> + Send;
+
     fn revoke_by_hash(
         &self,
         hash: RefreshTokenHash,

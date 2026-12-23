@@ -1018,9 +1018,8 @@ async fn revoke_family_then<R: RefreshTokenRepository>(
 /// A token is a reuse only while its session lives: the first refresh after the session ended
 /// already spent it, so the next ones keep the session's answer. A token of another client or
 /// realm is merely invalid, which tells its bearer nothing and leaves the family alone.
-async fn refusal_for_unconsumed_refresh_token<R, U, S>(
+async fn refusal_for_unconsumed_refresh_token<R, S>(
     refresh_token_repository: &R,
-    user_repository: &U,
     user_session_repository: &S,
     hash: RefreshTokenHash,
     binding: &RefreshBinding,
@@ -1029,12 +1028,14 @@ async fn refusal_for_unconsumed_refresh_token<R, U, S>(
 ) -> CoreError
 where
     R: RefreshTokenRepository,
-    U: UserRepository,
     S: UserSessionRepository,
 {
     let invalid = || CoreError::InvalidGrant("The refresh token is invalid.".to_string());
 
-    let stored = match refresh_token_repository.get_by_hash(hash).await {
+    let stored = match refresh_token_repository
+        .get_by_hash_in_realm(hash, realm.id().into())
+        .await
+    {
         Ok(Some(stored)) => stored,
         Ok(None) => return invalid(),
         Err(_) => return CoreError::InternalServerError,
@@ -1045,16 +1046,6 @@ where
     }
 
     if stored.status.is_active() || stored.client_id.as_deref() != Some(client_id) {
-        return invalid();
-    }
-
-    let Ok(user) = user_repository
-        .get_by_id_without_relations(stored.user_id)
-        .await
-    else {
-        return CoreError::InternalServerError;
-    };
-    if user.in_realm(realm).is_err() {
         return invalid();
     }
 
@@ -4225,7 +4216,6 @@ where
         else {
             return Err(refusal_for_unconsumed_refresh_token(
                 self.refresh_token_repository.as_ref(),
-                self.user_repository.as_ref(),
                 self.user_session_repository.as_ref(),
                 hash,
                 &binding,
@@ -9931,11 +9921,10 @@ mod unconsumed_refresh_token_tests {
     use tracing::{Event, Metadata, Subscriber};
 
     use super::*;
-    use crate::domain::common::services::tests::{create_test_realm, create_test_user};
+    use crate::domain::common::services::tests::create_test_realm;
     use crate::domain::jwt::entities::{RefreshToken, RefreshTokenStatus};
     use crate::domain::jwt::ports::MockRefreshTokenRepository;
     use crate::domain::session::ports::MockUserSessionRepository;
-    use crate::domain::user::ports::MockUserRepository;
 
     const CLIENT: &str = "web";
     const INVALID: &str = "The refresh token is invalid.";
@@ -10063,16 +10052,13 @@ mod unconsumed_refresh_token_tests {
                 .withf(move |revoked| *revoked == family_id)
                 .times(self.revocations)
                 .returning(|_| Box::pin(async { Ok(()) }));
+            let owner_realm: Uuid = self.owner_realm.into();
             let token = self.token;
             tokens
-                .expect_get_by_hash()
-                .return_once(move |_| Box::pin(async move { Ok(Some(token)) }));
-
-            let user = create_test_user(self.owner_realm);
-            let mut users = MockUserRepository::new();
-            users
-                .expect_get_by_id_without_relations()
-                .return_once(move |_| Box::pin(async move { Ok(Unscoped::new(user)) }));
+                .expect_get_by_hash_in_realm()
+                .return_once(move |_, queried_realm| {
+                    Box::pin(async move { Ok((queried_realm == owner_realm).then_some(token)) })
+                });
 
             let session = self.session;
             let mut sessions = MockUserSessionRepository::new();
@@ -10084,7 +10070,6 @@ mod unconsumed_refresh_token_tests {
             let _guard = tracing::subscriber::set_default(messages.clone());
             let refusal = refusal_for_unconsumed_refresh_token(
                 &tokens,
-                &users,
                 &sessions,
                 RefreshTokenHash([7; 32]),
                 &self.binding,
