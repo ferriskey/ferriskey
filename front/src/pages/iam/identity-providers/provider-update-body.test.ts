@@ -32,6 +32,19 @@ describe('storedProviderDraft', () => {
     assert.equal(stored.authorizationUrl, 'https://idp.example/auth')
     assert.deepEqual(stored.scopes, ['openid', 'email', 'profile'])
     assert.equal(stored.usePkce, false)
+    assert.equal(stored.emailVerifiedClaim, '')
+  })
+
+  it('reads a custom email_verified_claim out of the provider config', () => {
+    const custom = storedProviderDraft({
+      ...provider,
+      config: { ...provider.config, email_verified_claim: 'xms_edov' },
+    })
+
+    assert.equal(custom.emailVerifiedClaim, 'xms_edov')
+    assert.deepEqual(extraConfigEntries({ ...provider.config, email_verified_claim: 'xms_edov' }), [
+      ['jwks_url', 'https://idp.example/jwks'],
+    ])
   })
 
   it('never seeds the secret field with the mask the api returns', () => {
@@ -100,6 +113,33 @@ describe('validateProviderDraft', () => {
       'validation.url_invalid'
     )
   })
+
+  it('validates email_verified_claim when non-empty', () => {
+    assert.equal(
+      validateProviderDraft({ ...stored, emailVerifiedClaim: '' }).emailVerifiedClaim,
+      undefined
+    )
+    assert.equal(
+      validateProviderDraft({ ...stored, emailVerifiedClaim: 'xms_edov' }).emailVerifiedClaim,
+      undefined
+    )
+    assert.equal(
+      validateProviderDraft({ ...stored, emailVerifiedClaim: 'xms edov' }).emailVerifiedClaim,
+      'validation.email_verified_claim_invalid'
+    )
+    assert.equal(
+      validateProviderDraft({ ...stored, emailVerifiedClaim: 'xms\u0085edov' }).emailVerifiedClaim,
+      'validation.email_verified_claim_invalid'
+    )
+    assert.equal(
+      validateProviderDraft({ ...stored, emailVerifiedClaim: '\uFEFFxms_edov' }).emailVerifiedClaim,
+      undefined
+    )
+    assert.equal(
+      validateProviderDraft({ ...stored, emailVerifiedClaim: 'a'.repeat(256) }).emailVerifiedClaim,
+      'validation.email_verified_claim_too_long'
+    )
+  })
 })
 
 describe('buildProviderUpdateBody', () => {
@@ -127,6 +167,22 @@ describe('buildProviderUpdateBody', () => {
 
   it('sends an emptied userinfo url so the key can be dropped', () => {
     assert.equal(buildProviderUpdateBody({ ...stored, userinfoUrl: '' }, stored).userinfo_url, '')
+  })
+
+  it('sends email_verified_claim only when changed, including empty string to reset to default', () => {
+    assert.equal(buildProviderUpdateBody(stored, stored).email_verified_claim, undefined)
+    assert.equal(
+      buildProviderUpdateBody({ ...stored, emailVerifiedClaim: 'xms_edov' }, stored)
+        .email_verified_claim,
+      'xms_edov'
+    )
+
+    const withClaim = { ...stored, emailVerifiedClaim: 'xms_edov' }
+    assert.equal(
+      buildProviderUpdateBody({ ...withClaim, emailVerifiedClaim: '' }, withClaim)
+        .email_verified_claim,
+      ''
+    )
   })
 
   it('sends scopes space joined, and only when the list moved', () => {
@@ -158,8 +214,9 @@ describe('countProviderChanges', () => {
       userinfoUrl: '',
       scopes: ['openid'],
       usePkce: true,
+      emailVerifiedClaim: 'xms_edov',
     }
 
-    assert.equal(countProviderChanges(draft, stored), 9)
+    assert.equal(countProviderChanges(draft, stored), 10)
   })
 })

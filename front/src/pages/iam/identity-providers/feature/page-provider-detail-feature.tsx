@@ -35,6 +35,7 @@ const EMPTY_DRAFT: Draft = {
   userinfoUrl: '',
   scopes: [],
   usePkce: false,
+  emailVerifiedClaim: '',
 }
 
 export default function PageProviderDetailFeature() {

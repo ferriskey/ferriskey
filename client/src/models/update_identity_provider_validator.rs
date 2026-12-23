@@ -35,6 +35,13 @@ pub struct UpdateIdentityProviderValidator {
     )]
     pub display_name: Option<Option<String>>,
     #[serde(
+        rename = "email_verified_claim",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub email_verified_claim: Option<Option<String>>,
+    #[serde(
         rename = "enabled",
         default,
         with = "::serde_with::rust::double_option",
@@ -84,6 +91,7 @@ impl UpdateIdentityProviderValidator {
             add_read_token_role_on_create: None,
             config: None,
             display_name: None,
+            email_verified_claim: None,
             enabled: None,
             first_broker_login_flow_alias: None,
             link_only: None,

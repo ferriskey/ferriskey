@@ -20,7 +20,8 @@ use crate::domain::abyss::identity_provider::broker::{
     IdentityProviderLink, IdentityProviderLinkRepository,
 };
 use crate::domain::abyss::identity_provider::value_objects::{
-    CreateIdentityProviderRequest, UpdateIdentityProviderRequest,
+    CreateIdentityProviderRequest, UpdateIdentityProviderRequest, normalize_provider_config,
+    validate_email_verified_claim,
 };
 use crate::domain::abyss::identity_provider::{
     CreateIdentityProviderInput, DeleteIdentityProviderInput, DeleteIdentityProviderLinkInput,
@@ -162,7 +163,7 @@ where
     async fn create_identity_provider(
         &self,
         identity: Identity,
-        input: CreateIdentityProviderInput,
+        mut input: CreateIdentityProviderInput,
     ) -> Result<IdentityProvider, CoreError> {
         // Resolve realm by name
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
@@ -174,6 +175,8 @@ where
                 .await,
             "insufficient permissions to create identity provider",
         )?;
+
+        normalize_provider_config(&mut input.config)?;
 
         // Check if alias already exists in realm
         let exists = self
@@ -281,7 +284,7 @@ where
     async fn update_identity_provider(
         &self,
         identity: Identity,
-        input: UpdateIdentityProviderInput,
+        mut input: UpdateIdentityProviderInput,
     ) -> Result<IdentityProvider, CoreError> {
         // Resolve realm by name
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
@@ -302,6 +305,15 @@ where
                 .await,
             "insufficient permissions to update identity provider",
         )?;
+
+        if let Some(config) = input.config.as_mut() {
+            normalize_provider_config(config)?;
+        }
+        if let Some(Some(claim)) = input.patch.email_verified_claim.as_ref()
+            && !claim.trim().is_empty()
+        {
+            validate_email_verified_claim(claim)?;
+        }
 
         // Update the identity provider
         let request = UpdateIdentityProviderRequest {
@@ -716,6 +728,250 @@ mod tests {
             let result = service.delete_identity_provider_link(identity, input).await;
 
             assert!(matches!(result, Err(CoreError::NotFound)), "got {result:?}");
+        }
+    }
+
+    mod email_verified_claim_validation {
+        use serde_json::json;
+
+        use super::*;
+        use crate::domain::abyss::identity_provider::{
+            IdentityProviderConfig, IdentityProviderConfigPatch, IdentityProviderCreationConfig,
+        };
+
+        fn manager_service(
+            realm: Realm,
+            caller_id: Uuid,
+            repository: MockIdentityProviderRepository,
+        ) -> TestService {
+            let role = role_with(&realm, vec![Permissions::ManageIdentityProviders.name()]);
+            service(realm, caller_id, vec![role], repository)
+        }
+
+        #[tokio::test]
+        async fn create_rejects_invalid_email_verified_claim_before_persisting() {
+            let realm = create_test_realm_with_name("test-realm");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let mut repository = MockIdentityProviderRepository::new();
+            repository.expect_create_identity_provider().never();
+            let service = manager_service(realm, caller_id, repository);
+
+            let result = service
+                .create_identity_provider(
+                    identity,
+                    CreateIdentityProviderInput {
+                        realm_name: "test-realm".to_string(),
+                        alias: "entra".to_string(),
+                        provider_id: "oidc".to_string(),
+                        enabled: true,
+                        display_name: None,
+                        first_broker_login_flow_alias: None,
+                        post_broker_login_flow_alias: None,
+                        store_token: false,
+                        add_read_token_role_on_create: false,
+                        trust_email: true,
+                        link_only: false,
+                        config: json!({
+                            "client_id": "client",
+                            "email_verified_claim": "bad claim"
+                        }),
+                    },
+                )
+                .await;
+
+            assert!(
+                matches!(result, Err(CoreError::InvalidProviderConfiguration(_))),
+                "got {result:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn create_drops_empty_email_verified_claim_before_persisting() {
+            let realm = create_test_realm_with_name("test-realm");
+            let realm_id = realm.id;
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let mut repository = MockIdentityProviderRepository::new();
+            repository
+                .expect_exists_identity_provider_by_realm_and_alias()
+                .times(1)
+                .return_once(|_, _| Box::pin(async { Ok(false) }));
+            repository
+                .expect_create_identity_provider()
+                .withf(|req| req.config.get("email_verified_claim").is_none())
+                .times(1)
+                .return_once(move |req| {
+                    let provider = IdentityProvider::new(IdentityProviderCreationConfig {
+                        realm_id,
+                        alias: req.alias,
+                        provider_id: req.provider_id,
+                        enabled: req.enabled,
+                        display_name: req.display_name,
+                        first_broker_login_flow_alias: req.first_broker_login_flow_alias,
+                        post_broker_login_flow_alias: req.post_broker_login_flow_alias,
+                        store_token: req.store_token,
+                        add_read_token_role_on_create: req.add_read_token_role_on_create,
+                        trust_email: req.trust_email,
+                        link_only: req.link_only,
+                        config: IdentityProviderConfig {
+                            client_id: Some("client".to_string()),
+                            client_secret: None,
+                            extra: json!({}),
+                        },
+                    });
+                    Box::pin(async move { Ok(provider) })
+                });
+            let service = manager_service(realm, caller_id, repository);
+
+            let created = service
+                .create_identity_provider(
+                    identity,
+                    CreateIdentityProviderInput {
+                        realm_name: "test-realm".to_string(),
+                        alias: "entra".to_string(),
+                        provider_id: "oidc".to_string(),
+                        enabled: true,
+                        display_name: None,
+                        first_broker_login_flow_alias: None,
+                        post_broker_login_flow_alias: None,
+                        store_token: false,
+                        add_read_token_role_on_create: false,
+                        trust_email: true,
+                        link_only: false,
+                        config: json!({
+                            "client_id": "client",
+                            "email_verified_claim": ""
+                        }),
+                    },
+                )
+                .await;
+
+            assert!(created.is_ok(), "got {created:?}");
+        }
+
+        #[tokio::test]
+        async fn update_rejects_invalid_email_verified_claim_in_patch() {
+            let realm = create_test_realm_with_name("test-realm");
+            let realm_id = realm.id;
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let existing = IdentityProvider::new(IdentityProviderCreationConfig {
+                realm_id,
+                alias: "entra".to_string(),
+                provider_id: "oidc".to_string(),
+                enabled: true,
+                display_name: None,
+                first_broker_login_flow_alias: None,
+                post_broker_login_flow_alias: None,
+                store_token: false,
+                add_read_token_role_on_create: false,
+                trust_email: true,
+                link_only: false,
+                config: IdentityProviderConfig {
+                    client_id: Some("client".to_string()),
+                    client_secret: None,
+                    extra: json!({}),
+                },
+            });
+            let mut repository = MockIdentityProviderRepository::new();
+            repository
+                .expect_get_identity_provider_by_realm_and_alias()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(Some(existing)) }));
+            repository.expect_update_identity_provider().never();
+            let service = manager_service(realm, caller_id, repository);
+
+            let result = service
+                .update_identity_provider(
+                    identity,
+                    UpdateIdentityProviderInput {
+                        realm_name: "test-realm".to_string(),
+                        alias: "entra".to_string(),
+                        enabled: None,
+                        display_name: None,
+                        first_broker_login_flow_alias: None,
+                        post_broker_login_flow_alias: None,
+                        store_token: None,
+                        add_read_token_role_on_create: None,
+                        trust_email: None,
+                        link_only: None,
+                        config: None,
+                        patch: IdentityProviderConfigPatch {
+                            email_verified_claim: Some(Some("bad claim".to_string())),
+                            ..Default::default()
+                        },
+                    },
+                )
+                .await;
+
+            assert!(
+                matches!(result, Err(CoreError::InvalidProviderConfiguration(_))),
+                "got {result:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn update_forwards_explicit_null_email_verified_claim_to_reset_to_default() {
+            let realm = create_test_realm_with_name("test-realm");
+            let realm_id = realm.id;
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let existing = IdentityProvider::new(IdentityProviderCreationConfig {
+                realm_id,
+                alias: "entra".to_string(),
+                provider_id: "oidc".to_string(),
+                enabled: true,
+                display_name: None,
+                first_broker_login_flow_alias: None,
+                post_broker_login_flow_alias: None,
+                store_token: false,
+                add_read_token_role_on_create: false,
+                trust_email: true,
+                link_only: false,
+                config: IdentityProviderConfig {
+                    client_id: Some("client".to_string()),
+                    client_secret: None,
+                    extra: json!({"email_verified_claim": "xms_edov"}),
+                },
+            });
+            let returned = existing.clone();
+            let mut repository = MockIdentityProviderRepository::new();
+            repository
+                .expect_get_identity_provider_by_realm_and_alias()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(Some(existing)) }));
+            repository
+                .expect_update_identity_provider()
+                .withf(|_, req| req.patch.email_verified_claim == Some(None))
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(returned) }));
+            let service = manager_service(realm, caller_id, repository);
+
+            let updated = service
+                .update_identity_provider(
+                    identity,
+                    UpdateIdentityProviderInput {
+                        realm_name: "test-realm".to_string(),
+                        alias: "entra".to_string(),
+                        enabled: None,
+                        display_name: None,
+                        first_broker_login_flow_alias: None,
+                        post_broker_login_flow_alias: None,
+                        store_token: None,
+                        add_read_token_role_on_create: None,
+                        trust_email: None,
+                        link_only: None,
+                        config: None,
+                        patch: IdentityProviderConfigPatch {
+                            email_verified_claim: Some(None),
+                            ..Default::default()
+                        },
+                    },
+                )
+                .await;
+
+            assert!(updated.is_ok(), "got {updated:?}");
         }
     }
 }

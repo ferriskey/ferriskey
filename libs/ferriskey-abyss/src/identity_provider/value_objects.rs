@@ -4,6 +4,51 @@ use serde_json::Value as JsonValue;
 use ferriskey_domain::common::app_errors::CoreError;
 use ferriskey_domain::realm::RealmId;
 
+pub const DEFAULT_EMAIL_VERIFIED_CLAIM: &str = "email_verified";
+const EMAIL_VERIFIED_CLAIM_CONFIG_KEY: &str = "email_verified_claim";
+const MAX_EMAIL_VERIFIED_CLAIM_LEN: usize = 255;
+
+pub fn validate_email_verified_claim(claim: &str) -> Result<(), CoreError> {
+    if claim.is_empty() {
+        return Err(CoreError::InvalidProviderConfiguration(
+            "email_verified_claim cannot be empty".to_string(),
+        ));
+    }
+    if claim.len() > MAX_EMAIL_VERIFIED_CLAIM_LEN {
+        return Err(CoreError::InvalidProviderConfiguration(format!(
+            "email_verified_claim cannot exceed {MAX_EMAIL_VERIFIED_CLAIM_LEN} bytes"
+        )));
+    }
+    if claim.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(CoreError::InvalidProviderConfiguration(
+            "email_verified_claim cannot contain whitespace or control characters".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn normalize_provider_config(config: &mut JsonValue) -> Result<(), CoreError> {
+    let Some(map) = config.as_object_mut() else {
+        return Ok(());
+    };
+
+    match map.get(EMAIL_VERIFIED_CLAIM_CONFIG_KEY) {
+        None => Ok(()),
+        Some(JsonValue::Null) => {
+            map.remove(EMAIL_VERIFIED_CLAIM_CONFIG_KEY);
+            Ok(())
+        }
+        Some(JsonValue::String(claim)) if claim.trim().is_empty() => {
+            map.remove(EMAIL_VERIFIED_CLAIM_CONFIG_KEY);
+            Ok(())
+        }
+        Some(JsonValue::String(claim)) => validate_email_verified_claim(claim),
+        Some(_) => Err(CoreError::InvalidProviderConfiguration(
+            "email_verified_claim must be a string".to_string(),
+        )),
+    }
+}
+
 /// Request DTO for creating a new identity provider
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateIdentityProviderRequest {
@@ -45,6 +90,20 @@ pub struct IdentityProviderConfigPatch {
     pub userinfo_url: Option<String>,
     pub scopes: Option<String>,
     pub use_pkce: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_field"
+    )]
+    pub email_verified_claim: Option<Option<String>>,
+}
+
+fn deserialize_optional_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
 }
 
 impl IdentityProviderConfigPatch {
@@ -56,6 +115,7 @@ impl IdentityProviderConfigPatch {
             || self.userinfo_url.is_some()
             || self.scopes.is_some()
             || self.use_pkce.is_some()
+            || self.email_verified_claim.is_some()
     }
 
     pub fn apply(&self, stored: &JsonValue) -> Result<Option<JsonValue>, CoreError> {
@@ -101,6 +161,24 @@ impl IdentityProviderConfigPatch {
             merged.insert("use_pkce".to_string(), JsonValue::Bool(use_pkce));
         }
 
+        if let Some(email_verified_claim) = &self.email_verified_claim {
+            match email_verified_claim.as_deref() {
+                None => {
+                    merged.remove(EMAIL_VERIFIED_CLAIM_CONFIG_KEY);
+                }
+                Some(claim) if claim.trim().is_empty() => {
+                    merged.remove(EMAIL_VERIFIED_CLAIM_CONFIG_KEY);
+                }
+                Some(claim) => {
+                    validate_email_verified_claim(claim)?;
+                    merged.insert(
+                        EMAIL_VERIFIED_CLAIM_CONFIG_KEY.to_string(),
+                        JsonValue::String(claim.to_string()),
+                    );
+                }
+            }
+        }
+
         Ok(Some(JsonValue::Object(merged)))
     }
 }
@@ -127,9 +205,17 @@ fn set_required(
 
 impl UpdateIdentityProviderRequest {
     pub fn resolve_config(&self, stored: &JsonValue) -> Result<Option<JsonValue>, CoreError> {
-        match self.patch.apply(self.config.as_ref().unwrap_or(stored))? {
-            Some(merged) => Ok(Some(merged)),
-            None => Ok(self.config.clone()),
+        let resolved = match self.patch.apply(self.config.as_ref().unwrap_or(stored))? {
+            Some(merged) => Some(merged),
+            None => self.config.clone(),
+        };
+
+        match resolved {
+            Some(mut config) => {
+                normalize_provider_config(&mut config)?;
+                Ok(Some(config))
+            }
+            None => Ok(None),
         }
     }
 }
@@ -348,5 +434,114 @@ mod tests {
                 .expect("resolving a stored object config must succeed"),
             None
         );
+    }
+
+    #[test]
+    fn setting_omitting_and_clearing_email_verified_claim_updates_the_config() {
+        let merged = applied(IdentityProviderConfigPatch {
+            email_verified_claim: Some(Some("xms_edov".to_string())),
+            ..Default::default()
+        });
+        assert_eq!(merged["email_verified_claim"], json!("xms_edov"));
+
+        // Omitting email_verified_claim preserves the stored value.
+        let kept = IdentityProviderConfigPatch {
+            use_pkce: Some(true),
+            ..Default::default()
+        }
+        .apply(&merged)
+        .expect("omitting email_verified_claim must succeed")
+        .expect("patch touching use_pkce must write the config column");
+        assert_eq!(kept["email_verified_claim"], json!("xms_edov"));
+
+        // Explicit null, empty string, or whitespace-only clears the key back to default.
+        for reset in [None, Some(String::new()), Some("   ".to_string())] {
+            let cleared = IdentityProviderConfigPatch {
+                email_verified_claim: Some(reset.clone()),
+                ..Default::default()
+            }
+            .apply(&merged)
+            .expect("clearing email_verified_claim must succeed")
+            .expect("a non-empty patch must write the config column");
+            assert_eq!(
+                cleared.get("email_verified_claim"),
+                None,
+                "reset={reset:?} must remove email_verified_claim"
+            );
+        }
+    }
+
+    #[test]
+    fn patch_json_distinguishes_omitted_null_and_value_for_email_verified_claim() {
+        let omitted: IdentityProviderConfigPatch = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(omitted.email_verified_claim, None);
+        assert!(!omitted.touches_config());
+
+        let explicit_null: IdentityProviderConfigPatch =
+            serde_json::from_value(json!({ "email_verified_claim": null })).unwrap();
+        assert_eq!(explicit_null.email_verified_claim, Some(None));
+        assert!(explicit_null.touches_config());
+
+        let updated: IdentityProviderConfigPatch =
+            serde_json::from_value(json!({ "email_verified_claim": "xms_edov" })).unwrap();
+        assert_eq!(
+            updated.email_verified_claim,
+            Some(Some("xms_edov".to_string()))
+        );
+        assert!(updated.touches_config());
+    }
+
+    #[test]
+    fn invalid_email_verified_claim_in_patch_is_refused() {
+        let too_long = "a".repeat(MAX_EMAIL_VERIFIED_CLAIM_LEN + 1);
+        for bad in [" xms_edov", "xms edov", "xms\nedov", too_long.as_str()] {
+            let error = IdentityProviderConfigPatch {
+                email_verified_claim: Some(Some(bad.to_string())),
+                ..Default::default()
+            }
+            .apply(&stored_config())
+            .expect_err(&format!("claim {bad:?} must be refused"));
+
+            assert!(matches!(error, CoreError::InvalidProviderConfiguration(_)));
+        }
+    }
+
+    #[test]
+    fn normalize_provider_config_drops_empty_or_null_and_rejects_invalid_claim() {
+        let mut empty = json!({"email_verified_claim": ""});
+        normalize_provider_config(&mut empty).unwrap();
+        assert_eq!(empty, json!({}));
+
+        let mut blank = json!({"email_verified_claim": "   "});
+        normalize_provider_config(&mut blank).unwrap();
+        assert_eq!(blank, json!({}));
+
+        let mut null_claim = json!({"email_verified_claim": null});
+        normalize_provider_config(&mut null_claim).unwrap();
+        assert_eq!(null_claim, json!({}));
+
+        let mut valid = json!({"email_verified_claim": "xms_edov"});
+        normalize_provider_config(&mut valid).unwrap();
+        assert_eq!(valid, json!({"email_verified_claim": "xms_edov"}));
+
+        let mut namespaced =
+            json!({"email_verified_claim": "https://example.com/claims/email_verified"});
+        normalize_provider_config(&mut namespaced).unwrap();
+        assert_eq!(
+            namespaced["email_verified_claim"],
+            json!("https://example.com/claims/email_verified")
+        );
+
+        for invalid in [
+            json!({"email_verified_claim": " xms_edov"}),
+            json!({"email_verified_claim": "xms edov"}),
+            json!({"email_verified_claim": true}),
+            json!({"email_verified_claim": 123}),
+        ] {
+            let mut candidate = invalid.clone();
+            let error = normalize_provider_config(&mut candidate)
+                .expect_err(&format!("config {invalid} must be refused"));
+            assert!(matches!(error, CoreError::InvalidProviderConfiguration(_)));
+        }
     }
 }

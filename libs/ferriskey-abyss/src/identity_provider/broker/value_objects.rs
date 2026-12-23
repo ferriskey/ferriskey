@@ -1,5 +1,8 @@
 use crate::identity_provider::IdentityProviderConfig;
 use crate::identity_provider::mapper::UpstreamClaims;
+use crate::identity_provider::value_objects::{
+    DEFAULT_EMAIL_VERIFIED_CLAIM, validate_email_verified_claim,
+};
 use chrono::{DateTime, Utc};
 use ferriskey_domain::authentication::value_objects::OpenedSsoSession;
 use ferriskey_domain::common::app_errors::CoreError;
@@ -43,6 +46,19 @@ pub struct OAuthProviderConfig {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
+
+    /// Claim name used to check whether the provider verified the user's email
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_verified_claim: Option<String>,
+}
+
+impl OAuthProviderConfig {
+    pub fn email_verified_claim(&self) -> &str {
+        self.email_verified_claim
+            .as_deref()
+            .filter(|claim| !claim.trim().is_empty())
+            .unwrap_or(DEFAULT_EMAIL_VERIFIED_CLAIM)
+    }
 }
 
 fn deserialize_scopes<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
@@ -66,12 +82,22 @@ impl TryFrom<serde_json::Value> for OAuthProviderConfig {
     type Error = CoreError;
 
     fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
-        serde_json::from_value(value).map_err(|e| {
+        let mut config: Self = serde_json::from_value(value).map_err(|e| {
             CoreError::InvalidProviderConfiguration(format!(
                 "Failed to parse OAuth provider config: {}",
                 e
             ))
-        })
+        })?;
+
+        if let Some(claim) = config.email_verified_claim.as_deref() {
+            if claim.trim().is_empty() {
+                config.email_verified_claim = None;
+            } else {
+                validate_email_verified_claim(claim)?;
+            }
+        }
+
+        Ok(config)
     }
 }
 
@@ -224,6 +250,11 @@ pub struct BrokeredUserInfo {
     /// IdP's unique user ID (subject claim)
     pub subject: String,
 
+    /// Whether `subject` was synthesized from a non-OIDC fallback claim (such as OAuth `id`)
+    /// instead of an explicit string `sub` claim.
+    #[serde(skip)]
+    pub subject_from_fallback: bool,
+
     /// User's email address
     pub email: Option<String>,
 
@@ -348,6 +379,49 @@ mod tests {
         );
         assert_eq!(config.scopes, vec!["openid", "email", "profile"]);
         assert_eq!(config.use_pkce, Some(true));
+        assert_eq!(config.email_verified_claim, None);
+        assert_eq!(config.email_verified_claim(), "email_verified");
+    }
+
+    #[test]
+    fn oauth_provider_config_parses_and_validates_email_verified_claim() {
+        let base = |claim: serde_json::Value| {
+            json!({
+                "client_id": "my-client-id",
+                "client_secret": "my-secret",
+                "authorization_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+                "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+                "scopes": ["openid", "email", "profile"],
+                "email_verified_claim": claim
+            })
+        };
+
+        let custom: OAuthProviderConfig = base(json!("xms_edov")).try_into().unwrap();
+        assert_eq!(custom.email_verified_claim.as_deref(), Some("xms_edov"));
+        assert_eq!(custom.email_verified_claim(), "xms_edov");
+
+        let empty: OAuthProviderConfig = base(json!("")).try_into().unwrap();
+        assert_eq!(empty.email_verified_claim, None);
+        assert_eq!(empty.email_verified_claim(), "email_verified");
+
+        let blank: OAuthProviderConfig = base(json!("   ")).try_into().unwrap();
+        assert_eq!(blank.email_verified_claim, None);
+        assert_eq!(blank.email_verified_claim(), "email_verified");
+
+        let null_value: OAuthProviderConfig = base(serde_json::Value::Null).try_into().unwrap();
+        assert_eq!(null_value.email_verified_claim, None);
+        assert_eq!(null_value.email_verified_claim(), "email_verified");
+
+        for invalid in [
+            json!(" xms_edov"),
+            json!("xms edov"),
+            json!("xms\nedov"),
+            json!(42),
+        ] {
+            let error = OAuthProviderConfig::try_from(base(invalid.clone()))
+                .expect_err(&format!("invalid claim {invalid} must be rejected"));
+            assert!(matches!(error, CoreError::InvalidProviderConfiguration(_)));
+        }
     }
 
     #[test]

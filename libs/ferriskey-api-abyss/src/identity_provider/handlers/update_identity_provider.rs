@@ -70,6 +70,7 @@ pub async fn update_identity_provider(
                     userinfo_url: payload.userinfo_url,
                     scopes: payload.scopes,
                     use_pkce: payload.use_pkce,
+                    email_verified_claim: payload.email_verified_claim,
                 },
             },
         )

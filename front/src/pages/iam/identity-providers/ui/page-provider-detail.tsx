@@ -66,6 +66,7 @@ export interface PageProviderDetailProps {
 const SECRET_MASK = '\u2022'.repeat(8)
 
 const SCOPE_PLACEHOLDER = 'openid'
+const EMAIL_VERIFIED_CLAIM_PLACEHOLDER = 'email_verified'
 
 const PROVIDER_STATE_ENABLED = 'enabled' as const
 const PROVIDER_STATE_DISABLED = 'disabled' as const
@@ -352,6 +353,32 @@ export default function PageProviderDetail({
             />
             {errors.userinfoUrl && (
               <p className='mt-1.5 text-xs text-fk-danger'>{t(errors.userinfoUrl)}</p>
+            )}
+          </FieldRow>
+
+          <FieldRow
+            label={t('detail.email_verified_claim.label')}
+            description={t('detail.email_verified_claim.description')}
+            htmlFor='provider-email-verified-claim'
+          >
+            <Input
+              id='provider-email-verified-claim'
+              value={draft.emailVerifiedClaim}
+              onChange={(e) => onChange({ emailVerifiedClaim: e.target.value })}
+              placeholder={EMAIL_VERIFIED_CLAIM_PLACEHOLDER}
+              className='max-w-sm font-mono-ui'
+              aria-invalid={Boolean(errors.emailVerifiedClaim)}
+              aria-describedby={
+                errors.emailVerifiedClaim ? 'provider-email-verified-claim-error' : undefined
+              }
+            />
+            {errors.emailVerifiedClaim && (
+              <p
+                id='provider-email-verified-claim-error'
+                className='mt-1.5 text-xs text-fk-danger'
+              >
+                {t(errors.emailVerifiedClaim)}
+              </p>
             )}
           </FieldRow>
 

@@ -277,6 +277,9 @@ detail:
   userinfo_url:
     label: Userinfo URL
     description: Empty it to read the claims from the ID token only.
+  email_verified_claim:
+    label: Email verified claim
+    description: Claim checked for email verification in the userinfo response and in the ID token when Issuer and JWKS URL are configured (defaults to email_verified). Only configure a claim that attests ownership of the individual mailbox, not domain-level verification alone.
   scopes:
     label: Scopes
     description: Requested at every authorization.
@@ -439,3 +442,5 @@ validation:
   client_secret_required: Client Secret is required
   url_invalid: Must be a valid URL
   url_required: This endpoint is required
+  email_verified_claim_invalid: Claim name cannot contain whitespace or control characters
+  email_verified_claim_too_long: Claim name is limited to 255 bytes

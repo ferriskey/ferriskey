@@ -10,6 +10,7 @@ use tracing::{instrument, warn};
 
 use ferriskey_webhook::endpoint::{PrivateEndpoints, allows_cleartext, is_forbidden_address};
 
+use crate::domain::abyss::identity_provider::DEFAULT_EMAIL_VERIFIED_CLAIM;
 use crate::domain::abyss::identity_provider::broker::{
     BrokeredUserInfo, OAuthClient, OAuthTokenResponse,
 };
@@ -310,6 +311,7 @@ impl OAuthClient for ReqwestOAuthClient {
         userinfo_url: &str,
         access_token: &str,
         provider_id: Option<&str>,
+        email_verified_claim: Option<&str>,
     ) -> Result<BrokeredUserInfo, CoreError> {
         let client = self.secured_client(userinfo_url).await?;
 
@@ -337,22 +339,35 @@ impl OAuthClient for ReqwestOAuthClient {
             CoreError::IdpUserInfoFailed("upstream request failed".to_string())
         })?;
 
+        let custom_email_verified_claim = email_verified_claim
+            .filter(|claim| !claim.is_empty() && *claim != DEFAULT_EMAIL_VERIFIED_CLAIM);
+        let email_verified_claim =
+            custom_email_verified_claim.unwrap_or(DEFAULT_EMAIL_VERIFIED_CLAIM);
+
+        let (subject, subject_from_fallback) = match json["sub"].as_str() {
+            Some(sub) => (sub.to_string(), false),
+            // GitHub and other OAuth-only providers return `id` (string or number) instead of `sub`.
+            None => match &json["id"] {
+                serde_json::Value::String(s) => (s.clone(), true),
+                serde_json::Value::Number(n) => (n.to_string(), true),
+                _ => {
+                    return Err(CoreError::IdpUserInfoFailed(
+                        "Missing subject claim".to_string(),
+                    ));
+                }
+            },
+        };
+
         let mut user_info = BrokeredUserInfo {
-            subject: json["sub"]
-                .as_str()
-                .map(|s| s.to_string())
-                // GitHub returns the user id as a JSON number, not a string.
-                .or_else(|| match &json["id"] {
-                    serde_json::Value::String(s) => Some(s.clone()),
-                    serde_json::Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                })
-                .ok_or_else(|| CoreError::IdpUserInfoFailed("Missing subject claim".to_string()))?,
+            subject,
+            subject_from_fallback,
             email: json["email"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string()),
-            email_verified: BrokeredUserInfo::email_verified_claim(&json["email_verified"]),
+            email_verified: json
+                .get(email_verified_claim)
+                .and_then(BrokeredUserInfo::email_verified_claim),
             name: json["name"].as_str().map(|s| s.to_string()),
             given_name: json["given_name"]
                 .as_str()
@@ -378,13 +393,21 @@ impl OAuthClient for ReqwestOAuthClient {
             user_info.claims = UpstreamClaims::new(map);
         }
 
-        if user_info.email_verified.is_none()
+        let should_fetch_github_emails = match custom_email_verified_claim {
+            None => user_info.email_verified.is_none(),
+            Some(_) => user_info.email.is_none(),
+        };
+        if should_fetch_github_emails
             && let Some(emails_url) = github_emails_url(userinfo_url, provider_id)
             && let Some(emails) = self.fetch_github_emails(&emails_url, access_token).await
         {
             let (email, email_verified) = resolve_github_email(user_info.email, emails);
             user_info.email = email;
-            user_info.email_verified = email_verified;
+            user_info.email_verified = if custom_email_verified_claim.is_none() {
+                email_verified
+            } else {
+                None
+            };
         }
 
         Ok(user_info)
@@ -499,7 +522,12 @@ mod tests {
         let client = ReqwestOAuthClient::new(PrivateEndpoints::from_allowed(false));
 
         let error = client
-            .fetch_userinfo("http://127.0.0.1:1/userinfo", "unused-access-token", None)
+            .fetch_userinfo(
+                "http://127.0.0.1:1/userinfo",
+                "unused-access-token",
+                None,
+                None,
+            )
             .await
             .expect_err("a userinfo endpoint on loopback must be refused");
 
@@ -666,7 +694,12 @@ mod tests {
 
         let client = ReqwestOAuthClient::new(PrivateEndpoints::from_allowed(true));
         let user_info = client
-            .fetch_userinfo(&format!("http://{addr}/user"), "gh-token", Some("github"))
+            .fetch_userinfo(
+                &format!("http://{addr}/user"),
+                "gh-token",
+                Some("github"),
+                None,
+            )
             .await
             .unwrap();
 
@@ -692,12 +725,200 @@ mod tests {
 
         let client = ReqwestOAuthClient::new(PrivateEndpoints::from_allowed(true));
         let user_info = client
-            .fetch_userinfo(&format!("http://{addr}/user"), "gh-token", Some("github"))
+            .fetch_userinfo(
+                &format!("http://{addr}/user"),
+                "gh-token",
+                Some("github"),
+                None,
+            )
             .await
             .unwrap();
 
         assert_eq!(user_info.subject, "42");
         assert_eq!(user_info.email.as_deref(), Some("octocat@github.com"));
         assert_eq!(user_info.email_verified, None);
+    }
+
+    #[tokio::test]
+    async fn fetch_userinfo_does_not_let_github_emails_fallback_bypass_custom_email_verified_claim()
+    {
+        let client = ReqwestOAuthClient::new(PrivateEndpoints::from_allowed(true));
+
+        // Private profile email: /user/emails may backfill the email address, but
+        // must never populate email_verified when a custom claim is configured.
+        let private_addr = spawn_mock_github_server(
+            r#"{"id":42,"login":"octocat","email":null,"name":"Monalisa Octocat"}"#,
+            "200 OK",
+            r#"[{"email":"octocat@github.com","primary":true,"verified":true,"visibility":"private"}]"#,
+        )
+        .await;
+
+        let private_info = client
+            .fetch_userinfo(
+                &format!("http://{private_addr}/user"),
+                "gh-token",
+                Some("github"),
+                Some("xms_edov"),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(private_info.subject, "42");
+        assert_eq!(private_info.email.as_deref(), Some("octocat@github.com"));
+        assert_eq!(private_info.email_verified, None);
+
+        // Public profile email with missing custom claim: must not fall back to /user/emails.
+        let public_addr = spawn_mock_github_server(
+            r#"{"id":42,"login":"octocat","email":"octocat@github.com"}"#,
+            "200 OK",
+            r#"[{"email":"octocat@github.com","primary":true,"verified":true,"visibility":"public"}]"#,
+        )
+        .await;
+
+        let public_info = client
+            .fetch_userinfo(
+                &format!("http://{public_addr}/user"),
+                "gh-token",
+                Some("github"),
+                Some("xms_edov"),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(public_info.subject, "42");
+        assert_eq!(public_info.email.as_deref(), Some("octocat@github.com"));
+        assert_eq!(public_info.email_verified, None);
+
+        // Private profile email with custom claim already present (e.g. a boolean field
+        // such as `site_admin` or a custom verification flag): /user/emails must still
+        // backfill the missing address, while clearing `email_verified` so the custom
+        // claim does not attest to a fallback address it never described.
+        let private_with_claim_addr = spawn_mock_github_server(
+            r#"{"id":42,"login":"octocat","email":null,"site_admin":true}"#,
+            "200 OK",
+            r#"[{"email":"octocat@github.com","primary":true,"verified":true,"visibility":"private"}]"#,
+        )
+        .await;
+
+        let private_with_claim_info = client
+            .fetch_userinfo(
+                &format!("http://{private_with_claim_addr}/user"),
+                "gh-token",
+                Some("github"),
+                Some("site_admin"),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(private_with_claim_info.subject, "42");
+        assert_eq!(
+            private_with_claim_info.email.as_deref(),
+            Some("octocat@github.com")
+        );
+        assert_eq!(private_with_claim_info.email_verified, None);
+    }
+
+    async fn spawn_mock_userinfo_server(body: String) -> SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        });
+
+        addr
+    }
+
+    #[tokio::test]
+    async fn fetch_userinfo_reads_configured_email_verified_claim() {
+        let client = ReqwestOAuthClient::new(PrivateEndpoints::from_allowed(true));
+
+        let cases = [
+            (
+                r#"{"sub":"42","email":"jane@example.com","email_verified":true}"#,
+                None,
+                Some(true),
+            ),
+            (
+                r#"{"sub":"42","email":"jane@example.com","xms_edov":true}"#,
+                None,
+                None,
+            ),
+            (
+                r#"{"sub":"42","email":"jane@example.com","xms_edov":true}"#,
+                Some("xms_edov"),
+                Some(true),
+            ),
+            (
+                r#"{"sub":"42","email":"jane@example.com","xms_edov":"true"}"#,
+                Some("xms_edov"),
+                Some(true),
+            ),
+            (
+                r#"{"sub":"42","email":"jane@example.com","email_verified":true,"xms_edov":false}"#,
+                Some("xms_edov"),
+                Some(false),
+            ),
+            (
+                r#"{"sub":"42","email":"jane@example.com","email_verified":true}"#,
+                Some("xms_edov"),
+                None,
+            ),
+        ];
+
+        for (body, claim, expected) in cases {
+            let addr = spawn_mock_userinfo_server(body.to_string()).await;
+            let user_info = client
+                .fetch_userinfo(
+                    &format!("http://{addr}/userinfo"),
+                    "access-token",
+                    Some("oidc"),
+                    claim,
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(user_info.subject, "42");
+            assert!(!user_info.subject_from_fallback);
+            assert_eq!(user_info.email.as_deref(), Some("jane@example.com"));
+            assert_eq!(
+                user_info.email_verified, expected,
+                "body={body} claim={claim:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_userinfo_marks_oauth_id_fallback_subject() {
+        let client = ReqwestOAuthClient::new(PrivateEndpoints::from_allowed(true));
+        let addr = spawn_mock_userinfo_server(
+            r#"{"id":42,"email":"jane@example.com","email_verified":true}"#.to_string(),
+        )
+        .await;
+
+        let user_info = client
+            .fetch_userinfo(
+                &format!("http://{addr}/userinfo"),
+                "access-token",
+                Some("oidc"),
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(user_info.subject, "42");
+        assert!(user_info.subject_from_fallback);
     }
 }

@@ -95,6 +95,24 @@ pub struct UpdateIdentityProviderValidator {
 
     #[serde(default)]
     pub use_pkce: Option<bool>,
+
+    /// Claim name used to check upstream email verification. Absent keeps the
+    /// current value, `null` or empty resets it to the default (`email_verified`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_field"
+    )]
+    #[schema(value_type = Option<String>)]
+    pub email_verified_claim: Option<Option<String>>,
+}
+
+fn deserialize_optional_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema, PartialEq)]
@@ -168,5 +186,55 @@ impl From<IdentityProviderListParams> for IdentityProviderFilter {
             health: params.health,
             created: DateRange::new(params.created_from, params.created_to),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ferriskey_core::domain::abyss::identity_provider::IdentityProviderConfigPatch;
+    use serde_json::json;
+
+    use super::UpdateIdentityProviderValidator;
+
+    #[test]
+    fn update_validator_handles_omitted_null_and_value_for_email_verified_claim() {
+        let stored = json!({
+            "client_id": "ferriskey",
+            "client_secret": "s3cr3t",
+            "authorization_url": "https://idp.example/auth",
+            "token_url": "https://idp.example/token",
+            "email_verified_claim": "xms_edov"
+        });
+
+        let omitted: UpdateIdentityProviderValidator = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(omitted.email_verified_claim, None);
+        let omitted_patch = IdentityProviderConfigPatch {
+            email_verified_claim: omitted.email_verified_claim,
+            ..Default::default()
+        };
+        assert_eq!(omitted_patch.apply(&stored).unwrap(), None);
+
+        let reset_null: UpdateIdentityProviderValidator =
+            serde_json::from_value(json!({ "email_verified_claim": null })).unwrap();
+        assert_eq!(reset_null.email_verified_claim, Some(None));
+        let reset_patch = IdentityProviderConfigPatch {
+            email_verified_claim: reset_null.email_verified_claim,
+            ..Default::default()
+        };
+        let cleared = reset_patch.apply(&stored).unwrap().unwrap();
+        assert_eq!(cleared.get("email_verified_claim"), None);
+
+        let updated: UpdateIdentityProviderValidator =
+            serde_json::from_value(json!({ "email_verified_claim": "verified_email" })).unwrap();
+        assert_eq!(
+            updated.email_verified_claim,
+            Some(Some("verified_email".to_string()))
+        );
+        let updated_patch = IdentityProviderConfigPatch {
+            email_verified_claim: updated.email_verified_claim,
+            ..Default::default()
+        };
+        let replaced = updated_patch.apply(&stored).unwrap().unwrap();
+        assert_eq!(replaced["email_verified_claim"], json!("verified_email"));
     }
 }

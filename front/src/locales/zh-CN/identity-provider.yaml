@@ -279,6 +279,9 @@ detail:
   userinfo_url:
     label: Userinfo URL
     description: 留空则仅从 ID 令牌读取声明。
+  email_verified_claim:
+    label: 邮箱验证声明
+    description: 在 userinfo 响应中，以及已配置 Issuer 和 JWKS URL 时的 ID 令牌中用于检查邮箱验证状态的声明名称（默认为 email_verified）。请仅配置能够证明个人邮箱所有权的声明，而非仅证明域名验证的声明。
   scopes:
     label: 作用域
     description: 每次授权时都会请求。
@@ -440,3 +443,5 @@ validation:
   client_secret_required: 客户端密钥为必填项
   url_invalid: 必须是有效的 URL
   url_required: 此端点为必填项
+  email_verified_claim_invalid: 声明名称不能包含空白字符或控制字符
+  email_verified_claim_too_long: 声明名称不能超过 255 字节
