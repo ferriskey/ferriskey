@@ -364,16 +364,22 @@ where
             patch: input.patch,
         };
 
+        let stored_config = provider.get().config.to_raw_json();
+        let was_usable = provider.get().enabled
+            && !provider.get().link_only
+            && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                &stored_config,
+            );
         let next_enabled = request.enabled.unwrap_or(provider.get().enabled);
         let next_link_only = request.link_only.unwrap_or(provider.get().link_only);
-        let stored_config = provider.get().config.to_raw_json();
         let resolved_config = request.resolve_config(&stored_config)?;
         let effective_config = resolved_config.as_ref().unwrap_or(&stored_config);
-        let next_config_usable =
-            crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+        let next_usable = next_enabled
+            && !next_link_only
+            && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
                 effective_config,
             );
-        if !next_enabled || next_link_only || !next_config_usable {
+        if was_usable && !next_usable {
             self.ensure_password_login_retains_identity_provider(&scope, provider.get())
                 .await?;
         }
