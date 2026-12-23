@@ -29,6 +29,7 @@ pub use super::device_auth_sessions::Entity as DeviceAuthSessions;
 pub use super::device_sessions::Entity as DeviceSessions;
 pub use super::email_templates::Entity as EmailTemplates;
 pub use super::email_verification_tokens::Entity as EmailVerificationTokens;
+pub use super::external_assertion_jtis::Entity as ExternalAssertionJtis;
 pub use super::identity_provider_links::Entity as IdentityProviderLinks;
 pub use super::identity_provider_mapper_grants::Entity as IdentityProviderMapperGrants;
 pub use super::identity_provider_mappers::Entity as IdentityProviderMappers;
