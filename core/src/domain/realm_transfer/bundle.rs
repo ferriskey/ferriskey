@@ -41,6 +41,7 @@ pub const BUNDLE_TABLES: &[&str] = &[
     "token_exchange_policies",
     "realm_resource_owners",
     "users",
+    "user_failed_login_sources",
     "credentials",
     "user_required_actions",
     "user_attributes",

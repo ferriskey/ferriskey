@@ -159,6 +159,10 @@ pub(super) const TABLES: &[TableSpec] = &[
          AND ({a}.federation_provider_id IS NULL OR {a}.federation_provider_id IN (SELECT id FROM user_federation_providers WHERE realm_id = {realm}))",
     ),
     TableSpec::new(
+        "user_failed_login_sources",
+        "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm})",
+    ),
+    TableSpec::new(
         "credentials",
         "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm})",
     ),
@@ -312,7 +316,6 @@ pub(super) const NOT_EXPORTED: &[&str] = &[
     "compass_flow_steps",
     "client_assertion_jtis",
     "pushed_authorization_requests",
-    "user_failed_login_sources",
 ];
 
 #[derive(Debug)]
