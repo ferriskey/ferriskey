@@ -431,6 +431,14 @@ pub trait SsoSessionPort: Send + Sync {
         client_id: Option<Uuid>,
         factors: Vec<FactorUse>,
     ) -> impl Future<Output = Result<OpenedSsoSession, CoreError>> + Send;
+
+    /// Best-effort cleanup for a newly opened SSO session when finalization fails
+    /// before the session cookie is returned to the caller.
+    fn revoke_opened_session(
+        &self,
+        scope: &RealmScope,
+        session_id: Uuid,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
 pub struct AdmitLoginInput {

@@ -206,11 +206,6 @@ where
                 }
             };
 
-        // Invalidate any previous active execute-actions link for this user.
-        self.action_token_repository
-            .delete_all_by_user_id(target_user.id)
-            .await?;
-
         let now = Utc::now();
         let expires_at = now + Duration::seconds(lifespan_seconds as i64);
         let token_id = generate_uuid_v7();
@@ -234,8 +229,6 @@ where
             completed_at: None,
         };
 
-        self.action_token_repository.create(&action_token).await?;
-
         let queued = QueuedLoginMail::new(
             LoginMailKind::RequiredActions,
             scope.id(),
@@ -249,13 +242,11 @@ where
         )
         .with_actions(actions.clone());
 
-        if let Err(err) = self.login_mail_outbox.enqueue(&queued).await {
-            let _ = self
-                .action_token_repository
-                .delete_by_token_id(token_id)
-                .await;
-            return Err(err);
-        }
+        // Atomically replace any previous active link, insert the replacement token,
+        // and enqueue the mail so a failure preserves the recipient's existing link.
+        self.login_mail_outbox
+            .enqueue_action_email(&action_token, &queued)
+            .await?;
 
         let actor_type = match identity {
             Identity::User(_) => ActorType::Admin,

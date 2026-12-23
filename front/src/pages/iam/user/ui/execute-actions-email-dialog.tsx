@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { AlertTriangle, Check, Mail } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -83,6 +83,11 @@ export default function ExecuteActionsEmailDialog({
   const [selectedClientUuid, setSelectedClientUuid] = useState<string>(NO_CLIENT)
   const [redirectUri, setRedirectUri] = useState('')
   const [lifespanSeconds, setLifespanSeconds] = useState<number | null>(null)
+  const dialogSessionRef = useRef(0)
+
+  useEffect(() => {
+    dialogSessionRef.current += 1
+  }, [open])
 
   if (open !== wasOpen) {
     setWasOpen(open)
@@ -160,6 +165,8 @@ export default function ExecuteActionsEmailDialog({
     event.preventDefault()
     if (!canSubmit) return
 
+    const requestSession = dialogSessionRef.current
+
     sendEmail(
       {
         path: {
@@ -180,7 +187,9 @@ export default function ExecuteActionsEmailDialog({
               email: user.email ?? user.username,
             })
           )
-          onOpenChange(false)
+          if (dialogSessionRef.current === requestSession) {
+            onOpenChange(false)
+          }
         },
         onError: (error) => {
           toast.error(
