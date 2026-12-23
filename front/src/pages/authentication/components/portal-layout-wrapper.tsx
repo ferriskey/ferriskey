@@ -414,14 +414,21 @@ export function PortalLayoutWrapper({
     //
     // Keep the outer `<div style={pageSurface}>`, two leading placeholder slots
     // (matching `responsiveStyle` and `buttonInteractionStyle` in the fallback
-    // branch), and wrapper `<div>` at identical tree positions so transitioning
-    // to the React fallback never unmounts/remounts `children` (which would
-    // re-trigger mount-time query retries if `login-settings` errored).
+    // branch), and wrapper `<div>` at identical tree positions for `login` so
+    // transitioning to the React fallback never unmounts/remounts
+    // `PageLoginFeature` (which would re-trigger mount-time query retries if
+    // `login-settings` errored). Non-login pages keep distinct keys so visible
+    // fallback controls (such as `autoFocus` on `device_verify`) still mount
+    // when revealed.
     return (
       <div style={pageSurface}>
         {null}
         {null}
-        <div aria-hidden style={HIDDEN_BOOTSTRAP_STYLE}>
+        <div
+          key={pageType === 'login' ? 'login-fallback' : 'loading-bootstrap'}
+          aria-hidden
+          style={HIDDEN_BOOTSTRAP_STYLE}
+        >
           {children}
         </div>
       </div>
@@ -555,7 +562,12 @@ export function PortalLayoutWrapper({
       <div style={pageSurface}>
         {responsiveStyle}
         {buttonInteractionStyle}
-        <div style={VISIBLE_FALLBACK_STYLE}>{children}</div>
+        <div
+          key={pageType === 'login' ? 'login-fallback' : 'visible-fallback'}
+          style={VISIBLE_FALLBACK_STYLE}
+        >
+          {children}
+        </div>
       </div>
     )
   }
