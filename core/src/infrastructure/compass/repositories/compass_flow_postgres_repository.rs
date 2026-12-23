@@ -45,6 +45,19 @@ impl SortColumn<compass_flows::Entity> for FlowSortField {
     }
 }
 
+const ERROR_CODE_MAX_CHARS: usize = 100;
+
+fn fit_error_code(code: &str) -> String {
+    escape_nul(code)
+        .chars()
+        .take(ERROR_CODE_MAX_CHARS)
+        .collect()
+}
+
+fn escape_nul(text: &str) -> String {
+    text.replace('\0', "\\0")
+}
+
 fn listing_select(realm_id: Uuid, filter: &FlowFilter) -> Select<compass_flows::Entity> {
     use compass_flows::Column;
 
@@ -139,11 +152,13 @@ impl CompassFlowRepository for PostgresCompassFlowRepository {
             .collect();
         let step_statuses: Vec<String> = steps.iter().map(|step| step.status.to_string()).collect();
         let step_durations: Vec<Option<i64>> = steps.iter().map(|step| step.duration_ms).collect();
-        let step_error_codes: Vec<Option<String>> =
-            steps.iter().map(|step| step.error_code.clone()).collect();
+        let step_error_codes: Vec<Option<String>> = steps
+            .iter()
+            .map(|step| step.error_code.as_deref().map(fit_error_code))
+            .collect();
         let step_error_messages: Vec<Option<String>> = steps
             .iter()
-            .map(|step| step.error_message.clone())
+            .map(|step| step.error_message.as_deref().map(escape_nul))
             .collect();
         let step_details: Vec<Option<serde_json::Value>> =
             steps.iter().map(|step| step.details.clone()).collect();
@@ -511,7 +526,17 @@ mod tests {
     use sea_orm::{DbBackend, QueryTrait};
     use uuid::Uuid;
 
-    use super::listing_select;
+    use super::{escape_nul, fit_error_code, listing_select};
+
+    #[test]
+    fn a_nul_is_escaped_and_other_text_is_kept() {
+        assert_eq!(
+            escape_nul("invalid scope: bad\0scope"),
+            "invalid scope: bad\\0scope"
+        );
+        assert_eq!(escape_nul("unauthorized_client"), "unauthorized_client");
+        assert_eq!(fit_error_code("a\0b"), "a\\0b");
+    }
 
     fn sql(filter: &FlowFilter) -> String {
         listing_select(Uuid::nil(), filter)
@@ -659,7 +684,7 @@ mod db_tests {
     use sqlx::Executor as _;
     use uuid::Uuid;
 
-    use super::PostgresCompassFlowRepository;
+    use super::{ERROR_CODE_MAX_CHARS, PostgresCompassFlowRepository};
     use crate::infrastructure::compass::repositories::PostgresCompassFlowStepRepository;
 
     struct Fixture {
@@ -903,6 +928,104 @@ mod db_tests {
                 .expect("read the orphan steps")
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn an_error_code_longer_than_its_column_does_not_lose_the_batch() {
+        let fixture = setup().await;
+        let flow_id = started_flow(&fixture).await;
+        let other_flow_id = started_flow(&fixture).await;
+        let long_code = "é".repeat(ERROR_CODE_MAX_CHARS + 5);
+
+        fixture
+            .flows
+            .write_batch(
+                vec![
+                    step(
+                        &flow_id,
+                        FlowStepName::TokenExchange,
+                        StepOutcome::failure(long_code.clone()),
+                    ),
+                    step(
+                        &other_flow_id,
+                        FlowStepName::Authorize,
+                        StepOutcome::success(),
+                    ),
+                ],
+                vec![completion(other_flow_id.0, FlowStatus::Success, None)],
+            )
+            .await
+            .expect("a long error code must not fail the batch");
+
+        let stored_steps = fixture
+            .steps
+            .get_steps_for_flow(flow_id.0)
+            .await
+            .expect("read the steps");
+        assert_eq!(stored_steps.len(), 1);
+        assert_eq!(
+            stored_steps[0].error_code.as_deref(),
+            Some("é".repeat(ERROR_CODE_MAX_CHARS).as_str())
+        );
+        let other = fixture
+            .flows
+            .get_flow_by_id(other_flow_id.0)
+            .await
+            .expect("read the other flow")
+            .expect("the other flow exists")
+            .across_realms();
+        assert_eq!(other.status, FlowStatus::Success);
+        assert_eq!(other.steps.len(), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_message_with_a_nul_does_not_lose_the_batch() {
+        let fixture = setup().await;
+        let flow_id = started_flow(&fixture).await;
+        let other_flow_id = started_flow(&fixture).await;
+
+        fixture
+            .flows
+            .write_batch(
+                vec![
+                    step(
+                        &flow_id,
+                        FlowStepName::TokenExchange,
+                        StepOutcome::failure("invalid_scope")
+                            .with_message(Some("invalid scope: bad\0scope".to_string())),
+                    ),
+                    step(
+                        &other_flow_id,
+                        FlowStepName::Authorize,
+                        StepOutcome::success(),
+                    ),
+                ],
+                vec![completion(other_flow_id.0, FlowStatus::Success, None)],
+            )
+            .await
+            .expect("a nul in a message must not fail the batch");
+
+        let stored_steps = fixture
+            .steps
+            .get_steps_for_flow(flow_id.0)
+            .await
+            .expect("read the steps");
+        assert_eq!(stored_steps.len(), 1);
+        assert_eq!(
+            stored_steps[0].error_message.as_deref(),
+            Some("invalid scope: bad\\0scope")
+        );
+        let other = fixture
+            .flows
+            .get_flow_by_id(other_flow_id.0)
+            .await
+            .expect("read the other flow")
+            .expect("the other flow exists")
+            .across_realms();
+        assert_eq!(other.status, FlowStatus::Success);
+        assert_eq!(other.steps.len(), 1);
     }
 
     #[tokio::test]

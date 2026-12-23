@@ -289,6 +289,57 @@ fn a_client_credentials_grant_refused_by_a_rule_leaves_a_failed_flow() {
     });
 }
 
+async fn failed_steps(app: &TestApp, client: &CreatedClient) -> Vec<(String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT s.error_code, s.error_message FROM compass_flow_steps s \
+         JOIN compass_flows f ON f.id = s.flow_id \
+         WHERE f.client_id = $1 AND s.status = 'failure'",
+    )
+    .bind(&client.client_id)
+    .fetch_all(&app.pool)
+    .await
+    .expect("read compass steps")
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn a_grant_refused_for_unbound_tokens_keeps_its_failed_step() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = mtls_app();
+        sqlx::query("UPDATE realm_settings SET compass_enabled = true WHERE realm_id = $1")
+            .bind(app.realm_id)
+            .execute(&app.pool)
+            .await
+            .expect("enable compass");
+        let server = app.server_reached_from(TRUSTED_PROXY);
+        let unbound = create_client(&server, app, json!({})).await;
+
+        with_rules(app, &server, json!({ BOUND_TOKENS: true })).await;
+        let refused = secret_credentials(&server, app, &unbound).await;
+        with_rules(app, &server, json!({})).await;
+        assert_eq!(error_of(&refused), "unauthorized_client");
+
+        let mut steps = Vec::new();
+        for _ in 0..40 {
+            steps = failed_steps(app, &unbound).await;
+            if !steps.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert_eq!(steps.len(), 1, "the refused grant keeps its failed step");
+        let (code, message) = &steps[0];
+        assert_eq!(code, "unauthorized_client");
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|message| message.contains("certificate-bound access tokens")),
+            "{message:?}"
+        );
+    });
+}
+
 #[test]
 #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
 fn spec_2133_2_a_realm_can_require_certificate_bound_tokens() {

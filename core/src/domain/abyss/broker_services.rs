@@ -1172,9 +1172,9 @@ where
                 self.flow_recorder.record_step(
                     flow_id.clone(),
                     FlowStepName::IdpCallback,
-                    StepOutcome::failure(format!("{:?}", e))
+                    StepOutcome::refused(&e)
                         .with_duration(duration)
-                        .with_message(idp_error),
+                        .with_message(idp_error.or_else(|| Some(e.to_string()))),
                 );
                 self.flow_recorder
                     .complete_flow(flow_id, FlowStatus::Failure, duration, None);

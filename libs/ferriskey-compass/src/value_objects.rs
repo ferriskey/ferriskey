@@ -1,4 +1,5 @@
 use chrono::{DateTime, NaiveDate, Utc};
+use ferriskey_domain::common::app_errors::CoreError;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -90,6 +91,10 @@ impl StepOutcome {
         }
     }
 
+    pub fn refused(error: &CoreError) -> Self {
+        Self::failure(error.reason()).with_message(Some(error.to_string()))
+    }
+
     pub fn skipped() -> Self {
         Self {
             status: StepStatus::Skipped,
@@ -143,6 +148,20 @@ mod tests {
         assert_eq!(outcome.error_code, Some("boom".to_string()));
         assert_eq!(outcome.error_message, None);
         assert_eq!(outcome.details, None);
+    }
+
+    #[test]
+    fn refused_keeps_the_reason_as_code_and_the_text_as_message() {
+        let error = CoreError::UnauthorizedClient(
+            "this realm requires confidential clients to receive certificate-bound access tokens"
+                .to_string(),
+        );
+
+        let outcome = StepOutcome::refused(&error);
+
+        assert_eq!(outcome.status, StepStatus::Failure);
+        assert_eq!(outcome.error_code.as_deref(), Some("unauthorized_client"));
+        assert_eq!(outcome.error_message, Some(error.to_string()));
     }
 
     #[test]
