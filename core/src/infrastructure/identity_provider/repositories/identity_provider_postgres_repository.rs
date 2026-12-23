@@ -28,6 +28,23 @@ use crate::infrastructure::sealed_json::{open_field, seal_field};
 pub const IDENTITY_PROVIDER_SECRET_PURPOSE: &str = "identity_providers.config.client_secret";
 const CLIENT_SECRET_POINTER: &str = "/client_secret";
 
+pub(crate) fn open_identity_provider_config(
+    cipher: &SecretCipher,
+    id: Uuid,
+    mut config: serde_json::Value,
+) -> Result<serde_json::Value, CoreError> {
+    open_field(
+        cipher,
+        IDENTITY_PROVIDER_SECRET_PURPOSE,
+        id,
+        &mut config,
+        CLIENT_SECRET_POINTER,
+    )
+    .map_err(|error| CoreError::Configuration(error.to_string()))?;
+
+    Ok(config)
+}
+
 impl SortColumn<IdentityProviderEntity> for IdentityProviderSortField {
     fn column(&self) -> Column {
         match self {
@@ -136,18 +153,9 @@ impl PostgresIdentityProviderRepository {
     fn opened_config(
         &self,
         id: Uuid,
-        mut config: serde_json::Value,
+        config: serde_json::Value,
     ) -> Result<serde_json::Value, CoreError> {
-        open_field(
-            &self.cipher,
-            IDENTITY_PROVIDER_SECRET_PURPOSE,
-            id,
-            &mut config,
-            CLIENT_SECRET_POINTER,
-        )
-        .map_err(|error| CoreError::Configuration(error.to_string()))?;
-
-        Ok(config)
+        open_identity_provider_config(&self.cipher, id, config)
     }
 
     fn provider_of(&self, mut model: Model) -> Result<IdentityProvider, CoreError> {
@@ -301,6 +309,22 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
         let provider_id: Uuid = provider.get().id.into();
         let realm_id: Uuid = provider.get().realm_id.into();
 
+        // Lock realm_settings before reading identity_providers to enforce the
+        // same lock order (realm_settings -> identity_providers) as delete and
+        // update_realm_setting, preventing stale reads under concurrency.
+        let settings = crate::entity::realm_settings::Entity::find()
+            .filter(crate::entity::realm_settings::Column::RealmId.eq(realm_id))
+            .lock_exclusive()
+            .one(&txn)
+            .await
+            .map_err(|e| {
+                tracing::error!(
+                    "Failed to lock realm settings for identity provider update: {}",
+                    e
+                );
+                CoreError::InternalServerError
+            })?;
+
         let existing = IdentityProviderEntity::find()
             .filter(Column::Id.eq(provider_id))
             .one(&txn)
@@ -322,44 +346,37 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
                 effective_config,
             );
 
-        if existing.enabled && !next_usable {
-            let settings = crate::entity::realm_settings::Entity::find()
-                .filter(crate::entity::realm_settings::Column::RealmId.eq(realm_id))
-                .lock_exclusive()
-                .one(&txn)
+        if existing.enabled
+            && !next_usable
+            && settings.as_ref().is_some_and(|s| !s.password_login_enabled)
+        {
+            let other_enabled = IdentityProviderEntity::find()
+                .filter(Column::RealmId.eq(realm_id))
+                .filter(Column::Enabled.eq(true))
+                .filter(Column::LinkOnly.eq(false))
+                .filter(Column::Id.ne(provider_id))
+                .all(&txn)
                 .await
                 .map_err(|e| {
                     tracing::error!(
-                        "Failed to lock realm settings for identity provider update: {}",
+                        "Failed to query remaining enabled identity providers: {}",
                         e
                     );
                     CoreError::InternalServerError
                 })?;
 
-            if settings.as_ref().is_some_and(|s| !s.password_login_enabled) {
-                let other_enabled = IdentityProviderEntity::find()
-                    .filter(Column::RealmId.eq(realm_id))
-                    .filter(Column::Enabled.eq(true))
-                    .filter(Column::LinkOnly.eq(false))
-                    .filter(Column::Id.ne(provider_id))
-                    .all(&txn)
-                    .await
-                    .map_err(|e| {
-                        tracing::error!(
-                            "Failed to query remaining enabled identity providers: {}",
-                            e
-                        );
-                        CoreError::InternalServerError
-                    })?;
-
-                let another_usable = other_enabled.iter().any(|p| {
-                    crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
-                        &p.config,
-                    )
-                });
-                if !another_usable {
-                    return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
+            let mut another_usable = false;
+            for other in other_enabled {
+                let opened = self.opened_config(other.id, other.config)?;
+                if crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                    &opened,
+                ) {
+                    another_usable = true;
+                    break;
                 }
+            }
+            if !another_usable {
+                return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
             }
         }
 
@@ -469,11 +486,16 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
                     CoreError::InternalServerError
                 })?;
 
-            let another_usable = other_enabled.iter().any(|p| {
-                crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
-                    &p.config,
-                )
-            });
+            let mut another_usable = false;
+            for other in other_enabled {
+                let opened = self.opened_config(other.id, other.config)?;
+                if crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                    &opened,
+                ) {
+                    another_usable = true;
+                    break;
+                }
+            }
             if !another_usable {
                 return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
             }

@@ -65,6 +65,10 @@ general:
     confirm_description: 'Cela supprimera définitivement le realm « {{name}} » et toutes ses données, y compris les utilisateurs, les clients et les rôles.'
 
 login:
+  error:
+    title: Échec du chargement des paramètres de connexion
+    description: La console n'a pas pu lire les paramètres de connexion de ce realm.
+    retry: Réessayer
   password_login:
     title: Connexion par mot de passe
     description: Imposer l'authentification unique aux comptes ordinaires et conserver si besoin un rôle d'urgence autorisé à utiliser un mot de passe.

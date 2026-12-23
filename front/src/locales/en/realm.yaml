@@ -60,6 +60,10 @@ general:
     confirm_description: 'This will permanently delete the realm "{{name}}" and all its data including users, clients, and roles.'
 
 login:
+  error:
+    title: Failed to load login settings
+    description: The console could not read the login settings of this realm.
+    retry: Retry
   password_login:
     title: Password login
     description: Require single sign-on for regular accounts and optionally keep a break-glass role for password sign-in.

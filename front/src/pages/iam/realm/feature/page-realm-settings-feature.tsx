@@ -140,7 +140,12 @@ export default function PageRealmSettingsFeature() {
   const realm = realm_name ?? 'master'
 
   const { data: realmData, isLoading: realmLoading } = useGetRealm({ realm })
-  const { data: loginSettings } = useGetLoginSettings({ realm })
+  const {
+    data: loginSettings,
+    isLoading: loginSettingsLoading,
+    isError: loginSettingsError,
+    refetch: refetchLoginSettings,
+  } = useGetLoginSettings({ realm })
   const {
     data: policyData,
     isLoading: policyLoading,
@@ -234,11 +239,16 @@ export default function PageRealmSettingsFeature() {
     pristineLogin
   )
 
-  const { count: enabledIdpCount, isLoading: enabledIdpLoading } = useIdentityProviderCount({
+  const {
+    count: enabledIdpCount,
+    isLoading: enabledIdpLoading,
+    isError: enabledIdpError,
+  } = useIdentityProviderCount({
     realm,
     filter: { enabled: true },
   })
-  const hasEnabledIdentityProvider = enabledIdpLoading || enabledIdpCount > 0
+  const hasEnabledIdentityProvider =
+    enabledIdpLoading || enabledIdpError || enabledIdpCount > 0
 
   const exemptRoleId = login.value.passwordLoginExemptRoleId
   const {
@@ -612,6 +622,9 @@ export default function PageRealmSettingsFeature() {
       signingAlgorithm={settings?.default_signing_algorithm ?? SigningAlgorithm.RS256}
       isMaster={realm_name === 'master'}
       login={login.value}
+      loginLoading={loginSettingsLoading}
+      loginFailed={loginSettingsError || !loginSettings}
+      onRetryLoginSettings={() => void refetchLoginSettings()}
       loginAliasesError={loginAliasesError}
       hasEnabledIdentityProvider={hasEnabledIdentityProvider}
       exemptRoleHasNoUsers={exemptRoleHasNoUsers}
