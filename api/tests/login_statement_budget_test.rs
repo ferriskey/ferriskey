@@ -436,12 +436,22 @@ fn a_login_stays_within_its_statement_budget() {
             .expect("refresh token")
             .to_string();
 
+        // The preceding successful password grant cleared the failed attempt
+        // recorded by the wrong-password step above and invalidated the user's
+        // cached snapshot; warm the refresh path before measuring steady state.
+        let warm = refresh(&server, app, &client.client_id, None, &refresh_token).await;
+        assert_eq!(warm.status_code(), 200, "{}", warm.text());
+        let warm_refresh_token = warm.json::<Value>()["refresh_token"]
+            .as_str()
+            .expect("warm refresh token")
+            .to_string();
+
         let (refreshed, statements) = capture(refresh(
             &server,
             app,
             &client.client_id,
             None,
-            &refresh_token,
+            &warm_refresh_token,
         ))
         .await;
         assert_eq!(refreshed.status_code(), 200, "{}", refreshed.text());

@@ -1356,10 +1356,20 @@ where
 
         // 11. Reset failed login attempt counter after successful broker authentication
         // (preserves escalation history via `reset_failed_login_attempts`).
-        if user.needs_lockout_reset() {
-            self.user_repository
+        // The SSO session is already open and the one-time broker session has been
+        // deleted, so treat a counter-reset failure as non-fatal rather than discarding
+        // the completed login.
+        if user.needs_lockout_reset()
+            && let Err(err) = self
+                .user_repository
                 .reset_failed_login_attempts(user.id)
-                .await?;
+                .await
+        {
+            warn!(
+                user_id = %user.id,
+                error = ?err,
+                "Failed to reset failed login attempts after broker authentication"
+            );
         }
 
         // 12. Build redirect URL back to client
