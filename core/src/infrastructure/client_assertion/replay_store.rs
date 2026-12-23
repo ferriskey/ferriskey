@@ -10,13 +10,13 @@ const RECORD_LOCAL_CLIENT: &str = "INSERT INTO client_assertion_jtis (client_id,
      VALUES ($1, $2, $3)
      ON CONFLICT (client_id, jti) DO UPDATE
         SET expires_at = EXCLUDED.expires_at
-        WHERE client_assertion_jtis.expires_at < now()";
+        WHERE client_assertion_jtis.expires_at < $4";
 
 const RECORD_EXTERNAL: &str = "INSERT INTO external_assertion_jtis (issuer, jti, expires_at)
      VALUES ($1, $2, $3)
      ON CONFLICT (issuer, jti) DO UPDATE
         SET expires_at = EXCLUDED.expires_at
-        WHERE external_assertion_jtis.expires_at < now()";
+        WHERE external_assertion_jtis.expires_at < $4";
 
 const PURGE_LOCAL_CLIENTS: &str = "DELETE FROM client_assertion_jtis
      WHERE ctid IN (
@@ -75,7 +75,7 @@ impl ClientAssertionReplayStore for PostgresClientAssertionReplayStore {
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 sql,
-                [issuer, jti.into(), expires_at.into()],
+                [issuer, jti.into(), expires_at.into(), Utc::now().into()],
             ))
             .await
             .map_err(|error| {
