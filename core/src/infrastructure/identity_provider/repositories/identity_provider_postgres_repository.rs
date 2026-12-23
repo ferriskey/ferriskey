@@ -336,6 +336,11 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
             .ok_or(CoreError::ProviderNotFound)?;
 
         let stored_config = self.opened_config(existing.id, existing.config.clone())?;
+        let was_usable = existing.enabled
+            && !existing.link_only
+            && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                &stored_config,
+            );
         let next_config_plain = request.resolve_config(&stored_config)?;
         let effective_config = next_config_plain.as_ref().unwrap_or(&stored_config);
         let next_enabled = request.enabled.unwrap_or(existing.enabled);
@@ -346,7 +351,7 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
                 effective_config,
             );
 
-        if existing.enabled
+        if was_usable
             && !next_usable
             && settings.as_ref().is_some_and(|s| !s.password_login_enabled)
         {
