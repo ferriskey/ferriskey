@@ -176,7 +176,6 @@ where
                 name,
                 client_id: client_id.to_string(),
                 secret: None,
-                secret_expires_at: None,
                 secret_lifetime_secs: None,
                 enabled: true,
                 protocol: AuthProtocol::OpenIdConnect,

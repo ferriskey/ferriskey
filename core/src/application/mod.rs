@@ -1261,7 +1261,6 @@ mod tests {
                     public_client: true,
                     realm_id: realm.id,
                     secret: None,
-                    secret_expires_at: None,
                     secret_lifetime_secs: None,
                     service_account_enabled: false,
                     require_pkce: false,

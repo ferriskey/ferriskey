@@ -382,21 +382,12 @@ where
             (false, None) => Some(generate_random_string()),
         };
 
-        let realm_secret_lifetime = scope
-            .settings()
-            .and_then(|settings| settings.client_secret_lifetime_secs);
-        let secret_expires_at = secret.as_ref().and_then(|_| {
-            effective_secret_lifetime_secs(secret_lifetime_secs, realm_secret_lifetime)
-                .map(|secs| Utc::now() + chrono::Duration::seconds(secs))
-        });
-
         let client_request = CreateClientRequest {
             id: input.id,
             realm_id,
             name: input.name,
             client_id: input.client_id.clone(),
             secret,
-            secret_expires_at,
             secret_lifetime_secs,
             enabled: input.enabled,
             protocol: input.protocol,

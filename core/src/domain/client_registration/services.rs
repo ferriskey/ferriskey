@@ -116,13 +116,6 @@ where
             .method
             .needs_secret()
             .then(generate_random_token);
-        let secret_expires_at = secret.as_ref().and_then(|_| {
-            scope
-                .settings()
-                .and_then(|settings| settings.client_secret_lifetime_secs)
-                .filter(|&secs| secs > 0)
-                .map(|secs| chrono::Utc::now() + chrono::Duration::seconds(secs))
-        });
 
         let client = self
             .client_repository
@@ -132,7 +125,6 @@ where
                 name: validated.client_name.clone(),
                 client_id: client_id.clone(),
                 secret: secret.clone(),
-                secret_expires_at,
                 secret_lifetime_secs: None,
                 enabled: true,
                 protocol: AuthProtocol::OpenIdConnect,
