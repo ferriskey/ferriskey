@@ -451,7 +451,7 @@ applications:
         description: 在必须刷新之前，你的 API 会接受一个令牌多长时间。
       refresh_token:
         label: 刷新令牌
-        description: 已登录的用户无需再次输入密码，可以保持登录多长时间。
+        description: 每个刷新令牌保持有效多长时间。整体登录时长由下方的会话设置控制。
       id_token:
         label: ID 令牌
         description: 描述用户的身份令牌保持有效多长时间。

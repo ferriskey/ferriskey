@@ -203,7 +203,7 @@ impl SessionLifetimes {
             .map_or(session.authenticated_at, |seen| {
                 seen.max(session.authenticated_at)
             });
-        session.offline || over(last_use, self.sso.idle_timeout).is_none_or(|end| now <= end)
+        over(last_use, self.bounds_of(session).idle_timeout).is_none_or(|end| now <= end)
     }
 
     /// What using `session` at `now` does to it.
@@ -220,16 +220,9 @@ impl SessionLifetimes {
         // Shared SSO sessions only move forward on write (`admits` enforces each
         // client's own maximum, including a lowered realm maximum, without
         // shortening a session opened by a client with a longer override).
-        // Offline sessions belong to a single grant, so lowering their maximum
-        // brings their stored expiry forward too.
-        let no_later_than = session
-            .offline
-            .then(|| {
-                bounds
-                    .max_lifespan
-                    .and_then(|max| after(session.authenticated_at, max))
-            })
-            .flatten();
+        // Offline sessions belong to a single grant, so lowering either offline
+        // bound brings their stored expiry forward too.
+        let no_later_than = session.offline.then_some(expires_at);
 
         SessionUse::Slides(SessionSlide {
             expires_at,
@@ -431,10 +424,12 @@ mod tests {
         let lifetimes = lifetimes(|realm| realm.sso_session_max_lifespan = Some(60));
         let now = Utc::now();
         let login = now - Duration::days(400);
+        let mut offline = session(true, login);
+        offline.last_seen_at = Some(now - Duration::days(10));
 
         assert_eq!(lifetimes.offline_lifetime(), 2_592_000);
         assert_eq!(
-            expiry(&lifetimes, &session(true, login), now),
+            expiry(&lifetimes, &offline, now),
             Some(now + Duration::days(30))
         );
     }
@@ -597,5 +592,28 @@ mod tests {
         let offline = session(true, now - Duration::days(2));
 
         assert!(sso([None, None], [Some(600), Some(900)]).admits(&offline, now));
+    }
+
+    #[test]
+    fn a_lowered_offline_idle_timeout_refuses_an_idle_offline_session() {
+        let now = Utc::now();
+        let mut offline = session(true, now - Duration::hours(2));
+        offline.last_seen_at = Some(now - Duration::hours(1));
+        let tightened = lifetimes(|realm| realm.offline_session_idle_timeout = Some(60));
+
+        assert_eq!(tightened.use_at(&offline, now), SessionUse::Refused);
+    }
+
+    #[test]
+    fn a_lowered_offline_idle_timeout_brings_the_expiry_forward() {
+        let now = Utc::now();
+        let mut offline = session(true, now - Duration::hours(2));
+        offline.last_seen_at = Some(now - Duration::seconds(30));
+        let tightened = lifetimes(|realm| realm.offline_session_idle_timeout = Some(3_600));
+
+        assert_eq!(
+            slide(&tightened, &offline, now).applied_to(now + Duration::days(30)),
+            now + Duration::seconds(3_600)
+        );
     }
 }

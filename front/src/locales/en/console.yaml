@@ -442,7 +442,7 @@ applications:
         description: How long a token is accepted by your API before it must be refreshed.
       refresh_token:
         label: Refresh token
-        description: How long a signed-in user stays signed in without typing their password again.
+        description: How long each refresh token stays valid. Overall sign-in duration is governed by the session settings below.
       id_token:
         label: ID token
         description: How long the identity token describing the user stays valid.

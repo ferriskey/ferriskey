@@ -342,8 +342,21 @@ impl UserSessionRepository for PostgresUserSessionRepository {
         Ok(())
     }
 
-    async fn reauthenticate(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
+    async fn reauthenticate(
+        &self,
+        session: &Scoped<UserSession>,
+        keeps_later_expiry: bool,
+    ) -> Result<(), SessionError> {
         let session = session.get();
+        let expires_at: SimpleExpr = if keeps_later_expiry {
+            Func::greatest([
+                Expr::col(crate::entity::user_sessions::Column::ExpiresAt),
+                Expr::value(session.expires_at.naive_utc()),
+            ])
+            .into()
+        } else {
+            Expr::value(session.expires_at.naive_utc())
+        };
         let result = crate::entity::user_sessions::Entity::update_many()
             .col_expr(
                 crate::entity::user_sessions::Column::SsoTokenHash,
@@ -353,14 +366,7 @@ impl UserSessionRepository for PostgresUserSessionRepository {
                 crate::entity::user_sessions::Column::AuthenticatedAt,
                 Expr::value(session.authenticated_at.fixed_offset()),
             )
-            .col_expr(
-                crate::entity::user_sessions::Column::ExpiresAt,
-                Func::greatest([
-                    Expr::col(crate::entity::user_sessions::Column::ExpiresAt),
-                    Expr::value(session.expires_at.naive_utc()),
-                ])
-                .into(),
-            )
+            .col_expr(crate::entity::user_sessions::Column::ExpiresAt, expires_at)
             .col_expr(
                 crate::entity::user_sessions::Column::Persistent,
                 Expr::value(session.persistent),
@@ -560,7 +566,7 @@ mod tests {
 
     use super::{PostgresUserSessionRepository, listing_select};
     use crate::domain::common::pagination::DateRange;
-    use crate::domain::realm::entities::{Scoped, Unscoped};
+    use crate::domain::realm::entities::Scoped;
     use crate::domain::session::entities::{SessionError, SessionFilter, UserSession};
     use crate::domain::session::ports::UserSessionRepository;
     use crate::infrastructure::sealed_secrets_testing::migrated_schema;
@@ -697,12 +703,16 @@ mod tests {
             let sessions = PostgresUserSessionRepository::new(schema.db);
             let session = UserSession::new(user_id, realm_id, None, None, lifetime, None);
             sessions.create(&session).await.expect("create session");
+            // Read back so `authenticated_at` has Postgres microsecond precision.
+            let session = sessions
+                .find_by_id(session.id)
+                .await
+                .expect("read created session")
+                .expect("the created session exists");
 
             Self {
                 sessions,
-                session: Unscoped::new(session)
-                    .in_realm(&schema.realm)
-                    .expect("same realm"),
+                session: session.in_realm(&schema.realm).expect("same realm"),
                 pool: schema.pool,
             }
         }

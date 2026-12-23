@@ -1275,8 +1275,9 @@ fn a_partial_client_update_keeps_the_token_lifetimes_it_leaves_out() {
             json!({ "refresh_token_lifetime": 2_147_483_648_i64 }),
         )
         .await;
-        assert!(
-            refused.status_code().is_client_error(),
+        assert_eq!(
+            refused.status_code(),
+            400,
             "{} {}",
             refused.status_code(),
             refused.text()

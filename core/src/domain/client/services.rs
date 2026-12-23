@@ -1397,7 +1397,7 @@ where
             .update_client(&target, input.payload)
             .await
             .map_err(|refused| match refused {
-                CoreError::InvalidClientAuthentication(_) => refused,
+                CoreError::InvalidClientAuthentication(_) | CoreError::Invalid => refused,
                 _ => CoreError::NotFound,
             })?;
 

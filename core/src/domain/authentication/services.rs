@@ -741,7 +741,7 @@ where
     session.authentication_factors = factors.to_vec();
 
     let scoped = Unscoped::new(session.clone()).in_realm(scope)?;
-    match sessions.reauthenticate(&scoped).await {
+    match sessions.reauthenticate(&scoped, keeps_later_expiry).await {
         Ok(()) => {}
         Err(SessionError::NotFound) => return Ok(None),
         Err(e) => {
@@ -9846,9 +9846,9 @@ mod bound_session_tests {
         let mut sessions = sessions_holding(session);
         sessions
             .expect_reauthenticate()
-            .withf(move |s| s.get().id == session_id)
+            .withf(move |s, keeps_later| s.get().id == session_id && !keeps_later)
             .times(1)
-            .returning(|_| Box::pin(async { Ok(()) }));
+            .returning(|_, _| Box::pin(async { Ok(()) }));
         sessions.expect_create().never();
 
         let (reauthenticated, cookie) = open_or_reauthenticate_session(
@@ -9930,7 +9930,7 @@ mod bound_session_tests {
         sessions
             .expect_reauthenticate()
             .times(1)
-            .returning(|_| Box::pin(async { Err(SessionError::NotFound) }));
+            .returning(|_, _| Box::pin(async { Err(SessionError::NotFound) }));
         sessions
             .expect_create()
             .times(1)

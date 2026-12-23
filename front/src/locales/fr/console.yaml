@@ -454,7 +454,7 @@ applications:
         description: Durée pendant laquelle un jeton est accepté par votre API avant de devoir être actualisé.
       refresh_token:
         label: Jeton d'actualisation
-        description: Durée pendant laquelle un utilisateur connecté le reste sans ressaisir son mot de passe.
+        description: Durée de validité de chaque jeton d'actualisation. La durée globale de connexion est régie par les paramètres de session ci-dessous.
       id_token:
         label: Jeton d'ID
         description: Durée de validité du jeton d'identité qui décrit l'utilisateur.

@@ -162,8 +162,12 @@ where
         self.inner.set_sso_token_hash(session, sso_token_hash).await
     }
 
-    async fn reauthenticate(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
-        self.inner.reauthenticate(session).await
+    async fn reauthenticate(
+        &self,
+        session: &Scoped<UserSession>,
+        keeps_later_expiry: bool,
+    ) -> Result<(), SessionError> {
+        self.inner.reauthenticate(session, keeps_later_expiry).await
     }
 
     async fn clear_sso_token_hash(

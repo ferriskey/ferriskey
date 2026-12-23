@@ -134,10 +134,13 @@ pub trait UserSessionRepository: Send + Sync {
     ) -> impl Future<Output = Result<(), SessionError>> + Send;
 
     /// Record a fresh interactive authentication in an existing session: new
-    /// SSO secret, `authenticated_at`, lifetime and persistence.
+    /// SSO secret, `authenticated_at`, lifetime and persistence. When
+    /// `keeps_later_expiry` is true, an existing later expiry on a shared
+    /// session is retained; otherwise the session's expiry is reset directly.
     fn reauthenticate(
         &self,
         session: &Scoped<UserSession>,
+        keeps_later_expiry: bool,
     ) -> impl Future<Output = Result<(), SessionError>> + Send;
 
     /// Detach the SSO cookie from the session, so it can no longer resume the

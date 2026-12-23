@@ -77,18 +77,29 @@ export default function ClientSettingsTabFeature({ client, realm }: ClientSettin
 
   const pristine = pristineDraft(client)
   const [draft, setDraft] = useState<Draft>(pristine)
+  const [touched, setTouched] = useState<Set<keyof ClientSettingsDraft>>(() => new Set())
   const [redirectUriError, setRedirectUriError] = useState<string>()
   const [webOriginError, setWebOriginError] = useState<string>()
   const [postLogoutRedirectUriError, setPostLogoutRedirectUriError] = useState<string>()
   const [serverBackchannelError, setServerBackchannelError] = useState<string>()
 
-  if (draft.key !== client.id) setDraft(pristine)
+  if (draft.key !== client.id) {
+    setDraft(pristine)
+    setTouched(new Set())
+  }
 
   const current = draft.key === client.id ? draft : pristine
 
   const onDraftChange = (patch: Partial<ClientSettingsDraft>) => {
     if ('backchannelLogoutUri' in patch) setServerBackchannelError(undefined)
     setDraft((d) => ({ ...d, ...patch }))
+    setTouched((prev) => {
+      const next = new Set(prev)
+      for (const key of Object.keys(patch) as (keyof ClientSettingsDraft)[]) {
+        next.add(key)
+      }
+      return next
+    })
   }
 
   const parsed = updateClientSchema.safeParse(current)
@@ -124,10 +135,18 @@ export default function ClientSettingsTabFeature({ client, realm }: ClientSettin
           refresh_token_lifetime: current.refreshTokenLifetime,
           id_token_lifetime: current.idTokenLifetime,
           temporary_token_lifetime: current.temporaryTokenLifetime,
-          sso_session_idle_timeout: current.ssoSessionIdleTimeout,
-          sso_session_max_lifespan: current.ssoSessionMaxLifespan,
-          offline_session_idle_timeout: current.offlineSessionIdleTimeout,
-          offline_session_max_lifespan: current.offlineSessionMaxLifespan,
+          ...(touched.has('ssoSessionIdleTimeout') && {
+            sso_session_idle_timeout: current.ssoSessionIdleTimeout,
+          }),
+          ...(touched.has('ssoSessionMaxLifespan') && {
+            sso_session_max_lifespan: current.ssoSessionMaxLifespan,
+          }),
+          ...(touched.has('offlineSessionIdleTimeout') && {
+            offline_session_idle_timeout: current.offlineSessionIdleTimeout,
+          }),
+          ...(touched.has('offlineSessionMaxLifespan') && {
+            offline_session_max_lifespan: current.offlineSessionMaxLifespan,
+          }),
           ...(client.protocol === 'openid-connect' && {
             backchannel_logout_uri: current.backchannelLogoutUri.trim() || null,
             backchannel_logout_session_required: current.backchannelLogoutSessionRequired,
@@ -136,7 +155,10 @@ export default function ClientSettingsTabFeature({ client, realm }: ClientSettin
         path: { client_id: client.id, realm_name: realm },
       },
       {
-        onSuccess: () => setServerBackchannelError(undefined),
+        onSuccess: () => {
+          setServerBackchannelError(undefined)
+          setTouched(new Set())
+        },
         onError: (error) => {
           const fieldError = validationErrorsFrom(error).find(
             (e) => e.field === 'backchannel_logout_uri'
@@ -284,7 +306,10 @@ export default function ClientSettingsTabFeature({ client, realm }: ClientSettin
       onRedirectUrisChange={(next) => void handleRedirectUrisChange(next)}
       onWebOriginsChange={(next) => void handleWebOriginsChange(next)}
       onPostLogoutRedirectUrisChange={(next) => void handlePostLogoutRedirectUrisChange(next)}
-      onDiscard={() => setDraft(pristine)}
+      onDiscard={() => {
+        setDraft(pristine)
+        setTouched(new Set())
+      }}
       onSave={save}
       onDelete={() => void handleDelete()}
     />
