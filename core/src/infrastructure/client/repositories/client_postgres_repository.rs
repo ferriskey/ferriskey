@@ -618,10 +618,21 @@ impl ClientRepository for PostgresClientRepository {
             client.tls_client_certificate_bound_access_tokens = Set(bound);
         }
 
-        client.access_token_lifetime_secs = Set(data.access_token_lifetime.map(|v| v as i32));
-        client.refresh_token_lifetime_secs = Set(data.refresh_token_lifetime.map(|v| v as i32));
-        client.id_token_lifetime_secs = Set(data.id_token_lifetime.map(|v| v as i32));
-        client.temporary_token_lifetime_secs = Set(data.temporary_token_lifetime.map(|v| v as i32));
+        if let Some(lifetime) = data.access_token_lifetime {
+            client.access_token_lifetime_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = data.refresh_token_lifetime {
+            client.refresh_token_lifetime_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = data.id_token_lifetime {
+            client.id_token_lifetime_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = data.temporary_token_lifetime {
+            client.temporary_token_lifetime_secs = Set(stored_lifetime(lifetime)?);
+        }
 
         if let Some(lifetime) = data.session_lifetimes.sso_session_idle_timeout {
             client.sso_session_idle_timeout_secs = Set(stored_lifetime(lifetime)?);

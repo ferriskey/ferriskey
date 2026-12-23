@@ -6,7 +6,7 @@ import { useDeleteClient, useGetClient, useUpdateClient } from '@/api/client.api
 import { useCreateRedirectUri, useDeleteRedirectUri } from '@/api/redirect_uris.api'
 import { useCreateWebOrigin, useDeleteWebOrigin, useGetWebOrigins } from '@/api/web_origins.api'
 import { DERIVED_ORIGIN_SENTINEL, isWebOriginValue } from '@/lib/web-origin'
-import { updateClientSchema } from '@/pages/iam/client/schemas/update-client.schema'
+import { sessionLifetimeErrors, updateClientSchema } from '@/pages/iam/client/schemas/update-client.schema'
 import type { Schemas } from '@/api/api.client'
 import { CONSOLE_APPLICATIONS_URL } from '../application-routes'
 import ApplicationSettingsTab, {
@@ -79,7 +79,10 @@ export default function ApplicationSettingsTabFeature({
   })
   const errors = parsed.success
     ? {}
-    : { name: parsed.error.issues.find((i) => i.path[0] === 'name')?.message }
+    : {
+        name: parsed.error.issues.find((i) => i.path[0] === 'name')?.message,
+        ...sessionLifetimeErrors(parsed.error),
+      }
 
   const dirtyKeys = (Object.keys(pristine) as (keyof Draft)[]).filter(
     (key) => key !== 'key' && current[key] !== pristine[key]

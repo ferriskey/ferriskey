@@ -658,6 +658,7 @@ validation:
   client_id_required: 客户端 ID 为必填项
   name_required: 名称为必填项
   backchannel_logout_uri_invalid: URL 必须以 http:// 或 https:// 开头
+  session_lifetime_invalid: 时长必须是 1 到 2147483647 之间的整数秒
   sp_entity_id_required: Entity ID 为必填项
   acs_url_required: Assertion Consumer Service URL 为必填项
   name_id_format_required: Name ID 格式为必填项

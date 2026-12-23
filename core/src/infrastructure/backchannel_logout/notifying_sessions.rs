@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use ferriskey_domain::token_lifetime::SessionSlide;
 use uuid::Uuid;
 
 use crate::domain::authentication::backchannel_logout::{
@@ -148,9 +149,9 @@ where
     async fn update_last_seen(
         &self,
         session: &Scoped<UserSession>,
-        expires_at: Option<DateTime<Utc>>,
+        slide: Option<SessionSlide>,
     ) -> Result<(), SessionError> {
-        self.inner.update_last_seen(session, expires_at).await
+        self.inner.update_last_seen(session, slide).await
     }
 
     async fn set_sso_token_hash(

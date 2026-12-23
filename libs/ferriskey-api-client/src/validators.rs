@@ -153,17 +153,25 @@ pub struct UpdateClientValidator {
     #[serde(default)]
     pub require_pushed_authorization_requests: Option<bool>,
 
-    #[serde(default)]
-    pub access_token_lifetime: Option<i64>,
+    /// Seconds. Absent keeps the current value, `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>)]
+    pub access_token_lifetime: Option<Option<i64>>,
 
-    #[serde(default)]
-    pub refresh_token_lifetime: Option<i64>,
+    /// Seconds. Absent keeps the current value, `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>)]
+    pub refresh_token_lifetime: Option<Option<i64>>,
 
-    #[serde(default)]
-    pub id_token_lifetime: Option<i64>,
+    /// Seconds. Absent keeps the current value, `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>)]
+    pub id_token_lifetime: Option<Option<i64>>,
 
-    #[serde(default)]
-    pub temporary_token_lifetime: Option<i64>,
+    /// Seconds. Absent keeps the current value, `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i64>)]
+    pub temporary_token_lifetime: Option<Option<i64>>,
 
     /// Seconds. Absent keeps the current value, `null` clears it.
     #[serde(default, deserialize_with = "deserialize_optional_field")]

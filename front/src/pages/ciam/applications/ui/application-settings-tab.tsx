@@ -13,6 +13,7 @@ import {
   inferApplicationType,
   type ConsoleTranslate,
 } from '../application-types'
+import type { SessionLifetimeErrors } from '@/pages/iam/client/schemas/update-client.schema'
 
 type Client = Schemas.Client
 
@@ -55,7 +56,7 @@ export interface ApplicationSettingsDraft {
 export interface ApplicationSettingsTabProps {
   application: Client
   draft: ApplicationSettingsDraft
-  errors: { name?: string }
+  errors: { name?: string } & SessionLifetimeErrors
   dirtyCount: number
   callbacks: string[]
   callbackError?: string
@@ -105,6 +106,8 @@ export default function ApplicationSettingsTab({
   const pkceDescription = meta.holdsSecret
     ? t('applications.settings.methods.pkce_description_confidential')
     : t('applications.settings.methods.pkce_description_public')
+
+  const lifetimeErrors: Partial<Record<(typeof LIFETIMES)[number]['key'], string>> = errors
 
   return (
     <>
@@ -247,6 +250,7 @@ export default function ApplicationSettingsTab({
                 label={label}
                 value={draft[lifetime.key]}
                 onChange={(seconds) => onDraftChange({ [lifetime.key]: seconds })}
+                error={lifetimeErrors[lifetime.key]}
                 nullable
               />
             </FieldRow>

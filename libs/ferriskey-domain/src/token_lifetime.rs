@@ -79,12 +79,46 @@ fn after(instant: DateTime<Utc>, seconds: i64) -> Option<DateTime<Utc>> {
     instant.checked_add_signed(Duration::try_seconds(seconds)?)
 }
 
+/// Where a use of a session moves its expiry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionSlide {
+    /// When the session ends as far as the client using it is concerned.
+    pub expires_at: DateTime<Utc>,
+    /// The end no client may take the session past, `None` when it has none.
+    pub no_later_than: Option<DateTime<Utc>>,
+}
+
+impl SessionSlide {
+    /// The expiry of a session that was to end at `current`. A client with
+    /// shorter lifetimes than the others sharing the session never brings it
+    /// forward: only the maximum lifespan of the session does.
+    pub fn applied_to(&self, current: DateTime<Utc>) -> DateTime<Utc> {
+        let latest = current.max(self.expires_at);
+        self.no_later_than.map_or(latest, |end| latest.min(end))
+    }
+}
+
+/// What a client gets when it uses a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionUse {
+    /// The session is over for this client, though maybe not for others.
+    Refused,
+    /// Nothing bounds the session: a use does not move its expiry.
+    Unbounded,
+    Slides(SessionSlide),
+}
+
 /// The bounds of the sessions a client opens, apart from the lifetime of the
 /// refresh tokens they back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionLifetimes {
     sso: SessionBounds,
     offline: SessionBounds,
+    /// The idle timeout the client sets for itself. The other clients of an SSO
+    /// session may keep it alive for longer.
+    client_sso_idle_timeout: Option<i64>,
+    /// The maximum lifespan every client of an SSO session shares.
+    realm_sso_max_lifespan: Option<i64>,
 }
 
 impl SessionLifetimes {
@@ -130,7 +164,12 @@ impl SessionLifetimes {
             offline.idle_timeout = Some(DEFAULT_OFFLINE_SESSION_IDLE_TIMEOUT);
         }
 
-        Self { sso, offline }
+        Self {
+            sso,
+            offline,
+            client_sso_idle_timeout: client.and_then(|c| c.sso_session_idle_timeout),
+            realm_sso_max_lifespan: realm.and_then(|r| r.sso_session_max_lifespan),
+        }
     }
 
     /// How long a new SSO session lasts, in seconds: one refresh token lifetime
@@ -148,20 +187,66 @@ impl SessionLifetimes {
             .unwrap_or(DEFAULT_OFFLINE_SESSION_IDLE_TIMEOUT)
     }
 
-    /// When `session` ends if it is used at `now`, `None` when a use does not
-    /// move its expiry.
-    pub fn expiry_after_use(
-        &self,
-        session: &UserSession,
-        now: DateTime<Utc>,
-    ) -> Option<DateTime<Utc>> {
-        let bounds = if session.offline {
+    /// Whether anything bounds the SSO sessions, which then slide.
+    pub fn bounds_sso_sessions(&self) -> bool {
+        self.sso != SessionBounds::default()
+    }
+
+    /// Whether the client may still use `session` at `now`. An SSO session is
+    /// shared, so its own expiry does not tell: another client may have kept it
+    /// alive past the lifetimes of this one.
+    pub fn admits(&self, session: &UserSession, now: DateTime<Utc>) -> bool {
+        let over = |start, seconds: Option<i64>| seconds.and_then(|s| after(start, s));
+
+        if over(
+            session.authenticated_at,
+            self.bounds_of(session).max_lifespan,
+        )
+        .is_some_and(|end| now >= end)
+        {
+            return false;
+        }
+
+        // A login is a use, and may be the latest one.
+        let last_use = session
+            .last_seen_at
+            .map_or(session.authenticated_at, |seen| {
+                seen.max(session.authenticated_at)
+            });
+        session.offline || over(last_use, self.client_sso_idle_timeout).is_none_or(|end| now <= end)
+    }
+
+    /// What using `session` at `now` does to it.
+    pub fn use_at(&self, session: &UserSession, now: DateTime<Utc>) -> SessionUse {
+        if !self.admits(session, now) {
+            return SessionUse::Refused;
+        }
+
+        let bounds = self.bounds_of(session);
+        let Some(expires_at) = bounds.expiry(session.authenticated_at, now) else {
+            return SessionUse::Unbounded;
+        };
+
+        // A client may outlast its realm, never cut a session short for others.
+        let max_lifespan = if session.offline {
+            bounds.max_lifespan
+        } else {
+            self.realm_sso_max_lifespan
+                .map(|realm| bounds.max_lifespan.map_or(realm, |own| own.max(realm)))
+        };
+
+        SessionUse::Slides(SessionSlide {
+            expires_at,
+            no_later_than: max_lifespan.and_then(|max| after(session.authenticated_at, max)),
+        })
+    }
+
+    fn bounds_of(&self, session: &UserSession) -> &SessionBounds {
+        if session.offline {
             &self.offline
         } else {
             &self.sso
-        };
-
-        bounds.expiry(session.authenticated_at, now)
+        }
     }
 }
 
@@ -258,6 +343,29 @@ mod tests {
         session
     }
 
+    fn slide(
+        lifetimes: &SessionLifetimes,
+        session: &UserSession,
+        now: DateTime<Utc>,
+    ) -> SessionSlide {
+        match lifetimes.use_at(session, now) {
+            SessionUse::Slides(slide) => slide,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn expiry(
+        lifetimes: &SessionLifetimes,
+        session: &UserSession,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        match lifetimes.use_at(session, now) {
+            SessionUse::Slides(slide) => Some(slide.expires_at),
+            SessionUse::Unbounded => None,
+            SessionUse::Refused => panic!("refused"),
+        }
+    }
+
     fn lifetimes(realm: impl FnOnce(&mut RealmSetting)) -> SessionLifetimes {
         let mut settings = test_realm_setting();
         realm(&mut settings);
@@ -270,7 +378,7 @@ mod tests {
         let now = Utc::now();
 
         assert_eq!(lifetimes.sso_lifetime(86_400), 86_400);
-        assert_eq!(lifetimes.expiry_after_use(&session(false, now), now), None);
+        assert_eq!(expiry(&lifetimes, &session(false, now), now), None);
     }
 
     #[test]
@@ -304,19 +412,19 @@ mod tests {
         let session = session(false, login);
 
         assert_eq!(
-            idle_only.expiry_after_use(&session, now),
+            expiry(&idle_only, &session, now),
             Some(now + Duration::seconds(600))
         );
         assert_eq!(
-            max_only.expiry_after_use(&session, now),
+            expiry(&max_only, &session, now),
             Some(login + Duration::seconds(7_200))
         );
         assert_eq!(
-            roomy.expiry_after_use(&session, now),
+            expiry(&roomy, &session, now),
             Some(now + Duration::seconds(600))
         );
         assert_eq!(
-            capped.expiry_after_use(&session, now),
+            expiry(&capped, &session, now),
             Some(login + Duration::seconds(5_100))
         );
     }
@@ -329,7 +437,7 @@ mod tests {
 
         assert_eq!(lifetimes.offline_lifetime(), 2_592_000);
         assert_eq!(
-            lifetimes.expiry_after_use(&session(true, login), now),
+            expiry(&lifetimes, &session(true, login), now),
             Some(now + Duration::days(30))
         );
     }
@@ -341,7 +449,7 @@ mod tests {
 
         assert_eq!(lifetimes.offline_lifetime(), 5_184_000);
         assert_eq!(
-            lifetimes.expiry_after_use(&session(true, now), now),
+            expiry(&lifetimes, &session(true, now), now),
             Some(now + Duration::days(60))
         );
     }
@@ -384,10 +492,105 @@ mod tests {
             realm.sso_session_max_lifespan = Some(60);
         });
 
-        assert_eq!(endless.expiry_after_use(&session, now), None);
+        assert_eq!(expiry(&endless, &session, now), None);
         assert_eq!(
-            capped.expiry_after_use(&session, now),
+            expiry(&capped, &session, now),
             Some(now + Duration::seconds(60))
         );
+    }
+
+    /// The lifetimes of a client in a realm, from their SSO idle timeout and
+    /// maximum lifespan.
+    fn sso(realm: [Option<i64>; 2], client: [Option<i64>; 2]) -> SessionLifetimes {
+        let mut settings = test_realm_setting();
+        [
+            settings.sso_session_idle_timeout,
+            settings.sso_session_max_lifespan,
+        ] = realm;
+        let mut overrides = Client::new(test_client_config(settings.realm_id));
+        [
+            overrides.sso_session_idle_timeout,
+            overrides.sso_session_max_lifespan,
+        ] = client;
+        SessionLifetimes::resolve(&settings, &overrides)
+    }
+
+    #[test]
+    fn a_client_with_a_shorter_idle_timeout_leaves_a_shared_session_as_long() {
+        let now = Utc::now();
+        let session = session(false, now);
+        let strict = sso([Some(3_600), None], [Some(600), None]);
+        let current = now + Duration::seconds(3_000);
+
+        let slide = slide(&strict, &session, now);
+
+        assert_eq!(slide.expires_at, now + Duration::seconds(600));
+        assert_eq!(slide.applied_to(current), current);
+    }
+
+    #[test]
+    fn a_client_is_refused_past_its_own_lifetimes_only() {
+        let now = Utc::now();
+        let mut session = session(false, now - Duration::seconds(1_000));
+        let idle = sso([None, None], [Some(600), None]);
+        let max = sso([Some(3_600), Some(7_200)], [None, Some(900)]);
+        let plain = sso([Some(3_600), Some(7_200)], [None, None]);
+
+        assert_eq!(idle.use_at(&session, now), SessionUse::Refused);
+        assert_eq!(max.use_at(&session, now), SessionUse::Refused);
+        assert!(plain.admits(&session, now));
+
+        session.last_seen_at = Some(now - Duration::seconds(600));
+        assert!(idle.admits(&session, now), "the timeout has just run out");
+        assert!(!idle.admits(&session, now + Duration::seconds(1)));
+        assert!(
+            !max.admits(&session, now),
+            "a use does not restart a maximum"
+        );
+    }
+
+    #[test]
+    fn a_new_login_restarts_the_idle_timeout_of_a_client() {
+        let now = Utc::now();
+        let mut session = session(false, now);
+        session.last_seen_at = Some(now - Duration::seconds(5_000));
+
+        assert!(sso([None, None], [Some(600), None]).admits(&session, now));
+    }
+
+    #[test]
+    fn only_the_realm_or_a_client_outlasting_it_ends_a_shared_session() {
+        let login = Utc::now();
+        let session = session(false, login);
+        let end = |lifetimes: SessionLifetimes| slide(&lifetimes, &session, login).no_later_than;
+        let at = |seconds| Some(login + Duration::seconds(seconds));
+
+        assert_eq!(end(sso([None, None], [Some(600), Some(900)])), None);
+        assert_eq!(end(sso([None, Some(3_600)], [None, None])), at(3_600));
+        assert_eq!(end(sso([None, Some(3_600)], [None, Some(900)])), at(3_600));
+        assert_eq!(
+            end(sso([None, Some(3_600)], [None, Some(7_200)])),
+            at(7_200)
+        );
+    }
+
+    #[test]
+    fn a_maximum_lowered_since_the_login_brings_the_expiry_forward() {
+        let now = Utc::now();
+        let session = session(false, now - Duration::seconds(1_000));
+        let lowered = sso([None, Some(3_600)], [None, None]);
+
+        assert_eq!(
+            slide(&lowered, &session, now).applied_to(now + Duration::days(1)),
+            now + Duration::seconds(2_600)
+        );
+    }
+
+    #[test]
+    fn an_idle_timeout_of_a_client_is_not_one_of_its_offline_sessions() {
+        let now = Utc::now();
+        let offline = session(true, now - Duration::days(2));
+
+        assert!(sso([None, None], [Some(600), Some(900)]).admits(&offline, now));
     }
 }

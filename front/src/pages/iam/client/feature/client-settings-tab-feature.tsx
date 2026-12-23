@@ -11,11 +11,14 @@ import {
   useGetPostLogoutRedirectUris,
 } from '@/api/post_logout_redirect_uris.api'
 import { DERIVED_ORIGIN_SENTINEL, isWebOriginValue } from '@/lib/web-origin'
-import { updateClientSchema } from '@/pages/iam/client/schemas/update-client.schema'
+import { sessionLifetimeErrors, updateClientSchema } from '@/pages/iam/client/schemas/update-client.schema'
 import { CLIENTS_URL } from '@/routes/router'
 import type { Schemas } from '@/api/api.client'
 import { apiErrorMessage, validationErrorsFrom } from '@/lib/api-error'
-import ClientSettingsTab, { type ClientSettingsDraft } from '../ui/client-settings-tab'
+import ClientSettingsTab, {
+  type ClientSettingsDraft,
+  type ClientSettingsTabProps,
+} from '../ui/client-settings-tab'
 
 type Client = Schemas.Client
 
@@ -89,13 +92,14 @@ export default function ClientSettingsTabFeature({ client, realm }: ClientSettin
   }
 
   const parsed = updateClientSchema.safeParse(current)
-  const errors = parsed.success
+  const errors: ClientSettingsTabProps['errors'] = parsed.success
     ? {}
     : {
         clientId: parsed.error.issues.find((i) => i.path[0] === 'clientId')?.message,
         name: parsed.error.issues.find((i) => i.path[0] === 'name')?.message,
         backchannelLogoutUri: parsed.error.issues.find((i) => i.path[0] === 'backchannelLogoutUri')
           ?.message,
+        ...sessionLifetimeErrors(parsed.error),
       }
 
   const dirtyKeys = (Object.keys(pristine) as (keyof Draft)[]).filter(

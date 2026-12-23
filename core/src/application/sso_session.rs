@@ -84,8 +84,7 @@ where
 
         let refresh_token_lifetime =
             TokenLifetimes::resolve(&realm_settings, &client).refresh_token;
-        let lifetime_seconds = SessionLifetimes::resolve(&realm_settings, &client)
-            .sso_lifetime(refresh_token_lifetime);
+        let lifetimes = SessionLifetimes::resolve(&realm_settings, &client);
 
         let (session, cookie) = open_or_reauthenticate_session(
             self.session_repository.as_ref(),
@@ -94,7 +93,8 @@ where
             user_id,
             scope,
             NewSession {
-                lifetime_seconds,
+                lifetime_seconds: lifetimes.sso_lifetime(refresh_token_lifetime),
+                keeps_later_expiry: lifetimes.bounds_sso_sessions(),
                 persistent: remember_me && realm_settings.remember_me_enabled,
                 origin: &SessionOrigin::default(),
             },

@@ -7,6 +7,7 @@ use ferriskey_domain::session::entities::{
     SessionError, SessionFilter, SessionSortField, UserSession,
 };
 use ferriskey_domain::session::ports::UserSessionRepository;
+use ferriskey_domain::token_lifetime::SessionSlide;
 use ferriskey_domain::user::entities::User;
 use uuid::Uuid;
 
@@ -109,10 +110,10 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
     async fn update_last_seen(
         &self,
         session: &Scoped<UserSession>,
-        expires_at: Option<DateTime<Utc>>,
+        slide: Option<SessionSlide>,
     ) -> Result<(), SessionError> {
-        let updated = self.inner.update_last_seen(session, expires_at).await;
-        if expires_at.is_some() {
+        let updated = self.inner.update_last_seen(session, slide).await;
+        if slide.is_some() {
             self.state.changed(Change::Session(session.get().id)).await;
         }
         updated

@@ -176,6 +176,7 @@ async fn elapse(app: &TestApp, id: Uuid, seconds: i64) {
         "UPDATE user_sessions SET \
              authenticated_at = authenticated_at - make_interval(secs => $2), \
              created_at = created_at - make_interval(secs => $2), \
+             last_seen_at = last_seen_at - make_interval(secs => $2), \
              expires_at = expires_at - make_interval(secs => $2) \
          WHERE id = $1",
     )
@@ -191,6 +192,7 @@ async fn kept_in_use_since(app: &TestApp, id: Uuid, seconds: i64) {
     sqlx::query(
         "UPDATE user_sessions SET \
              authenticated_at = NOW() - make_interval(secs => $2), \
+             last_seen_at = NOW() AT TIME ZONE 'UTC', \
              expires_at = (NOW() AT TIME ZONE 'UTC') + INTERVAL '60 seconds' \
          WHERE id = $1",
     )
@@ -340,15 +342,20 @@ async fn resume(
         .add_query_param("scope", "openid")
         .add_header("Cookie", sso_header(sso))
         .await;
+    assert_eq!(resumed.status_code(), 302, "{}", resumed.text());
     let location = resumed
-        .maybe_header("location")
-        .and_then(|value| value.to_str().ok().map(str::to_string))
-        .unwrap_or_default();
+        .header("location")
+        .to_str()
+        .expect("a location")
+        .to_string();
     if location.starts_with(CALLBACK) {
-        query_param(&location, "code")
-    } else {
-        None
+        return Some(query_param(&location, "code").unwrap_or_else(|| panic!("{location}")));
     }
+    assert!(
+        location.contains("/authentication/login"),
+        "neither a code nor the login page: {location}"
+    );
+    None
 }
 
 #[test]
@@ -948,5 +955,330 @@ fn the_api_validates_keeps_and_clears_the_session_lifetimes() {
             }
         }
         bound_realm(app, &server, &[]).await;
+    });
+}
+
+/// Sign in to `first`, then resume the SSO session into `second`: the cookie,
+/// and the tokens of each. They share one session.
+async fn shared_login(
+    app: &TestApp,
+    server: &TestServer,
+    user: &SeededUser,
+    first: &SeededClient,
+    second: &SeededClient,
+) -> (String, Value, Value) {
+    let login = browser_login(app, server, first, user, "openid").await;
+    let first_tokens = granted(exchange_code(server, app, first, &login.code, &[]).await);
+    let code = resume(app, server, second, &login.sso)
+        .await
+        .expect("the second client resumes the session");
+    let second_tokens = granted(exchange_code(server, app, second, &code, &[]).await);
+    assert_eq!(sid(&first_tokens), sid(&second_tokens));
+
+    (login.sso, first_tokens, second_tokens)
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn a_client_with_a_shorter_idle_timeout_is_refused_without_ending_the_shared_session() {
+    let _serial = serial();
+    for app in both_formats() {
+        rt().block_on(async {
+            let server = app.server();
+            bound_realm(app, &server, &[]).await;
+            let long = client(app).await;
+            let short = client(app).await;
+            bound_client(app, &server, &long, &[(SSO_IDLE, 3_600)]).await;
+            bound_client(app, &server, &short, &[(SSO_IDLE, 600)]).await;
+            let user = app.user(&server, PASSWORD).await;
+
+            let (sso, long_tokens, short_tokens) =
+                shared_login(app, &server, &user, &long, &short).await;
+            let id = sid(&long_tokens);
+            live_session(app, id).await.assert_ends_in(3_600);
+
+            elapse(app, id, 300).await;
+            let short_tokens = granted(refresh_with(app, &server, &short, &short_tokens).await);
+            assert!(resume(app, &server, &short, &sso).await.is_some());
+            live_session(app, id).await.assert_ends_in(3_300);
+
+            elapse(app, id, 700).await;
+            let before = live_session(app, id).await;
+            assert_invalid_grant(&refresh_with(app, &server, &short, &short_tokens).await);
+            assert_eq!(resume(app, &server, &short, &sso).await, None);
+            assert_eq!(live_session(app, id).await, before, "nothing moved");
+
+            let long_tokens = granted(refresh_with(app, &server, &long, &long_tokens).await);
+            assert_eq!(sid(&long_tokens), id);
+            assert!(resume(app, &server, &long, &sso).await.is_some());
+            live_session(app, id).await.assert_ends_in(3_600);
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn signing_in_again_to_a_shorter_client_leaves_the_shared_session_as_long() {
+    let _serial = serial();
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        bound_realm(app, &server, &[]).await;
+        let long = client(app).await;
+        let short = client(app).await;
+        bound_client(app, &server, &long, &[(SSO_IDLE, 3_600)]).await;
+        bound_client(app, &server, &short, &[(SSO_IDLE, 600)]).await;
+        let user = app.user(&server, PASSWORD).await;
+        let (sso, long_tokens, _) = shared_login(app, &server, &user, &long, &short).await;
+        let id = sid(&long_tokens);
+        elapse(app, id, 700).await;
+
+        let authorized = server
+            .get(&app.oidc("auth"))
+            .add_query_param("response_type", "code")
+            .add_query_param("client_id", &short.client_id)
+            .add_query_param("redirect_uri", CALLBACK)
+            .add_query_param("scope", "openid")
+            .add_header("Cookie", sso_header(&sso))
+            .await;
+        let login = server
+            .post(&app.path("/login-actions/authenticate"))
+            .add_cookie(authorized.cookie("FERRISKEY_SESSION"))
+            .add_query_param("client_id", &short.client_id)
+            .json(&json!({ "username": user.username, "password": user.password }))
+            .await;
+        assert_eq!(login.status_code(), 200, "{}", login.text());
+
+        let sessions = sessions_of(app, &user).await;
+        assert_eq!(sessions.len(), 1, "the login reuses the session");
+        assert_eq!(sessions[0].id, id);
+        sessions[0].assert_ends_in(2_900);
+        let code = query_param(&redirect_of(&login), "code").expect("authorization code");
+        let short_tokens = granted(exchange_code(&server, app, &short, &code, &[]).await);
+        granted(refresh_with(app, &server, &short, &short_tokens).await);
+        granted(refresh_with(app, &server, &long, &long_tokens).await);
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn each_client_of_a_shared_session_keeps_to_its_own_maximum_lifespan() {
+    let _serial = serial();
+    for app in both_formats() {
+        rt().block_on(async {
+            let server = app.server();
+            bound_realm(app, &server, &[(SSO_MAX, 3_600)]).await;
+            let plain = client(app).await;
+            let short = client(app).await;
+            let long = client(app).await;
+            bound_client(app, &server, &short, &[(SSO_MAX, 900)]).await;
+            bound_client(app, &server, &long, &[(SSO_MAX, 7_200)]).await;
+            let user = app.user(&server, PASSWORD).await;
+
+            let (sso, plain_tokens, short_tokens) =
+                shared_login(app, &server, &user, &plain, &short).await;
+            let id = sid(&plain_tokens);
+            live_session(app, id).await.assert_ends_in(3_600);
+            elapse(app, id, 1_000).await;
+            assert_invalid_grant(&refresh_with(app, &server, &short, &short_tokens).await);
+            assert_eq!(resume(app, &server, &short, &sso).await, None);
+            granted(refresh_with(app, &server, &plain, &plain_tokens).await);
+            live_session(app, id).await.assert_ends_in(2_600);
+
+            let (sso, long_tokens, plain_tokens) =
+                shared_login(app, &server, &user, &long, &plain).await;
+            let id = sid(&long_tokens);
+            let long_tokens = granted(refresh_with(app, &server, &long, &long_tokens).await);
+            live_session(app, id).await.assert_ends_in(7_200);
+            elapse(app, id, 3_700).await;
+            assert_invalid_grant(&refresh_with(app, &server, &plain, &plain_tokens).await);
+            assert_eq!(resume(app, &server, &plain, &sso).await, None);
+            granted(refresh_with(app, &server, &long, &long_tokens).await);
+            live_session(app, id).await.assert_ends_in(3_500);
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn refreshes_at_the_same_time_leave_a_shared_session_its_latest_expiry() {
+    let _serial = serial();
+    for app in both_formats() {
+        rt().block_on(async {
+            let server = app.server();
+            bound_realm(app, &server, &[]).await;
+            let long = client(app).await;
+            let short = client(app).await;
+            bound_client(app, &server, &long, &[(SSO_IDLE, 3_600)]).await;
+            bound_client(app, &server, &short, &[(SSO_IDLE, 600)]).await;
+            let user = app.user(&server, PASSWORD).await;
+            let (_, mut long_tokens, mut short_tokens) =
+                shared_login(app, &server, &user, &long, &short).await;
+            let id = sid(&long_tokens);
+
+            for _ in 0..10 {
+                elapse(app, id, 500).await;
+                let (from_long, from_short) = tokio::join!(
+                    refresh_with(app, &server, &long, &long_tokens),
+                    refresh_with(app, &server, &short, &short_tokens),
+                );
+                long_tokens = granted(from_long);
+                short_tokens = granted(from_short);
+                live_session(app, id).await.assert_ends_in(3_600);
+            }
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn a_logout_naming_an_offline_session_ends_the_browser_session_only() {
+    let _serial = serial();
+    for app in both_formats() {
+        rt().block_on(async {
+            let server = app.server();
+            bound_realm(app, &server, &[]).await;
+            let client = client(app).await;
+            let user = app.user(&server, PASSWORD).await;
+            let bystander = app.user(&server, PASSWORD).await;
+            let login = browser_login(app, &server, &client, &user, "openid offline_access").await;
+            let other = browser_login(app, &server, &client, &bystander, "openid").await;
+            let tokens = granted(exchange_code(&server, app, &client, &login.code, &[]).await);
+            let id_token = tokens["id_token"].as_str().expect("id_token").to_string();
+            let logout = |sso: Option<String>| {
+                let mut request = server
+                    .get(&app.oidc("logout"))
+                    .add_query_param("id_token_hint", &id_token);
+                if let Some(sso) = sso {
+                    request = request.add_header("Cookie", sso_header(&sso));
+                }
+                async move {
+                    let response = request.await;
+                    assert_eq!(response.status_code(), 204, "{}", response.text());
+                }
+            };
+
+            // Without a cookie, or with the one of somebody else, nothing ends.
+            logout(None).await;
+            logout(Some(other.sso.clone())).await;
+            assert_eq!(sessions_of(app, &user).await.len(), 2);
+            assert!(resume(app, &server, &client, &other.sso).await.is_some());
+            assert!(resume(app, &server, &client, &login.sso).await.is_some());
+            let tokens = granted(refresh_with(app, &server, &client, &tokens).await);
+
+            logout(Some(login.sso.clone())).await;
+            assert_eq!(resume(app, &server, &client, &login.sso).await, None);
+            let left = sessions_of(app, &user).await;
+            assert_eq!(left.len(), 1, "{left:?}");
+            assert_eq!(left[0].id, sid(&tokens));
+            assert!(left[0].offline);
+            granted(refresh_with(app, &server, &client, &tokens).await);
+        });
+    }
+}
+
+/// Make every write of a session's use fail, or let it through again.
+async fn refuse_session_writes(app: &TestApp, id: Uuid, refuse: bool) {
+    let statements = if refuse {
+        format!(
+            "CREATE FUNCTION refuse_session_write() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'refused'; END $$; \
+             CREATE TRIGGER refuse_session_write BEFORE UPDATE OF last_seen_at ON user_sessions \
+             FOR EACH ROW WHEN (OLD.id = '{id}') EXECUTE FUNCTION refuse_session_write()"
+        )
+    } else {
+        "DROP TRIGGER refuse_session_write ON user_sessions; DROP FUNCTION refuse_session_write()"
+            .to_string()
+    };
+    sqlx::raw_sql(sqlx::AssertSqlSafe(statements))
+        .execute(&app.pool)
+        .await
+        .expect("change the trigger");
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn a_session_that_cannot_be_slid_fails_the_request() {
+    let _serial = serial();
+    for app in both_formats() {
+        rt().block_on(async {
+            let server = app.server();
+            bound_realm(app, &server, &[]).await;
+            let client = client(app).await;
+            let user = app.user(&server, PASSWORD).await;
+            let login = browser_login(app, &server, &client, &user, "openid").await;
+            let tokens = granted(exchange_code(&server, app, &client, &login.code, &[]).await);
+            let id = sid(&tokens);
+
+            refuse_session_writes(app, id, true).await;
+            let unbounded = resume(app, &server, &client, &login.sso).await;
+            bound_realm(app, &server, &[(SSO_IDLE, 1_800)]).await;
+            let resumed = resume(app, &server, &client, &login.sso).await;
+            let refreshed = refresh_with(app, &server, &client, &tokens).await;
+            refuse_session_writes(app, id, false).await;
+
+            assert!(unbounded.is_some(), "a session that does not slide goes on");
+            assert_eq!(resumed, None);
+            assert_eq!(refreshed.status_code(), 500, "{}", refreshed.text());
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn a_partial_client_update_keeps_the_token_lifetimes_it_leaves_out() {
+    let _serial = serial();
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        bound_realm(app, &server, &[]).await;
+        let client = client(app).await;
+        let tokens = [
+            "access_token_lifetime",
+            "refresh_token_lifetime",
+            "id_token_lifetime",
+            "temporary_token_lifetime",
+        ];
+
+        for (body, expected) in [
+            (
+                json!({
+                    "access_token_lifetime": 60,
+                    "refresh_token_lifetime": 7_200,
+                    "id_token_lifetime": 120,
+                    "temporary_token_lifetime": 180,
+                }),
+                [json!(60), json!(7_200), json!(120), json!(180)],
+            ),
+            (
+                json!({ SSO_IDLE: 600 }),
+                [json!(60), json!(7_200), json!(120), json!(180)],
+            ),
+            (
+                json!({ "refresh_token_lifetime": null }),
+                [json!(60), json!(null), json!(120), json!(180)],
+            ),
+        ] {
+            let patched = patch_client(app, &server, &client, body.clone()).await;
+            assert_eq!(patched.status_code(), 200, "{}", patched.text());
+            let patched: Value = patched.json();
+            for (field, value) in tokens.iter().zip(&expected) {
+                assert_eq!(&patched["data"][field], value, "{field} after {body}");
+            }
+        }
+
+        let refused = patch_client(
+            app,
+            &server,
+            &client,
+            json!({ "refresh_token_lifetime": 2_147_483_648_i64 }),
+        )
+        .await;
+        assert!(
+            refused.status_code().is_client_error(),
+            "{} {}",
+            refused.status_code(),
+            refused.text()
+        );
     });
 }

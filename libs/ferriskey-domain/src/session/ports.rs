@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration, Utc};
+use chrono::Duration;
 use uuid::Uuid;
 
 use crate::auth::Identity;
@@ -6,6 +6,7 @@ use crate::common::app_errors::CoreError;
 use crate::common::pagination::{Page, PageRequest};
 use crate::realm::scope::{Scoped, Unscoped};
 use crate::session::entities::{SessionError, SessionFilter, SessionSortField, UserSession};
+use crate::token_lifetime::SessionSlide;
 use crate::user::entities::User;
 
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
@@ -116,13 +117,14 @@ pub trait UserSessionRepository: Send + Sync {
         limit: u64,
     ) -> impl Future<Output = Result<u64, SessionError>> + Send;
 
-    /// Record a use of the session, and move its expiry to `expires_at` when
-    /// given. A session that is gone or already expired is never brought back:
-    /// moving its expiry fails with `SessionError::NotFound`.
+    /// Record a use of the session, and move its expiry as `slide` says, from
+    /// the expiry stored by then: uses that overlap keep the latest one. A
+    /// session that is gone or already expired is never brought back, sliding it
+    /// fails with `SessionError::NotFound`.
     fn update_last_seen(
         &self,
         session: &Scoped<UserSession>,
-        expires_at: Option<DateTime<Utc>>,
+        slide: Option<SessionSlide>,
     ) -> impl Future<Output = Result<(), SessionError>> + Send;
 
     fn set_sso_token_hash(

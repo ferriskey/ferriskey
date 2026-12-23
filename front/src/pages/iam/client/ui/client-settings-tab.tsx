@@ -13,6 +13,7 @@ import {
   stateChoices,
   type ClientState,
 } from '../client-choices'
+import type { SessionLifetimeErrors } from '@/pages/iam/client/schemas/update-client.schema'
 
 type Client = Schemas.Client
 
@@ -40,7 +41,11 @@ export interface ClientSettingsDraft {
 export interface ClientSettingsTabProps {
   client: Client
   draft: ClientSettingsDraft
-  errors: { clientId?: string; name?: string; backchannelLogoutUri?: string }
+  errors: {
+    clientId?: string
+    name?: string
+    backchannelLogoutUri?: string
+  } & SessionLifetimeErrors
   dirtyCount: number
   redirectUris: string[]
   redirectUriError?: string
@@ -335,6 +340,7 @@ export default function ClientSettingsTab({
                 label={label}
                 value={draft[lifetime.key]}
                 onChange={(seconds) => onDraftChange({ [lifetime.key]: seconds })}
+                error={errors[lifetime.key]}
                 nullable
               />
             </FieldRow>

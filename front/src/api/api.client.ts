@@ -1263,6 +1263,9 @@ export type UnassignRoleResponse = { message: string, realm_name: string, user_i
 export type UpdateClientResponse = { data: Client }
 export type UpdateClientScopeValidator = Partial<{ description: (string | null), dynamic_registration_allowed: (boolean | null), is_default: (boolean | null), name: (string | null), protocol: (string | null) }>
 export type UpdateClientValidator = Partial<{
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
   access_token_lifetime: (number | null);
   backchannel_logout_session_required: (boolean | null);
   /**
@@ -1275,6 +1278,9 @@ export type UpdateClientValidator = Partial<{
   consent_required: (boolean | null);
   direct_access_grants_enabled: (boolean | null);
   enabled: (boolean | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
   id_token_lifetime: (number | null);
   /**
    * Inline JWK set of a `private_key_jwt` client. Absent keeps the current
@@ -1295,6 +1301,9 @@ export type UpdateClientValidator = Partial<{
    * Seconds. Absent keeps the current value, `null` clears it.
    */
   offline_session_max_lifespan: (number | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
   refresh_token_lifetime: (number | null);
   require_pkce: (boolean | null);
   /**
@@ -1309,6 +1318,9 @@ export type UpdateClientValidator = Partial<{
    * Seconds. Absent keeps the current value, `null` clears it.
    */
   sso_session_max_lifespan: (number | null);
+  /**
+   * Seconds. Absent keeps the current value, `null` clears it.
+   */
   temporary_token_lifetime: (number | null);
   tls_client_certificate_bound_access_tokens: (boolean | null);
   token_endpoint_auth_method: (TokenEndpointAuthMethod | null);

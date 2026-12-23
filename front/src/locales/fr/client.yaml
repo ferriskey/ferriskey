@@ -647,6 +647,7 @@ validation:
   client_id_required: L'ID client est requis
   name_required: Le nom est requis
   backchannel_logout_uri_invalid: L'URL doit commencer par http:// ou https://
+  session_lifetime_invalid: La durée doit être un nombre entier de secondes compris entre 1 et 2147483647
   sp_entity_id_required: L'Entity ID est requis
   acs_url_required: L'Assertion Consumer Service URL est requise
   name_id_format_required: Le format de Name ID est requis
