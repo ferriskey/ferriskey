@@ -7298,10 +7298,17 @@ where
                 .await?;
         }
 
-        if user.needs_lockout_reset() {
-            self.user_repository
+        if user.needs_lockout_reset()
+            && let Err(err) = self
+                .user_repository
                 .reset_failed_login_attempts(user.id)
-                .await?;
+                .await
+        {
+            warn!(
+                user_id = %user.id,
+                error = ?err,
+                "Failed to reset failed login attempts while generating user tokens"
+            );
         }
 
         let (user_session, _) = self

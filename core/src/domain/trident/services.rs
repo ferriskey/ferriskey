@@ -626,10 +626,17 @@ where
             return Err(CoreError::AccountLocked);
         }
 
-        if user.needs_lockout_reset() {
-            self.user_repository
+        if user.needs_lockout_reset()
+            && let Err(err) = self
+                .user_repository
                 .reset_failed_login_attempts(user_id)
-                .await?;
+                .await
+        {
+            warn!(
+                user_id = %user_id,
+                error = ?err,
+                "Failed to reset failed login attempts while progressing login"
+            );
         }
 
         let admission = self
@@ -981,32 +988,38 @@ where
         // Anyway, this is not the place to check such a bug
         let Some(burnt_code) = burnt_code else {
             let now = Utc::now();
-            let settings = self
-                .realm_repository
-                .get_realm_settings(scope.id())
-                .await
-                .ok()
-                .flatten();
-            let policy = crate::domain::user::entities::LockoutPolicy::from_realm_settings(
-                settings.as_ref(),
-            );
+            match self.realm_repository.get_realm_settings(scope.id()).await {
+                Ok(settings) => {
+                    let policy = crate::domain::user::entities::LockoutPolicy::from_realm_settings(
+                        settings.as_ref(),
+                    );
 
-            if let Err(e) = crate::domain::user::lockout::record_failed_login_and_notify(
-                self.user_repository.as_ref(),
-                self.security_event_repository.as_ref(),
-                self.webhook_repository.as_ref(),
-                scope.id(),
-                user.get().id,
-                now,
-                policy,
-            )
-            .await
-            {
-                error!(
-                    user_id = %user.get().id,
-                    error = %e,
-                    "Failed to count a wrong recovery code toward the lockout"
-                );
+                    if let Err(e) = crate::domain::user::lockout::record_failed_login_and_notify(
+                        self.user_repository.as_ref(),
+                        self.security_event_repository.as_ref(),
+                        self.webhook_repository.as_ref(),
+                        scope.id(),
+                        user.get().id,
+                        now,
+                        policy,
+                    )
+                    .await
+                    {
+                        error!(
+                            user_id = %user.get().id,
+                            error = %e,
+                            "Failed to count a wrong recovery code toward the lockout"
+                        );
+                    }
+                }
+                Err(e) => {
+                    error!(
+                        realm_id = ?scope.id(),
+                        user_id = %user.get().id,
+                        error = %e,
+                        "Failed to load realm settings for recovery-code lockout policy; skipping lockout increment"
+                    );
+                }
             }
 
             return Err(CoreError::RecoveryCodeBurnError(
@@ -1023,10 +1036,19 @@ where
                 CoreError::InternalServerError
             })?;
 
-        if user.get().needs_lockout_reset() {
-            self.user_repository
+        // The one-time recovery code has already been consumed; do not abort the login
+        // if resetting the lockout counter fails.
+        if user.get().needs_lockout_reset()
+            && let Err(e) = self
+                .user_repository
                 .reset_failed_login_attempts(user.get().id)
-                .await?;
+                .await
+        {
+            warn!(
+                user_id = %user.get().id,
+                error = ?e,
+                "Failed to reset failed login attempts after burning recovery code"
+            );
         }
 
         self.record_factor(
@@ -8108,6 +8130,244 @@ mod tests {
         assert!(
             result.is_ok(),
             "burning a valid recovery code must succeed and reset lockout counters"
+        );
+    }
+
+    #[tokio::test]
+    async fn burn_recovery_code_skips_lockout_increment_when_realm_settings_fail() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let session_code = Uuid::new_v4();
+        let mut session = auth_session_with_challenge_issued_at(&realm, session_code, None);
+        session.user_id = Some(user.id);
+        session.authenticated = true;
+
+        let mut builder = TridentTestBuilder::new();
+        let resolved_realm = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = resolved_realm.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .times(1)
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let s = session.clone();
+                Box::pin(async move { Ok(Unscoped::new(s)) })
+            });
+        let stored_user = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let u = stored_user.clone();
+                Box::pin(async move { Ok(Unscoped::new(u)) })
+            });
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_increment_failed_login_attempts()
+            .times(0);
+
+        let otp_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: None,
+            credential_type: CredentialType::Otp,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "JBSWY3DPEHPK3PXP".to_string(),
+            credential_data: CredentialData::Federated {
+                provider_id: "otp".to_string(),
+                provider_type: "otp".to_string(),
+            },
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        let rec_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: Some("salt".to_string()),
+            credential_type: CredentialType::RecoveryCode,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "hashed-recovery".to_string(),
+            credential_data: CredentialData::new_hash(1, "argon2".to_string()),
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(move |_| {
+                let creds = vec![otp_cred.clone(), rec_cred.clone()];
+                Box::pin(async move { Ok(creds) })
+            });
+        Arc::get_mut(&mut builder.recovery_code_repo)
+            .unwrap()
+            .expect_verify()
+            .times(1)
+            .returning(|_, _, _, _, _| Box::pin(async { Ok(false) }));
+
+        let result = builder
+            .build()
+            .burn_recovery_code(
+                Identity::User(user),
+                BurnRecoveryCodeInput {
+                    realm_name: realm.name.clone(),
+                    session_code: session_code.to_string(),
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    format: "b32-split-4".to_string(),
+                    code: "yyyy-yyyy-yyyy-yyyy".to_string(),
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::RecoveryCodeBurnError(_))),
+            "a settings lookup failure must not fall back to default lockout increments"
+        );
+    }
+
+    #[tokio::test]
+    async fn burn_recovery_code_completes_when_lockout_reset_fails_after_burning_code() {
+        let realm = create_test_realm_with_name("test-realm");
+        let mut user = create_test_user_with_email(&realm, "user@example.com");
+        user.failed_login_attempts = 2;
+        user.consecutive_lockouts = 1;
+        let session_code = Uuid::new_v4();
+        let mut session = auth_session_with_challenge_issued_at(&realm, session_code, None);
+        session.user_id = Some(user.id);
+        session.authenticated = true;
+
+        let mut builder = TridentTestBuilder::new();
+        let resolved_realm = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = resolved_realm.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let settings = create_test_realm_setting(realm.id, false);
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(move |_| {
+                let s = settings.clone();
+                Box::pin(async move { Ok(Some(s)) })
+            });
+        let session_for_lookup = session.clone();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let s = session_for_lookup.clone();
+                Box::pin(async move { Ok(Unscoped::new(s)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_verified_factor()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let user_id = user.id;
+        let stored_user = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let u = stored_user.clone();
+                Box::pin(async move { Ok(Unscoped::new(u)) })
+            });
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_reset_failed_login_attempts()
+            .withf(move |uid| *uid == user_id)
+            .times(2)
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+
+        let otp_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: None,
+            credential_type: CredentialType::Otp,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "JBSWY3DPEHPK3PXP".to_string(),
+            credential_data: CredentialData::Federated {
+                provider_id: "otp".to_string(),
+                provider_type: "otp".to_string(),
+            },
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        let rec_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: Some("salt".to_string()),
+            credential_type: CredentialType::RecoveryCode,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "hashed-recovery".to_string(),
+            credential_data: CredentialData::new_hash(1, "argon2".to_string()),
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(move |_| {
+                let creds = vec![otp_cred.clone(), rec_cred.clone()];
+                Box::pin(async move { Ok(creds) })
+            });
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_delete_by_id()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.recovery_code_repo)
+            .unwrap()
+            .expect_verify()
+            .times(1)
+            .returning(|_, _, _, _, _| Box::pin(async { Ok(true) }));
+        Arc::get_mut(&mut builder.user_required_action_repo)
+            .unwrap()
+            .expect_get_required_actions()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        Arc::get_mut(&mut builder.user_role_repo)
+            .unwrap()
+            .expect_get_user_roles()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        expect_authorization_code(&mut builder, session.clone());
+
+        let result = builder
+            .build()
+            .burn_recovery_code(
+                Identity::User(user),
+                BurnRecoveryCodeInput {
+                    realm_name: realm.name.clone(),
+                    session_code: session_code.to_string(),
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    format: "b32-split-4".to_string(),
+                    code: "yyyy-yyyy-yyyy-yyyy".to_string(),
+                },
+            )
+            .await;
+
+        assert!(
+            result.is_ok(),
+            "burning a valid recovery code must still complete login when lockout reset fails"
         );
     }
 
