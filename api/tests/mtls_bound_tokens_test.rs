@@ -733,3 +733,77 @@ fn spec_2132_6_metadata_and_the_client_api_follow_certificate_handling() {
         );
     });
 }
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_bound_tokens_test -- --ignored"]
+fn the_browser_system_clients_refuse_bound_tokens() {
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = through_the_proxy(app);
+        let token = app.admin_token(&server).await;
+
+        for client_id in ["security-admin-console", "ferriskey-account"] {
+            let id = create_client(
+                &server,
+                app,
+                json!({
+                    "client_id": client_id,
+                    "public_client": true,
+                    "client_type": "public",
+                    "service_account_enabled": false,
+                    "oauth_device_code_grant_enabled": false,
+                }),
+            )
+            .await
+            .id;
+
+            let refused = server
+                .patch(&app.path(&format!("/clients/{id}")))
+                .add_header("Authorization", format!("Bearer {token}"))
+                .json(&json!({ BOUND: true }))
+                .await;
+            assert_eq!(
+                refused.status_code(),
+                400,
+                "{client_id}: {}",
+                refused.text()
+            );
+
+            let stored: bool = sqlx::query_scalar(
+                "SELECT tls_client_certificate_bound_access_tokens FROM clients WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&app.pool)
+            .await
+            .expect("read the client");
+            assert!(!stored, "{client_id} must stay unbound");
+
+            let renamed = server
+                .patch(&app.path(&format!("/clients/{id}")))
+                .add_header("Authorization", format!("Bearer {token}"))
+                .json(&json!({ "client_id": format!("{client_id}-old") }))
+                .await;
+            assert_eq!(renamed.status_code(), 200, "{}", renamed.text());
+
+            let (_, created_bound) = create_client_response(
+                &server,
+                app,
+                json!({
+                    "client_id": client_id,
+                    "public_client": true,
+                    "client_type": "public",
+                    "service_account_enabled": false,
+                    "oauth_device_code_grant_enabled": false,
+                    BOUND: true,
+                }),
+            )
+            .await;
+            assert_eq!(
+                created_bound.status_code(),
+                400,
+                "{client_id}: {}",
+                created_bound.text()
+            );
+        }
+    });
+}

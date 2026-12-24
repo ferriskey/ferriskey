@@ -9,6 +9,7 @@ use crate::client::entities::auth_method::{
     ClientAuthSettings, ClientJwks, TokenEndpointAuthMethod,
 };
 use crate::client::entities::{ClientRegistrationSource, ClientType, MaintenanceSessionStrategy};
+use crate::common::app_errors::CoreError;
 use crate::realm::RealmId;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -97,7 +98,19 @@ impl CreateClientRequest {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+pub const BROWSER_SYSTEM_CLIENTS: [&str; 2] = ["security-admin-console", "ferriskey-account"];
+
+pub fn refuse_bound_browser_client(client_id: &str, bound: bool) -> Result<(), CoreError> {
+    if bound && BROWSER_SYSTEM_CLIENTS.contains(&client_id) {
+        return Err(CoreError::InvalidClientAuthentication(format!(
+            "{client_id} signs in from a browser, which presents no client certificate, so its access tokens cannot be bound to one"
+        )));
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateClientRequest {
     pub name: Option<String>,
     pub client_id: Option<String>,
@@ -130,6 +143,21 @@ impl UpdateClientRequest {
             || self.jwks.is_some()
             || self.jwks_uri.is_some()
             || self.certificate_subject.is_some()
+    }
+
+    pub fn keeps_browser_client_unbound(
+        &self,
+        client: &crate::client::entities::Client,
+    ) -> Result<(), CoreError> {
+        let client_id = self.client_id.as_deref().unwrap_or(&client.client_id);
+        let bound = self
+            .tls_client_certificate_bound_access_tokens
+            .unwrap_or(client.tls_client_certificate_bound_access_tokens);
+        let becomes_bound = bound
+            && (!client.tls_client_certificate_bound_access_tokens
+                || client_id != client.client_id);
+
+        refuse_bound_browser_client(client_id, becomes_bound)
     }
 
     /// The authentication settings `client` would have once this update applies.

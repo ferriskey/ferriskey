@@ -66,6 +66,7 @@ use crate::domain::{
 use ferriskey_aegis::ports::{ClientScopeMappingRepository, ClientScopeRepository};
 use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use ferriskey_domain::client::commands::{validate_supplied_client_secret, validate_supplied_uuid};
+use ferriskey_domain::client::value_objects::refuse_bound_browser_client;
 use tracing::warn;
 
 #[derive(Clone, Debug)]
@@ -330,6 +331,10 @@ where
             certificate_subject: input.certificate_subject,
         };
         auth.validate(input.public_client)?;
+        refuse_bound_browser_client(
+            &input.client_id,
+            input.tls_client_certificate_bound_access_tokens,
+        )?;
         CertificateRules::from(&scope)
             .named_at_creation(input.token_endpoint_auth_method)
             .check(CertificateUse {
@@ -1367,6 +1372,7 @@ where
             .in_realm(&scope)?;
 
         ensure_update_allowed_for_source(target.get(), &input.payload)?;
+        input.payload.keeps_browser_client_unbound(target.get())?;
 
         if realm.name == MASTER_REALM
             && changes_realm_management_client(target.get(), &input.payload)
@@ -1546,10 +1552,94 @@ where
 #[cfg(test)]
 mod tests {
 
+    mod browser_system_clients {
+        use super::source_restrictions::payload;
+        use super::*;
+        use ferriskey_domain::client::value_objects::BROWSER_SYSTEM_CLIENTS;
+
+        fn system_client(client_id: &str, bound: bool) -> Client {
+            let realm = create_test_realm_with_name("master");
+            let mut client = Client::from_realm_and_client_id(realm.id, client_id.to_string());
+            client.tls_client_certificate_bound_access_tokens = bound;
+            client
+        }
+
+        fn binding(bound: Option<bool>, client_id: Option<&str>) -> UpdateClientRequest {
+            UpdateClientRequest {
+                tls_client_certificate_bound_access_tokens: bound,
+                ..payload(None, client_id)
+            }
+        }
+
+        #[test]
+        fn the_console_and_account_clients_cannot_turn_bound_tokens_on() {
+            for client_id in BROWSER_SYSTEM_CLIENTS {
+                let refused = binding(Some(true), None)
+                    .keeps_browser_client_unbound(&system_client(client_id, false));
+
+                assert!(
+                    matches!(refused, Err(CoreError::InvalidClientAuthentication(_))),
+                    "{client_id}: {refused:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_bound_client_cannot_be_renamed_into_a_browser_system_client() {
+            let refused = binding(None, Some("security-admin-console"))
+                .keeps_browser_client_unbound(&system_client("app", true));
+
+            assert!(matches!(
+                refused,
+                Err(CoreError::InvalidClientAuthentication(_))
+            ));
+        }
+
+        #[test]
+        fn a_console_bound_before_the_rule_can_still_be_edited_and_unbound() {
+            let stored = system_client("security-admin-console", true);
+
+            assert!(
+                binding(None, None)
+                    .keeps_browser_client_unbound(&stored)
+                    .is_ok()
+            );
+            assert!(
+                binding(Some(false), None)
+                    .keeps_browser_client_unbound(&stored)
+                    .is_ok()
+            );
+        }
+
+        #[test]
+        fn the_console_and_account_clients_cannot_be_created_bound() {
+            for client_id in BROWSER_SYSTEM_CLIENTS {
+                assert!(matches!(
+                    refuse_bound_browser_client(client_id, true),
+                    Err(CoreError::InvalidClientAuthentication(_))
+                ));
+                assert!(refuse_bound_browser_client(client_id, false).is_ok());
+            }
+            assert!(refuse_bound_browser_client("app", true).is_ok());
+        }
+
+        #[test]
+        fn other_clients_may_turn_bound_tokens_on() {
+            assert!(
+                binding(Some(true), None)
+                    .keeps_browser_client_unbound(&system_client("app", false))
+                    .is_ok()
+            );
+        }
+    }
+
     mod source_restrictions {
         use super::*;
 
-        fn payload(token_exchange: Option<bool>, client_id: Option<&str>) -> UpdateClientRequest {
+        pub(super) fn payload(
+            token_exchange: Option<bool>,
+            client_id: Option<&str>,
+        ) -> UpdateClientRequest {
             UpdateClientRequest {
                 name: None,
                 client_id: client_id.map(str::to_string),
