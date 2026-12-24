@@ -31,6 +31,10 @@ pub enum WebhookTrigger {
     UserBulkDeleted,
     #[serde(rename = "user.credentials.deleted")]
     UserCredentialsDeleted,
+    #[serde(rename = "user.locked")]
+    UserLocked,
+    #[serde(rename = "user.unlocked")]
+    UserUnlocked,
     #[serde(rename = "auth.reset_password")]
     AuthResetPassword,
     #[serde(rename = "client.created")]
@@ -83,6 +87,8 @@ impl std::fmt::Display for WebhookTrigger {
             Self::UserRoleUnassigned => write!(f, "user.role.unassigned"),
             Self::UserBulkDeleted => write!(f, "user.bulk_deleted"),
             Self::UserCredentialsDeleted => write!(f, "user.credentials.deleted"),
+            Self::UserLocked => write!(f, "user.locked"),
+            Self::UserUnlocked => write!(f, "user.unlocked"),
             Self::AuthResetPassword => write!(f, "auth.reset_password"),
             Self::ClientCreated => write!(f, "client.created"),
             Self::ClientUpdated => write!(f, "client.updated"),

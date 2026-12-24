@@ -113,6 +113,15 @@ pub enum SecurityEventType {
     #[serde(rename = "account_selection_denied")]
     AccountSelectionDenied,
 
+    #[serde(rename = "account_lock_started")]
+    AccountLockStarted,
+
+    #[serde(rename = "account_lock_permanent")]
+    AccountLockPermanent,
+
+    #[serde(rename = "account_unlocked")]
+    AccountUnlocked,
+
     #[serde(rename = "device_session_created")]
     DeviceSessionCreated,
 
@@ -200,6 +209,9 @@ impl SecurityEventType {
             "token_exchanged" => Self::TokenExchanged,
             "account_selected" => Self::AccountSelected,
             "account_selection_denied" => Self::AccountSelectionDenied,
+            "account_lock_started" => Self::AccountLockStarted,
+            "account_lock_permanent" => Self::AccountLockPermanent,
+            "account_unlocked" => Self::AccountUnlocked,
             "device_session_created" => Self::DeviceSessionCreated,
             "signing_key_rotated" => Self::SigningKeyRotated,
             "signing_key_revoked" => Self::SigningKeyRevoked,
@@ -262,6 +274,9 @@ impl Display for SecurityEventType {
             SecurityEventType::TokenExchanged => write!(f, "token_exchanged"),
             SecurityEventType::AccountSelected => write!(f, "account_selected"),
             SecurityEventType::AccountSelectionDenied => write!(f, "account_selection_denied"),
+            SecurityEventType::AccountLockStarted => write!(f, "account_lock_started"),
+            SecurityEventType::AccountLockPermanent => write!(f, "account_lock_permanent"),
+            SecurityEventType::AccountUnlocked => write!(f, "account_unlocked"),
             SecurityEventType::DeviceSessionCreated => write!(f, "device_session_created"),
             SecurityEventType::SigningKeyRotated => write!(f, "signing_key_rotated"),
             SecurityEventType::SigningKeyRevoked => write!(f, "signing_key_revoked"),

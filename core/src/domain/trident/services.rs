@@ -45,7 +45,7 @@ use crate::{
             service::violations_to_core_error, validator,
         },
         realm::{
-            entities::{RealmId, RealmScope, Scoped, Unscoped, UnscopedOption},
+            entities::{RealmId, RealmScope, Scoped, Unscoped},
             ports::RealmRepository,
         },
         seawatch::{
@@ -626,6 +626,19 @@ where
             return Err(CoreError::AccountLocked);
         }
 
+        if user.needs_lockout_reset()
+            && let Err(err) = self
+                .user_repository
+                .reset_failed_login_attempts(user_id)
+                .await
+        {
+            warn!(
+                user_id = %user_id,
+                error = ?err,
+                "Failed to reset failed login attempts while progressing login"
+            );
+        }
+
         let admission = self
             .admission
             .admit(AdmitLoginInput {
@@ -800,6 +813,14 @@ where
             .await?
             .in_realm(&scope)?;
 
+        if user.get().is_locked(Utc::now()) {
+            warn!(
+                user_id = %user.get().id,
+                "Refused recovery code generation: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
+        }
+
         elevation::claim(
             self.elevation_repository.as_ref(),
             &scope,
@@ -893,6 +914,14 @@ where
             .await?
             .in_realm(&scope)?;
 
+        if user.get().is_locked(Utc::now()) {
+            warn!(
+                user_id = %user.get().id,
+                "Refused a recovery code verification: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
+        }
+
         let user_credentials = self
             .credential_repository
             .get_credentials_by_user_id(user.get().id)
@@ -957,11 +986,46 @@ where
         // It is highly unlikely but a user may have multiple identical recovery codes
         // or it could also be a duplicate storage bug.
         // Anyway, this is not the place to check such a bug
-        let burnt_code = burnt_code.ok_or_else(|| {
-            CoreError::RecoveryCodeBurnError(
+        let Some(burnt_code) = burnt_code else {
+            let now = Utc::now();
+            match self.realm_repository.get_realm_settings(scope.id()).await {
+                Ok(settings) => {
+                    let policy = crate::domain::user::entities::LockoutPolicy::from_realm_settings(
+                        settings.as_ref(),
+                    );
+
+                    if let Err(e) = crate::domain::user::lockout::record_failed_login_and_notify(
+                        self.user_repository.as_ref(),
+                        self.security_event_repository.as_ref(),
+                        self.webhook_repository.as_ref(),
+                        scope.id(),
+                        user.get().id,
+                        now,
+                        policy,
+                    )
+                    .await
+                    {
+                        error!(
+                            user_id = %user.get().id,
+                            error = %e,
+                            "Failed to count a wrong recovery code toward the lockout"
+                        );
+                    }
+                }
+                Err(e) => {
+                    error!(
+                        realm_id = ?scope.id(),
+                        user_id = %user.get().id,
+                        error = %e,
+                        "Failed to load realm settings for recovery-code lockout policy; skipping lockout increment"
+                    );
+                }
+            }
+
+            return Err(CoreError::RecoveryCodeBurnError(
                 "The provided code is invalid or has already been used".to_string(),
-            )
-        })?;
+            ));
+        };
 
         self
             .credential_repository
@@ -971,6 +1035,21 @@ where
                 error!("Failed to delete a credential even though it was just fetched with the same repository: {e}");
                 CoreError::InternalServerError
             })?;
+
+        // The one-time recovery code has already been consumed; do not abort the login
+        // if resetting the lockout counter fails.
+        if user.get().needs_lockout_reset()
+            && let Err(e) = self
+                .user_repository
+                .reset_failed_login_attempts(user.get().id)
+                .await
+        {
+            warn!(
+                user_id = %user.get().id,
+                error = ?e,
+                "Failed to reset failed login attempts after burning recovery code"
+            );
+        }
 
         self.record_factor(
             &mut auth_session,
@@ -1014,6 +1093,20 @@ where
                 .await?
                 .ok_or(CoreError::InvalidRealm)?,
         );
+
+        let fresh_user = self
+            .user_repository
+            .get_by_id(user.id)
+            .await?
+            .in_realm(&scope)?;
+
+        if fresh_user.get().is_locked(Utc::now()) {
+            warn!(
+                user_id = %fresh_user.get().id,
+                "Refused WebAuthn registration options: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
+        }
 
         let auth_session = self
             .auth_session_repository
@@ -1079,6 +1172,15 @@ where
             Identity::User(user) => user,
             _ => return Err(CoreError::Forbidden("is not user".to_string())),
         };
+
+        let fresh_user = self.user_repository.get_by_id(user.id).await?;
+        if fresh_user.across_realms().is_locked(Utc::now()) {
+            warn!(
+                user_id = %user.id,
+                "Refused passkey enrolment: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
+        }
 
         // Same reasoning as `verify_otp`: this route is reachable with a temporary token
         // obtained from the password alone, so enrolling a passkey must be something the
@@ -1197,6 +1299,14 @@ where
             .await?
             .in_realm(&scope)?;
 
+        if user.get().is_locked(Utc::now()) {
+            warn!(
+                user_id = %user.get().id,
+                "Refused WebAuthn authentication options: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
+        }
+
         let session_code =
             Uuid::parse_str(&input.session_code).map_err(|_| CoreError::SessionCreateError)?;
 
@@ -1262,6 +1372,11 @@ where
             .get_by_id(identity.id())
             .await?
             .in_realm(&scope)?;
+
+        if user.get().is_locked(Utc::now()) {
+            warn!(user_id = %user.get().id, "Refused a WebAuthn authentication: the account is locked");
+            return Err(CoreError::AccountLocked);
+        }
 
         let session_code =
             Uuid::parse_str(&input.session_code).map_err(|_| CoreError::SessionCreateError)?;
@@ -1488,6 +1603,15 @@ where
             _ => return Err(CoreError::WebAuthnMissingChallenge),
         };
 
+        if !auth_result.user_verified() {
+            return Err(CoreError::WebAuthnChallengeFailed);
+        }
+
+        if user.get().is_locked(Utc::now()) {
+            warn!(user_id = %user.get().id, "Refused a passkey authentication: the account is locked");
+            return Err(CoreError::AccountLocked);
+        }
+
         if auth_result.needs_update() {
             let _ = self
                 .credential_repository
@@ -1497,10 +1621,6 @@ where
                     debug!("{e:?}");
                     CoreError::InternalServerError
                 })?;
-        }
-
-        if !auth_result.user_verified() {
-            return Err(CoreError::WebAuthnChallengeFailed);
         }
 
         self.record_remember_me(&mut auth_session, input.remember_me)
@@ -1606,20 +1726,20 @@ where
                 .await
                 .ok()
                 .flatten();
-            let threshold = settings.as_ref().map(|s| s.lockout_threshold).unwrap_or(10);
-            let duration = settings
-                .as_ref()
-                .map(|s| s.lockout_duration_seconds)
-                .unwrap_or(900);
+            let policy = crate::domain::user::entities::LockoutPolicy::from_realm_settings(
+                settings.as_ref(),
+            );
 
-            if let Err(e) = self
-                .user_repository
-                .increment_failed_login_attempts(
-                    user.id,
-                    threshold,
-                    now + Duration::seconds(duration as i64),
-                )
-                .await
+            if let Err(e) = crate::domain::user::lockout::record_failed_login_and_notify(
+                self.user_repository.as_ref(),
+                self.security_event_repository.as_ref(),
+                self.webhook_repository.as_ref(),
+                scope.id(),
+                user.id,
+                now,
+                policy,
+            )
+            .await
             {
                 error!(user_id = %user.id, error = %e, "Failed to count a wrong OTP code toward the lockout");
             }
@@ -1679,6 +1799,12 @@ where
             _ => return Err(CoreError::Forbidden("is not user".to_string())),
         };
 
+        let fresh_user = self.user_repository.get_by_id(user.id).await?;
+        if fresh_user.across_realms().is_locked(Utc::now()) {
+            warn!(user_id = %user.id, "Refused OTP setup: the account is locked");
+            return Err(CoreError::AccountLocked);
+        }
+
         let secret = generate_secret()?;
         let otpauth_uri =
             generate_otpauth_uri(&input.issuer, user.email.as_deref().unwrap_or(""), &secret);
@@ -1718,6 +1844,15 @@ where
             .await?
             .in_realm(&scope)?;
         let user = scoped_user.get();
+
+        if user.is_locked(Utc::now()) {
+            warn!(
+                user_id = %user.id,
+                "Refused a password update: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
+        }
+
         let session_code =
             Uuid::parse_str(&input.session_code).map_err(|_| CoreError::SessionCreateError)?;
         let step = LoginStep {
@@ -1929,6 +2064,14 @@ where
             .get_by_id(identity.id())
             .await?
             .in_realm(&scope)?;
+
+        if user.get().is_locked(Utc::now()) {
+            warn!(
+                user_id = %user.get().id,
+                "Refused OTP enrolment verification: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
+        }
 
         let existing_credentials = self
             .credential_repository
@@ -2464,30 +2607,36 @@ where
                 .ok_or(CoreError::InvalidRealm)?,
         );
 
-        // Look up user context for the common-password check (username/email match).
+        // Load the fresh user so a database error can never bypass the lockout check
+        // or password-policy context.
         let target_user = self
             .user_repository
             .get_by_id(prt.user_id)
-            .await
-            .ok()
+            .await?
             .in_realm(&scope)?;
 
-        let (username_buf, email_local_buf);
-        let (username_ref, email_local_ref) = if let Some(ref u) = target_user {
-            username_buf = u.get().username.clone();
-            email_local_buf = u
-                .get()
-                .email
-                .as_deref()
-                .and_then(|e| e.split('@').next())
-                .map(str::to_string);
-            (Some(username_buf.as_str()), email_local_buf.as_deref())
-        } else {
-            (None, None)
-        };
+        if target_user.get().is_locked(Utc::now()) {
+            warn!(
+                user_id = %target_user.get().id,
+                "Refused a password reset completion: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
+        }
 
-        validator::validate(&input.new_password, &policy, username_ref, email_local_ref)
-            .map_err(violations_to_core_error)?;
+        let email_local_buf = target_user
+            .get()
+            .email
+            .as_deref()
+            .and_then(|e| e.split('@').next())
+            .map(str::to_string);
+
+        validator::validate(
+            &input.new_password,
+            &policy,
+            Some(target_user.get().username.as_str()),
+            email_local_buf.as_deref(),
+        )
+        .map_err(violations_to_core_error)?;
 
         let hash_result = self
             .hasher_repository
@@ -4443,11 +4592,17 @@ mod tests {
             .expect_find_by_realm_id()
             .returning(|_| Box::pin(async { Ok(None) }));
 
-        // User lookup for username/email context
+        let mut target_user = create_test_user_with_email(&realm, "reset@example.com");
+        target_user.id = prt_user_id;
+        // User lookup for lockout check and username/email context
+        let lookup_user = target_user.clone();
         Arc::get_mut(&mut builder.user_repo)
             .unwrap()
             .expect_get_by_id()
-            .returning(move |_| Box::pin(async { Err(CoreError::NotFound) }));
+            .returning(move |_| {
+                let u = lookup_user.clone();
+                Box::pin(async move { Ok(Unscoped::new(u)) })
+            });
 
         Arc::get_mut(&mut builder.credential_repo)
             .unwrap()
@@ -4758,6 +4913,15 @@ mod tests {
         let mut builder = TridentTestBuilder::new();
         let realm = create_test_realm_with_name("test-realm");
         let user = create_test_user_with_email(&realm, "user@example.com");
+
+        let fresh_user = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let u = fresh_user.clone();
+                Box::pin(async move { Ok(Unscoped::new(u)) })
+            });
 
         let recorded: CapturedEnrollment = Arc::new(Mutex::new(None));
         let sink = Arc::clone(&recorded);
@@ -5544,6 +5708,15 @@ mod tests {
         let realm = create_test_realm_with_name("test-realm");
         let user = create_test_user_with_email(&realm, "victim@example.com");
 
+        let fresh_user = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let u = fresh_user.clone();
+                Box::pin(async move { Ok(Unscoped::new(u)) })
+            });
+
         Arc::get_mut(&mut builder.user_required_action_repo)
             .unwrap()
             .expect_get_required_actions()
@@ -5572,6 +5745,15 @@ mod tests {
         let realm = create_test_realm_with_name("test-realm");
         let user = create_test_user_with_email(&realm, "user@example.com");
         let session_code = Uuid::new_v4();
+
+        let fresh_user = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let u = fresh_user.clone();
+                Box::pin(async move { Ok(Unscoped::new(u)) })
+            });
 
         Arc::get_mut(&mut builder.user_required_action_repo)
             .unwrap()
@@ -7083,6 +7265,15 @@ mod tests {
                 Box::pin(async move { Ok(Some(realm)) })
             });
 
+        let fresh_caller = caller.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let u = fresh_caller.clone();
+                Box::pin(async move { Ok(Unscoped::new(u)) })
+            });
+
         Arc::get_mut(&mut builder.credential_repo)
             .unwrap()
             .expect_get_webauthn_public_key_credentials()
@@ -7401,6 +7592,1042 @@ mod tests {
                 "no code may be minted on a session this browser does not hold"
             );
             assert!(output.sso_session.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn challenge_otp_refuses_a_permanently_locked_account_identically_to_a_temporary_lock() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let session_code = Uuid::new_v4();
+        let mut builder = TridentTestBuilder::new();
+
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let realm = resolved.clone();
+                Box::pin(async move { Ok(Some(realm)) })
+            });
+
+        let session = auth_session_without_state(&realm, session_code);
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let session = session.clone();
+                Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+
+        let credential = otp_credential(user.id);
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(move |_| {
+                let credential = credential.clone();
+                Box::pin(async move { Ok(vec![credential]) })
+            });
+
+        let mut locked = user.clone();
+        locked.permanently_locked = true;
+        locked.permanently_locked_at = Some(Utc::now());
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .times(1)
+            .returning(move |_| {
+                let locked = locked.clone();
+                Box::pin(async move { Ok(Unscoped::new(locked)) })
+            });
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_increment_failed_login_attempts()
+            .never();
+
+        let result = builder
+            .build()
+            .challenge_otp(
+                Identity::User(user),
+                ChallengeOtpInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    session_code: session_code.to_string(),
+                    code: current_code_for(SERVER_SECRET),
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result.err(), Some(CoreError::AccountLocked)),
+            "a permanently locked account must receive the exact same AccountLocked error"
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_magic_link_refuses_temporary_and_permanent_locks_identically() {
+        for permanent in [false, true] {
+            let realm = create_test_realm_with_name("test-realm");
+            let mut user = create_test_user_with_email(&realm, "user@example.com");
+            if permanent {
+                user.permanently_locked = true;
+                user.permanently_locked_at = Some(Utc::now());
+            } else {
+                user.locked_until = Some(Utc::now() + Duration::minutes(10));
+            }
+
+            let MagicLinkFixture {
+                mut builder,
+                token_id,
+                session,
+            } = magic_link_fixture(&realm, &user);
+
+            expect_pending_step_lookups(
+                &mut builder,
+                user,
+                Vec::new(),
+                create_test_realm_setting(realm.id, false),
+            );
+            expect_no_authorization_code(&mut builder);
+
+            let result = builder
+                .build()
+                .verify_magic_link(VerifyMagicLinkInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    browser_session: Some(session.id),
+                    magic_token_id: token_id,
+                    magic_token: "raw_token".to_string(),
+                })
+                .await;
+
+            assert!(
+                matches!(result, Err(CoreError::AccountLocked)),
+                "permanent={permanent}: expected AccountLocked, got {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_password_reset_refuses_locked_accounts_without_changing_password_or_sessions()
+    {
+        for permanent in [false, true] {
+            let realm = create_test_realm_with_name("test-realm");
+            let mut user = create_test_user_with_email(&realm, "user@example.com");
+            if permanent {
+                user.permanently_locked = true;
+                user.permanently_locked_at = Some(Utc::now());
+            } else {
+                user.locked_until = Some(Utc::now() + Duration::minutes(10));
+            }
+
+            let mut builder = TridentTestBuilder::new();
+            let token_id = Uuid::new_v4();
+            let session_code = Uuid::new_v4();
+            let prt = PasswordResetToken {
+                id: Uuid::new_v4(),
+                user_id: user.id,
+                realm_id: Uuid::from(realm.id),
+                token_id,
+                token_hash: "hashed_token".to_string(),
+                created_at: Utc::now(),
+                expires_at: Utc::now() + Duration::minutes(30),
+                auth_session_code: Some(session_code),
+            };
+
+            let resolved = realm.clone();
+            Arc::get_mut(&mut builder.realm_repo)
+                .unwrap()
+                .expect_get_by_id()
+                .returning(move |_| {
+                    let r = resolved.clone();
+                    Box::pin(async move { Ok(Some(r)) })
+                });
+            Arc::get_mut(&mut builder.prt_repo)
+                .unwrap()
+                .expect_get_by_token_id()
+                .returning(move |_| {
+                    let t = prt.clone();
+                    Box::pin(async move { Ok(Some(t)) })
+                });
+            Arc::get_mut(&mut builder.hasher_repo)
+                .unwrap()
+                .expect_verify_magic_token()
+                .returning(|_, _| Box::pin(async { Ok(true) }));
+            Arc::get_mut(&mut builder.password_policy_repo)
+                .unwrap()
+                .expect_find_by_realm_id()
+                .returning(|_| Box::pin(async { Ok(None) }));
+
+            let stored_user = user.clone();
+            Arc::get_mut(&mut builder.user_repo)
+                .unwrap()
+                .expect_get_by_id()
+                .returning(move |_| {
+                    let stored_user = stored_user.clone();
+                    Box::pin(async move { Ok(Unscoped::new(stored_user)) })
+                });
+            Arc::get_mut(&mut builder.credential_repo)
+                .unwrap()
+                .expect_set_password_credential()
+                .never();
+            Arc::get_mut(&mut builder.credential_repo)
+                .unwrap()
+                .expect_create_credential()
+                .never();
+            Arc::get_mut(&mut builder.credential_repo)
+                .unwrap()
+                .expect_update_password_credential()
+                .never();
+            Arc::get_mut(&mut builder.token_revocation)
+                .unwrap()
+                .expect_revoke_all_user_access()
+                .never();
+
+            let result = builder
+                .build()
+                .complete_password_reset(CompletePasswordResetInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    browser_session: Some(session_code),
+                    token_id,
+                    token: "raw_token".to_string(),
+                    new_password: "Str0ng!P@ssword#2024".to_string(),
+                })
+                .await;
+
+            assert!(
+                matches!(result, Err(CoreError::AccountLocked)),
+                "permanent={permanent}: expected AccountLocked"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_password_reset_propagates_user_lookup_error_without_changing_password() {
+        let realm = create_test_realm_with_name("test-realm");
+        let mut builder = TridentTestBuilder::new();
+        let token_id = Uuid::new_v4();
+        let prt = PasswordResetToken {
+            id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            realm_id: Uuid::from(realm.id),
+            token_id,
+            token_hash: "hashed_token".to_string(),
+            created_at: Utc::now(),
+            expires_at: Utc::now() + Duration::minutes(30),
+            auth_session_code: None,
+        };
+
+        let resolved = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let r = resolved.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_get_by_token_id()
+            .returning(move |_| {
+                let t = prt.clone();
+                Box::pin(async move { Ok(Some(t)) })
+            });
+        Arc::get_mut(&mut builder.hasher_repo)
+            .unwrap()
+            .expect_verify_magic_token()
+            .returning(|_, _| Box::pin(async { Ok(true) }));
+        Arc::get_mut(&mut builder.password_policy_repo)
+            .unwrap()
+            .expect_find_by_realm_id()
+            .returning(|_| Box::pin(async { Ok(None) }));
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_set_password_credential()
+            .never();
+        Arc::get_mut(&mut builder.token_revocation)
+            .unwrap()
+            .expect_revoke_all_user_access()
+            .never();
+
+        let result = builder
+            .build()
+            .complete_password_reset(CompletePasswordResetInput {
+                webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                browser_session: None,
+                token_id,
+                token: "raw_token".to_string(),
+                new_password: "Str0ng!P@ssword#2024".to_string(),
+            })
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::InternalServerError)),
+            "a database error while reading the user must propagate instead of bypassing lockout checks"
+        );
+    }
+
+    #[tokio::test]
+    async fn burn_recovery_code_wrong_code_counts_toward_lockout() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let session_code = Uuid::new_v4();
+        let mut session = auth_session_with_challenge_issued_at(&realm, session_code, None);
+        session.user_id = Some(user.id);
+        session.authenticated = true;
+
+        let mut builder = TridentTestBuilder::new();
+        let resolved_realm = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = resolved_realm.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let settings = create_test_realm_setting(realm.id, false);
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .times(1)
+            .returning(move |_| {
+                let s = settings.clone();
+                Box::pin(async move { Ok(Some(s)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let s = session.clone();
+                Box::pin(async move { Ok(Unscoped::new(s)) })
+            });
+        let user_id = user.id;
+        let stored_user = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let u = stored_user.clone();
+                Box::pin(async move { Ok(Unscoped::new(u)) })
+            });
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_increment_failed_login_attempts()
+            .withf(move |uid, _, _| *uid == user_id)
+            .times(1)
+            .returning(|_, _, _| {
+                Box::pin(async {
+                    Ok(
+                        crate::domain::user::entities::FailedLoginOutcome::Recorded {
+                            failed_login_attempts: 1,
+                        },
+                    )
+                })
+            });
+
+        let otp_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: None,
+            credential_type: CredentialType::Otp,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "JBSWY3DPEHPK3PXP".to_string(),
+            credential_data: CredentialData::Federated {
+                provider_id: "otp".to_string(),
+                provider_type: "otp".to_string(),
+            },
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        let rec_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: Some("salt".to_string()),
+            credential_type: CredentialType::RecoveryCode,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "hashed-recovery".to_string(),
+            credential_data: CredentialData::new_hash(1, "argon2".to_string()),
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(move |_| {
+                let creds = vec![otp_cred.clone(), rec_cred.clone()];
+                Box::pin(async move { Ok(creds) })
+            });
+        Arc::get_mut(&mut builder.recovery_code_repo)
+            .unwrap()
+            .expect_verify()
+            .times(1)
+            .returning(|_, _, _, _, _| Box::pin(async { Ok(false) }));
+
+        let result = builder
+            .build()
+            .burn_recovery_code(
+                Identity::User(user),
+                BurnRecoveryCodeInput {
+                    realm_name: realm.name.clone(),
+                    session_code: session_code.to_string(),
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    format: "b32-split-4".to_string(),
+                    code: "yyyy-yyyy-yyyy-yyyy".to_string(),
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::RecoveryCodeBurnError(_))),
+            "an invalid recovery code must return RecoveryCodeBurnError while counting toward lockout"
+        );
+    }
+
+    #[tokio::test]
+    async fn burn_recovery_code_resets_lockout_counters_on_success() {
+        let realm = create_test_realm_with_name("test-realm");
+        let mut user = create_test_user_with_email(&realm, "user@example.com");
+        user.failed_login_attempts = 2;
+        user.consecutive_lockouts = 1;
+        let session_code = Uuid::new_v4();
+        let mut session = auth_session_with_challenge_issued_at(&realm, session_code, None);
+        session.user_id = Some(user.id);
+        session.authenticated = true;
+
+        let mut builder = TridentTestBuilder::new();
+        let resolved_realm = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = resolved_realm.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let settings = create_test_realm_setting(realm.id, false);
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(move |_| {
+                let s = settings.clone();
+                Box::pin(async move { Ok(Some(s)) })
+            });
+        let session_for_lookup = session.clone();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let s = session_for_lookup.clone();
+                Box::pin(async move { Ok(Unscoped::new(s)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_verified_factor()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let user_id = user.id;
+        let reset_user = create_test_user_with_email(&realm, "user@example.com");
+        let mut clean_user = reset_user;
+        clean_user.id = user_id;
+        let dirty_user = user.clone();
+        let calls = Arc::new(Mutex::new(0usize));
+        let calls_ref = Arc::clone(&calls);
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let mut count = calls_ref.lock().unwrap();
+                *count += 1;
+                let returned = if *count == 1 {
+                    dirty_user.clone()
+                } else {
+                    clean_user.clone()
+                };
+                Box::pin(async move { Ok(Unscoped::new(returned)) })
+            });
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_reset_failed_login_attempts()
+            .withf(move |uid| *uid == user_id)
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let otp_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: None,
+            credential_type: CredentialType::Otp,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "JBSWY3DPEHPK3PXP".to_string(),
+            credential_data: CredentialData::Federated {
+                provider_id: "otp".to_string(),
+                provider_type: "otp".to_string(),
+            },
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        let rec_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: Some("salt".to_string()),
+            credential_type: CredentialType::RecoveryCode,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "hashed-recovery".to_string(),
+            credential_data: CredentialData::new_hash(1, "argon2".to_string()),
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(move |_| {
+                let creds = vec![otp_cred.clone(), rec_cred.clone()];
+                Box::pin(async move { Ok(creds) })
+            });
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_delete_by_id()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.recovery_code_repo)
+            .unwrap()
+            .expect_verify()
+            .times(1)
+            .returning(|_, _, _, _, _| Box::pin(async { Ok(true) }));
+        Arc::get_mut(&mut builder.user_required_action_repo)
+            .unwrap()
+            .expect_get_required_actions()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        Arc::get_mut(&mut builder.user_role_repo)
+            .unwrap()
+            .expect_get_user_roles()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        expect_authorization_code(&mut builder, session.clone());
+
+        let result = builder
+            .build()
+            .burn_recovery_code(
+                Identity::User(user),
+                BurnRecoveryCodeInput {
+                    realm_name: realm.name.clone(),
+                    session_code: session_code.to_string(),
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    format: "b32-split-4".to_string(),
+                    code: "yyyy-yyyy-yyyy-yyyy".to_string(),
+                },
+            )
+            .await;
+
+        assert!(
+            result.is_ok(),
+            "burning a valid recovery code must succeed and reset lockout counters"
+        );
+    }
+
+    #[tokio::test]
+    async fn burn_recovery_code_skips_lockout_increment_when_realm_settings_fail() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let session_code = Uuid::new_v4();
+        let mut session = auth_session_with_challenge_issued_at(&realm, session_code, None);
+        session.user_id = Some(user.id);
+        session.authenticated = true;
+
+        let mut builder = TridentTestBuilder::new();
+        let resolved_realm = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = resolved_realm.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .times(1)
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let s = session.clone();
+                Box::pin(async move { Ok(Unscoped::new(s)) })
+            });
+        let stored_user = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let u = stored_user.clone();
+                Box::pin(async move { Ok(Unscoped::new(u)) })
+            });
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_increment_failed_login_attempts()
+            .times(0);
+
+        let otp_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: None,
+            credential_type: CredentialType::Otp,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "JBSWY3DPEHPK3PXP".to_string(),
+            credential_data: CredentialData::Federated {
+                provider_id: "otp".to_string(),
+                provider_type: "otp".to_string(),
+            },
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        let rec_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: Some("salt".to_string()),
+            credential_type: CredentialType::RecoveryCode,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "hashed-recovery".to_string(),
+            credential_data: CredentialData::new_hash(1, "argon2".to_string()),
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(move |_| {
+                let creds = vec![otp_cred.clone(), rec_cred.clone()];
+                Box::pin(async move { Ok(creds) })
+            });
+        Arc::get_mut(&mut builder.recovery_code_repo)
+            .unwrap()
+            .expect_verify()
+            .times(1)
+            .returning(|_, _, _, _, _| Box::pin(async { Ok(false) }));
+
+        let result = builder
+            .build()
+            .burn_recovery_code(
+                Identity::User(user),
+                BurnRecoveryCodeInput {
+                    realm_name: realm.name.clone(),
+                    session_code: session_code.to_string(),
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    format: "b32-split-4".to_string(),
+                    code: "yyyy-yyyy-yyyy-yyyy".to_string(),
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::RecoveryCodeBurnError(_))),
+            "a settings lookup failure must not fall back to default lockout increments"
+        );
+    }
+
+    #[tokio::test]
+    async fn burn_recovery_code_completes_when_lockout_reset_fails_after_burning_code() {
+        let realm = create_test_realm_with_name("test-realm");
+        let mut user = create_test_user_with_email(&realm, "user@example.com");
+        user.failed_login_attempts = 2;
+        user.consecutive_lockouts = 1;
+        let session_code = Uuid::new_v4();
+        let mut session = auth_session_with_challenge_issued_at(&realm, session_code, None);
+        session.user_id = Some(user.id);
+        session.authenticated = true;
+
+        let mut builder = TridentTestBuilder::new();
+        let resolved_realm = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = resolved_realm.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let settings = create_test_realm_setting(realm.id, false);
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(move |_| {
+                let s = settings.clone();
+                Box::pin(async move { Ok(Some(s)) })
+            });
+        let session_for_lookup = session.clone();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let s = session_for_lookup.clone();
+                Box::pin(async move { Ok(Unscoped::new(s)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_record_verified_factor()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let user_id = user.id;
+        let stored_user = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .returning(move |_| {
+                let u = stored_user.clone();
+                Box::pin(async move { Ok(Unscoped::new(u)) })
+            });
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_reset_failed_login_attempts()
+            .withf(move |uid| *uid == user_id)
+            .times(2)
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+
+        let otp_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: None,
+            credential_type: CredentialType::Otp,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "JBSWY3DPEHPK3PXP".to_string(),
+            credential_data: CredentialData::Federated {
+                provider_id: "otp".to_string(),
+                provider_type: "otp".to_string(),
+            },
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        let rec_cred = Credential {
+            id: Uuid::new_v4(),
+            salt: Some("salt".to_string()),
+            credential_type: CredentialType::RecoveryCode,
+            user_id: user.id,
+            user_label: None,
+            secret_data: "hashed-recovery".to_string(),
+            credential_data: CredentialData::new_hash(1, "argon2".to_string()),
+            temporary: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            webauthn_credential_id: None,
+        };
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_credentials_by_user_id()
+            .returning(move |_| {
+                let creds = vec![otp_cred.clone(), rec_cred.clone()];
+                Box::pin(async move { Ok(creds) })
+            });
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_delete_by_id()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        Arc::get_mut(&mut builder.recovery_code_repo)
+            .unwrap()
+            .expect_verify()
+            .times(1)
+            .returning(|_, _, _, _, _| Box::pin(async { Ok(true) }));
+        Arc::get_mut(&mut builder.user_required_action_repo)
+            .unwrap()
+            .expect_get_required_actions()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        Arc::get_mut(&mut builder.user_role_repo)
+            .unwrap()
+            .expect_get_user_roles()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        expect_authorization_code(&mut builder, session.clone());
+
+        let result = builder
+            .build()
+            .burn_recovery_code(
+                Identity::User(user),
+                BurnRecoveryCodeInput {
+                    realm_name: realm.name.clone(),
+                    session_code: session_code.to_string(),
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    format: "b32-split-4".to_string(),
+                    code: "yyyy-yyyy-yyyy-yyyy".to_string(),
+                },
+            )
+            .await;
+
+        assert!(
+            result.is_ok(),
+            "burning a valid recovery code must still complete login when lockout reset fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn login_actions_refuse_locked_accounts_before_mutating_state() {
+        let realm = create_test_realm_with_name("test-realm");
+        let mut locked = create_test_user_with_email(&realm, "locked@example.com");
+        locked.locked_until = Some(Utc::now() + Duration::minutes(10));
+
+        // 1. update_password must not hash, write credentials, or revoke sessions
+        {
+            let mut builder = TridentTestBuilder::new();
+            let r = realm.clone();
+            Arc::get_mut(&mut builder.realm_repo)
+                .unwrap()
+                .expect_get_by_name()
+                .returning(move |_| {
+                    let r = r.clone();
+                    Box::pin(async move { Ok(Some(r)) })
+                });
+            let u = locked.clone();
+            Arc::get_mut(&mut builder.user_repo)
+                .unwrap()
+                .expect_get_by_id()
+                .returning(move |_| {
+                    let u = u.clone();
+                    Box::pin(async move { Ok(Unscoped::new(u)) })
+                });
+            Arc::get_mut(&mut builder.credential_repo)
+                .unwrap()
+                .expect_set_password_credential()
+                .never();
+            Arc::get_mut(&mut builder.token_revocation)
+                .unwrap()
+                .expect_revoke_all_user_access()
+                .never();
+
+            let err = builder
+                .build()
+                .update_password(
+                    Identity::User(locked.clone()),
+                    UpdatePasswordInput {
+                        realm_name: realm.name.clone(),
+                        session_code: Uuid::new_v4().to_string(),
+                        webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                        value: "Str0ng!P@ssword#2024".to_string(),
+                        second_factor_verified: false,
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::AccountLocked));
+        }
+
+        // 2. setup_otp must not start enrollment
+        {
+            let mut builder = TridentTestBuilder::new();
+            let u = locked.clone();
+            Arc::get_mut(&mut builder.user_repo)
+                .unwrap()
+                .expect_get_by_id()
+                .returning(move |_| {
+                    let u = u.clone();
+                    Box::pin(async move { Ok(Unscoped::new(u)) })
+                });
+            Arc::get_mut(&mut builder.otp_enrollment_repo)
+                .unwrap()
+                .expect_start_enrollment()
+                .never();
+
+            let result = builder
+                .build()
+                .setup_otp(
+                    Identity::User(locked.clone()),
+                    SetupOtpInput {
+                        issuer: "https://idp.example".to_string(),
+                    },
+                )
+                .await;
+            assert!(matches!(result, Err(CoreError::AccountLocked)));
+        }
+
+        // 3. verify_otp must not consume enrollment or mutate OTP credentials
+        {
+            let mut builder = TridentTestBuilder::new();
+            let r = realm.clone();
+            Arc::get_mut(&mut builder.realm_repo)
+                .unwrap()
+                .expect_get_by_name()
+                .returning(move |_| {
+                    let r = r.clone();
+                    Box::pin(async move { Ok(Some(r)) })
+                });
+            let u = locked.clone();
+            Arc::get_mut(&mut builder.user_repo)
+                .unwrap()
+                .expect_get_by_id()
+                .returning(move |_| {
+                    let u = u.clone();
+                    Box::pin(async move { Ok(Unscoped::new(u)) })
+                });
+            Arc::get_mut(&mut builder.otp_enrollment_repo)
+                .unwrap()
+                .expect_consume_enrollment()
+                .never();
+            Arc::get_mut(&mut builder.credential_repo)
+                .unwrap()
+                .expect_create_custom_credential()
+                .never();
+
+            let result = builder
+                .build()
+                .verify_otp(
+                    Identity::User(locked.clone()),
+                    VerifyOtpInput {
+                        realm_name: realm.name.clone(),
+                        session_code: Uuid::new_v4().to_string(),
+                        webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                        code: "123456".to_string(),
+                        label: Some("phone".to_string()),
+                        second_factor_verified: false,
+                    },
+                )
+                .await;
+            assert!(matches!(result, Err(CoreError::AccountLocked)));
+        }
+
+        // 4. webauthn_public_key_create must not mutate credentials or required actions
+        {
+            let mut builder = TridentTestBuilder::new();
+            let u = locked.clone();
+            Arc::get_mut(&mut builder.user_repo)
+                .unwrap()
+                .expect_get_by_id()
+                .returning(move |_| {
+                    let u = u.clone();
+                    Box::pin(async move { Ok(Unscoped::new(u)) })
+                });
+            Arc::get_mut(&mut builder.credential_repo)
+                .unwrap()
+                .expect_create_webauthn_credential()
+                .never();
+            Arc::get_mut(&mut builder.user_required_action_repo)
+                .unwrap()
+                .expect_remove_required_action()
+                .never();
+
+            let result = builder
+                .build()
+                .webauthn_public_key_create(
+                    Identity::User(locked.clone()),
+                    webauthn_create_input(Uuid::new_v4()),
+                )
+                .await;
+            assert!(matches!(result, Err(CoreError::AccountLocked)));
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_magic_link_and_passkey_reset_lockout_counters_on_success() {
+        // 1. Magic link login resets non-zero failure/lockout counters
+        {
+            let realm = create_test_realm_with_name("test-realm");
+            let mut user = create_test_user_with_email(&realm, "magic@example.com");
+            user.failed_login_attempts = 2;
+            user.consecutive_lockouts = 1;
+            let user_id = user.id;
+
+            let MagicLinkFixture {
+                mut builder,
+                token_id,
+                session,
+            } = magic_link_fixture(&realm, &user);
+
+            expect_pending_step_lookups(
+                &mut builder,
+                user,
+                Vec::new(),
+                create_test_realm_setting(realm.id, false),
+            );
+            Arc::get_mut(&mut builder.user_repo)
+                .unwrap()
+                .expect_reset_failed_login_attempts()
+                .withf(move |uid| *uid == user_id)
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(()) }));
+            Arc::get_mut(&mut builder.magic_link_repo)
+                .unwrap()
+                .expect_delete_by_token_id()
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(()) }));
+            expect_authorization_code(&mut builder, session.clone());
+
+            let result = builder
+                .build()
+                .verify_magic_link(VerifyMagicLinkInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    browser_session: Some(session.id),
+                    magic_token_id: token_id,
+                    magic_token: "raw_token".to_string(),
+                })
+                .await;
+            assert!(result.is_ok(), "magic link login must succeed: {result:?}");
+        }
+
+        // 2. Passkey login resets non-zero failure/lockout counters
+        {
+            let realm = create_test_realm_with_name("passkey-reset-realm");
+            let mut owner = create_test_user_with_email(&realm, "passkey@example.com");
+            owner.failed_login_attempts = 3;
+            owner.consecutive_lockouts = 1;
+            let owner_id = owner.id;
+
+            let PasskeyAssertionFixture {
+                mut builder,
+                session_code,
+                session,
+                credential_id,
+                credential,
+                assertion,
+            } = passkey_assertion_fixture(&realm, owner_id);
+
+            let expected_credential_id = credential_id.clone();
+            let stored = stored_passkey_credential(owner_id, credential);
+            Arc::get_mut(&mut builder.credential_repo)
+                .unwrap()
+                .expect_get_webauthn_credential_by_credential_id_and_user()
+                .withf(move |cid, u| {
+                    cid == expected_credential_id.as_slice() && u.get().id == owner_id
+                })
+                .returning(move |_, _| {
+                    let c = stored.clone();
+                    Box::pin(async move { Ok(Some(c)) })
+                });
+            expect_pending_step_lookups(
+                &mut builder,
+                owner,
+                Vec::new(),
+                create_test_realm_setting(realm.id, false),
+            );
+            Arc::get_mut(&mut builder.user_repo)
+                .unwrap()
+                .expect_reset_failed_login_attempts()
+                .withf(move |uid| *uid == owner_id)
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(()) }));
+            expect_authorization_code(&mut builder, session.clone());
+
+            let result = builder
+                .build()
+                .passkey_authenticate(PasskeyAuthenticateInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    realm_name: realm.name.clone(),
+                    session_code: session_code.to_string(),
+                    rp_info: passkey_rp_info(),
+                    credential: assertion,
+                    remember_me: false,
+                })
+                .await;
+            assert!(result.is_ok(), "passkey login must succeed");
         }
     }
 }

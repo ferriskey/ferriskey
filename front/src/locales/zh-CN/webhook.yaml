@@ -395,6 +395,12 @@ trigger:
       deleted:
         label: 用户凭据已删除
         description: 某个用户的凭据已被删除。
+    locked:
+      label: 用户已锁定
+      description: 某个用户账户在多次登录失败后已被锁定。
+    unlocked:
+      label: 用户已解锁
+      description: 某个被锁定的用户账户已被管理员解锁。
   auth:
     # TRANSLATOR NOTE (glossary, unresolved in English): the description does not say who reset the
     # password — the user themselves or an administrator — and the two take different verbs in

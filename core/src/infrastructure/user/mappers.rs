@@ -7,6 +7,9 @@ impl From<crate::entity::users::Model> for User {
         let created_at = Utc.from_utc_datetime(&value.created_at);
         let updated_at = Utc.from_utc_datetime(&value.updated_at);
         let locked_until = value.locked_until.map(|t| t.with_timezone(&Utc));
+        let first_failed_login_at = value.first_failed_login_at.map(|t| t.with_timezone(&Utc));
+        let first_lockout_at = value.first_lockout_at.map(|t| t.with_timezone(&Utc));
+        let permanently_locked_at = value.permanently_locked_at.map(|t| t.with_timezone(&Utc));
 
         User {
             id: value.id,
@@ -25,6 +28,11 @@ impl From<crate::entity::users::Model> for User {
             updated_at,
             failed_login_attempts: value.failed_login_attempts,
             locked_until,
+            first_failed_login_at,
+            consecutive_lockouts: value.consecutive_lockouts,
+            first_lockout_at,
+            permanently_locked: value.permanently_locked,
+            permanently_locked_at,
             locale: value.locale,
             federation_provider_id: value.federation_provider_id,
         }

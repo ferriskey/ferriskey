@@ -37,6 +37,9 @@
 | TokenExchanged | token_exchanged |
 | AccountSelected | account_selected |
 | AccountSelectionDenied | account_selection_denied |
+| AccountLockStarted | account_lock_started |
+| AccountLockPermanent | account_lock_permanent |
+| AccountUnlocked | account_unlocked |
 | DeviceSessionCreated | device_session_created |
 | Unknown | unknown |
 

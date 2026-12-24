@@ -1093,7 +1093,54 @@ where
         self.ensure_can_manage_user(&identity, &realm, user.get())
             .await?;
 
-        self.user_repository.unlock_user(&user).await
+        let username = user.get().username.clone();
+        let outcome = self.user_repository.unlock_user(&user).await?;
+
+        if outcome.transitioned() {
+            if let Err(err) = self
+                .security_event_repository
+                .store_event(
+                    SecurityEvent::new(
+                        realm.id,
+                        SecurityEventType::AccountUnlocked,
+                        EventStatus::Success,
+                        identity.id(),
+                    )
+                    .with_target("user".to_string(), user_id, Some(username.clone()))
+                    .with_details(json!({
+                        "was_permanently_locked": outcome.was_permanently_locked,
+                        "was_temporarily_locked": outcome.was_temporarily_locked,
+                        "previous_consecutive_lockouts": outcome.previous_consecutive_lockouts,
+                    })),
+                )
+                .await
+            {
+                tracing::warn!(%user_id, error = %err, "failed to store account_unlocked security event");
+            }
+
+            if let Err(err) = self
+                .webhook_repository
+                .notify(
+                    realm.id,
+                    WebhookPayload::new(
+                        WebhookTrigger::UserUnlocked,
+                        user_id,
+                        Some(crate::domain::user::lockout::UserUnlockedWebhookPayload {
+                            user_id,
+                            username,
+                            was_permanently_locked: outcome.was_permanently_locked,
+                            was_temporarily_locked: outcome.was_temporarily_locked,
+                            previous_consecutive_lockouts: outcome.previous_consecutive_lockouts,
+                        }),
+                    ),
+                )
+                .await
+            {
+                tracing::warn!(%user_id, error = %err, "failed to dispatch user.unlocked webhook");
+            }
+        }
+
+        Ok(())
     }
 }
 
@@ -2635,5 +2682,156 @@ mod tests {
 
         assert_eq!(page.metadata().total, 1);
         assert_eq!(page.data()[0].id, expected_id);
+    }
+
+    #[tokio::test]
+    async fn unlock_user_clears_lock_emits_security_event_and_triggers_webhook() {
+        let realm = create_test_realm_with_name("test-realm");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let caller_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("Expected user identity"),
+        };
+        let mut role = create_admin_role(&realm);
+        role.permissions.push(Permissions::ManageUsers.name());
+
+        let mut target = create_test_user_with_params_and_realm(
+            &realm,
+            "locked-user",
+            "locked@example.com".to_string(),
+            true,
+        );
+        target.permanently_locked = true;
+        target.permanently_locked_at = Some(chrono::Utc::now());
+        target.consecutive_lockouts = 3;
+        let target_id = target.id;
+        let realm_id = realm.id;
+
+        let mut builder = UserServiceTestBuilder::new()
+            .with_realm("test-realm".to_string(), realm)
+            .with_user_permissions(caller_id, vec![role])
+            .with_user_permissions(target_id, vec![]);
+
+        let target_for_lookup = target.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .withf(move |id| *id == target_id)
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(Unscoped::new(target_for_lookup)) }));
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_unlock_user()
+            .withf(move |u| u.get().id == target_id)
+            .times(1)
+            .return_once(|_| {
+                Box::pin(async {
+                    Ok(ferriskey_domain::user::entities::UnlockUserOutcome {
+                        was_permanently_locked: true,
+                        was_temporarily_locked: false,
+                        previous_consecutive_lockouts: 3,
+                    })
+                })
+            });
+
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .withf(move |event| {
+                event.realm_id == realm_id
+                    && event.event_type == SecurityEventType::AccountUnlocked
+                    && event.target_id == Some(target_id)
+                    && event
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.get("was_permanently_locked"))
+                        == Some(&serde_json::json!(true))
+            })
+            .times(1)
+            .return_once(|_| Box::pin(async { Ok(()) }));
+
+        Arc::get_mut(&mut builder.webhook_repo)
+            .unwrap()
+            .expect_notify::<crate::domain::user::lockout::UserUnlockedWebhookPayload>()
+            .withf(move |rid, payload| {
+                *rid == realm_id
+                    && payload.event == WebhookTrigger::UserUnlocked
+                    && payload.resource_id == target_id
+                    && payload
+                        .data
+                        .as_ref()
+                        .is_some_and(|d| d.user_id == target_id && d.was_permanently_locked)
+            })
+            .times(1)
+            .return_once(|_, _| Box::pin(async { Ok(()) }));
+
+        let service = builder.build();
+        service
+            .unlock_user(identity, "test-realm".to_string(), target_id)
+            .await
+            .expect("unlock_user succeeds");
+    }
+
+    #[tokio::test]
+    async fn unlock_user_on_already_unlocked_account_emits_no_event_or_webhook() {
+        let realm = create_test_realm_with_name("test-realm");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let caller_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("Expected user identity"),
+        };
+        let mut role = create_admin_role(&realm);
+        role.permissions.push(Permissions::ManageUsers.name());
+
+        let target = create_test_user_with_params_and_realm(
+            &realm,
+            "unlocked-user",
+            "unlocked@example.com".to_string(),
+            true,
+        );
+        let target_id = target.id;
+
+        let mut builder = UserServiceTestBuilder::new()
+            .with_realm("test-realm".to_string(), realm)
+            .with_user_permissions(caller_id, vec![role])
+            .with_user_permissions(target_id, vec![]);
+
+        let target_for_lookup = target.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .withf(move |id| *id == target_id)
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(Unscoped::new(target_for_lookup)) }));
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_unlock_user()
+            .withf(move |u| u.get().id == target_id)
+            .times(1)
+            .return_once(|_| {
+                Box::pin(async {
+                    Ok(ferriskey_domain::user::entities::UnlockUserOutcome {
+                        was_permanently_locked: false,
+                        was_temporarily_locked: false,
+                        previous_consecutive_lockouts: 0,
+                    })
+                })
+            });
+
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .never();
+
+        Arc::get_mut(&mut builder.webhook_repo)
+            .unwrap()
+            .expect_notify::<crate::domain::user::lockout::UserUnlockedWebhookPayload>()
+            .never();
+
+        let service = builder.build();
+        service
+            .unlock_user(identity, "test-realm".to_string(), target_id)
+            .await
+            .expect("idempotent unlock_user succeeds without emitting false notifications");
     }
 }

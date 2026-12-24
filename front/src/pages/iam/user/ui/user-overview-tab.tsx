@@ -1,10 +1,13 @@
-import { Check } from 'lucide-react'
+import { Check, Lock, Unlock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Input } from '@/components/ui/input'
+import { Button } from '@/components/kit/button'
 import { FieldRow, Section, SwitchField } from '@/components/kit'
 import { DangerZone } from '@/components/kit/danger-zone'
 import { cn } from '@/lib/utils'
+import { formatTimestamp } from '@/utils/format-date'
 import type { Schemas } from '@/api/api.client'
+import { getUserLockoutState, useLockoutNow } from '../lockout'
 
 type User = Schemas.User
 type RequiredAction = Schemas.RequiredAction
@@ -32,6 +35,8 @@ export interface UserOverviewTabProps {
   onEnabledChange: (v: boolean) => void
   onEmailVerifiedChange: (v: boolean) => void
   onRequiredActionsChange: (next: RequiredAction[]) => void
+  onUnlock: () => void
+  isUnlocking?: boolean
   onDelete: () => void
 }
 
@@ -51,9 +56,13 @@ export default function UserOverviewTab({
   onEnabledChange,
   onEmailVerifiedChange,
   onRequiredActionsChange,
+  onUnlock,
+  isUnlocking = false,
   onDelete,
 }: UserOverviewTabProps) {
   const { t } = useTranslation('user')
+  const lockoutNow = useLockoutNow([user])
+  const lockout = getUserLockoutState(user, lockoutNow)
 
   const toggleAction = (action: RequiredAction) =>
     onRequiredActionsChange(
@@ -64,6 +73,51 @@ export default function UserOverviewTab({
 
   return (
     <>
+      {lockout.kind !== 'unlocked' && (
+        <div
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-3 rounded-sm border px-4 py-3',
+            lockout.kind === 'permanent'
+              ? 'border-fk-danger-border bg-fk-danger-soft/50'
+              : 'border-fk-amber-border bg-fk-amber-soft/50'
+          )}
+        >
+          <div className='flex min-w-0 items-start gap-2.5'>
+            <Lock
+              className={cn(
+                'mt-0.5 size-4 shrink-0',
+                lockout.kind === 'permanent' ? 'text-fk-danger' : 'text-fk-amber'
+              )}
+              strokeWidth={2}
+            />
+            <div className='min-w-0'>
+              <p className='text-sm font-medium text-neutral-900 dark:text-neutral-100'>
+                {lockout.kind === 'permanent'
+                  ? t('detail.overview.lockout.permanent_title')
+                  : t('detail.overview.lockout.temporary_title')}
+              </p>
+              <p className='mt-0.5 text-xs text-neutral-600 dark:text-neutral-300'>
+                {lockout.kind === 'permanent'
+                  ? lockout.lockedAt
+                    ? t('detail.overview.lockout.permanent_description_at', {
+                        timestamp: formatTimestamp(lockout.lockedAt),
+                      })
+                    : t('detail.overview.lockout.permanent_description')
+                  : t('detail.overview.lockout.temporary_description', {
+                      until: formatTimestamp(lockout.lockedUntil),
+                    })}
+              </p>
+            </div>
+          </div>
+          <Button variant='secondary' size='sm' onClick={onUnlock} disabled={isUnlocking}>
+            <Unlock className='size-3.5' strokeWidth={2} />
+            {isUnlocking
+              ? t('detail.overview.lockout.unlocking')
+              : t('detail.overview.lockout.unlock')}
+          </Button>
+        </div>
+      )}
+
       <Section title={t('detail.overview.identity.title')}>
         <FieldRow
           label={t('detail.overview.identity.username.label')}

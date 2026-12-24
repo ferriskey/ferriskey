@@ -72,6 +72,22 @@ pub struct UpdateRealmSettingValidator {
     pub lockout_threshold: Option<i32>,
     #[validate(range(min = 0, message = "lockout_duration_seconds must be 0 or greater"))]
     pub lockout_duration_seconds: Option<i32>,
+    #[validate(range(
+        min = 0,
+        message = "lockout_wait_increment_seconds must be 0 or greater"
+    ))]
+    pub lockout_wait_increment_seconds: Option<i32>,
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i32>)]
+    pub lockout_max_wait_seconds: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i32>)]
+    pub failure_window_seconds: Option<Option<i32>>,
+    #[validate(range(min = 0, message = "permanent_lockout_after must be 0 or greater"))]
+    pub permanent_lockout_after: Option<i32>,
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<i32>)]
+    pub lock_window_seconds: Option<Option<i32>>,
     #[schema(value_type = Option<Vec<String>>)]
     pub login_aliases: Option<LoginAliases>,
     #[serde(default, deserialize_with = "deserialize_optional_field")]
@@ -296,6 +312,55 @@ mod update_realm_setting_validator_tests {
             "login_aliases should be None when omitted"
         );
         assert_eq!(v.user_registration_enabled, Some(true));
+    }
+
+    #[test]
+    fn lockout_policy_fields_distinguish_absent_null_and_value() {
+        use validator::Validate;
+
+        let omitted: UpdateRealmSettingValidator =
+            serde_json::from_value(json!({})).expect("deserializes");
+        assert!(omitted.validate().is_ok());
+        assert_eq!(omitted.lockout_wait_increment_seconds, None);
+        assert_eq!(omitted.lockout_max_wait_seconds, None);
+        assert_eq!(omitted.failure_window_seconds, None);
+        assert_eq!(omitted.permanent_lockout_after, None);
+        assert_eq!(omitted.lock_window_seconds, None);
+
+        let cleared: UpdateRealmSettingValidator = serde_json::from_value(json!({
+            "lockout_max_wait_seconds": null,
+            "failure_window_seconds": null,
+            "lock_window_seconds": null
+        }))
+        .expect("deserializes");
+        assert!(cleared.validate().is_ok());
+        assert_eq!(cleared.lockout_max_wait_seconds, Some(None));
+        assert_eq!(cleared.failure_window_seconds, Some(None));
+        assert_eq!(cleared.lock_window_seconds, Some(None));
+
+        let configured: UpdateRealmSettingValidator = serde_json::from_value(json!({
+            "lockout_wait_increment_seconds": 60,
+            "lockout_max_wait_seconds": 1800,
+            "failure_window_seconds": 600,
+            "permanent_lockout_after": 3,
+            "lock_window_seconds": 86400
+        }))
+        .expect("deserializes");
+        assert!(configured.validate().is_ok());
+        assert_eq!(configured.lockout_wait_increment_seconds, Some(60));
+        assert_eq!(configured.lockout_max_wait_seconds, Some(Some(1800)));
+        assert_eq!(configured.failure_window_seconds, Some(Some(600)));
+        assert_eq!(configured.permanent_lockout_after, Some(3));
+        assert_eq!(configured.lock_window_seconds, Some(Some(86400)));
+
+        let negative_increment: UpdateRealmSettingValidator =
+            serde_json::from_value(json!({ "lockout_wait_increment_seconds": -5 }))
+                .expect("deserializes");
+        assert!(negative_increment.validate().is_err());
+
+        let negative_permanent: UpdateRealmSettingValidator =
+            serde_json::from_value(json!({ "permanent_lockout_after": -1 })).expect("deserializes");
+        assert!(negative_permanent.validate().is_err());
     }
 }
 

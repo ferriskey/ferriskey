@@ -8,7 +8,8 @@ use ferriskey_domain::realm::RealmId;
 use ferriskey_domain::realm::scope::{RealmScope, Scoped, Unscoped};
 use ferriskey_domain::role::entities::Role;
 use ferriskey_domain::user::entities::{
-    RequiredAction, RequiredActionError, User, UserAttribute, UserFilter, UserSortField,
+    FailedLoginOutcome, LockoutPolicy, RequiredAction, RequiredActionError, UnlockUserOutcome,
+    User, UserAttribute, UserFilter, UserSortField,
 };
 use ferriskey_domain::user::ports::{
     UserAttributeRepository, UserRepository, UserRequiredActionRepository, UserRoleRepository,
@@ -67,6 +68,10 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
                 || self.inner.get_by_id(user_id),
             )
             .await
+    }
+
+    async fn get_by_id_fresh(&self, user_id: Uuid) -> Result<Unscoped<User>, CoreError> {
+        self.inner.get_by_id_fresh(user_id).await
     }
 
     async fn get_by_id_without_relations(
@@ -152,19 +157,188 @@ impl<R: UserRepository> UserRepository for CachedUserRepository<R> {
     async fn increment_failed_login_attempts(
         &self,
         user_id: Uuid,
-        threshold: i32,
-        locked_until: DateTime<Utc>,
-    ) -> Result<(), CoreError> {
-        self.inner
-            .increment_failed_login_attempts(user_id, threshold, locked_until)
-            .await
+        now: DateTime<Utc>,
+        policy: LockoutPolicy,
+    ) -> Result<FailedLoginOutcome, CoreError> {
+        let outcome = self
+            .inner
+            .increment_failed_login_attempts(user_id, now, policy)
+            .await?;
+        if matches!(
+            outcome,
+            FailedLoginOutcome::TemporaryLockStarted { .. }
+                | FailedLoginOutcome::PermanentLockTriggered { .. }
+        ) {
+            self.state.changed(Change::User(user_id)).await;
+        }
+        Ok(outcome)
     }
 
     async fn reset_failed_login_attempts(&self, user_id: Uuid) -> Result<(), CoreError> {
-        self.inner.reset_failed_login_attempts(user_id).await
+        let reset = self.inner.reset_failed_login_attempts(user_id).await;
+        if reset.is_ok() {
+            self.state.changed(Change::User(user_id)).await;
+        }
+        reset
     }
 
-    async fn unlock_user(&self, user: &Scoped<User>) -> Result<(), CoreError> {
+    async fn unlock_user(&self, user: &Scoped<User>) -> Result<UnlockUserOutcome, CoreError> {
+        let unlocked = self.inner.unlock_user(user).await;
+        self.state.changed(Change::User(user.get().id)).await;
+        unlocked
+    }
+}
+
+/// Wraps a [`UserRepository`] so reads always hit the backing store directly
+/// while writes (including lockout transitions, resets, and unlocks) invalidate
+/// cached user entries across [`TokenState`].
+#[derive(Debug, Clone)]
+pub struct InvalidatingUserRepository<R> {
+    inner: Arc<R>,
+    state: Arc<TokenState>,
+}
+
+impl<R> InvalidatingUserRepository<R> {
+    pub fn new(inner: Arc<R>, state: Arc<TokenState>) -> Self {
+        Self { inner, state }
+    }
+}
+
+impl<R: UserRepository> UserRepository for InvalidatingUserRepository<R> {
+    async fn create_user(&self, dto: CreateUserRequest) -> Result<User, CoreError> {
+        self.inner.create_user(dto).await
+    }
+
+    async fn find_by_username(
+        &self,
+        username: String,
+        realm_id: RealmId,
+    ) -> Result<Option<User>, CoreError> {
+        self.inner.find_by_username(username, realm_id).await
+    }
+
+    async fn get_by_username(
+        &self,
+        username: String,
+        realm_id: RealmId,
+    ) -> Result<User, CoreError> {
+        self.inner.get_by_username(username, realm_id).await
+    }
+
+    async fn get_by_client_id(&self, client_id: Uuid) -> Result<Unscoped<User>, CoreError> {
+        self.inner.get_by_client_id(client_id).await
+    }
+
+    async fn get_by_id(&self, user_id: Uuid) -> Result<Unscoped<User>, CoreError> {
+        self.inner.get_by_id(user_id).await
+    }
+
+    async fn get_by_id_fresh(&self, user_id: Uuid) -> Result<Unscoped<User>, CoreError> {
+        self.inner.get_by_id_fresh(user_id).await
+    }
+
+    async fn get_by_id_without_relations(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Unscoped<User>, CoreError> {
+        self.inner.get_by_id_without_relations(user_id).await
+    }
+
+    async fn list(
+        &self,
+        scope: &RealmScope,
+        request: &PageRequest<UserFilter, UserSortField>,
+    ) -> Result<Page<User>, CoreError> {
+        self.inner.list(scope, request).await
+    }
+
+    async fn get_by_email(
+        &self,
+        email: &str,
+        realm_id: RealmId,
+    ) -> Result<Option<User>, CoreError> {
+        self.inner.get_by_email(email, realm_id).await
+    }
+
+    async fn bulk_delete_user(&self, realm_id: RealmId, ids: Vec<Uuid>) -> Result<u64, CoreError> {
+        let changes = widened(
+            ids.iter()
+                .flat_map(|&user_id| [Change::User(user_id), Change::UserSessions(user_id)])
+                .collect(),
+        );
+        let deleted = self.inner.bulk_delete_user(realm_id, ids).await;
+        self.state.changed_together(changes).await;
+        deleted
+    }
+
+    async fn delete_user(&self, user: &Scoped<User>) -> Result<u64, CoreError> {
+        let deleted = self.inner.delete_user(user).await;
+        let id = user.get().id;
+        self.state
+            .changed_together([Change::User(id), Change::UserSessions(id)])
+            .await;
+        deleted
+    }
+
+    async fn update_user(
+        &self,
+        user: &Scoped<User>,
+        dto: UpdateUserRequest,
+    ) -> Result<User, CoreError> {
+        let updated = self.inner.update_user(user, dto).await;
+        self.state.changed(Change::User(user.get().id)).await;
+        updated
+    }
+
+    async fn update_locale(
+        &self,
+        user: &Scoped<User>,
+        locale: Option<String>,
+    ) -> Result<User, CoreError> {
+        let updated = self.inner.update_locale(user, locale).await;
+        self.state.changed(Change::User(user.get().id)).await;
+        updated
+    }
+
+    async fn reconcile_email(
+        &self,
+        user: &Scoped<User>,
+        reconciliation: EmailReconciliation,
+    ) -> Result<User, CoreError> {
+        let updated = self.inner.reconcile_email(user, reconciliation).await;
+        self.state.changed(Change::User(user.get().id)).await;
+        updated
+    }
+
+    async fn increment_failed_login_attempts(
+        &self,
+        user_id: Uuid,
+        now: DateTime<Utc>,
+        policy: LockoutPolicy,
+    ) -> Result<FailedLoginOutcome, CoreError> {
+        let outcome = self
+            .inner
+            .increment_failed_login_attempts(user_id, now, policy)
+            .await?;
+        if matches!(
+            outcome,
+            FailedLoginOutcome::TemporaryLockStarted { .. }
+                | FailedLoginOutcome::PermanentLockTriggered { .. }
+        ) {
+            self.state.changed(Change::User(user_id)).await;
+        }
+        Ok(outcome)
+    }
+
+    async fn reset_failed_login_attempts(&self, user_id: Uuid) -> Result<(), CoreError> {
+        let reset = self.inner.reset_failed_login_attempts(user_id).await;
+        if reset.is_ok() {
+            self.state.changed(Change::User(user_id)).await;
+        }
+        reset
+    }
+
+    async fn unlock_user(&self, user: &Scoped<User>) -> Result<UnlockUserOutcome, CoreError> {
         let unlocked = self.inner.unlock_user(user).await;
         self.state.changed(Change::User(user.get().id)).await;
         unlocked
@@ -537,13 +711,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lockout_writes_keep_the_cache() {
+    async fn non_locking_failure_increment_keeps_the_cache() {
         let stored = user();
         let mut inner = finding_user(&stored, 1);
         inner
             .expect_increment_failed_login_attempts()
             .times(1)
-            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+            .returning(|_, _, _| {
+                Box::pin(async {
+                    Ok(FailedLoginOutcome::Recorded {
+                        failed_login_attempts: 1,
+                    })
+                })
+            });
+        let repository = CachedUserRepository::new(Arc::new(inner), synced_state());
+        read_both(&repository, stored.id).await;
+
+        repository
+            .increment_failed_login_attempts(stored.id, Utc::now(), LockoutPolicy::default())
+            .await
+            .expect("increment");
+
+        read_both(&repository, stored.id).await;
+    }
+
+    #[tokio::test]
+    async fn resetting_lockout_counters_empties_the_cache() {
+        let stored = user();
+        let mut inner = finding_user(&stored, 2);
         inner
             .expect_reset_failed_login_attempts()
             .times(1)
@@ -551,10 +746,6 @@ mod tests {
         let repository = CachedUserRepository::new(Arc::new(inner), synced_state());
         read_both(&repository, stored.id).await;
 
-        repository
-            .increment_failed_login_attempts(stored.id, 3, Utc::now())
-            .await
-            .expect("increment");
         repository
             .reset_failed_login_attempts(stored.id)
             .await
@@ -564,13 +755,87 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unlocking_a_user_empties_the_cache() {
+    async fn invalidating_user_repository_reads_fresh_and_invalidates_cached_peers() {
+        let stored = user();
+        let state = synced_state();
+        let mut cached_inner = finding_user(&stored, 3);
+        cached_inner
+            .expect_increment_failed_login_attempts()
+            .times(1)
+            .returning(|_, now, _| {
+                Box::pin(async move {
+                    Ok(FailedLoginOutcome::TemporaryLockStarted {
+                        locked_until: now + chrono::Duration::seconds(60),
+                        duration_seconds: 60,
+                        consecutive_lockouts: 1,
+                    })
+                })
+            });
+        cached_inner
+            .expect_reset_failed_login_attempts()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let shared_store = Arc::new(cached_inner);
+        let cached = CachedUserRepository::new(Arc::clone(&shared_store), Arc::clone(&state));
+        let fresh = InvalidatingUserRepository::new(Arc::clone(&shared_store), Arc::clone(&state));
+
+        // Populate the cached peer once.
+        read_both(&cached, stored.id).await;
+
+        // A lock transition through the uncached writer invalidates the cached peer.
+        fresh
+            .increment_failed_login_attempts(stored.id, Utc::now(), LockoutPolicy::default())
+            .await
+            .expect("increment");
+        read_both(&cached, stored.id).await;
+
+        // A lockout reset through the uncached writer also invalidates the cached peer.
+        fresh
+            .reset_failed_login_attempts(stored.id)
+            .await
+            .expect("reset");
+        read_both(&cached, stored.id).await;
+    }
+
+    #[tokio::test]
+    async fn locking_a_user_empties_the_cache() {
         let stored = user();
         let mut inner = finding_user(&stored, 2);
         inner
-            .expect_unlock_user()
+            .expect_increment_failed_login_attempts()
             .times(1)
-            .returning(|_| Box::pin(async { Ok(()) }));
+            .returning(|_, now, _| {
+                Box::pin(async move {
+                    Ok(FailedLoginOutcome::PermanentLockTriggered {
+                        permanently_locked_at: now,
+                        consecutive_lockouts: 4,
+                    })
+                })
+            });
+        let repository = CachedUserRepository::new(Arc::new(inner), synced_state());
+        read_both(&repository, stored.id).await;
+
+        repository
+            .increment_failed_login_attempts(stored.id, Utc::now(), LockoutPolicy::default())
+            .await
+            .expect("increment");
+
+        read_both(&repository, stored.id).await;
+    }
+
+    #[tokio::test]
+    async fn unlocking_a_user_empties_the_cache() {
+        let stored = user();
+        let mut inner = finding_user(&stored, 2);
+        inner.expect_unlock_user().times(1).returning(|_| {
+            Box::pin(async {
+                Ok(UnlockUserOutcome {
+                    was_permanently_locked: true,
+                    was_temporarily_locked: false,
+                    previous_consecutive_lockouts: 2,
+                })
+            })
+        });
         let repository = CachedUserRepository::new(Arc::new(inner), synced_state());
         read_both(&repository, stored.id).await;
 
@@ -825,5 +1090,45 @@ mod tests {
             .clear_required_actions(stored.id)
             .await
             .expect("clear");
+    }
+
+    #[tokio::test]
+    async fn get_by_id_fresh_bypasses_warm_cache_to_observe_lockout() {
+        let state = synced_state();
+        let unlocked = user();
+        let mut locked = unlocked.clone();
+        locked.permanently_locked = true;
+        let user_id = unlocked.id;
+
+        let mut inner = MockUserRepository::new();
+        let u_cached = unlocked.clone();
+        inner.expect_get_by_id().times(1).returning(move |_| {
+            let u = u_cached.clone();
+            Box::pin(async move { Ok(Unscoped::new(u)) })
+        });
+        let u_fresh = locked.clone();
+        inner.expect_get_by_id_fresh().times(1).returning(move |_| {
+            let u = u_fresh.clone();
+            Box::pin(async move { Ok(Unscoped::new(u)) })
+        });
+
+        let repository = CachedUserRepository::new(Arc::new(inner), state);
+
+        // Warm the subject cache with the unlocked snapshot.
+        let cached = repository
+            .get_by_id(user_id)
+            .await
+            .expect("warm cache")
+            .across_realms();
+        assert!(!cached.permanently_locked);
+
+        // Even without receiving an async cross-replica invalidation yet,
+        // `get_by_id_fresh` must read directly from the backing store.
+        let fresh = repository
+            .get_by_id_fresh(user_id)
+            .await
+            .expect("fresh read")
+            .across_realms();
+        assert!(fresh.permanently_locked);
     }
 }

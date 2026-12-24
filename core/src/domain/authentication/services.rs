@@ -774,6 +774,57 @@ async fn find_live_bound_session<S: UserSessionRepository>(
     (!session.is_expired() && session.sso_token_hash.is_some()).then_some(session)
 }
 
+/// Resolve the SSO session binding when finalizing a login after consent.
+///
+/// A preexisting bound session (`Some`) is preserved as long as it is still alive;
+/// opening a brand-new SSO session (`None`) re-checks the user's current lock state
+/// so an account locked while the consent screen was open cannot finish signing in.
+async fn resolve_consent_session_binding<S, U>(
+    sessions: &S,
+    users: &U,
+    resumed_session_id: Option<Uuid>,
+    user_id: Uuid,
+    scope: &RealmScope,
+    now: DateTime<Utc>,
+) -> Result<SsoSessionBinding, CoreError>
+where
+    S: UserSessionRepository,
+    U: UserRepository,
+{
+    match resumed_session_id {
+        Some(resumed) => {
+            let session = find_live_bound_session(sessions, resumed, scope)
+                .await
+                .filter(|session| session.user_id == user_id)
+                .ok_or_else(|| {
+                    warn!(
+                        session_id = %resumed,
+                        "Refusing a consent: the SSO session it resumed is gone"
+                    );
+                    CoreError::ReauthenticationRequired
+                })?;
+            Ok(SsoSessionBinding::Keep {
+                session: Box::new(session),
+            })
+        }
+        None => {
+            let user = users
+                .get_by_id_fresh(user_id)
+                .await?
+                .in_realm(scope)?
+                .into_inner();
+            if user.is_locked(now) {
+                warn!(
+                    user_id = %user_id,
+                    "Refusing consent finalization: the account is locked"
+                );
+                return Err(CoreError::AccountLocked);
+            }
+            Ok(SsoSessionBinding::Open)
+        }
+    }
+}
+
 /// Re-read a bound session after tokens were persisted against it.
 ///
 /// Revocation cuts the SSO secret (or deletes the row) before revoking the
@@ -3825,20 +3876,18 @@ where
         };
 
         if !is_valid {
-            let lockout_threshold = settings
-                .map(|settings| settings.lockout_threshold)
-                .unwrap_or(10);
-            let lockout_duration_seconds = settings
-                .map(|settings| settings.lockout_duration_seconds)
-                .unwrap_or(900);
-            let _ = self
-                .user_repository
-                .increment_failed_login_attempts(
-                    context.user.id,
-                    lockout_threshold,
-                    now + Duration::seconds(lockout_duration_seconds as i64),
-                )
-                .await;
+            let policy =
+                crate::domain::user::entities::LockoutPolicy::from_realm_settings(settings);
+            let _ = crate::domain::user::lockout::record_failed_login_and_notify(
+                self.user_repository.as_ref(),
+                self.security_event_repository.as_ref(),
+                self.webhook_repository.as_ref(),
+                realm_id,
+                context.user.id,
+                now,
+                policy,
+            )
+            .await;
             self.record_login_failure(realm_id, Some(context.user.id), failure)
                 .await;
             return Err(CoreError::InvalidPassword);
@@ -4913,25 +4962,15 @@ where
 
         let client = self.client_of_session(scope, &auth_session).await?;
 
-        let binding = match auth_session.user_session_id {
-            Some(resumed) => {
-                let session =
-                    find_live_bound_session(self.user_session_repository.as_ref(), resumed, scope)
-                        .await
-                        .filter(|session| session.user_id == user_id)
-                        .ok_or_else(|| {
-                            warn!(
-                                session_id = %resumed,
-                                "Refusing a consent: the SSO session it resumed is gone"
-                            );
-                            CoreError::ReauthenticationRequired
-                        })?;
-                SsoSessionBinding::Keep {
-                    session: Box::new(session),
-                }
-            }
-            None => SsoSessionBinding::Open,
-        };
+        let binding = resolve_consent_session_binding(
+            self.user_session_repository.as_ref(),
+            self.user_repository.as_ref(),
+            auth_session.user_session_id,
+            user_id,
+            scope,
+            Utc::now(),
+        )
+        .await?;
 
         self.finalize_authentication(
             user_id,
@@ -5142,7 +5181,7 @@ where
 
         let user = self
             .user_repository
-            .get_by_id(session.get().user_id)
+            .get_by_id_fresh(session.get().user_id)
             .await
             .map_err(|_| CoreError::InternalServerError)?
             .in_realm(scope)
@@ -5750,10 +5789,18 @@ where
 
         let user = self
             .user_repository
-            .get_by_id(input.user_id)
+            .get_by_id_fresh(input.user_id)
             .await?
             .in_realm(&input.scope)?
             .into_inner();
+
+        if user.is_locked(Utc::now()) {
+            warn!(
+                user_id = %user.id,
+                "Refusing login admission: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
+        }
 
         self.enforce_maintenance_mode(input.scope.id(), &client, user.id, &user.username)
             .await?;
@@ -7191,7 +7238,7 @@ where
 
         let user = self
             .user_repository
-            .get_by_id(input.user_id)
+            .get_by_id_fresh(input.user_id)
             .await?
             .in_realm(&realm_scope)?
             .into_inner();
@@ -7202,6 +7249,14 @@ where
                 "Refusing to mint tokens: the account is disabled"
             );
             return Err(CoreError::Forbidden("account is disabled".to_string()));
+        }
+
+        if user.is_locked(Utc::now()) {
+            warn!(
+                user_id = %user.id,
+                "Refusing to mint tokens: the account is locked"
+            );
+            return Err(CoreError::AccountLocked);
         }
 
         let LoginStanding {
@@ -7241,6 +7296,19 @@ where
         if let Some(client) = &client {
             self.enforce_maintenance_mode(realm_scope.id(), client, user.id, &user.username)
                 .await?;
+        }
+
+        if user.needs_lockout_reset()
+            && let Err(err) = self
+                .user_repository
+                .reset_failed_login_attempts(user.id)
+                .await
+        {
+            warn!(
+                user_id = %user.id,
+                error = ?err,
+                "Failed to reset failed login attempts while generating user tokens"
+            );
         }
 
         let (user_session, _) = self
@@ -9665,6 +9733,76 @@ mod bound_session_tests {
         .await;
 
         assert!(matches!(result, Err(CoreError::InternalServerError)));
+    }
+
+    #[tokio::test]
+    async fn consent_finalization_refuses_a_locked_account_before_opening_a_new_sso_session() {
+        let realm_id = Uuid::new_v4();
+        let realm_scope = scope(realm_id);
+        let mut locked =
+            crate::domain::user::entities::User::new(crate::domain::user::entities::UserConfig {
+                id: Some(Uuid::new_v4()),
+                realm_id: RealmId::from(realm_id),
+                username: "locked".to_string(),
+                firstname: Some("Locked".to_string()),
+                lastname: Some("User".to_string()),
+                email: Some("locked@example.com".to_string()),
+                email_verified: true,
+                enabled: true,
+                client_id: None,
+            });
+        locked.locked_until = Some(Utc::now() + chrono::Duration::minutes(10));
+        let user_id = locked.id;
+
+        let sessions = MockUserSessionRepository::new();
+        let mut users = ferriskey_domain::user::ports::MockUserRepository::new();
+        users
+            .expect_get_by_id_fresh()
+            .withf(move |id| *id == user_id)
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(Unscoped::new(locked)) }));
+
+        let result = super::resolve_consent_session_binding(
+            &sessions,
+            &users,
+            None,
+            user_id,
+            &realm_scope,
+            Utc::now(),
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(CoreError::AccountLocked)),
+            "an account locked while consent was pending must not open a new SSO session"
+        );
+    }
+
+    #[tokio::test]
+    async fn consent_finalization_preserves_a_preexisting_live_sso_session() {
+        let realm_id = Uuid::new_v4();
+        let realm_scope = scope(realm_id);
+        let session = live_session(realm_id);
+        let session_id = session.id;
+        let user_id = session.user_id;
+
+        let sessions = sessions_returning(Some(session));
+        let mut users = ferriskey_domain::user::ports::MockUserRepository::new();
+        users.expect_get_by_id_fresh().never();
+        users.expect_get_by_id().never();
+
+        let binding = super::resolve_consent_session_binding(
+            &sessions,
+            &users,
+            Some(session_id),
+            user_id,
+            &realm_scope,
+            Utc::now(),
+        )
+        .await
+        .expect("a preexisting live SSO session must be kept across consent");
+
+        assert!(matches!(binding, super::SsoSessionBinding::Keep { .. }));
     }
 }
 

@@ -52,6 +52,9 @@ pub enum CoreError {
     #[error("Invalid resource owner: {0}")]
     InvalidResourceOwner(String),
 
+    #[error("Invalid lockout policy: {0}")]
+    InvalidLockoutPolicy(String),
+
     #[error("A token exchange policy already targets this audience for this client")]
     TokenExchangePolicyAlreadyExists,
 
@@ -534,6 +537,7 @@ impl CoreError {
             CoreError::InvalidPagination(_) => "invalid_pagination",
             CoreError::InvalidTokenExchangePolicy(_) => "invalid_token_exchange_policy",
             CoreError::InvalidResourceOwner(_) => "invalid_resource_owner",
+            CoreError::InvalidLockoutPolicy(_) => "invalid_lockout_policy",
             CoreError::TokenExchangePolicyAlreadyExists => "token_exchange_policy_already_exists",
             CoreError::SamlConfigNotFound => "saml_config_not_found",
             CoreError::InvalidSamlConfig(_) => "invalid_saml_config",
@@ -743,6 +747,10 @@ mod tests {
             (
                 CoreError::InvalidResourceOwner(payload.clone()),
                 "invalid_resource_owner",
+            ),
+            (
+                CoreError::InvalidLockoutPolicy(payload.clone()),
+                "invalid_lockout_policy",
             ),
             (
                 CoreError::TokenExchangePolicyAlreadyExists,
@@ -1146,7 +1154,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 155);
+        assert_eq!(every_variant_with_expected_reason().len(), 156);
     }
 
     #[test]
