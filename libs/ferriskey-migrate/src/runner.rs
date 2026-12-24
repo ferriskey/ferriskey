@@ -44,9 +44,21 @@ impl<Ctx: Send + Sync, R: MigrationRepository> MigrationRunner<Ctx, R> {
     ///
     /// Skips any migration whose version is already present in the repository.
     /// Stops on the first failure, leaving subsequent migrations unapplied.
+    ///
+    /// Instances started together take turns, so each migration runs once.
     pub async fn run(&self, ctx: &Ctx) -> Result<MigrationReport, MigrationError> {
         self.assert_no_duplicate_versions()?;
 
+        let lock = self.repository.acquire_lock().await?;
+        let result = self.run_pending(ctx).await;
+        self.repository.release_lock(lock).await;
+
+        result
+    }
+
+    /// The applied versions must be read under the lock: another instance may have
+    /// just applied some.
+    async fn run_pending(&self, ctx: &Ctx) -> Result<MigrationReport, MigrationError> {
         let applied_versions: HashSet<u64> = self
             .repository
             .find_applied_versions()
@@ -147,9 +159,40 @@ mod tests {
         }
     }
 
+    /// A repository whose lock must be taken and released exactly once.
+    fn locked_repository() -> MockMigrationRepository {
+        let mut repo = MockMigrationRepository::new();
+        repo.expect_acquire_lock()
+            .times(1)
+            .returning(|| Box::pin(async { Ok(()) }));
+        repo.expect_release_lock()
+            .times(1)
+            .returning(|_| Box::pin(async {}));
+        repo
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_without_the_lock() {
+        let mut repo = MockMigrationRepository::new();
+        repo.expect_acquire_lock()
+            .returning(|| Box::pin(async { Err(MigrationError::LockFailed("down".into())) }));
+        repo.expect_find_applied_versions().never();
+        repo.expect_record_applied().never();
+
+        let result = MigrationRunner::new(repo)
+            .register(NoopMigration {
+                version: 1,
+                name: "first",
+            })
+            .run(&())
+            .await;
+
+        assert!(matches!(result, Err(MigrationError::LockFailed(_))));
+    }
+
     #[tokio::test]
     async fn skips_already_applied_migrations() {
-        let mut repo = MockMigrationRepository::new();
+        let mut repo = locked_repository();
         repo.expect_find_applied_versions()
             .returning(|| Box::pin(async { Ok(vec![1]) }));
 
@@ -167,7 +210,7 @@ mod tests {
 
     #[tokio::test]
     async fn applies_pending_migrations_in_version_order() {
-        let mut repo = MockMigrationRepository::new();
+        let mut repo = locked_repository();
         repo.expect_find_applied_versions()
             .returning(|| Box::pin(async { Ok(vec![]) }));
         repo.expect_record_applied()
@@ -214,7 +257,7 @@ mod tests {
 
     #[tokio::test]
     async fn stops_on_first_failure() {
-        let mut repo = MockMigrationRepository::new();
+        let mut repo = locked_repository();
         repo.expect_find_applied_versions()
             .returning(|| Box::pin(async { Ok(vec![]) }));
         // record_applied must never be called when execution fails.
@@ -233,7 +276,7 @@ mod tests {
 
     #[tokio::test]
     async fn records_migration_after_successful_execution() {
-        let mut repo = MockMigrationRepository::new();
+        let mut repo = locked_repository();
         repo.expect_find_applied_versions()
             .returning(|| Box::pin(async { Ok(vec![]) }));
         repo.expect_record_applied()

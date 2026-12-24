@@ -9,6 +9,9 @@ pub enum MigrationError {
         reason: String,
     },
 
+    #[error("Failed to acquire the migration lock: {0}")]
+    LockFailed(String),
+
     #[error("Failed to load applied migrations: {0}")]
     LoadFailed(String),
 

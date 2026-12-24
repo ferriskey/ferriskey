@@ -9,8 +9,17 @@ pub type MigrationFuture<'a> =
 ///
 /// Infrastructure implementations (e.g. PostgreSQL via SeaORM) live in
 /// `core/src/infrastructure/migrate/`.
-#[cfg_attr(test, mockall::automock)]
+#[cfg_attr(test, mockall::automock(type Lock = ();))]
 pub trait MigrationRepository: Send + Sync {
+    /// Held while one instance runs the migrations. Dropping it must free the lock.
+    type Lock: Send;
+
+    /// Waits until no other instance runs the migrations, then keeps them out.
+    fn acquire_lock(&self) -> impl Future<Output = Result<Self::Lock, MigrationError>> + Send;
+
+    /// Lets the next instance in.
+    fn release_lock(&self, lock: Self::Lock) -> impl Future<Output = ()> + Send;
+
     /// Returns the version numbers of all migrations that have already been applied.
     fn find_applied_versions(
         &self,
