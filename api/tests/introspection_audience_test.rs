@@ -1,6 +1,8 @@
 mod common;
 
-use common::{ClientSpec, SeededClient, TestApp, app, introspect, master_instance, rt};
+use common::{
+    ClientSpec, SeededClient, TestApp, app, cached_app, introspect, master_instance, opaque_app, rt,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -250,7 +252,8 @@ fn client_flag_enforces_audience_for_jwt_stored_and_azp_only_tokens_without_brea
         let rejected_azp_only = introspect(&server, app, &caller, downstream_access).await;
         assert_eq!(rejected_azp_only, json!({ "active": false }));
 
-        // 3. Stateless JWT where caller is explicitly added to `aud` via audience mapper -> active.
+        // 3. Stateless JWT where caller is explicitly added to `aud` via audience mapper -> active,
+        //    including when an inaccurate `token_type_hint=refresh_token` is sent (RFC 7662 §2.1).
         let targeted_issuer = app
             .client(ClientSpec::confidential().with_service_account())
             .await;
@@ -265,12 +268,44 @@ fn client_flag_enforces_audience_for_jwt_stored_and_azp_only_tokens_without_brea
         let accepted = introspect(&server, app, &caller, targeted_access).await;
         assert_eq!(accepted["active"], json!(true), "{accepted}");
 
-        // 4. Stored access token without caller in `aud` (even with `azp == caller`) -> inactive;
-        //    stored access token with caller in `aud` -> active.
+        let accepted_wrong_hint = introspect_in(
+            &server,
+            &app.realm,
+            &caller,
+            targeted_access,
+            &[("token_type_hint", "refresh_token")],
+        )
+        .await;
+        assert_eq!(
+            accepted_wrong_hint["active"],
+            json!(true),
+            "{accepted_wrong_hint}"
+        );
+
+        let rejected_wrong_hint = introspect_in(
+            &server,
+            &app.realm,
+            &caller,
+            other_access,
+            &[("token_type_hint", "refresh_token")],
+        )
+        .await;
+        assert_eq!(rejected_wrong_hint, json!({ "active": false }));
+
+        // 4. Stored access token:
+        //    - bearer without caller in `aud` (even with `azp == caller`) -> inactive
+        //    - stored non-bearer (`typ: "Refresh"`) even with caller in `aud` -> inactive
+        //    - bearer with caller in `aud` -> active
         let now = chrono::Utc::now().timestamp();
-        for (aud, expect_active) in [
-            (vec!["unrelated-api".to_string()], false),
+        for (typ, aud, expect_active) in [
+            ("Bearer", vec!["unrelated-api".to_string()], false),
             (
+                "Refresh",
+                vec!["unrelated-api".to_string(), caller.client_id.clone()],
+                false,
+            ),
+            (
+                "Bearer",
                 vec!["unrelated-api".to_string(), caller.client_id.clone()],
                 true,
             ),
@@ -286,7 +321,7 @@ fn client_flag_enforces_audience_for_jwt_stored_and_azp_only_tokens_without_brea
                 "exp": now + 300,
                 "jti": Uuid::new_v4(),
                 "iss": format!("{}/realms/{}", common::PUBLIC_URL, app.realm),
-                "typ": "Bearer",
+                "typ": typ,
                 "azp": caller.client_id,
                 "aud": aud,
                 "scope": "openid",
@@ -314,7 +349,8 @@ fn client_flag_enforces_audience_for_jwt_stored_and_azp_only_tokens_without_brea
             }
         }
 
-        // 5. Refresh tokens continue to validate ownership via `azp` and are unaffected.
+        // 5. Refresh tokens continue to validate ownership via `azp` (regardless of hint)
+        //    and remain inactive for foreign clients.
         let user = app.user(&server, "StrongPass!123").await;
         let pwd = server
             .post(&app.oidc("token"))
@@ -332,15 +368,35 @@ fn client_flag_enforces_audience_for_jwt_stored_and_azp_only_tokens_without_brea
             .expect("refresh_token")
             .to_string();
 
-        let refresh_body = introspect_in(
-            &server,
-            &app.realm,
-            &caller,
-            &refresh_token,
-            &[("token_type_hint", "refresh_token")],
-        )
-        .await;
-        assert_eq!(refresh_body["active"], json!(true), "{refresh_body}");
+        for hint in ["refresh_token", "access_token"] {
+            let refresh_body = introspect_in(
+                &server,
+                &app.realm,
+                &caller,
+                &refresh_token,
+                &[("token_type_hint", hint)],
+            )
+            .await;
+            assert_eq!(
+                refresh_body["active"],
+                json!(true),
+                "hint={hint}: {refresh_body}"
+            );
+
+            let foreign_refresh = introspect_in(
+                &server,
+                &app.realm,
+                &issuer,
+                &refresh_token,
+                &[("token_type_hint", hint)],
+            )
+            .await;
+            assert_eq!(
+                foreign_refresh,
+                json!({ "active": false }),
+                "hint={hint}: foreign client must not see refresh token"
+            );
+        }
     });
 }
 
@@ -468,5 +524,206 @@ fn realm_flag_enforces_audience_for_all_clients_even_when_client_flag_is_false()
         let targeted_access = targeted["access_token"].as_str().expect("access_token");
         let accepted = introspect_in(&server, &realm, &caller, targeted_access, &[]).await;
         assert_eq!(accepted["active"], json!(true), "{accepted}");
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test introspection_audience_test -- --ignored"]
+fn excluded_audience_mapper_still_authorizes_against_token_aud_while_omitting_mapped_aud() {
+    let app = app();
+    rt().block_on(async {
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+
+        let issuer = app
+            .client(ClientSpec::confidential().with_service_account())
+            .await;
+        app.bind_service_account(&server, &issuer).await;
+
+        let caller = app.client(ClientSpec::confidential()).await;
+        let updated = server
+            .patch(&app.path(&format!("/clients/{}", caller.id)))
+            .authorization_bearer(&admin)
+            .json(&json!({ "require_introspection_audience": true }))
+            .await;
+        assert_eq!(updated.status_code(), 200, "{}", updated.text());
+
+        let scope_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO client_scopes (id, realm_id, name, description, protocol, default_scope_type, created_at, updated_at) \
+             VALUES ($1, $2, $3, $3, 'openid-connect', 'DEFAULT', now(), now())",
+        )
+        .bind(scope_id)
+        .bind(app.realm_id)
+        .bind(format!("hidden-aud-scope-{}", scope_id.simple()))
+        .execute(&app.pool)
+        .await
+        .expect("insert client scope");
+
+        sqlx::query(
+            "INSERT INTO client_scope_protocol_mappers (id, client_scope_id, name, mapper_type, config, created_at) \
+             VALUES ($1, $2, $3, 'oidc-audience-mapper', $4, now())",
+        )
+        .bind(Uuid::new_v4())
+        .bind(scope_id)
+        .bind(format!("hidden-aud-mapper-{}", Uuid::new_v4().simple()))
+        .bind(json!({
+            "included.client.audience": caller.client_id,
+            "access.token.claim": "true",
+            "introspection.token.claim": "false",
+        }))
+        .execute(&app.pool)
+        .await
+        .expect("insert hidden audience mapper");
+
+        sqlx::query(
+            "INSERT INTO client_scope_mappings (client_id, client_scope_id, default_scope_type) \
+             VALUES ($1, $2, 'DEFAULT')",
+        )
+        .bind(issuer.id)
+        .bind(scope_id)
+        .execute(&app.pool)
+        .await
+        .expect("attach client scope");
+
+        let granted = grant_client_credentials_in(&server, &app.realm, &issuer, &[]).await;
+        let access_token = granted["access_token"].as_str().expect("access_token");
+
+        let body = introspect(&server, app, &caller, access_token).await;
+        assert_eq!(body["active"], json!(true), "{body}");
+        // Excluded mapped audience must be omitted from the response `aud`.
+        let aud_contains_caller = match &body["aud"] {
+            Value::String(single) => single == &caller.client_id,
+            Value::Array(items) => items.iter().any(|entry| entry == &json!(caller.client_id)),
+            _ => false,
+        };
+        assert!(
+            !aud_contains_caller,
+            "introspection.token.claim=false must omit mapped audience from response: {body}"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test introspection_audience_test -- --ignored"]
+fn opaque_refresh_token_ownership_is_preserved_when_audience_enforcement_is_enabled() {
+    let app = opaque_app();
+    rt().block_on(async {
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+
+        let owner = app
+            .client(ClientSpec::confidential().with_direct_access())
+            .await;
+        let foreign = app.client(ClientSpec::confidential()).await;
+
+        for client in [&owner, &foreign] {
+            let updated = server
+                .patch(&app.path(&format!("/clients/{}", client.id)))
+                .authorization_bearer(&admin)
+                .json(&json!({ "require_introspection_audience": true }))
+                .await;
+            assert_eq!(updated.status_code(), 200, "{}", updated.text());
+        }
+
+        let user = app.user(&server, "StrongPass!123").await;
+        let pwd = server
+            .post(&app.oidc("token"))
+            .form(&[
+                ("grant_type", "password"),
+                ("client_id", owner.client_id.as_str()),
+                ("client_secret", owner.secret.as_deref().unwrap()),
+                ("username", user.username.as_str()),
+                ("password", "StrongPass!123"),
+            ])
+            .await;
+        assert_eq!(pwd.status_code(), 200, "{}", pwd.text());
+        let refresh_token = pwd.json::<Value>()["refresh_token"]
+            .as_str()
+            .expect("refresh_token")
+            .to_string();
+        assert!(
+            refresh_token.starts_with("fkr_"),
+            "expected opaque refresh token, got {refresh_token}"
+        );
+
+        let owner_body = introspect(&server, app, &owner, &refresh_token).await;
+        assert_eq!(owner_body["active"], json!(true), "{owner_body}");
+
+        let foreign_body = introspect(&server, app, &foreign, &refresh_token).await;
+        assert_eq!(foreign_body, json!({ "active": false }));
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test introspection_audience_test -- --ignored"]
+fn toggling_flags_after_warming_config_cache_takes_effect_immediately() {
+    let app = cached_app();
+    rt().block_on(async {
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+
+        let issuer = app
+            .client(ClientSpec::confidential().with_service_account())
+            .await;
+        app.bind_service_account(&server, &issuer).await;
+        let caller = app.client(ClientSpec::confidential()).await;
+
+        let granted = grant_client_credentials_in(&server, &app.realm, &issuer, &[]).await;
+        let access_token = granted["access_token"].as_str().expect("access_token");
+
+        // Warm config cache with both flags false -> active.
+        assert_eq!(
+            introspect(&server, app, &caller, access_token).await["active"],
+            json!(true)
+        );
+
+        // Toggle client flag true -> immediately enforced (cache invalidated).
+        let on = server
+            .patch(&app.path(&format!("/clients/{}", caller.id)))
+            .authorization_bearer(&admin)
+            .json(&json!({ "require_introspection_audience": true }))
+            .await;
+        assert_eq!(on.status_code(), 200, "{}", on.text());
+        assert_eq!(
+            introspect(&server, app, &caller, access_token).await,
+            json!({ "active": false })
+        );
+
+        // Toggle client flag back to false -> immediately allowed again.
+        let off = server
+            .patch(&app.path(&format!("/clients/{}", caller.id)))
+            .authorization_bearer(&admin)
+            .json(&json!({ "require_introspection_audience": false }))
+            .await;
+        assert_eq!(off.status_code(), 200, "{}", off.text());
+        assert_eq!(
+            introspect(&server, app, &caller, access_token).await["active"],
+            json!(true)
+        );
+
+        // Toggle realm flag true -> immediately enforced (cache invalidated).
+        let realm_on = server
+            .put(&app.path("/settings"))
+            .authorization_bearer(&admin)
+            .json(&json!({ "require_introspection_audience": true }))
+            .await;
+        assert_eq!(realm_on.status_code(), 200, "{}", realm_on.text());
+        assert_eq!(
+            introspect(&server, app, &caller, access_token).await,
+            json!({ "active": false })
+        );
+
+        // Toggle realm flag back to false -> immediately allowed again.
+        let realm_off = server
+            .put(&app.path("/settings"))
+            .authorization_bearer(&admin)
+            .json(&json!({ "require_introspection_audience": false }))
+            .await;
+        assert_eq!(realm_off.status_code(), 200, "{}", realm_off.text());
+        assert_eq!(
+            introspect(&server, app, &caller, access_token).await["active"],
+            json!(true)
+        );
     });
 }

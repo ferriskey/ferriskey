@@ -448,9 +448,13 @@ async fn resolve_introspection_mapper_clients<C: ClientRepository>(
 /// When enabled on either the introspecting client or the realm, the caller
 /// must either appear directly in `claims.aud` (by `client_id`) or own at
 /// least one RFC 8707 resource URI listed in both `claims.aud` and
-/// `settings.allowed_resources`. `claims.azp` is intentionally excluded: a
-/// gateway that exchanged a token for a downstream audience (`azp = gateway`,
-/// `aud = [downstream]`) is not an intended audience of that downstream token.
+/// `settings.allowed_resources`. Direct `client_id` matching is evaluated
+/// first (OR semantics, matching token exchange): if a URL-valued client's
+/// `client_id` coincides with an allowed resource URI owned by another client,
+/// both the matching client and the registered resource owner qualify.
+/// `claims.azp` is intentionally excluded: a gateway that exchanged a token
+/// for a downstream audience (`azp = gateway`, `aud = [downstream]`) is not an
+/// intended audience of that downstream token.
 async fn introspection_audience_allows_with<RO>(
     resource_owner_repository: &RO,
     scope: &RealmScope,
@@ -6944,10 +6948,10 @@ where
             return Ok(inactive);
         }
 
-        // If the token is a refresh token (or hinted as such), enforce refresh token repository checks.
-        if input.token_type_hint.as_deref() == Some("refresh_token")
-            || claims.typ == ClaimsTyp::Refresh
-        {
+        // Dispatch on verified token type per RFC 7662 §2.1: `token_type_hint`
+        // is advisory and an inaccurate hint must not skip audience enforcement
+        // or reject a valid bearer token.
+        if claims.typ == ClaimsTyp::Refresh {
             if claims.azp != client.client_id {
                 return Ok(inactive);
             }
@@ -11218,6 +11222,80 @@ mod introspection_response_tests {
             .await
             .expect_err("repo error must propagate");
             assert!(matches!(err, CoreError::InternalServerError));
+        }
+
+        // 7. Empty `aud` and unlisted resource URIs are rejected with zero repo calls.
+        {
+            caller.require_introspection_audience = true;
+            let mut resource_owners = MockResourceOwnerRepository::new();
+            resource_owners.expect_owns_any().never();
+
+            for aud in [vec![], vec!["https://unlisted.example.com"]] {
+                let claims = make_claims("api-a", aud);
+                let allowed = introspection_audience_allows_with(
+                    &resource_owners,
+                    &scope,
+                    &settings,
+                    &caller,
+                    &claims,
+                )
+                .await
+                .expect("check succeeds");
+                assert!(!allowed);
+            }
+        }
+
+        // 8. Resource URI / client_id collision: OR semantics allow both the
+        //    URL-valued client matching `aud` directly and the registered owner.
+        {
+            let mut url_client =
+                Client::from_realm_and_client_id(realm_id, "https://mcp.example.com".to_string());
+            url_client.require_introspection_audience = true;
+
+            let mut owner_client =
+                Client::from_realm_and_client_id(realm_id, "mcp-backend".to_string());
+            owner_client.require_introspection_audience = true;
+            let owner_id = owner_client.id;
+
+            let claims = make_claims("gateway", vec!["https://mcp.example.com"]);
+
+            // Direct client_id match takes precedence with zero repo calls.
+            let mut no_lookup = MockResourceOwnerRepository::new();
+            no_lookup.expect_owns_any().never();
+            assert!(
+                introspection_audience_allows_with(
+                    &no_lookup,
+                    &scope,
+                    &settings,
+                    &url_client,
+                    &claims,
+                )
+                .await
+                .expect("direct URL client_id match succeeds")
+            );
+
+            // Registered resource owner also qualifies via owns_any.
+            let mut owner_lookup = MockResourceOwnerRepository::new();
+            owner_lookup
+                .expect_owns_any()
+                .withf(move |rid, cid, uris| {
+                    *rid == realm_id
+                        && *cid == owner_id
+                        && uris == ["https://mcp.example.com".to_string()]
+                })
+                .times(1)
+                .returning(|_, _, _| Box::pin(async { Ok(true) }));
+            assert!(
+                introspection_audience_allows_with(
+                    &owner_lookup,
+                    &scope,
+                    &settings,
+                    &owner_client,
+                    &claims,
+                )
+                .await
+                .expect("registered resource owner succeeds")
+            );
         }
     }
 }
