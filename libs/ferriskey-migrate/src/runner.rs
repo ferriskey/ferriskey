@@ -45,7 +45,8 @@ impl<Ctx: Send + Sync, R: MigrationRepository> MigrationRunner<Ctx, R> {
     /// Skips any migration whose version is already present in the repository.
     /// Stops on the first failure, leaving subsequent migrations unapplied.
     ///
-    /// Instances started together take turns, so each migration runs once.
+    /// Instances started together take turns, so they never run a migration at the same time.
+    /// A migration must still be idempotent: it runs again if recording it failed.
     pub async fn run(&self, ctx: &Ctx) -> Result<MigrationReport, MigrationError> {
         self.assert_no_duplicate_versions()?;
 
