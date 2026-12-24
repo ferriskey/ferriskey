@@ -108,6 +108,9 @@ pub struct UpdateRealmSettingValidator {
     pub account_chooser_show_email: Option<bool>,
     /// Refuse `/auth` requests that were not pushed first (RFC 9126 §5).
     pub require_pushed_authorization_requests: Option<bool>,
+    /// Require the introspecting client to match the access token's `aud`
+    /// (or an RFC 8707 resource it owns) across the whole realm (RFC 7662).
+    pub require_introspection_audience: Option<bool>,
     pub require_client_certificate_authentication: Option<bool>,
     pub require_certificate_bound_access_tokens: Option<bool>,
     /// The realm's own `acr` values, each mapped to a level of assurance
@@ -390,6 +393,7 @@ mod mcp_settings_validator_tests {
             "allowed_resources": ["https://mcp.example.com"],
             "cimd_allowed_hosts": ["example.com"],
             "require_pushed_authorization_requests": true,
+            "require_introspection_audience": true,
             "require_client_certificate_authentication": true,
             "require_certificate_bound_access_tokens": false
         }))
@@ -397,11 +401,13 @@ mod mcp_settings_validator_tests {
         assert!(ok.validate().is_ok());
         assert_eq!(ok.cimd_enabled, Some(true));
         assert_eq!(ok.require_pushed_authorization_requests, Some(true));
+        assert_eq!(ok.require_introspection_audience, Some(true));
         assert_eq!(ok.require_client_certificate_authentication, Some(true));
         assert_eq!(ok.require_certificate_bound_access_tokens, Some(false));
 
         let empty: UpdateRealmSettingValidator =
             serde_json::from_value(json!({})).expect("deserializes");
+        assert_eq!(empty.require_introspection_audience, None);
         assert_eq!(empty.require_client_certificate_authentication, None);
         assert_eq!(empty.require_certificate_bound_access_tokens, None);
         assert!(empty.validate().is_ok());

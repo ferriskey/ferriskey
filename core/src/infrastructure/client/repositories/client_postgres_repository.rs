@@ -271,6 +271,7 @@ impl PostgresClientRepository {
             maintenance_session_strategy: Set(None),
             require_pkce: Set(Some(data.require_pkce)),
             require_pushed_authorization_requests: Set(false),
+            require_introspection_audience: Set(data.require_introspection_audience),
             token_exchange_enabled: Set(data.token_exchange_enabled),
             backchannel_logout_uri: Set(None),
             backchannel_logout_session_required: Set(true),
@@ -573,6 +574,10 @@ impl ClientRepository for PostgresClientRepository {
 
         if let Some(required) = data.require_pushed_authorization_requests {
             client.require_pushed_authorization_requests = Set(required);
+        }
+
+        if let Some(required) = data.require_introspection_audience {
+            client.require_introspection_audience = Set(required);
         }
 
         client.token_exchange_enabled = match data.token_exchange_enabled {
@@ -1134,6 +1139,7 @@ mod sealed_secret_tests {
             token_exchange_enabled: false,
             client_type: ClientType::Confidential,
             require_pkce: false,
+            require_introspection_audience: false,
             consent_required: false,
             registration_source: ClientRegistrationSource::Admin,
             auth: ClientAuthSettings::default_for(false),
@@ -1335,6 +1341,7 @@ mod sealed_secret_tests {
                     token_exchange_enabled: None,
                     require_pkce: None,
                     require_pushed_authorization_requests: None,
+                    require_introspection_audience: None,
                     backchannel_logout_uri: None,
                     backchannel_logout_session_required: None,
                     access_token_lifetime: None,
@@ -1396,6 +1403,7 @@ mod secret_rotation_tests {
             token_exchange_enabled: false,
             client_type: ClientType::Confidential,
             require_pkce: false,
+            require_introspection_audience: false,
             consent_required: false,
             registration_source: ClientRegistrationSource::Admin,
             auth: ClientAuthSettings::default_for(false),
@@ -1429,6 +1437,7 @@ mod secret_rotation_tests {
             token_exchange_enabled: None,
             require_pkce: None,
             require_pushed_authorization_requests: None,
+            require_introspection_audience: None,
             backchannel_logout_uri: None,
             backchannel_logout_session_required: None,
             access_token_lifetime: None,

@@ -49,6 +49,7 @@ pub struct Model {
     pub certificate_subject_kind: Option<String>,
     pub certificate_subject_value: Option<String>,
     pub tls_client_certificate_bound_access_tokens: bool,
+    pub require_introspection_audience: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -89,6 +90,7 @@ pub enum Column {
     CertificateSubjectKind,
     CertificateSubjectValue,
     TlsClientCertificateBoundAccessTokens,
+    RequireIntrospectionAudience,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -162,6 +164,7 @@ impl ColumnTrait for Column {
             Self::CertificateSubjectKind => ColumnType::Text.def().null(),
             Self::CertificateSubjectValue => ColumnType::Text.def().null(),
             Self::TlsClientCertificateBoundAccessTokens => ColumnType::Boolean.def(),
+            Self::RequireIntrospectionAudience => ColumnType::Boolean.def(),
         }
     }
 }

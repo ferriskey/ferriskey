@@ -525,6 +525,7 @@ pub(crate) type ApplicationAuthService = AuthServiceImpl<
     ConsentDecisionRepo,
     ApplicationClientMetadataResolver,
     ApplicationClientAssertionVerifier,
+    ResourceOwnerRepo,
 >;
 
 type LoginActionTokenRepo = PostgresLoginActionTokenRepository;

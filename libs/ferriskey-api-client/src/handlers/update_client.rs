@@ -86,6 +86,7 @@ pub async fn update_client(
                     require_pkce: payload.require_pkce,
                     require_pushed_authorization_requests: payload
                         .require_pushed_authorization_requests,
+                    require_introspection_audience: payload.require_introspection_audience,
                     access_token_lifetime: payload.access_token_lifetime,
                     refresh_token_lifetime: payload.refresh_token_lifetime,
                     id_token_lifetime: payload.id_token_lifetime,
