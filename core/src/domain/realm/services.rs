@@ -449,6 +449,7 @@ where
                 secret: None,
                 service_account_enabled: false,
                 require_pkce: false,
+                require_introspection_audience: false,
                 consent_required: false,
                 registration_source:
                     crate::domain::client::entities::ClientRegistrationSource::Admin,
@@ -474,6 +475,7 @@ where
                 secret: None,
                 service_account_enabled: false,
                 require_pkce: false,
+                require_introspection_audience: false,
                 consent_required: false,
                 registration_source:
                     crate::domain::client::entities::ClientRegistrationSource::Admin,
@@ -508,6 +510,7 @@ where
                 secret: None,
                 service_account_enabled: false,
                 require_pkce: true,
+                require_introspection_audience: false,
                 consent_required: false,
                 registration_source:
                     crate::domain::client::entities::ClientRegistrationSource::Admin,
@@ -600,6 +603,7 @@ where
                 token_exchange_enabled: false,
                 client_type: ClientType::Public,
                 require_pkce: false,
+                require_introspection_audience: false,
                 consent_required: false,
                 registration_source:
                     crate::domain::client::entities::ClientRegistrationSource::Admin,
@@ -896,6 +900,7 @@ where
                 input.account_chooser_enabled,
                 input.account_chooser_show_email,
                 input.require_pushed_authorization_requests,
+                input.require_introspection_audience,
                 input.require_client_certificate_authentication,
                 input.require_certificate_bound_access_tokens,
                 input.acr_loa_map,

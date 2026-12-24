@@ -189,6 +189,7 @@ where
                     ClientType::Confidential
                 },
                 require_pkce: true,
+                require_introspection_audience: false,
                 consent_required: true,
                 registration_source: ClientRegistrationSource::MetadataDocument,
                 auth,
@@ -348,6 +349,7 @@ fn refresh(name: String, auth: ClientAuthSettings) -> UpdateClientRequest {
         token_exchange_enabled: None,
         require_pkce: None,
         require_pushed_authorization_requests: None,
+        require_introspection_audience: None,
         backchannel_logout_uri: None,
         backchannel_logout_session_required: None,
         access_token_lifetime: None,

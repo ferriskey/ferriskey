@@ -291,6 +291,7 @@ impl RealmRepository for PostgresRealmRepository {
         account_chooser_enabled: Option<bool>,
         account_chooser_show_email: Option<bool>,
         require_pushed_authorization_requests: Option<bool>,
+        require_introspection_audience: Option<bool>,
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
@@ -456,6 +457,9 @@ impl RealmRepository for PostgresRealmRepository {
 
         if let Some(required) = require_pushed_authorization_requests {
             realm_setting.require_pushed_authorization_requests = Set(required);
+        }
+        if let Some(required) = require_introspection_audience {
+            realm_setting.require_introspection_audience = Set(required);
         }
         if let Some(required) = require_client_certificate_authentication {
             realm_setting.require_client_certificate_authentication = Set(required);

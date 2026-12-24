@@ -138,6 +138,7 @@ where
                     ClientType::Confidential
                 },
                 require_pkce: validated.public_client,
+                require_introspection_audience: false,
                 consent_required: true,
                 registration_source: ClientRegistrationSource::Dynamic,
                 auth: validated.auth.clone(),

@@ -689,6 +689,7 @@ pub(crate) mod tests {
             token_exchange_enabled: false,
             require_pkce: false,
             require_pushed_authorization_requests: false,
+            require_introspection_audience: false,
             client_type: ClientType::Public,
             name: "Chatwoot".to_string(),
             redirect_uris: None,

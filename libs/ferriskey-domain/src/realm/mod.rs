@@ -254,6 +254,11 @@ pub struct RealmSetting {
     /// Whether every client of the realm must push its authorization
     /// requests (RFC 9126 §5).
     pub require_pushed_authorization_requests: bool,
+    /// Whether access-token introspection across the realm requires the
+    /// introspecting client to be an intended audience of the token
+    /// (RFC 7662 §2.2 / §4).
+    #[serde(default)]
+    pub require_introspection_audience: bool,
     pub require_client_certificate_authentication: bool,
     pub require_certificate_bound_access_tokens: bool,
     pub acr_loa_map: AcrLoaMap,
@@ -310,6 +315,7 @@ impl RealmSetting {
             account_chooser_enabled: false,
             account_chooser_show_email: false,
             require_pushed_authorization_requests: false,
+            require_introspection_audience: false,
             require_client_certificate_authentication: false,
             require_certificate_bound_access_tokens: false,
             acr_loa_map: AcrLoaMap::default(),
