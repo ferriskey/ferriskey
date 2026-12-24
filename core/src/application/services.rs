@@ -97,7 +97,7 @@ use crate::{
             ports::UserSessionManagementService,
             services::UserSessionManagementServiceImpl,
         },
-        trident::services::TridentServiceImpl,
+        trident::{execute_actions::ExecuteActionsServiceImpl, services::TridentServiceImpl},
         user::services::UserServiceImpl,
         webhook::services::WebhookServiceImpl,
     },
@@ -153,6 +153,7 @@ use crate::{
         },
         repositories::{
             access_token_repository::PostgresAccessTokenRepository,
+            action_token_repository::PostgresActionTokenRepository,
             auth_session_repository::PostgresAuthSessionRepository,
             credential_repository::PostgresCredentialRepository,
             device_auth_repository::PostgresDeviceAuthRepository,
@@ -392,6 +393,27 @@ type ApplicationTridentService = TridentServiceImpl<
     ApplicationSsoSession,
     ElevationRepo,
     ApplicationAuthService,
+>;
+
+type ActionTokenRepo = PostgresActionTokenRepository;
+
+type ApplicationExecuteActionsService = ExecuteActionsServiceImpl<
+    RealmRepo,
+    UserRepo,
+    ClientRepo,
+    RedirectUriRepo,
+    ActionTokenRepo,
+    PostgresLoginMailOutbox,
+    CredentialRepo,
+    HasherRepo,
+    UserRequiredActionRepo,
+    PasswordPolicyRepo,
+    PasswordResetTokenRepo,
+    OtpEnrollmentRepo,
+    ApplicationTokenRevocation,
+    ApplicationSsoSession,
+    SecurityEventRepo,
+    PolicyImpl,
 >;
 
 type ApplicationAccountChooserService =
@@ -662,6 +684,7 @@ pub struct ApplicationService {
         WebhookRepo,
     >,
     pub(crate) trident_service: ApplicationTridentService,
+    pub(crate) execute_actions_service: ApplicationExecuteActionsService,
     pub(crate) account_security_service: ApplicationAccountSecurityService,
     pub(crate) user_service: ApplicationUserService,
     pub(crate) health_service: HealthServiceImpl<HealthCheckRepo>,

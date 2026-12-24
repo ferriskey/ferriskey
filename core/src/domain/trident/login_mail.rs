@@ -18,22 +18,24 @@ use crate::domain::{
         entities::{EventStatus, SecurityEvent, SecurityEventType},
         ports::SecurityEventRepository,
     },
-    user::entities::User,
+    user::entities::{RequiredAction, User},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginMailKind {
     MagicLink,
     PasswordReset,
+    RequiredActions,
 }
 
 impl LoginMailKind {
-    pub(crate) const ALL: [Self; 2] = [Self::MagicLink, Self::PasswordReset];
+    pub(crate) const ALL: [Self; 3] = [Self::MagicLink, Self::PasswordReset, Self::RequiredActions];
 
     pub(crate) fn subject(self) -> &'static str {
         match self {
             Self::MagicLink => "Your magic link",
             Self::PasswordReset => "Reset your password",
+            Self::RequiredActions => "Set up your account",
         }
     }
 
@@ -41,6 +43,7 @@ impl LoginMailKind {
         match self {
             Self::MagicLink => "magic_link",
             Self::PasswordReset => "reset_password",
+            Self::RequiredActions => "required_actions",
         }
     }
 
@@ -48,6 +51,7 @@ impl LoginMailKind {
         match email_type {
             "magic_link" => Some(Self::MagicLink),
             "reset_password" => Some(Self::PasswordReset),
+            "required_actions" => Some(Self::RequiredActions),
             _ => None,
         }
     }
@@ -56,6 +60,7 @@ impl LoginMailKind {
         match self {
             Self::MagicLink => "magic_link",
             Self::PasswordReset => "reset_link",
+            Self::RequiredActions => "action_link",
         }
     }
 
@@ -63,6 +68,7 @@ impl LoginMailKind {
         match self {
             Self::MagicLink => "magic link",
             Self::PasswordReset => "reset password",
+            Self::RequiredActions => "required actions",
         }
     }
 
@@ -70,6 +76,7 @@ impl LoginMailKind {
         match self {
             Self::MagicLink => "magic link",
             Self::PasswordReset => "password reset",
+            Self::RequiredActions => "required actions",
         }
     }
 
@@ -77,6 +84,7 @@ impl LoginMailKind {
         match self {
             Self::MagicLink => "magic link",
             Self::PasswordReset => "password reset token",
+            Self::RequiredActions => "execute actions link",
         }
     }
 
@@ -84,7 +92,12 @@ impl LoginMailKind {
         match self {
             Self::MagicLink => "Magic link URL",
             Self::PasswordReset => "Password reset link",
+            Self::RequiredActions => "Execute actions link",
         }
+    }
+
+    pub(crate) fn has_builtin_default_template(self) -> bool {
+        matches!(self, Self::RequiredActions)
     }
 
     pub(crate) fn template_id(self, scope: &RealmScope) -> Option<Uuid> {
@@ -92,6 +105,7 @@ impl LoginMailKind {
         match self {
             Self::MagicLink => settings.magic_link_template_id,
             Self::PasswordReset => settings.reset_password_template_id,
+            Self::RequiredActions => settings.required_actions_template_id,
         }
     }
 
@@ -103,7 +117,43 @@ impl LoginMailKind {
             Self::PasswordReset => format!(
                 "A password reset was requested for your account.\n\nClick the link below to reset your password:\n{link}\n\nThis link expires in {minutes_left} minutes.\n\nIf you did not request this, please ignore this email.",
             ),
+            Self::RequiredActions => format!(
+                "An administrator has invited you to complete your account setup.\n\nOpen the link below to continue:\n{link}\n\nThis link expires in {minutes_left} minutes.\n\nIf you did not expect this message, please contact your administrator.",
+            ),
         }
+    }
+}
+
+fn action_label(action: &RequiredAction) -> &'static str {
+    match action {
+        RequiredAction::UpdatePassword => "Update password",
+        RequiredAction::ConfigureOtp => "Configure authenticator app (OTP)",
+        RequiredAction::ConfigurePasskey => "Configure passkey",
+        RequiredAction::VerifyEmail => "Verify email address",
+    }
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn format_expiration(minutes_left: i64) -> String {
+    if minutes_left >= 60 && minutes_left % 60 == 0 {
+        let hours = minutes_left / 60;
+        if hours == 1 {
+            "1 hour".to_string()
+        } else {
+            format!("{hours} hours")
+        }
+    } else if minutes_left == 1 {
+        "1 minute".to_string()
+    } else {
+        format!("{minutes_left} minutes")
     }
 }
 
@@ -116,6 +166,7 @@ pub struct LoginMail {
     pub requested_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub user_agent: Option<String>,
+    pub actions: Vec<RequiredAction>,
 }
 
 impl LoginMail {
@@ -123,6 +174,101 @@ impl LoginMail {
         let seconds = (self.expires_at - now).num_seconds();
 
         (seconds > 0).then(|| (seconds + 59) / 60)
+    }
+
+    fn user_display_name(&self) -> String {
+        let full = [
+            self.user.firstname.as_deref().unwrap_or_default().trim(),
+            self.user.lastname.as_deref().unwrap_or_default().trim(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+
+        if !full.is_empty() {
+            full
+        } else if !self.user.username.trim().is_empty() {
+            self.user.username.clone()
+        } else {
+            self.user.email.clone().unwrap_or_default()
+        }
+    }
+
+    fn formatted_actions_list(&self) -> String {
+        self.actions
+            .iter()
+            .map(action_label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn text_body(&self, minutes_left: i64) -> String {
+        if self.kind != LoginMailKind::RequiredActions {
+            return self.kind.text_body(&self.link, minutes_left);
+        }
+
+        let name = self.user_display_name();
+        let greeting = if name.is_empty() {
+            "Hello,".to_string()
+        } else {
+            format!("Hello {name},")
+        };
+        let actions_section = if self.actions.is_empty() {
+            String::new()
+        } else {
+            let items = self
+                .actions
+                .iter()
+                .map(|a| format!("- {}", action_label(a)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("\n\nRequired steps:\n{items}")
+        };
+        let expiry = format_expiration(minutes_left);
+
+        format!(
+            "{greeting}\n\nAn administrator has invited you to finish setting up your account.{actions_section}\n\nContinue here:\n{}\n\nThis link expires in {expiry}.\n\nIf you did not expect this message, please contact your administrator.",
+            self.link,
+        )
+    }
+
+    fn default_html_body(&self, minutes_left: i64) -> Option<String> {
+        if self.kind != LoginMailKind::RequiredActions {
+            return None;
+        }
+
+        let name = escape_html(&self.user_display_name());
+        let greeting = if name.is_empty() {
+            "Hello,".to_string()
+        } else {
+            format!("Hello {name},")
+        };
+        let actions_html = if self.actions.is_empty() {
+            String::new()
+        } else {
+            let items = self
+                .actions
+                .iter()
+                .map(|a| format!("<li>{}</li>", escape_html(action_label(a))))
+                .collect::<Vec<_>>()
+                .join("");
+            format!("<p>Complete the following steps:</p><ul>{items}</ul>")
+        };
+        let link = escape_html(&self.link);
+        let expiry = escape_html(&format_expiration(minutes_left));
+
+        Some(format!(
+            "<!doctype html><html><body style=\"font-family:sans-serif;line-height:1.5;color:#111827;\">\
+<h2>Set up your account</h2>\
+<p>{greeting}</p>\
+<p>An administrator has invited you to finish setting up your account.</p>\
+{actions_html}\
+<p style=\"margin:24px 0;\"><a href=\"{link}\" style=\"display:inline-block;padding:12px 20px;background:#111827;color:#ffffff;text-decoration:none;border-radius:6px;\">Set up your account</a></p>\
+<p>This link expires in {expiry}.</p>\
+<p style=\"color:#6b7280;font-size:12px;\">If the button does not work, copy and paste this link into your browser: {link}</p>\
+</body></html>"
+        ))
     }
 
     fn template_variables(&self, minutes_left: i64) -> HashMap<String, String> {
@@ -135,6 +281,7 @@ impl LoginMail {
             "user.last_name".to_string(),
             self.user.lastname.clone().unwrap_or_default(),
         );
+        variables.insert("user.name".to_string(), self.user_display_name());
         variables.insert(
             "user.email".to_string(),
             self.user.email.clone().unwrap_or_default(),
@@ -145,7 +292,15 @@ impl LoginMail {
             self.user_agent.as_deref(),
         );
         variables.insert(self.kind.link_variable().to_string(), self.link.clone());
-        variables.insert("expiration".to_string(), format!("{minutes_left} minutes"));
+        let expiration = if self.kind == LoginMailKind::RequiredActions {
+            format_expiration(minutes_left)
+        } else {
+            format!("{minutes_left} minutes")
+        };
+        variables.insert("expiration".to_string(), expiration);
+        if self.kind == LoginMailKind::RequiredActions {
+            variables.insert("actions".to_string(), self.formatted_actions_list());
+        }
         variables
     }
 }
@@ -191,6 +346,7 @@ pub struct QueuedLoginMail {
     pub expires_at: DateTime<Utc>,
     pub attempt_count: u32,
     pub leased_until: Option<DateTime<Utc>>,
+    pub actions: Vec<RequiredAction>,
 }
 
 impl QueuedLoginMail {
@@ -219,7 +375,13 @@ impl QueuedLoginMail {
             expires_at,
             attempt_count: 0,
             leased_until: None,
+            actions: Vec::new(),
         }
+    }
+
+    pub fn with_actions(mut self, actions: Vec<RequiredAction>) -> Self {
+        self.actions = actions;
+        self
     }
 
     pub fn retry_delay(&self) -> Duration {
@@ -320,7 +482,23 @@ where
             .inspect_err(|e| warn!("Failed to log a login mail event: {}", e));
     }
 
+    pub async fn lookup_smtp_config(
+        &self,
+        realm_id: RealmId,
+    ) -> Result<Option<SmtpConfig>, CoreError> {
+        self.smtp_config_repository.get_by_realm_id(realm_id).await
+    }
+
     pub async fn deliver(&self, mail: LoginMail) -> Attempted {
+        let smtp = self.lookup_smtp_config(mail.scope.realm().id).await;
+        self.deliver_with_smtp(mail, smtp).await
+    }
+
+    pub async fn deliver_with_smtp(
+        &self,
+        mail: LoginMail,
+        smtp: Result<Option<SmtpConfig>, CoreError>,
+    ) -> Attempted {
         let kind = mail.kind;
         let realm = mail.scope.realm();
 
@@ -341,13 +519,17 @@ where
 
         match (
             kind.template_id(&mail.scope),
-            self.smtp_config_repository.get_by_realm_id(realm.id).await,
+            kind.has_builtin_default_template(),
+            smtp,
         ) {
-            (Some(template_id), Ok(Some(smtp_config))) => {
-                self.send(&mail, minutes_left, template_id, &smtp_config)
+            (Some(template_id), _, Ok(Some(smtp_config))) => {
+                self.send(&mail, minutes_left, Some(template_id), &smtp_config)
                     .await
             }
-            (None, _) => {
+            (None, true, Ok(Some(smtp_config))) => {
+                self.send(&mail, minutes_left, None, &smtp_config).await
+            }
+            (None, false, _) => {
                 warn!(
                     "No {} email template configured for realm {}",
                     kind.template_label(),
@@ -365,7 +547,7 @@ where
                     None,
                 )
             }
-            (_, Err(e)) => {
+            (_, _, Err(e)) => {
                 warn!(
                     error = ?e,
                     "Failed to read the SMTP configuration of realm {}, the mail will be retried",
@@ -373,12 +555,20 @@ where
                 );
                 Attempted::failed()
             }
-            (_, Ok(None)) => {
-                warn!(
-                    "SMTP not configured for realm, logging {} instead",
-                    kind.fallback_label()
-                );
-                debug!("{}: {}", kind.fallback_debug_label(), mail.link);
+            (_, _, Ok(None)) => {
+                if kind == LoginMailKind::RequiredActions {
+                    warn!(
+                        user_id = %mail.user.id,
+                        realm = %realm.name,
+                        "SMTP not configured for realm, dropping execute-actions mail without logging the link"
+                    );
+                } else {
+                    warn!(
+                        "SMTP not configured for realm, logging {} instead",
+                        kind.fallback_label()
+                    );
+                    debug!("{}: {}", kind.fallback_debug_label(), mail.link);
+                }
                 not_sent(
                     Delivery::Dropped,
                     &mail,
@@ -394,21 +584,21 @@ where
         &self,
         mail: &LoginMail,
         minutes_left: i64,
-        template_id: Uuid,
+        template_id: Option<Uuid>,
         smtp_config: &SmtpConfig,
     ) -> Attempted {
         let kind = mail.kind;
         let realm = mail.scope.realm();
-        let body = kind.text_body(&mail.link, minutes_left);
+        let body = mail.text_body(minutes_left);
 
-        let html_body = self
-            .render_email_template(
-                &mail.scope,
-                template_id,
-                &mail.template_variables(minutes_left),
-            )
-            .await
-            .ok();
+        let html_body = match template_id {
+            Some(id) => self
+                .render_email_template(&mail.scope, id, &mail.template_variables(minutes_left))
+                .await
+                .ok()
+                .or_else(|| mail.default_html_body(minutes_left)),
+            None => mail.default_html_body(minutes_left),
+        };
 
         match self
             .email_port
@@ -421,22 +611,30 @@ where
             )
             .await
         {
-            Ok(()) => Attempted {
-                delivery: Delivery::Sent,
-                event: Some(
-                    SecurityEvent::new(
-                        realm.id,
-                        SecurityEventType::EmailSent,
-                        EventStatus::Success,
-                        mail.user.id,
-                    )
-                    .with_details(serde_json::json!({
-                        "template_id": template_id.to_string(),
-                        "email_type": kind.email_type(),
-                        "user_id": mail.user.id.to_string(),
-                    })),
-                ),
-            },
+            Ok(()) => {
+                let mut details = serde_json::json!({
+                    "email_type": kind.email_type(),
+                    "user_id": mail.user.id.to_string(),
+                });
+                if let (Some(template_id), Some(map)) = (template_id, details.as_object_mut()) {
+                    map.insert(
+                        "template_id".to_string(),
+                        serde_json::Value::String(template_id.to_string()),
+                    );
+                }
+                Attempted {
+                    delivery: Delivery::Sent,
+                    event: Some(
+                        SecurityEvent::new(
+                            realm.id,
+                            SecurityEventType::EmailSent,
+                            EventStatus::Success,
+                            mail.user.id,
+                        )
+                        .with_details(details),
+                    ),
+                }
+            }
             Err(e) => {
                 warn!("Failed to send {} email: {}", kind.send_label(), e);
                 not_sent(
@@ -444,7 +642,7 @@ where
                     mail,
                     "SMTP_SEND_FAILED",
                     format!("Failed to send {} email: {}", kind.send_label(), e),
-                    Some(template_id),
+                    template_id,
                 )
             }
         }
@@ -677,6 +875,7 @@ mod tests {
         let mut settings = RealmSetting::new(realm.id, Some("RS256".to_string()));
         settings.magic_link_template_id = template;
         settings.reset_password_template_id = template;
+        settings.required_actions_template_id = template;
         realm.settings = Some(settings);
         realm
     }
@@ -697,6 +896,7 @@ mod tests {
             requested_at: Utc::now(),
             expires_at: Utc::now() + chrono::Duration::minutes(15),
             user_agent: Some("Mozilla/5.0 (test)".to_string()),
+            actions: Vec::new(),
         }
     }
 
@@ -911,5 +1111,52 @@ mod tests {
             assert!(!printed.contains("auth.example"), "{printed}");
             assert!(printed.contains("LoginMail"), "{printed}");
         }
+    }
+
+    #[tokio::test]
+    async fn required_actions_uses_builtin_setup_template_when_none_configured() {
+        let (mailer, sent, stored) = Harness::new().with_smtp().sending(|| Ok(())).mailer();
+        let mut action_mail = mail(LoginMailKind::RequiredActions, None);
+        action_mail.user.firstname = Some("Ada".to_string());
+        action_mail.user.lastname = Some("Lovelace".to_string());
+        action_mail.actions = vec![RequiredAction::UpdatePassword, RequiredAction::ConfigureOtp];
+        action_mail.expires_at = Utc::now() + chrono::Duration::hours(12);
+
+        let outcome = deliver(&mailer, action_mail).await;
+
+        assert_eq!(outcome, Delivery::Sent);
+        let sent = sent.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "user@example.com");
+        assert_eq!(sent[0].1, "Set up your account");
+        assert!(sent[0].2.contains("Hello Ada Lovelace,"), "{}", sent[0].2);
+        assert!(sent[0].2.contains("Update password"), "{}", sent[0].2);
+        assert!(
+            sent[0].2.contains("Configure authenticator app (OTP)"),
+            "{}",
+            sent[0].2
+        );
+        assert!(sent[0].2.contains("12 hours"), "{}", sent[0].2);
+        assert!(!sent[0].2.contains("password reset was requested"));
+
+        let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(stored.len(), 1);
+        assert!(matches!(stored[0].event_type, SecurityEventType::EmailSent));
+        assert_eq!(details(&stored[0])["email_type"], "required_actions");
+    }
+
+    #[test]
+    fn required_actions_template_variables_include_actions_link_expiry_and_user_name() {
+        let mut action_mail = mail(LoginMailKind::RequiredActions, Some(Uuid::new_v4()));
+        action_mail.user.firstname = Some("Ada".to_string());
+        action_mail.user.lastname = Some("Lovelace".to_string());
+        action_mail.actions = vec![RequiredAction::UpdatePassword, RequiredAction::VerifyEmail];
+
+        let vars = action_mail.template_variables(720);
+
+        assert_eq!(vars["user.name"], "Ada Lovelace");
+        assert_eq!(vars["action_link"], action_mail.link);
+        assert_eq!(vars["actions"], "Update password, Verify email address");
+        assert_eq!(vars["expiration"], "12 hours");
     }
 }

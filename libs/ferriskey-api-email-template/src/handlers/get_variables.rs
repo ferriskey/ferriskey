@@ -20,7 +20,7 @@ pub struct GetTemplateVariablesResponse {
     summary = "Get template variables",
     description = "Returns the available variables for a given email type.",
     params(
-        ("email_type" = String, Path, description = "Email type (reset_password, magic_link, email_verification)"),
+        ("email_type" = String, Path, description = "Email type (reset_password, magic_link, email_verification, required_actions)"),
     ),
     responses(
         (status = 200, description = "Variables retrieved successfully", body = GetTemplateVariablesResponse),

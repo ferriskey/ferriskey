@@ -100,6 +100,10 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
         reset_password_template_id: Option<Option<Uuid>>,
         magic_link_template_id: Option<Option<Uuid>>,
         email_verification_template_id: Option<Option<Uuid>>,
+        required_actions_template_id: Option<Option<Uuid>>,
+        action_token_max_lifespan_seconds: Option<u32>,
+        action_token_default_lifespan_seconds: Option<u32>,
+        password_reset_ttl: Option<u32>,
         email_verification_enabled: Option<bool>,
         email_verification_ttl_hours: Option<i64>,
         lockout_threshold: Option<i32>,
@@ -144,6 +148,10 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
                 reset_password_template_id,
                 magic_link_template_id,
                 email_verification_template_id,
+                required_actions_template_id,
+                action_token_max_lifespan_seconds,
+                action_token_default_lifespan_seconds,
+                password_reset_ttl,
                 email_verification_enabled,
                 email_verification_ttl_hours,
                 lockout_threshold,
@@ -264,6 +272,10 @@ mod tests {
              _,
              _,
              _,
+             _,
+             _,
+             _,
+             _,
              _| {
                 let settings = RealmSetting::new(realm_id, None);
                 Box::pin(async move { Ok(settings) })
@@ -274,6 +286,10 @@ mod tests {
         repository
             .update_realm_setting(
                 RealmId::default(),
+                None,
+                None,
+                None,
+                None,
                 None,
                 None,
                 None,

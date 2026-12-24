@@ -140,6 +140,8 @@ configure_otp:
   step_qr:
     title: Scan the QR code
     manual: "Can't scan? Enter this secret manually:"
+    copy_label: Copy setup key
+    regenerate: Generate a new QR code
   step_verify:
     title: Verify and name your device
     device_label: Device name (optional)
@@ -147,6 +149,7 @@ configure_otp:
   submit: Enable two-factor authentication
   setup_failed: Error during OTP configuration
   not_ready: OTP setup is not ready yet
+  copy_failed: Could not copy secret to clipboard
 
 configure_passkey:
   title: Register a Passkey
@@ -255,6 +258,28 @@ session:
 required_action:
   loading: Loading ...
   none: No action required
+
+execute_actions:
+  title: Set up your account
+  loading: Checking your account setup link…
+  progress_label: Account setup steps
+  otp_failed: Unable to verify the one-time code. Please try again.
+  actions:
+    verify_email: Verify email
+    update_password: Set password
+    configure_otp: Set up authenticator
+    configure_passkey: Register passkey
+  completing:
+    title: Account setup complete
+    description: All required actions are complete. Redirecting…
+  expired:
+    title: Link expired or invalid
+    description: This account setup link has expired or has already been used. Ask your administrator for a new link.
+    back_to_login: Return to sign in
+  error:
+    title: Something went wrong
+    description: We could not load your account setup link right now. Please try again.
+    retry: Try again
 
 password:
   rules:

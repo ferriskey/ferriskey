@@ -57,6 +57,8 @@ event:
   account_selected: Account selected
   account_selection_denied: Account selection refused
   device_session_created: Device remembered
+  required_actions_email_sent: Execute-actions email queued
+  required_actions_completed: Required actions completed
   unknown: Unrecognised event
 
 metrics:

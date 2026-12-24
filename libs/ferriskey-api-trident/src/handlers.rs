@@ -1,5 +1,6 @@
 pub mod burn_recovery_code;
 pub mod challenge_otp;
+pub mod execute_actions;
 pub mod forgot_password;
 pub mod generate_recovery_codes;
 pub mod magic_link;

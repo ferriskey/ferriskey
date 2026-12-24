@@ -4,6 +4,7 @@ pub mod prelude;
 
 pub mod access_tokens;
 pub mod account_elevations;
+pub mod action_tokens;
 pub mod auth_sessions;
 pub mod authz_policies;
 pub mod authz_policy_templates;

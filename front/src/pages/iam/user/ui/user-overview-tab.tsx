@@ -1,10 +1,16 @@
-import { Check } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { useParams } from 'react-router'
+import { Check, Mail } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { Button } from '@/components/kit/button'
 import { Input } from '@/components/ui/input'
 import { FieldRow, Section, SwitchField } from '@/components/kit'
 import { DangerZone } from '@/components/kit/danger-zone'
 import { cn } from '@/lib/utils'
+import { isServiceAccount } from '@/utils'
+import type { RouterParams } from '@/routes/router'
 import type { Schemas } from '@/api/api.client'
+import ExecuteActionsEmailDialog from './execute-actions-email-dialog'
 
 type User = Schemas.User
 type RequiredAction = Schemas.RequiredAction
@@ -54,6 +60,11 @@ export default function UserOverviewTab({
   onDelete,
 }: UserOverviewTabProps) {
   const { t } = useTranslation('user')
+  const { realm_name } = useParams<RouterParams>()
+  const realm = realm_name ?? 'master'
+  const [actionsDialogOpen, setActionsDialogOpen] = useState(false)
+  const actionsTriggerRef = useRef<HTMLButtonElement>(null)
+  const serviceAccount = isServiceAccount(user)
 
   const toggleAction = (action: RequiredAction) =>
     onRequiredActionsChange(
@@ -143,6 +154,20 @@ export default function UserOverviewTab({
               })
             : t('detail.overview.required_actions.empty_description')
         }
+        action={
+          !serviceAccount ? (
+            <Button
+              ref={actionsTriggerRef}
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() => setActionsDialogOpen(true)}
+            >
+              <Mail className='size-3.5' />
+              {t('detail.overview.execute_actions_email.trigger')}
+            </Button>
+          ) : undefined
+        }
         contained={false}
       >
         <div className='grid gap-2 sm:grid-cols-2'>
@@ -210,6 +235,17 @@ export default function UserOverviewTab({
         })}
         onConfirm={onDelete}
       />
+
+      {!serviceAccount && (
+        <ExecuteActionsEmailDialog
+          open={actionsDialogOpen}
+          realm={realm}
+          user={user}
+          initialActions={requiredActions}
+          returnFocusRef={actionsTriggerRef}
+          onOpenChange={setActionsDialogOpen}
+        />
+      )}
     </>
   )
 }

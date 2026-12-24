@@ -134,6 +134,22 @@ tokens:
   temporary:
     label: Durée de vie du jeton temporaire
     description: Pendant combien de temps les jetons temporaires restent valides — réinitialisation de mot de passe, par exemple.
+  action_links:
+    title: Durées de vie des liens d'action et de réinitialisation
+    description: Limites applicables aux e-mails d'actions envoyés par les administrateurs et aux liens de réinitialisation du mot de passe.
+    max:
+      label: Durée de vie maximale des jetons d'action
+      description: Plafond pour les liens d'actions à exécuter et les liens de réinitialisation du mot de passe dans ce realm.
+    default:
+      label: Durée de vie par défaut des jetons d'action
+      description: Validité par défaut des liens d'actions envoyés par un administrateur lorsqu'aucune durée n'est précisée.
+    password_reset:
+      label: Durée de vie du lien de réinitialisation
+      description: Pendant combien de temps les liens de réinitialisation du mot de passe en libre-service restent valides.
+    validation:
+      whole_seconds: Doit être un nombre entier de secondes.
+      min_seconds: Doit être d'au moins 60 secondes.
+      exceeds_max: Ne peut pas dépasser la durée de vie maximale des jetons d'action.
 
 mcp:
   title: MCP / Enregistrement des clients

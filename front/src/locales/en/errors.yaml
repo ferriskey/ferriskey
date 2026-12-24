@@ -1,5 +1,6 @@
 access_denied: The authorization request was denied.
 account_locked: Your account is temporarily locked after too many failed sign-in attempts. Try again later.
+action_token_expired: This account setup link has expired or has already been used.
 already_exists: This resource already exists.
 authorization_code_storage_failed: The sign-in could not be completed. Please start again.
 authorization_conflict: The authorization rules of this realm changed in the meantime. Reload and try again.
@@ -37,6 +38,8 @@ idp_user_info_failed: The identity provider did not return the user profile.
 insufficient_entropy: This password is not strong enough. Make it longer, or mix uppercase and lowercase letters, numbers and symbols.
 internal_server_error: Something went wrong on our side. Please try again.
 invalid: This resource is invalid.
+invalid_action_email_request: This execute-actions email request is invalid.
+invalid_action_token: This account setup link is invalid.
 invalid_authorization_policy: The authorization rules are invalid.
 invalid_broker_state: The single sign-on state is invalid. Please start again.
 invalid_client: This client is invalid.
@@ -102,6 +105,8 @@ unexpected_credential_data: This credential is stored in an unexpected format.
 update_credential_error: The credential could not be updated.
 user_code_generation_exhausted: No device code could be generated. Please try again.
 user_disabled: This account is disabled.
+user_disabled_for_action_email: This account is disabled and cannot receive an actions email.
+user_has_no_email: This account has no email address.
 user_linking_failed: This identity could not be linked to an account.
 user_not_found: This user could not be found.
 username_already_exists: This username is already used in this realm.

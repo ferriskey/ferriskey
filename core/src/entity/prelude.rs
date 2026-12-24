@@ -2,6 +2,7 @@
 
 pub use super::access_tokens::Entity as AccessTokens;
 pub use super::account_elevations::Entity as AccountElevations;
+pub use super::action_tokens::Entity as ActionTokens;
 pub use super::auth_sessions::Entity as AuthSessions;
 pub use super::authz_policies::Entity as AuthzPolicies;
 pub use super::authz_policy_templates::Entity as AuthzPolicyTemplates;

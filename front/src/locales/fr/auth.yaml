@@ -143,6 +143,8 @@ configure_otp:
   step_qr:
     title: Scanner le code QR
     manual: 'Vous ne pouvez pas scanner  ? Saisissez ce secret manuellement :'
+    copy_label: Copier la clé de configuration
+    regenerate: Générer un nouveau code QR
   step_verify:
     title: Vérifier et nommer votre appareil
     device_label: Nom de l'appareil (facultatif)
@@ -150,6 +152,7 @@ configure_otp:
   submit: Activer l'authentification à deux facteurs
   setup_failed: Erreur lors de la configuration de l'OTP
   not_ready: La configuration de l'OTP n'est pas encore prête
+  copy_failed: Impossible de copier le secret dans le presse-papiers
 
 configure_passkey:
   title: Enregistrer une clé d'accès
@@ -258,6 +261,28 @@ session:
 required_action:
   loading: Chargement ...
   none: Aucune action requise
+
+execute_actions:
+  title: Configurer votre compte
+  loading: Vérification de votre lien de configuration…
+  progress_label: Étapes de configuration du compte
+  otp_failed: Impossible de vérifier le code à usage unique. Veuillez réessayer.
+  actions:
+    verify_email: Vérifier l'e-mail
+    update_password: Définir le mot de passe
+    configure_otp: Configurer l'authentificateur
+    configure_passkey: Enregistrer une clé d'accès
+  completing:
+    title: Configuration du compte terminée
+    description: Toutes les actions requises sont terminées. Redirection…
+  expired:
+    title: Lien expiré ou invalide
+    description: Ce lien de configuration de compte a expiré ou a déjà été utilisé. Demandez un nouveau lien à votre administrateur.
+    back_to_login: Retourner à la connexion
+  error:
+    title: Une erreur est survenue
+    description: Impossible de charger votre lien de configuration pour le moment. Veuillez réessayer.
+    retry: Réessayer
 
 password:
   rules:

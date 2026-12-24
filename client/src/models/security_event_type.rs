@@ -99,6 +99,10 @@ pub enum SecurityEventType {
     IdentityProviderMapperUpdated,
     #[serde(rename = "identity_provider_mapper_deleted")]
     IdentityProviderMapperDeleted,
+    #[serde(rename = "required_actions_email_sent")]
+    RequiredActionsEmailSent,
+    #[serde(rename = "required_actions_completed")]
+    RequiredActionsCompleted,
     #[serde(rename = "unknown")]
     Unknown,
 }
@@ -147,6 +151,8 @@ impl std::fmt::Display for SecurityEventType {
             Self::IdentityProviderMapperCreated => write!(f, "identity_provider_mapper_created"),
             Self::IdentityProviderMapperUpdated => write!(f, "identity_provider_mapper_updated"),
             Self::IdentityProviderMapperDeleted => write!(f, "identity_provider_mapper_deleted"),
+            Self::RequiredActionsEmailSent => write!(f, "required_actions_email_sent"),
+            Self::RequiredActionsCompleted => write!(f, "required_actions_completed"),
             Self::Unknown => write!(f, "unknown"),
         }
     }

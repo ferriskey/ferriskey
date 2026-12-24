@@ -1,4 +1,4 @@
-import { KeyRound, Link2, MailCheck, type LucideIcon } from 'lucide-react'
+import { KeyRound, Link2, ListChecks, MailCheck, type LucideIcon } from 'lucide-react'
 import type { Schemas } from '@/api/api.client'
 
 type EmailType = Schemas.EmailType
@@ -22,11 +22,12 @@ export interface EmailTypeSpec {
   labelKey: string
   shortKey: string
   icon: LucideIcon
-  tone: 'amber' | 'violet' | 'success'
+  tone: 'amber' | 'violet' | 'success' | 'info'
   assignmentField:
     | 'reset_password_template_id'
     | 'magic_link_template_id'
     | 'email_verification_template_id'
+    | 'required_actions_template_id'
   triggerKey: string
 }
 
@@ -57,6 +58,15 @@ export const EMAIL_TYPES: EmailTypeSpec[] = [
     tone: 'success',
     assignmentField: 'email_verification_template_id',
     triggerKey: 'type.email_verification.trigger',
+  },
+  {
+    key: 'required_actions',
+    labelKey: 'type.required_actions.label',
+    shortKey: 'type.required_actions.short',
+    icon: ListChecks,
+    tone: 'info',
+    assignmentField: 'required_actions_template_id',
+    triggerKey: 'type.required_actions.trigger',
   },
 ]
 

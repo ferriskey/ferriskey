@@ -93,6 +93,7 @@ pub(super) const TABLES: &[TableSpec] = &[
          AND ({a}.reset_password_template_id IS NULL OR {a}.reset_password_template_id IN (SELECT id FROM email_templates WHERE realm_id = {realm})) \
          AND ({a}.magic_link_template_id IS NULL OR {a}.magic_link_template_id IN (SELECT id FROM email_templates WHERE realm_id = {realm})) \
          AND ({a}.email_verification_template_id IS NULL OR {a}.email_verification_template_id IN (SELECT id FROM email_templates WHERE realm_id = {realm})) \
+         AND ({a}.required_actions_template_id IS NULL OR {a}.required_actions_template_id IN (SELECT id FROM email_templates WHERE realm_id = {realm})) \
          AND ({a}.portal_theme_id IS NULL OR {a}.portal_theme_id IN (SELECT id FROM portal_themes WHERE realm_id = {realm}))",
     ),
     TableSpec::new("password_policy", IN_REALM),
@@ -301,6 +302,7 @@ pub(super) const NOT_EXPORTED: &[&str] = &[
     "device_auth_sessions",
     "magic_links",
     "password_reset_tokens",
+    "action_tokens",
     "login_mail_outbox",
     "email_verification_tokens",
     "login_action_tokens",

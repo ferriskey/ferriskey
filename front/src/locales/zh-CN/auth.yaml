@@ -158,6 +158,8 @@ configure_otp:
   step_qr:
     title: 扫描二维码
     manual: 无法扫描？请手动输入此密钥：
+    copy_label: 复制设置密钥
+    regenerate: 生成新的二维码
   step_verify:
     title: 验证并为您的设备命名
     device_label: 设备名称（可选）
@@ -167,6 +169,7 @@ configure_otp:
   # "two-factor authentication". Kept as is so the copy fix is not hidden by the translation.
   setup_failed: OTP 配置过程中出错
   not_ready: OTP 设置尚未就绪
+  copy_failed: 无法将密钥复制到剪贴板
 
 configure_passkey:
   title: 注册通行密钥
@@ -282,6 +285,28 @@ session:
 required_action:
   loading: 加载中…
   none: 无需执行任何操作
+
+execute_actions:
+  title: 设置您的账户
+  loading: 正在检查账户设置链接…
+  progress_label: 账户设置步骤
+  otp_failed: 无法验证一次性验证码，请重试。
+  actions:
+    verify_email: 验证邮箱
+    update_password: 设置密码
+    configure_otp: 设置身份验证器
+    configure_passkey: 注册通行密钥
+  completing:
+    title: 账户设置已完成
+    description: 所有必需操作均已完成。正在跳转…
+  expired:
+    title: 链接已过期或无效
+    description: 此账户设置链接已过期或已被使用。请联系管理员获取新链接。
+    back_to_login: 返回登录
+  error:
+    title: 出错了
+    description: 目前无法加载您的账户设置链接，请重试。
+    retry: 重试
 
 password:
   rules:

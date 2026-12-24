@@ -4,7 +4,10 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use futures::stream::{FuturesUnordered, StreamExt};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, FromQueryResult, Statement};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseBackend,
+    DatabaseConnection, EntityTrait, FromQueryResult, QueryFilter, Statement, TransactionTrait,
+};
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tracing::error;
@@ -20,11 +23,15 @@ use crate::domain::{
     },
     seawatch::ports::SecurityEventRepository,
     trident::{
+        entities::ActionToken,
         login_mail::{LoginMailKind, QueuedLoginMail, pending_token_hash_pattern},
         login_mail_delivery::{LoginMailDelivery, MAX_IN_FLIGHT, MAX_IN_FLIGHT_PER_REALM},
         ports::LoginMailOutbox,
     },
-    user::ports::UserRepository,
+    user::{entities::RequiredAction, ports::UserRepository},
+};
+use crate::entity::action_tokens::{
+    ActiveModel as ActionTokenActiveModel, Column as ActionTokenColumn, Entity as ActionTokenEntity,
 };
 
 const POLL_PERIOD: StdDuration = StdDuration::from_secs(5);
@@ -32,9 +39,9 @@ const POLL_PERIOD: StdDuration = StdDuration::from_secs(5);
 const INSERT_SQL: &str = r#"
 INSERT INTO login_mail_outbox (
     id, realm_id, user_id, email, kind, token_id, base_url, user_agent,
-    requested_at, expires_at, attempt_count, next_attempt_at
+    requested_at, expires_at, attempt_count, next_attempt_at, metadata
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 "#;
 
 const CLAIM_NEXT_SQL: &str = r#"
@@ -76,6 +83,23 @@ SET token_id = $1, token_hash = $5
 WHERE token_id = $3 AND user_id = $6 AND realm_id = $7 AND EXISTS (SELECT 1 FROM held)
 "#;
 
+const ISSUE_ACTION_TOKEN_SQL: &str = r#"
+WITH held AS (
+    UPDATE login_mail_outbox
+    SET token_id = $1
+    WHERE id = $2 AND token_id = $3 AND leased_until IS NOT DISTINCT FROM $4
+    RETURNING id
+)
+UPDATE action_tokens
+SET token_id = $1, token_hash = $5
+WHERE token_id = $3
+  AND user_id = $6
+  AND realm_id = $7
+  AND consumed_at IS NULL
+  AND completed_at IS NULL
+  AND EXISTS (SELECT 1 FROM held)
+"#;
+
 const RETRY_SQL: &str = r#"
 UPDATE login_mail_outbox
 SET next_attempt_at = $2, leased_until = NULL
@@ -99,6 +123,16 @@ WITH held AS (
     RETURNING token_id
 )
 DELETE FROM password_reset_tokens
+WHERE token_id = (SELECT token_id FROM held) AND user_id = $3 AND realm_id = $4 AND token_hash LIKE $5
+"#;
+
+const DISCARD_ACTION_TOKEN_SQL: &str = r#"
+WITH held AS (
+    DELETE FROM login_mail_outbox
+    WHERE id = $1 AND leased_until IS NOT DISTINCT FROM $2
+    RETURNING token_id
+)
+DELETE FROM action_tokens
 WHERE token_id = (SELECT token_id FROM held) AND user_id = $3 AND realm_id = $4 AND token_hash LIKE $5
 "#;
 
@@ -131,6 +165,7 @@ struct OutboxRow {
     expires_at: DateTime<Utc>,
     attempt_count: i32,
     leased_until: Option<DateTime<Utc>>,
+    metadata: Option<serde_json::Value>,
 }
 
 impl TryFrom<OutboxRow> for QueuedLoginMail {
@@ -141,6 +176,13 @@ impl TryFrom<OutboxRow> for QueuedLoginMail {
             error!(kind = %row.kind, "A queued login mail has an unknown kind");
             CoreError::InternalServerError
         })?;
+
+        let actions = row
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("actions"))
+            .and_then(|value| serde_json::from_value::<Vec<RequiredAction>>(value.clone()).ok())
+            .unwrap_or_default();
 
         Ok(Self {
             id: row.id,
@@ -155,6 +197,7 @@ impl TryFrom<OutboxRow> for QueuedLoginMail {
             expires_at: row.expires_at,
             attempt_count: u32::try_from(row.attempt_count).unwrap_or_default(),
             leased_until: row.leased_until,
+            actions,
         })
     }
 }
@@ -170,6 +213,11 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
     async fn enqueue(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
         let attempt_count =
             i32::try_from(mail.attempt_count).map_err(|_| CoreError::InternalServerError)?;
+        let metadata = if mail.actions.is_empty() {
+            None
+        } else {
+            Some(serde_json::json!({ "actions": mail.actions }))
+        };
 
         self.db
             .execute_raw(Statement::from_sql_and_values(
@@ -188,10 +236,111 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
                     mail.expires_at.into(),
                     attempt_count.into(),
                     mail.requested_at.into(),
+                    metadata.into(),
                 ],
             ))
             .await
             .map_err(internal("enqueue a login mail"))?;
+
+        self.wake.notify_one();
+
+        Ok(())
+    }
+
+    async fn enqueue_action_email(
+        &self,
+        token: &ActionToken,
+        mail: &QueuedLoginMail,
+    ) -> Result<(), CoreError> {
+        let actions = serde_json::to_value(&token.actions).map_err(|e| {
+            error!("Failed to serialize action_tokens.actions: {e}");
+            CoreError::InternalServerError
+        })?;
+        let remaining_actions = serde_json::to_value(&token.remaining_actions).map_err(|e| {
+            error!("Failed to serialize action_tokens.remaining_actions: {e}");
+            CoreError::InternalServerError
+        })?;
+        let webauthn_challenge = token
+            .webauthn_challenge
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|e| {
+                error!("Failed to serialize action_tokens.webauthn_challenge: {e}");
+                CoreError::InternalServerError
+            })?;
+        let attempt_count =
+            i32::try_from(mail.attempt_count).map_err(|_| CoreError::InternalServerError)?;
+        let metadata = if mail.actions.is_empty() {
+            None
+        } else {
+            Some(serde_json::json!({ "actions": mail.actions }))
+        };
+
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(internal("begin execute-actions mail transaction"))?;
+
+        ActionTokenEntity::delete_many()
+            .filter(ActionTokenColumn::UserId.eq(token.user_id))
+            .exec(&txn)
+            .await
+            .map_err(internal("delete prior action tokens for user"))?;
+
+        let active_model = ActionTokenActiveModel {
+            id: Set(token.id),
+            user_id: Set(token.user_id),
+            realm_id: Set(token.realm_id),
+            email: Set(token.email.clone()),
+            token_id: Set(token.token_id),
+            token_hash: Set(token.token_hash.clone()),
+            actions: Set(actions),
+            remaining_actions: Set(remaining_actions),
+            client_id: Set(token.client_id),
+            redirect_uri: Set(token.redirect_uri.clone()),
+            execution_token_hash: Set(token.execution_token_hash.clone()),
+            webauthn_challenge: Set(webauthn_challenge),
+            webauthn_challenge_issued_at: Set(token
+                .webauthn_challenge_issued_at
+                .map(|dt| dt.fixed_offset())),
+            created_at: Set(token.created_at.fixed_offset()),
+            expires_at: Set(token.expires_at.fixed_offset()),
+            consumed_at: Set(token.consumed_at.map(|dt| dt.fixed_offset())),
+            completed_at: Set(token.completed_at.map(|dt| dt.fixed_offset())),
+        };
+
+        active_model
+            .insert(&txn)
+            .await
+            .map_err(internal("insert replacement action token"))?;
+
+        txn.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            INSERT_SQL,
+            [
+                mail.id.into(),
+                Uuid::from(mail.realm_id).into(),
+                mail.user_id.into(),
+                mail.email.clone().into(),
+                mail.kind.email_type().into(),
+                mail.token_id.into(),
+                mail.base_url.clone().into(),
+                mail.user_agent.clone().into(),
+                mail.requested_at.into(),
+                mail.expires_at.into(),
+                attempt_count.into(),
+                mail.requested_at.into(),
+                metadata.into(),
+            ],
+        ))
+        .await
+        .map_err(internal("enqueue execute-actions mail"))?;
+
+        txn.commit()
+            .await
+            .map_err(internal("commit execute-actions mail transaction"))?;
 
         self.wake.notify_one();
 
@@ -237,6 +386,7 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
         let sql = match mail.kind {
             LoginMailKind::MagicLink => ISSUE_MAGIC_LINK_SQL,
             LoginMailKind::PasswordReset => ISSUE_RESET_TOKEN_SQL,
+            LoginMailKind::RequiredActions => ISSUE_ACTION_TOKEN_SQL,
         };
 
         let issued = self
@@ -277,6 +427,7 @@ impl LoginMailOutbox for PostgresLoginMailOutbox {
         let sql = match mail.kind {
             LoginMailKind::MagicLink => DISCARD_MAGIC_LINK_SQL,
             LoginMailKind::PasswordReset => DISCARD_RESET_TOKEN_SQL,
+            LoginMailKind::RequiredActions => DISCARD_ACTION_TOKEN_SQL,
         };
 
         self.db
@@ -472,6 +623,15 @@ mod tests {
 
     impl LoginMailOutbox for FakeOutbox {
         async fn enqueue(&self, mail: &QueuedLoginMail) -> Result<(), CoreError> {
+            self.push(mail.clone());
+            Ok(())
+        }
+
+        async fn enqueue_action_email(
+            &self,
+            _token: &ActionToken,
+            mail: &QueuedLoginMail,
+        ) -> Result<(), CoreError> {
             self.push(mail.clone());
             Ok(())
         }
@@ -787,6 +947,7 @@ mod tests {
             expires_at: Utc::now(),
             attempt_count: 2,
             leased_until: None,
+            metadata: None,
         }
     }
 
@@ -973,6 +1134,10 @@ mod tests {
                 "INSERT INTO password_reset_tokens (id, user_id, realm_id, token_id, token_hash, expires_at) \
                  VALUES ($1, $2, $3, $4, $5, NOW() + INTERVAL '15 minutes')"
             }
+            LoginMailKind::RequiredActions => {
+                "INSERT INTO action_tokens (id, user_id, realm_id, email, token_id, token_hash, actions, remaining_actions, expires_at) \
+                 VALUES ($1, $2, $3, 'user@example.com', $4, $5, '[\"update_password\"]'::jsonb, '[\"update_password\"]'::jsonb, NOW() + INTERVAL '15 minutes')"
+            }
         };
         sqlx::query(sql)
             .bind(Uuid::new_v4())
@@ -992,6 +1157,7 @@ mod tests {
             LoginMailKind::PasswordReset => {
                 "SELECT token_id, token_hash FROM password_reset_tokens"
             }
+            LoginMailKind::RequiredActions => "SELECT token_id, token_hash FROM action_tokens",
         };
         sqlx::query_as(sql)
             .fetch_all(&fixture.pool)
@@ -1007,7 +1173,11 @@ mod tests {
             .expect("read the queued token id")
     }
 
-    const KINDS: [LoginMailKind; 2] = [LoginMailKind::MagicLink, LoginMailKind::PasswordReset];
+    const KINDS: [LoginMailKind; 3] = [
+        LoginMailKind::MagicLink,
+        LoginMailKind::PasswordReset,
+        LoginMailKind::RequiredActions,
+    ];
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
@@ -1193,6 +1363,7 @@ mod tests {
                 "id",
                 "kind",
                 "leased_until",
+                "metadata",
                 "next_attempt_at",
                 "realm_id",
                 "requested_at",
@@ -1451,5 +1622,34 @@ mod tests {
                 vec![(requested, format!("pending:{requested}"))]
             );
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn required_actions_mail_round_trips_actions_metadata_through_outbox() {
+        use crate::domain::user::entities::RequiredAction;
+
+        let fixture = setup().await;
+        let requested =
+            store_token(&fixture, LoginMailKind::RequiredActions, fixture.user_id).await;
+        let mail = stored_mail_of(
+            &fixture,
+            LoginMailKind::RequiredActions,
+            requested,
+            Utc::now() - Duration::seconds(5),
+        )
+        .with_actions(vec![
+            RequiredAction::UpdatePassword,
+            RequiredAction::ConfigureOtp,
+        ]);
+
+        fixture.outbox.enqueue(&mail).await.expect("enqueue");
+        let claimed = claim(&fixture.outbox).await.expect("claimed");
+
+        assert_eq!(claimed.kind, LoginMailKind::RequiredActions);
+        assert_eq!(
+            claimed.actions,
+            vec![RequiredAction::UpdatePassword, RequiredAction::ConfigureOtp]
+        );
     }
 }

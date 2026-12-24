@@ -856,6 +856,45 @@ where
             "insufficient permissions",
         )?;
 
+        if input.action_token_max_lifespan_seconds.is_some()
+            || input.action_token_default_lifespan_seconds.is_some()
+            || input.password_reset_ttl.is_some()
+        {
+            let current = match scope.settings() {
+                Some(settings) => settings.clone(),
+                None => self
+                    .realm_repository
+                    .get_realm_settings(scope.id())
+                    .await?
+                    .unwrap_or_else(|| RealmSetting::new(scope.id(), None)),
+            };
+            let max_lifespan = input
+                .action_token_max_lifespan_seconds
+                .unwrap_or(current.action_token_max_lifespan_seconds);
+            let default_lifespan = input
+                .action_token_default_lifespan_seconds
+                .unwrap_or(current.action_token_default_lifespan_seconds);
+            let reset_ttl = input
+                .password_reset_ttl
+                .unwrap_or(current.password_reset_ttl);
+
+            if max_lifespan < 60 {
+                return Err(CoreError::InvalidActionEmailRequest(
+                    "action_token_max_lifespan_seconds must be at least 60 seconds".to_string(),
+                ));
+            }
+            if default_lifespan < 60 || default_lifespan > max_lifespan {
+                return Err(CoreError::InvalidActionEmailRequest(
+                    "action_token_default_lifespan_seconds must be between 60 seconds and action_token_max_lifespan_seconds".to_string(),
+                ));
+            }
+            if reset_ttl < 60 || reset_ttl > max_lifespan {
+                return Err(CoreError::InvalidActionEmailRequest(
+                    "password_reset_ttl must be between 60 seconds and action_token_max_lifespan_seconds".to_string(),
+                ));
+            }
+        }
+
         let realm_setting = self
             .realm_repository
             .update_realm_setting(
@@ -875,6 +914,10 @@ where
                 input.reset_password_template_id,
                 input.magic_link_template_id,
                 input.email_verification_template_id,
+                input.required_actions_template_id,
+                input.action_token_max_lifespan_seconds,
+                input.action_token_default_lifespan_seconds,
+                input.password_reset_ttl,
                 input.email_verification_enabled,
                 input.email_verification_ttl_hours,
                 input.lockout_threshold,
@@ -2007,5 +2050,118 @@ mod tests {
             .await;
 
         assert!(result.is_err(), "got {result:?}");
+    }
+
+    fn base_update_realm_setting_input(realm_name: &str) -> UpdateRealmSettingInput {
+        UpdateRealmSettingInput {
+            realm_name: realm_name.to_string(),
+            algorithm: None,
+            forgot_password_enabled: None,
+            remember_me_enabled: None,
+            user_registration_enabled: None,
+            magic_link_enabled: None,
+            magic_link_ttl: None,
+            passkey_enabled: None,
+            compass_enabled: None,
+            access_token_lifetime: None,
+            refresh_token_lifetime: None,
+            id_token_lifetime: None,
+            temporary_token_lifetime: None,
+            reset_password_template_id: None,
+            magic_link_template_id: None,
+            email_verification_template_id: None,
+            required_actions_template_id: None,
+            action_token_max_lifespan_seconds: None,
+            action_token_default_lifespan_seconds: None,
+            password_reset_ttl: None,
+            email_verification_enabled: None,
+            email_verification_ttl_hours: None,
+            login_aliases: None,
+            locales: None,
+            require_mfa: None,
+            edit_username_enabled: None,
+            lockout_threshold: None,
+            lockout_duration_seconds: None,
+            seawatch_pii_mode: None,
+            seawatch_pseudo_key: None,
+            webhook_retry_max_attempts: None,
+            webhook_retry_base_delay_ms: None,
+            webhook_retry_max_delay_ms: None,
+            webhook_retry_max_total_delay_ms: None,
+            cimd_enabled: None,
+            dcr_enabled: None,
+            cimd_allowed_hosts: None,
+            allowed_resources: None,
+            account_chooser_enabled: None,
+            account_chooser_show_email: None,
+            require_pushed_authorization_requests: None,
+            require_client_certificate_authentication: None,
+            require_certificate_bound_access_tokens: None,
+            acr_loa_map: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn update_realm_setting_rejects_action_token_lifespan_exceeding_max() {
+        let realm = create_test_realm_with_name("acme");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let user_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("Expected user identity"),
+        };
+        let roles = vec![realm_access_role(&realm, None, Permissions::ManageRealm)];
+
+        let mut builder = RealmServiceTestBuilder::new()
+            .with_realm_by_name(realm.clone())
+            .with_user_permissions(user_id, roles);
+        let realm_repo = Arc::get_mut(&mut builder.realm_repo).unwrap();
+        realm_repo
+            .expect_get_realm_settings()
+            .times(1)
+            .return_once(move |id| Box::pin(async move { Ok(Some(RealmSetting::new(id, None))) }));
+        realm_repo.expect_update_realm_setting().never();
+        let service = builder.build();
+
+        let mut input = base_update_realm_setting_input("acme");
+        input.action_token_default_lifespan_seconds = Some(50_000);
+
+        let result = service.update_realm_setting(identity, input).await;
+        assert!(matches!(
+            result,
+            Err(CoreError::InvalidActionEmailRequest(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn update_realm_setting_rejects_password_reset_ttl_exceeding_max() {
+        let realm = create_test_realm_with_name("acme");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let user_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("Expected user identity"),
+        };
+        let roles = vec![realm_access_role(&realm, None, Permissions::ManageRealm)];
+
+        let mut builder = RealmServiceTestBuilder::new()
+            .with_realm_by_name(realm.clone())
+            .with_user_permissions(user_id, roles);
+        let realm_repo = Arc::get_mut(&mut builder.realm_repo).unwrap();
+        realm_repo
+            .expect_get_realm_settings()
+            .times(1)
+            .return_once(move |id| Box::pin(async move { Ok(Some(RealmSetting::new(id, None))) }));
+        realm_repo.expect_update_realm_setting().never();
+        let service = builder.build();
+
+        let mut input = base_update_realm_setting_input("acme");
+        input.action_token_max_lifespan_seconds = Some(600);
+        input.action_token_default_lifespan_seconds = Some(600);
+        input.password_reset_ttl = Some(900);
+
+        let result = service.update_realm_setting(identity, input).await;
+        assert!(matches!(
+            result,
+            Err(CoreError::InvalidActionEmailRequest(_))
+        ));
     }
 }

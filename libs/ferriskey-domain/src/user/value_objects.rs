@@ -29,5 +29,6 @@ pub struct UpdateUserRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmailReconciliation {
     VerifyMatching { email: String },
+    VerifyEnabledMatching { email: String },
     BackfillMissing { email: String, verified: bool },
 }
