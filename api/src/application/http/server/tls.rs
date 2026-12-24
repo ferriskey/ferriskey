@@ -21,7 +21,7 @@ use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, Error, ServerConfig, SignatureScheme};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tower_http::add_extension::AddExtension;
-use tracing::info;
+use tracing::{error, info};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Listener {
@@ -209,9 +209,26 @@ async fn drain(handle: Handle<SocketAddr>, delay: Duration, grace: Duration) {
     handle.graceful_shutdown(Some(grace));
 }
 
-/// Drains the listeners that share `handle` on SIGTERM or SIGINT: they keep accepting
-/// for [`SHUTDOWN_DELAY`], then stop and let in-flight requests finish for
-/// [`SHUTDOWN_GRACE`]. The signal handlers are installed before this returns.
+/// Drains the listeners once `signalled` yields a signal. It yields `None` when the signal
+/// source closes without one, which is not a shutdown request.
+async fn drain_on_signal(
+    handle: Handle<SocketAddr>,
+    signalled: impl Future<Output = Option<()>>,
+    delay: Duration,
+    grace: Duration,
+) {
+    if signalled.await.is_none() {
+        error!("the shutdown signal listener closed without a signal, not shutting down");
+        return;
+    }
+    info!("shutting down, accepting for {delay:?} more, then {grace:?} for in-flight requests");
+    drain(handle, delay, grace).await;
+}
+
+/// Drains the listeners that share `handle` on SIGTERM or SIGINT (Ctrl-C on Windows): they
+/// keep accepting for [`SHUTDOWN_DELAY`], then stop and let in-flight requests finish for
+/// [`SHUTDOWN_GRACE`]. The signal handlers are installed before this returns, so a failure
+/// to install them is returned and not taken for a signal.
 pub fn shutdown_on_signal(handle: Handle<SocketAddr>) -> io::Result<()> {
     #[cfg(unix)]
     let signalled = {
@@ -221,23 +238,23 @@ pub fn shutdown_on_signal(handle: Handle<SocketAddr>) -> io::Result<()> {
         let mut terminate = signal(SignalKind::terminate())?;
         async move {
             tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
+                signal = interrupt.recv() => signal,
+                signal = terminate.recv() => signal,
             }
         }
     };
-    #[cfg(not(unix))]
-    let signalled = async {
-        let _ = tokio::signal::ctrl_c().await;
+    #[cfg(windows)]
+    let signalled = {
+        let mut ctrl_c = tokio::signal::windows::ctrl_c()?;
+        async move { ctrl_c.recv().await }
     };
 
-    tokio::spawn(async move {
-        signalled.await;
-        info!(
-            "shutting down, accepting for {SHUTDOWN_DELAY:?} more, then {SHUTDOWN_GRACE:?} for in-flight requests"
-        );
-        drain(handle, SHUTDOWN_DELAY, SHUTDOWN_GRACE).await;
-    });
+    tokio::spawn(drain_on_signal(
+        handle,
+        signalled,
+        SHUTDOWN_DELAY,
+        SHUTDOWN_GRACE,
+    ));
     Ok(())
 }
 
@@ -278,7 +295,7 @@ mod tests {
     use tokio::net::TcpStream;
     use tokio::sync::Notify;
     use tokio::task::JoinHandle;
-    use tokio::time::timeout;
+    use tokio::time::{Instant, timeout};
 
     use super::*;
 
@@ -533,11 +550,9 @@ mod tests {
     async fn drain_keeps_serving_during_the_delay_then_refuses_connections() {
         let Running { addr, handle, .. } = running().await;
 
-        tokio::spawn(drain(
-            handle,
-            Duration::from_millis(500),
-            Duration::from_secs(5),
-        ));
+        let delay = Duration::from_millis(500);
+        let started = Instant::now();
+        tokio::spawn(drain(handle, delay, Duration::from_secs(5)));
 
         let response = get_over_tcp(addr, "/ok")
             .await
@@ -549,6 +564,51 @@ mod tests {
             }
         })
         .await
-        .expect("the listener keeps accepting once the delay is over");
+        .expect("the listener keeps accepting after the delay is over");
+        assert!(
+            started.elapsed() >= delay,
+            "connections were refused after {:?}, before the {delay:?} delay",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_signal_listener_that_closes_without_a_signal_does_not_drain() {
+        let Running { addr, handle, .. } = running().await;
+
+        drain_on_signal(
+            handle,
+            std::future::ready(None),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .await;
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let response = get_over_tcp(addr, "/ok")
+            .await
+            .expect("still serving without a signal");
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+
+    #[tokio::test]
+    async fn a_signal_drains_after_the_delay() {
+        let Running { addr, handle, .. } = running().await;
+
+        drain_on_signal(
+            handle,
+            std::future::ready(Some(())),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .await;
+
+        timeout(Duration::from_secs(5), async {
+            while TcpStream::connect(addr).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the listener keeps accepting after a signal");
     }
 }
