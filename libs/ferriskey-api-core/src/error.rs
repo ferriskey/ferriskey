@@ -469,7 +469,7 @@ impl From<CoreError> for ApiError {
             | CoreError::MasterRealmNotTransferable => {
                 Self::BadRequest(ApiErrorBody::new(error.to_string(), reason))
             }
-            CoreError::RealmBundleConflict(_) => {
+            CoreError::RealmBundleConflict(_) | CoreError::TrustAnchorLimitReached(_) => {
                 Self::Conflict(ApiErrorBody::new(error.to_string(), reason))
             }
             CoreError::PasswordCredentialAlreadyExists => {

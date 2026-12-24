@@ -643,3 +643,91 @@ fn spec_2130_renaming_to_the_name_of_another_anchor_is_a_conflict() {
         assert_eq!(response.status_code(), 409, "{}", response.text());
     });
 }
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn issue_2195_an_expired_authority_is_refused() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+
+        let response = register(
+            app,
+            &server,
+            &admin,
+            &unique("expired"),
+            &TestAuthority::expired("Expired CA").pem,
+        )
+        .await;
+
+        assert_eq!(response.status_code(), 400, "{}", response.text());
+        assert!(response.text().contains("expired"), "{}", response.text());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn issue_2195_a_realm_holds_a_bounded_number_of_trust_anchors() {
+    const LIMIT: usize = 50;
+    const FREE: usize = 2;
+
+    rt().block_on(async {
+        let instance = master_instance("").await;
+        let master = &instance;
+        let server = master.server();
+        let creator = master.admin_token(&server).await;
+        let realm = other_realm(master, &server, &creator).await;
+        let admin = master.admin_token(&server).await;
+        let one_more = async || {
+            register(
+                &realm,
+                &server,
+                &admin,
+                &unique("bounded"),
+                &TestAuthority::new("Bounded CA").pem,
+            )
+            .await
+        };
+
+        let mut last = String::new();
+        for _ in 0..LIMIT - FREE {
+            let created = one_more().await;
+            assert_eq!(created.status_code(), 201, "{}", created.text());
+            last = created.json::<Value>()["id"]
+                .as_str()
+                .expect("id")
+                .to_string();
+        }
+
+        let (a, b, c, d, e, f) = tokio::join!(
+            one_more(),
+            one_more(),
+            one_more(),
+            one_more(),
+            one_more(),
+            one_more()
+        );
+        let answers = [a, b, c, d, e, f];
+        let created = answers
+            .iter()
+            .filter(|answer| answer.status_code() == 201)
+            .count();
+        assert_eq!(created, FREE, "anchors created past the limit");
+        for refused in answers.iter().filter(|answer| answer.status_code() != 201) {
+            assert_eq!(refused.status_code(), 409, "{}", refused.text());
+            assert!(
+                refused.text().contains("trust_anchor_limit_reached"),
+                "{}",
+                refused.text()
+            );
+        }
+
+        let deleted = server
+            .delete(&anchor(&realm, &last))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(deleted.status_code(), 200, "{}", deleted.text());
+        assert_eq!(one_more().await.status_code(), 201);
+    });
+}

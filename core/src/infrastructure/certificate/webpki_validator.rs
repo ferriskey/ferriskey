@@ -75,13 +75,7 @@ impl<H: RevocationTransport> WebpkiTrustValidator<H> {
 
         match self
             .crls
-            .current(
-                &self.transport,
-                issuer.thumbprint.as_str(),
-                url,
-                clock,
-                answers,
-            )
+            .current(&self.transport, issuer, url, clock, answers)
             .await
         {
             Some(crl) => status(&crl),
@@ -257,6 +251,9 @@ pub(crate) mod tests {
         RevocationSettings, parse_ca_certificate_pem, parse_client_certificate,
     };
     use crate::domain::realm::entities::RealmId;
+    use crate::infrastructure::certificate::revocation::crl::{
+        MAX_CACHED_BYTES, MAX_CRL_BYTES, bytes_in_memory,
+    };
     use crate::infrastructure::certificate::revocation::transport::TransportError;
 
     const CRL_URL: &str = "http://pki.example/ca.crl";
@@ -959,7 +956,7 @@ pub(crate) mod tests {
     async fn a_full_crl_cache_drops_the_list_due_for_refresh_first() {
         let authority = new_authority("Example CA");
         let sources = Sources::serving_crl(authority.crl_of_december(&[]));
-        let cache = CrlCache::holding(2);
+        let cache = CrlCache::holding(2, usize::MAX);
         let urls = [
             "http://pki.example/a.crl",
             "http://pki.example/b.crl",
@@ -970,7 +967,13 @@ pub(crate) mod tests {
             let at = mid_december() + Span::minutes(minutes);
             assert!(
                 cache
-                    .current(&sources, "ca", url, Clock::starting_at(at), |_| true)
+                    .current(
+                        &sources,
+                        &authority.anchor,
+                        url,
+                        Clock::starting_at(at),
+                        |_| true
+                    )
                     .await
                     .is_some()
             );
@@ -980,24 +983,121 @@ pub(crate) mod tests {
         let later = mid_december() + Span::minutes(10);
         assert!(
             cache
-                .current(&sources, "ca", urls[1], Clock::starting_at(later), |_| true)
+                .current(
+                    &sources,
+                    &authority.anchor,
+                    urls[1],
+                    Clock::starting_at(later),
+                    |_| true
+                )
                 .await
                 .is_some()
         );
         assert!(
             cache
-                .current(&sources, "ca", urls[2], Clock::starting_at(later), |_| true)
+                .current(
+                    &sources,
+                    &authority.anchor,
+                    urls[2],
+                    Clock::starting_at(later),
+                    |_| true
+                )
                 .await
                 .is_some()
         );
         assert_eq!(sources.gets(), 3);
         assert!(
             cache
-                .current(&sources, "ca", urls[0], Clock::starting_at(later), |_| true)
+                .current(
+                    &sources,
+                    &authority.anchor,
+                    urls[0],
+                    Clock::starting_at(later),
+                    |_| true
+                )
                 .await
                 .is_some()
         );
         assert_eq!(sources.gets(), 4);
+    }
+
+    async fn load(
+        cache: &CrlCache,
+        sources: &Arc<Sources>,
+        issuer: &TrustAnchor,
+        url: &str,
+        minutes: i64,
+    ) {
+        let clock = Clock::starting_at(mid_december() + Span::minutes(minutes));
+        assert!(
+            cache
+                .current(sources, issuer, url, clock, |_| true)
+                .await
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_heavy_realm_gives_up_its_own_lists_first() {
+        let light = new_authority("Light CA");
+        let heavy = new_authority("Heavy CA");
+        let small = light.crl_of_december(&[]);
+        let large = heavy.crl_revoking_others(200);
+        let small_bytes = bytes_in_memory(small.len(), 0);
+        let large_bytes = bytes_in_memory(large.len(), 200);
+        let cache = CrlCache::holding(256, small_bytes + 2 * large_bytes);
+        let sources = Sources::serving_crl(small);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 0).await;
+        sources.publish(Some(large));
+        for (minutes, url) in [(1, "a"), (2, "b"), (3, "c")] {
+            let url = format!("http://heavy.example/{url}.crl");
+            load(&cache, &sources, &heavy.anchor, &url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 4);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 4).await;
+        for url in ["b", "c"] {
+            let url = format!("http://heavy.example/{url}.crl");
+            load(&cache, &sources, &heavy.anchor, &url, 4).await;
+        }
+        assert_eq!(sources.gets(), 4, "a list that had room was given up");
+
+        load(
+            &cache,
+            &sources,
+            &heavy.anchor,
+            "http://heavy.example/a.crl",
+            4,
+        )
+        .await;
+        assert_eq!(sources.gets(), 5, "the byte budget was exceeded");
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_realm_with_many_lists_gives_up_its_own_first() {
+        let light = new_authority("Light CA");
+        let crowded = new_authority("Crowded CA");
+        let sources = Sources::serving_crl(light.crl_of_december(&[]));
+        let cache = CrlCache::holding(3, usize::MAX);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 0).await;
+        for minutes in 1..=10 {
+            let url = format!("http://crowded.example/{minutes}.crl");
+            load(&cache, &sources, &crowded.anchor, &url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 11);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 11).await;
+        assert_eq!(sources.gets(), 11);
+    }
+
+    #[test]
+    fn issue_2195_the_heaviest_list_read_fits_the_cache() {
+        let smallest_entry = 22;
+        let heaviest = bytes_in_memory(MAX_CRL_BYTES, MAX_CRL_BYTES / smallest_entry);
+
+        assert!(heaviest < MAX_CACHED_BYTES, "{heaviest}");
     }
 
     #[tokio::test]

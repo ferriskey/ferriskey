@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
@@ -10,16 +11,21 @@ use x509_cert::crl::CertificateList;
 use super::attempts::{Failures, Turns};
 use super::transport::RevocationTransport;
 use super::{CLOCK_SKEW_MINUTES, Clock, without_query};
+use crate::domain::certificate::TrustAnchor;
+use crate::domain::realm::entities::RealmId;
 
 pub(crate) const MAX_CRL_BYTES: usize = 5 * 1024 * 1024;
 const REFRESH_AFTER_MINUTES: i64 = 60;
 const MAX_CACHED_CRLS: usize = 256;
+pub(crate) const MAX_CACHED_BYTES: usize = 128 * 1024 * 1024;
 
 pub(crate) type SharedCrl = Arc<CertRevocationList<'static>>;
 
 #[derive(Debug, Clone)]
 struct CachedCrl {
     crl: SharedCrl,
+    held_by: RealmId,
+    bytes: usize,
     published_at: DateTime<Utc>,
     refresh_at: DateTime<Utc>,
     expires_at: Option<DateTime<Utc>>,
@@ -30,9 +36,23 @@ fn instant(time: x509_cert::time::Time) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(seconds, 0)
 }
 
+/// The memory a parsed list takes, rounded up: webpki keeps the DER, copies
+/// every serial number twice and indexes the entries.
+pub(crate) fn bytes_in_memory(der_bytes: usize, revoked: usize) -> usize {
+    const COPIES: usize = 3;
+    const INDEX_BYTES_PER_ENTRY: usize = 128;
+
+    COPIES * der_bytes + INDEX_BYTES_PER_ENTRY * revoked
+}
+
 impl CachedCrl {
-    fn read(der: &[u8], at: DateTime<Utc>) -> Option<Self> {
+    fn read(der: &[u8], held_by: RealmId, at: DateTime<Utc>) -> Option<Self> {
         let list = CertificateList::from_der(der).ok()?;
+        let revoked = list
+            .tbs_cert_list
+            .revoked_certificates
+            .as_ref()
+            .map_or(0, Vec::len);
         let published_at = instant(list.tbs_cert_list.this_update)?;
         let expires_at = match list.tbs_cert_list.next_update {
             Some(next_update) => Some(instant(next_update)?),
@@ -43,6 +63,8 @@ impl CachedCrl {
 
         Some(Self {
             crl: Arc::new(CertRevocationList::from(crl)),
+            held_by,
+            bytes: bytes_in_memory(der.len(), revoked),
             published_at,
             refresh_at: expires_at
                 .map_or(an_hour_later, |expires_at| expires_at.min(an_hour_later)),
@@ -69,6 +91,29 @@ struct Published {
     url: String,
 }
 
+/// Drops one list of the realm that weighs the most once `newcomer` is in, the
+/// one due for refresh first, so that no realm pushes out the lists of a
+/// lighter one.
+fn drop_one_of_the_heaviest_realm<W>(
+    entries: &mut HashMap<Published, CachedCrl>,
+    newcomer: &CachedCrl,
+    weight: W,
+) -> bool
+where
+    W: Fn(&CachedCrl) -> usize,
+{
+    let mut held = BTreeMap::from([(newcomer.held_by, weight(newcomer))]);
+    for entry in entries.values() {
+        *held.entry(entry.held_by).or_default() += weight(entry);
+    }
+
+    let dropped = entries
+        .iter()
+        .max_by_key(|(_, entry)| (held.get(&entry.held_by), Reverse(entry.refresh_at)))
+        .map(|(published, _)| published.clone());
+    dropped.is_some_and(|published| entries.remove(&published).is_some())
+}
+
 #[derive(Debug)]
 enum Observed {
     Settled(Option<SharedCrl>),
@@ -79,21 +124,23 @@ enum Observed {
 pub(crate) struct CrlCache {
     entries: Mutex<HashMap<Published, CachedCrl>>,
     capacity: usize,
+    budget: usize,
     failures: Failures<Published>,
     fetches: Turns<Published>,
 }
 
 impl Default for CrlCache {
     fn default() -> Self {
-        Self::holding(MAX_CACHED_CRLS)
+        Self::holding(MAX_CACHED_CRLS, MAX_CACHED_BYTES)
     }
 }
 
 impl CrlCache {
-    pub(crate) fn holding(capacity: usize) -> Self {
+    pub(crate) fn holding(capacity: usize, budget: usize) -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
             capacity,
+            budget,
             failures: Failures::default(),
             fetches: Turns::default(),
         }
@@ -119,6 +166,16 @@ impl CrlCache {
         }
     }
 
+    fn make_room(&self, entries: &mut HashMap<Published, CachedCrl>, newcomer: &CachedCrl) {
+        while entries.len() >= self.capacity
+            && drop_one_of_the_heaviest_realm(entries, newcomer, |_| 1)
+        {}
+        while entries.values().map(|entry| entry.bytes).sum::<usize>() + newcomer.bytes
+            > self.budget
+            && drop_one_of_the_heaviest_realm(entries, newcomer, |entry| entry.bytes)
+        {}
+    }
+
     fn settle(
         &self,
         published: Published,
@@ -138,15 +195,8 @@ impl CrlCache {
         });
         match newest {
             Some(newest) => {
-                if !entries.contains_key(&published) && entries.len() >= self.capacity {
-                    let stalest = entries
-                        .iter()
-                        .min_by_key(|(_, cached)| cached.refresh_at)
-                        .map(|(published, _)| published.clone());
-                    if let Some(stalest) = stalest {
-                        entries.remove(&stalest);
-                    }
-                }
+                entries.remove(&published);
+                self.make_room(&mut entries, &newest);
                 entries.insert(published.clone(), newest);
             }
             None => self.failures.remember(published.clone(), at),
@@ -161,7 +211,7 @@ impl CrlCache {
     pub(crate) async fn current<H, P>(
         &self,
         transport: &H,
-        issuer: &str,
+        issuer: &TrustAnchor,
         url: &str,
         clock: Clock,
         answers: P,
@@ -171,7 +221,7 @@ impl CrlCache {
         P: Fn(&CertRevocationList<'static>) -> bool,
     {
         let published = Published {
-            issuer: issuer.to_string(),
+            issuer: issuer.thumbprint.as_str().to_string(),
             url: url.to_string(),
         };
         let in_force = match self.observed(&published, clock.now()) {
@@ -192,7 +242,7 @@ impl CrlCache {
         let fetched = transport.get(url, MAX_CRL_BYTES).await;
         let now = clock.now();
         let candidate = match fetched {
-            Ok(der) => CachedCrl::read(&der, now)
+            Ok(der) => CachedCrl::read(&der, issuer.realm_id, now)
                 .filter(|candidate| candidate.is_in_force(now) && answers(&candidate.crl))
                 .or_else(|| {
                     warn!(
