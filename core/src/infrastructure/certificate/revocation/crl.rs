@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
@@ -24,7 +24,6 @@ pub(crate) type SharedCrl = Arc<CertRevocationList<'static>>;
 #[derive(Debug, Clone)]
 struct CachedCrl {
     crl: SharedCrl,
-    held_by: RealmId,
     bytes: usize,
     published_at: DateTime<Utc>,
     refresh_at: DateTime<Utc>,
@@ -46,7 +45,7 @@ pub(crate) fn bytes_in_memory(der_bytes: usize, revoked: usize) -> usize {
 }
 
 impl CachedCrl {
-    fn read(der: &[u8], held_by: RealmId, at: DateTime<Utc>) -> Option<Self> {
+    fn read(der: &[u8], at: DateTime<Utc>) -> Option<Self> {
         let list = CertificateList::from_der(der).ok()?;
         let revoked = list
             .tbs_cert_list
@@ -63,7 +62,6 @@ impl CachedCrl {
 
         Some(Self {
             crl: Arc::new(CertRevocationList::from(crl)),
-            held_by,
             bytes: bytes_in_memory(der.len(), revoked),
             published_at,
             refresh_at: expires_at
@@ -87,29 +85,29 @@ impl CachedCrl {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Published {
+    realm_id: RealmId,
     issuer: String,
     url: String,
 }
 
-/// Drops one list of the realm that weighs the most once `newcomer` is in, the
-/// one due for refresh first, so that no realm pushes out the lists of a
-/// lighter one.
-fn drop_one_of_the_heaviest_realm<W>(
-    entries: &mut HashMap<Published, CachedCrl>,
-    newcomer: &CachedCrl,
-    weight: W,
-) -> bool
+fn bytes_of(entries: &HashMap<Published, CachedCrl>) -> usize {
+    entries.values().map(|entry| entry.bytes).sum()
+}
+
+/// Drops one list of the realm that weighs the most, the one due for refresh
+/// first.
+fn drop_one_of_the_heaviest_realm<W>(entries: &mut HashMap<Published, CachedCrl>, weight: W) -> bool
 where
     W: Fn(&CachedCrl) -> usize,
 {
-    let mut held = BTreeMap::from([(newcomer.held_by, weight(newcomer))]);
-    for entry in entries.values() {
-        *held.entry(entry.held_by).or_default() += weight(entry);
+    let mut held: HashMap<RealmId, usize> = HashMap::new();
+    for (published, entry) in entries.iter() {
+        *held.entry(published.realm_id).or_default() += weight(entry);
     }
 
     let dropped = entries
         .iter()
-        .max_by_key(|(_, entry)| (held.get(&entry.held_by), Reverse(entry.refresh_at)))
+        .max_by_key(|(published, entry)| (held.get(&published.realm_id), Reverse(entry.refresh_at)))
         .map(|(published, _)| published.clone());
     dropped.is_some_and(|published| entries.remove(&published).is_some())
 }
@@ -166,13 +164,17 @@ impl CrlCache {
         }
     }
 
-    fn make_room(&self, entries: &mut HashMap<Published, CachedCrl>, newcomer: &CachedCrl) {
-        while entries.len() >= self.capacity
-            && drop_one_of_the_heaviest_realm(entries, newcomer, |_| 1)
-        {}
-        while entries.values().map(|entry| entry.bytes).sum::<usize>() + newcomer.bytes
-            > self.budget
-            && drop_one_of_the_heaviest_realm(entries, newcomer, |entry| entry.bytes)
+    fn is_over(&self, entries: &HashMap<Published, CachedCrl>) -> bool {
+        entries.len() > self.capacity || bytes_of(entries) > self.budget
+    }
+
+    fn trim(&self, entries: &mut HashMap<Published, CachedCrl>, at: DateTime<Utc>) {
+        if self.is_over(entries) {
+            entries.retain(|_, entry| entry.is_usable(at));
+        }
+        while entries.len() > self.capacity && drop_one_of_the_heaviest_realm(entries, |_| 1) {}
+        while bytes_of(entries) > self.budget
+            && drop_one_of_the_heaviest_realm(entries, |entry| entry.bytes)
         {}
     }
 
@@ -193,15 +195,14 @@ impl CrlCache {
                 .get(&published)
                 .is_none_or(|live| live.published_at <= candidate.published_at)
         });
-        match newest {
-            Some(newest) => {
-                entries.remove(&published);
-                self.make_room(&mut entries, &newest);
-                entries.insert(published.clone(), newest);
-            }
-            None => self.failures.remember(published.clone(), at),
+        if let Some(newest) = newest {
+            let crl = Arc::clone(&newest.crl);
+            entries.insert(published, newest);
+            self.trim(&mut entries, at);
+            return Some(crl);
         }
 
+        self.failures.remember(published.clone(), at);
         entries
             .get(&published)
             .filter(|live| live.is_usable(at))
@@ -221,6 +222,7 @@ impl CrlCache {
         P: Fn(&CertRevocationList<'static>) -> bool,
     {
         let published = Published {
+            realm_id: issuer.realm_id,
             issuer: issuer.thumbprint.as_str().to_string(),
             url: url.to_string(),
         };
@@ -242,7 +244,7 @@ impl CrlCache {
         let fetched = transport.get(url, MAX_CRL_BYTES).await;
         let now = clock.now();
         let candidate = match fetched {
-            Ok(der) => CachedCrl::read(&der, issuer.realm_id, now)
+            Ok(der) => CachedCrl::read(&der, now)
                 .filter(|candidate| candidate.is_in_force(now) && answers(&candidate.crl))
                 .or_else(|| {
                     warn!(

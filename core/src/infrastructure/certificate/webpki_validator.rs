@@ -1075,6 +1075,78 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn issue_2195_a_list_heavier_than_every_realm_is_served_but_not_kept() {
+        let first = new_authority("First CA");
+        let second = new_authority("Second CA");
+        let heavy = new_authority("Heavy CA");
+        let small = first.crl_of_december(&[]);
+        let large = heavy.crl_revoking_others(200);
+        let cache = CrlCache::holding(
+            256,
+            bytes_in_memory(small.len(), 0) + bytes_in_memory(large.len(), 200),
+        );
+        let sources = Sources::serving_crl(small);
+
+        load(&cache, &sources, &first.anchor, CRL_URL, 0).await;
+        load(&cache, &sources, &second.anchor, CRL_URL, 1).await;
+        sources.publish(Some(large));
+        load(&cache, &sources, &heavy.anchor, CRL_URL, 2).await;
+        assert_eq!(sources.gets(), 3);
+
+        load(&cache, &sources, &first.anchor, CRL_URL, 3).await;
+        load(&cache, &sources, &second.anchor, CRL_URL, 3).await;
+        assert_eq!(sources.gets(), 3, "a lighter realm lost its list");
+
+        load(&cache, &sources, &heavy.anchor, CRL_URL, 3).await;
+        assert_eq!(sources.gets(), 4);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_realm_keeps_the_list_of_an_authority_another_realm_also_trusts() {
+        let shared = new_authority("Shared CA");
+        let light = shared.anchor.clone();
+        let heavy = TrustAnchor {
+            realm_id: RealmId::from(Uuid::new_v4()),
+            ..shared.anchor.clone()
+        };
+        let sources = Sources::serving_crl(shared.crl_of_december(&[]));
+        let cache = CrlCache::holding(3, usize::MAX);
+
+        load(&cache, &sources, &heavy, CRL_URL, 0).await;
+        load(&cache, &sources, &light, CRL_URL, 1).await;
+        for minutes in 2..=6 {
+            let url = format!("http://heavy.example/{minutes}.crl");
+            load(&cache, &sources, &heavy, &url, minutes).await;
+        }
+        let gets = sources.gets();
+
+        load(&cache, &sources, &light, CRL_URL, 7).await;
+        assert_eq!(sources.gets(), gets);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_an_expired_list_gives_its_place_first() {
+        let gone = new_authority("Gone CA");
+        let crowded = new_authority("Crowded CA");
+        let sources = Sources::serving_crl(gone.crl_of_december_days(1, 11, &[]));
+        let cache = CrlCache::holding(3, usize::MAX);
+        let expired = 24 * 60;
+
+        load(&cache, &sources, &gone.anchor, CRL_URL, 0).await;
+        sources.publish(Some(crowded.crl_of_december(&[])));
+        let urls = ["a", "b", "c"].map(|name| format!("http://crowded.example/{name}.crl"));
+        for (minutes, url) in (expired..).zip(&urls) {
+            load(&cache, &sources, &crowded.anchor, url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 4);
+
+        for url in &urls {
+            load(&cache, &sources, &crowded.anchor, url, expired + 3).await;
+        }
+        assert_eq!(sources.gets(), 4);
+    }
+
+    #[tokio::test]
     async fn issue_2195_a_realm_with_many_lists_gives_up_its_own_first() {
         let light = new_authority("Light CA");
         let crowded = new_authority("Crowded CA");
