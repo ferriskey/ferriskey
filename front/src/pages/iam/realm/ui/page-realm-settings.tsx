@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import SaveBar from '@/components/kit/save-bar'
-import { PageShell, PageTabs, type TabItem } from '@/components/kit'
+import { Button, PageShell, PageTabs, type TabItem } from '@/components/kit'
 import type { PickableEntity } from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
@@ -28,7 +28,12 @@ export interface PageRealmSettingsProps {
   signingAlgorithm: string
   isMaster: boolean
   login: LoginDraft
+  loginLoading: boolean
+  loginFailed: boolean
+  onRetryLoginSettings: () => void
   loginAliasesError?: string
+  hasEnabledIdentityProvider: boolean
+  exemptRoleHasNoUsers: boolean
   tokensValue: TokensDraft
   mcp: McpDraft
   mcpOwnerClients: OwnerClientOption[]
@@ -70,7 +75,12 @@ export default function PageRealmSettings({
   signingAlgorithm,
   isMaster,
   login,
+  loginLoading,
+  loginFailed,
+  onRetryLoginSettings,
   loginAliasesError,
+  hasEnabledIdentityProvider,
+  exemptRoleHasNoUsers,
   tokensValue,
   mcp,
   mcpOwnerClients,
@@ -161,13 +171,38 @@ export default function PageRealmSettings({
             />
           )}
 
-          {tab === 'login' && (
-            <RealmLoginTab
-              value={login}
-              aliasesError={loginAliasesError}
-              onChange={onLoginChange}
-            />
-          )}
+          {tab === 'login' &&
+            (loginLoading ? (
+              <div className='h-40 animate-pulse rounded bg-neutral-100 dark:bg-fk-raised' />
+            ) : loginFailed ? (
+              <div
+                className={cn(tokens.surface.panel, 'grid place-items-center px-6 py-12')}
+              >
+                <p className='text-sm font-medium text-neutral-700 dark:text-neutral-300'>
+                  {t('login.error.title')}
+                </p>
+                <p className='mt-1 max-w-sm text-center text-sm text-neutral-500 dark:text-neutral-400'>
+                  {t('login.error.description')}
+                </p>
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  className='mt-4'
+                  onClick={onRetryLoginSettings}
+                >
+                  {t('login.error.retry')}
+                </Button>
+              </div>
+            ) : (
+              <RealmLoginTab
+                value={login}
+                aliasesError={loginAliasesError}
+                hasEnabledIdentityProvider={hasEnabledIdentityProvider}
+                exemptRoleHasNoUsers={exemptRoleHasNoUsers}
+                onChange={onLoginChange}
+              />
+            ))}
 
           {tab === 'tokens' && (
             <RealmTokensTab value={tokensValue} onChange={onTokensChange} />

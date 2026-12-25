@@ -78,6 +78,36 @@ where
     }
 }
 
+fn is_valid_http_endpoint(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some_and(|host| !host.is_empty())
+        && parsed.port_or_known_default().is_some()
+}
+
+impl OAuthProviderConfig {
+    /// Returns true when the parsed OAuth/OIDC configuration has the minimum
+    /// credentials and valid HTTP(S) endpoints needed for the broker to initiate login.
+    pub fn is_usable(&self) -> bool {
+        !self.client_id.trim().is_empty()
+            && !self.client_secret.trim().is_empty()
+            && is_valid_http_endpoint(&self.authorization_url)
+            && is_valid_http_endpoint(&self.token_url)
+    }
+
+    /// Returns true when a raw persisted JSON config parses into a usable
+    /// broker configuration.
+    pub fn is_raw_config_usable(config: &serde_json::Value) -> bool {
+        Self::try_from(config.clone()).is_ok_and(|parsed| parsed.is_usable())
+    }
+}
+
 impl TryFrom<serde_json::Value> for OAuthProviderConfig {
     type Error = CoreError;
 
@@ -486,5 +516,69 @@ mod tests {
         let printed = format!("{info:?}");
         assert!(printed.contains("department"));
         assert!(!printed.contains("secret"));
+    }
+
+    #[test]
+    fn oauth_provider_config_is_usable_validates_credentials_and_http_endpoints() {
+        let valid = json!({
+            "client_id": "cid",
+            "client_secret": "csecret",
+            "authorization_url": "https://idp.example.com/oauth/authorize",
+            "token_url": "https://idp.example.com/oauth/token",
+            "scopes": ["openid"]
+        });
+        assert!(OAuthProviderConfig::is_raw_config_usable(&valid));
+
+        let invalid_cases = [
+            json!({
+                "client_id": "cid",
+                "client_secret": "   ",
+                "authorization_url": "https://idp.example.com/oauth/authorize",
+                "token_url": "https://idp.example.com/oauth/token",
+                "scopes": ["openid"]
+            }),
+            json!({
+                "client_id": "cid",
+                "client_secret": "csecret",
+                "authorization_url": "not-a-url",
+                "token_url": "https://idp.example.com/oauth/token",
+                "scopes": ["openid"]
+            }),
+            json!({
+                "client_id": "cid",
+                "client_secret": "csecret",
+                "authorization_url": "https://idp.example.com/oauth/authorize",
+                "token_url": "ftp://idp.example.com/oauth/token",
+                "scopes": ["openid"]
+            }),
+            json!({
+                "client_id": "cid",
+                "client_secret": "csecret",
+                "authorization_url": "https://",
+                "token_url": "https://idp.example.com/oauth/token",
+                "scopes": ["openid"]
+            }),
+            json!({
+                "client_id": "cid",
+                "client_secret": "csecret",
+                "authorization_url": "https://idp.example.com:99999/oauth/authorize",
+                "token_url": "https://idp.example.com/oauth/token",
+                "scopes": ["openid"]
+            }),
+            json!({
+                "client_id": "cid",
+                "client_secret": "csecret",
+                "authorization_url": "javascript:alert(1)",
+                "token_url": "https://idp.example.com/oauth/token",
+                "scopes": ["openid"]
+            }),
+        ];
+
+        for invalid in invalid_cases {
+            assert!(
+                !OAuthProviderConfig::is_raw_config_usable(&invalid),
+                "config must not be treated as usable: {invalid}"
+            );
+        }
     }
 }

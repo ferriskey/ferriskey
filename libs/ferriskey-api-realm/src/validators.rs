@@ -114,6 +114,14 @@ pub struct UpdateRealmSettingValidator {
     /// (1: one factor, 2: multi-factor). Replaces the whole map.
     #[schema(value_type = Option<std::collections::BTreeMap<String, u8>>)]
     pub acr_loa_map: Option<AcrLoaMap>,
+    /// Whether users may sign in with a password (or magic link). Turning this
+    /// off requires at least one enabled identity provider in the realm.
+    pub password_login_enabled: Option<bool>,
+    /// Optional realm or client role whose holders may still use password login
+    /// when `password_login_enabled` is false (break-glass accounts).
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<Uuid>)]
+    pub password_login_exempt_role_id: Option<Option<Uuid>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Validate, ToSchema)]
@@ -323,6 +331,44 @@ mod account_chooser_validator_tests {
         .expect("deserializes");
         assert_eq!(v.account_chooser_enabled, Some(true));
         assert_eq!(v.account_chooser_show_email, Some(false));
+    }
+}
+
+#[cfg(test)]
+mod password_login_validator_tests {
+    use super::UpdateRealmSettingValidator;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    #[test]
+    fn omitted_fields_deserialize_to_none() {
+        let v: UpdateRealmSettingValidator =
+            serde_json::from_value(json!({})).expect("deserializes");
+        assert_eq!(v.password_login_enabled, None);
+        assert_eq!(v.password_login_exempt_role_id, None);
+    }
+
+    #[test]
+    fn null_exempt_role_clears_existing_value() {
+        let v: UpdateRealmSettingValidator = serde_json::from_value(json!({
+            "password_login_enabled": true,
+            "password_login_exempt_role_id": null
+        }))
+        .expect("deserializes");
+        assert_eq!(v.password_login_enabled, Some(true));
+        assert_eq!(v.password_login_exempt_role_id, Some(None));
+    }
+
+    #[test]
+    fn uuid_exempt_role_is_preserved() {
+        let role_id = Uuid::now_v7();
+        let v: UpdateRealmSettingValidator = serde_json::from_value(json!({
+            "password_login_enabled": false,
+            "password_login_exempt_role_id": role_id
+        }))
+        .expect("deserializes");
+        assert_eq!(v.password_login_enabled, Some(false));
+        assert_eq!(v.password_login_exempt_role_id, Some(Some(role_id)));
     }
 }
 

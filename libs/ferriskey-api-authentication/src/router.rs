@@ -24,6 +24,7 @@ use super::handlers::{
         device_preview, device_verification_page, device_verify,
     },
     get_certs::{__path_get_certs, __path_get_jwks_json, get_certs, get_jwks_json},
+    identify::{__path_identify, identify},
     introspect::{__path_introspect_token, introspect_token},
     logout::{__path_logout_get, __path_logout_post, logout_get, logout_post},
     openid_configuration::{__path_get_openid_configuration, get_openid_configuration},
@@ -50,6 +51,7 @@ use ferriskey_api_core::{app_state::AppState, auth::auth_any_client};
         exchange_token,
         introspect_token,
         authenticate,
+        identify,
         device_authorization,
         device_preview,
         device_verification_page,
@@ -150,6 +152,10 @@ pub fn authentication_routes(state: AppState, root_path: &str) -> Router<AppStat
         .route(
             &format!("{root_path}/realms/{{realm_name}}/login-actions/authenticate"),
             post(authenticate),
+        )
+        .route(
+            &format!("{root_path}/realms/{{realm_name}}/login-actions/identify"),
+            post(identify),
         )
         .route(
             &format!("{root_path}/realms/{{realm_name}}/login-actions/accounts"),

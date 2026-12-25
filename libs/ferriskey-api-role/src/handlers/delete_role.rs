@@ -32,6 +32,7 @@ pub struct DeleteRoleResponse {
     responses(
         (status = 200, description = "Role deleted successfully", body = DeleteRoleResponse),
         (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
+        (status = 409, description = "Role is configured as the password login exempt role while password login is disabled", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     ),
 )]

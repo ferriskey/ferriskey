@@ -23,6 +23,12 @@ pub struct RealmLoginSetting {
     pub magic_link_ttl: i32,
     #[serde(rename = "passkey_enabled")]
     pub passkey_enabled: bool,
+    #[serde(
+        rename = "password_login_enabled",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub password_login_enabled: Option<bool>,
     #[serde(rename = "remember_me_enabled")]
     pub remember_me_enabled: bool,
     #[serde(rename = "user_registration_enabled")]
@@ -45,6 +51,7 @@ impl RealmLoginSetting {
             magic_link_enabled,
             magic_link_ttl,
             passkey_enabled,
+            password_login_enabled: None,
             remember_me_enabled,
             user_registration_enabled,
         }

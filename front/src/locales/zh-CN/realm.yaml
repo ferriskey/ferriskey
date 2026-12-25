@@ -35,6 +35,7 @@ settings:
     action: 保存更改
   toast:
     updated: 域更新成功。
+    settings_failed: 更新域设置失败
     deleted: '域“{{name}}”已被删除。'
     policy_updated: 密码策略更新成功
     policy_failed: 更新密码策略失败
@@ -73,6 +74,23 @@ general:
     confirm_description: '此操作将永久删除域“{{name}}”及其所有数据，包括用户、客户端和角色。'
 
 login:
+  error:
+    title: 加载登录设置失败
+    description: 控制台无法读取此域的登录设置。
+    retry: 重试
+  password_login:
+    title: 密码登录
+    description: 要求普通账户使用单点登录，并可选择保留一个允许使用密码登录的应急豁免角色。
+    enabled:
+      label: 允许密码登录
+      description: 关闭后，用户必须使用身份提供商或通行密钥登录。只有持有下方应急豁免角色的账户仍可输入密码。
+    no_idp_warning: 关闭密码登录前，必须至少启用一个身份提供商。
+    exempt_role:
+      label: 应急豁免角色
+      description: 禁用密码登录时，持有此域角色或客户端角色的账户仍可使用密码登录。
+      select_label: 角色
+      none: 无
+      empty_warning: 当前没有任何用户持有此角色。请至少将其分配给一个应急账户，以免管理员被锁在门外。
   identifiers:
     title: 登录标识符
     description: 用户认证时输入的内容。

@@ -37,7 +37,7 @@ use crate::domain::{
         pagination::{Page, PageRequest},
     },
 };
-use crate::entity::{clients, redirect_uris};
+use crate::entity::{clients, realm_settings, redirect_uris, roles};
 use crate::infrastructure::pagination::{SortColumn, contains, paginate, within_naive};
 use crate::infrastructure::user::repository::insert_user;
 use ferriskey_domain::client::commands::SecretRotation;
@@ -651,10 +651,51 @@ impl ClientRepository for PostgresClientRepository {
     }
 
     async fn delete_by_id(&self, client: &Scoped<Client>) -> Result<(), CoreError> {
+        let realm_id = Uuid::from(client.get().realm_id);
+        let txn = self.db.begin().await.map_err(|e| {
+            tracing::error!("Failed to begin client deletion transaction: {}", e);
+            CoreError::InternalServerError
+        })?;
+
+        let settings = realm_settings::Entity::find()
+            .filter(realm_settings::Column::RealmId.eq(realm_id))
+            .lock_exclusive()
+            .one(&txn)
+            .await
+            .map_err(|e| {
+                tracing::error!(
+                    "Failed to lock realm settings before client deletion: {}",
+                    e
+                );
+                CoreError::InternalServerError
+            })?;
+
+        if let Some(settings) = settings
+            && !settings.password_login_enabled
+            && let Some(exempt_role_id) = settings.password_login_exempt_role_id
+        {
+            let owns_exempt_role = roles::Entity::find_by_id(exempt_role_id)
+                .filter(roles::Column::RealmId.eq(realm_id))
+                .filter(roles::Column::ClientId.eq(client.get().id))
+                .one(&txn)
+                .await
+                .map_err(|e| {
+                    tracing::error!(
+                        "Failed to check exempt role ownership before client deletion: {}",
+                        e
+                    );
+                    CoreError::InternalServerError
+                })?
+                .is_some();
+            if owns_exempt_role {
+                return Err(CoreError::RoleInUseAsPasswordLoginExempt);
+            }
+        }
+
         let result = ClientEntity::delete_many()
             .filter(crate::entity::clients::Column::Id.eq(client.get().id))
-            .filter(crate::entity::clients::Column::RealmId.eq(Uuid::from(client.get().realm_id)))
-            .exec(&self.db)
+            .filter(crate::entity::clients::Column::RealmId.eq(realm_id))
+            .exec(&txn)
             .await
             .map_err(|e| {
                 tracing::error!("Failed to delete client: {}", e);
@@ -664,6 +705,11 @@ impl ClientRepository for PostgresClientRepository {
         if result.rows_affected == 0 {
             return Err(CoreError::NotFound);
         }
+
+        txn.commit().await.map_err(|e| {
+            tracing::error!("Failed to commit client deletion transaction: {}", e);
+            CoreError::InternalServerError
+        })?;
 
         Ok(())
     }

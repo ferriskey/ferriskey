@@ -63,6 +63,7 @@ invalid_key: 签名密钥无效。
 invalid_magic_link: 该魔法链接无效。
 invalid_or_expired_token: 该邮件验证链接无效或已过期。
 invalid_password: 该密码不正确。
+invalid_password_login_exempt_role: 所选的应急豁免角色不属于此域。
 invalid_provider_url: 身份提供商 URL 无效。
 invalid_realm: 该域无效。
 invalid_redirect_uri: 该客户端不允许使用此重定向 URI。
@@ -74,6 +75,7 @@ invalid_state: state 参数不匹配。请重新开始。
 invalid_token: 该令牌无效。
 invalid_totp_secret_format: 认证器密钥的格式无法读取。
 invalid_user: 该用户无效。
+last_identity_provider_required_for_password_login: 在密码登录处于禁用状态时，无法停用或删除最后一个已启用的身份提供商。请先重新启用密码登录或启用其他身份提供商。
 link_not_found: 未找到该账户的身份提供商关联。
 link_only_user_not_found: 没有与此身份匹配的本地账户。请先联系管理员创建一个。
 magic_link_already_used: 该魔法链接已被使用。
@@ -85,6 +87,8 @@ missing_number: 密码必须包含至少一个数字。
 missing_special: 密码必须包含至少一个特殊字符。
 missing_uppercase: 密码必须包含至少一个大写字母。
 not_found: 未找到该资源。
+password_login_disabled: 请使用您所在组织的身份提供商登录。
+password_login_requires_identity_provider: 禁用密码登录前，请至少启用一个身份提供商。
 portal_layout_default: 该门户布局是域的默认布局，无法删除。
 portal_layout_in_use: 该门户布局正被一个或多个主题使用，无法删除。
 portal_theme_active: 该门户主题处于启用状态，无法删除。
@@ -95,6 +99,7 @@ provider_not_found: 未找到该身份提供商。
 realm_already_exists: 已存在同名的域。
 realm_key_not_found: 未找到该域的签名密钥。
 redirect_uri_not_found: 该客户端未注册任何重定向 URI。
+role_in_use_as_password_login_exempt: 该角色已配置为密码登录应急豁免角色，在密码登录处于禁用状态时无法删除。
 saml_attribute_mapper_not_found: 此标识符下未注册任何 SAML 属性映射器。
 saml_config_not_found: 该客户端未注册任何 SAML 配置。
 service_account_not_found: 未找到该客户端的服务账户。

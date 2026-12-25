@@ -88,6 +88,8 @@ impl From<Model> for RealmSetting {
                 tracing::warn!(error = %e, "Ignoring an unreadable acr_loa_map");
                 AcrLoaMap::default()
             }),
+            password_login_enabled: value.password_login_enabled,
+            password_login_exempt_role_id: value.password_login_exempt_role_id,
         }
     }
 }
@@ -144,6 +146,8 @@ mod tests {
             require_client_certificate_authentication: false,
             require_certificate_bound_access_tokens: false,
             acr_loa_map: serde_json::json!({}),
+            password_login_enabled: true,
+            password_login_exempt_role_id: None,
         }
     }
 
@@ -164,6 +168,22 @@ mod tests {
 
         assert!(!setting.require_client_certificate_authentication);
         assert!(setting.require_certificate_bound_access_tokens);
+    }
+
+    #[test]
+    fn maps_password_login_settings() {
+        let default_setting = RealmSetting::from(base_model());
+        assert!(default_setting.password_login_enabled);
+        assert_eq!(default_setting.password_login_exempt_role_id, None);
+
+        let exempt_role_id = uuid::Uuid::now_v7();
+        let mut model = base_model();
+        model.password_login_enabled = false;
+        model.password_login_exempt_role_id = Some(exempt_role_id);
+
+        let setting = RealmSetting::from(model);
+        assert!(!setting.password_login_enabled);
+        assert_eq!(setting.password_login_exempt_role_id, Some(exempt_role_id));
     }
 
     #[test]

@@ -47,6 +47,19 @@ const neverRemember = () => false
 
 const FORM_ERROR_BANNER = ['form_error_banner']
 
+const HIDDEN_BOOTSTRAP_STYLE: CSSProperties = {
+  position: 'absolute',
+  width: 0,
+  height: 0,
+  overflow: 'hidden',
+  visibility: 'hidden',
+  pointerEvents: 'none',
+}
+
+const VISIBLE_FALLBACK_STYLE: CSSProperties = {
+  display: 'contents',
+}
+
 function parseTree(tree: unknown): BuilderNode[] {
   if (Array.isArray(tree)) {
     return tree as BuilderNode[]
@@ -92,7 +105,9 @@ export function PortalLayoutWrapper({
   // Pulled separately from the auth feature so portal pages that don't render
   // the React `<PageLogin />` fallback still have the realm's configured
   // identity providers available to the `identity_providers` block.
-  const { data: loginSettings } = useGetLoginSettings({ realm })
+  const { data: loginSettings, isLoading: isLoginSettingsLoading } = useGetLoginSettings({
+    realm,
+  })
   // Passed to every render of the tree: links keep the application's sign-in query, and "Email
   // verified" offers a sign-in only when that query names the client to sign in to.
   const flowOptions = {
@@ -353,10 +368,34 @@ export function PortalLayoutWrapper({
     [navigate, onConsentDeny, onDeviceDeny, onPasskeyLogin, realm, search],
   )
 
+  /**
+   * The page the portal is drawn on.
+   *
+   * The theme has always exposed a page background, but only the loading state
+   * ever painted it — every finished screen rendered on whatever the browser
+   * happened to show, which is why a layout shorter than the viewport left a
+   * bare strip below itself. Giving the root the theme's colour and the full
+   * viewport height makes that setting mean something, and gives a layout a
+   * page to fill.
+   *
+   * `flex column` is what lets a layout opt into filling the leftover height
+   * (see the container's `flexGrow`); with a single child it changes nothing
+   * for layouts that don't ask.
+   */
+  const pageSurface: CSSProperties = {
+    ...cssVars,
+    ...darkPalette.vars,
+    minHeight: '100vh',
+    background: 'var(--fk-color-page-bg)',
+    display: 'flex',
+    flexDirection: 'column',
+  }
+
   if (
     isThemeLoading ||
     (layoutId && isLayoutLoading) ||
-    isRequirementsLoading
+    isRequirementsLoading ||
+    (pageType === 'login' && isLoginSettingsLoading)
   ) {
     // While the active theme / layout / requirements resolve, paint a themed
     // (background-only) surface instead of the hardcoded React fallback —
@@ -372,25 +411,23 @@ export function PortalLayoutWrapper({
     // (passkey/login → 401 "Missing session cookie"). So we keep it MOUNTED
     // but visually hidden: its effects (the redirect) still run, the user just
     // never sees the fallback form flash.
+    //
+    // Keep the outer `<div style={pageSurface}>`, two leading placeholder slots
+    // (matching `responsiveStyle` and `buttonInteractionStyle` in the fallback
+    // branch), and wrapper `<div>` at identical tree positions for `login` so
+    // transitioning to the React fallback never unmounts/remounts
+    // `PageLoginFeature` (which would re-trigger mount-time query retries if
+    // `login-settings` errored). Non-login pages keep distinct keys so visible
+    // fallback controls (such as `autoFocus` on `device_verify`) still mount
+    // when revealed.
     return (
-      <div
-        style={{
-          ...cssVars,
-          ...darkPalette.vars,
-          minHeight: '100vh',
-          background: 'var(--fk-color-page-bg)',
-        }}
-      >
+      <div style={pageSurface}>
+        {null}
+        {null}
         <div
+          key={pageType === 'login' ? 'login-fallback' : 'loading-bootstrap'}
           aria-hidden
-          style={{
-            position: 'absolute',
-            width: 0,
-            height: 0,
-            overflow: 'hidden',
-            visibility: 'hidden',
-            pointerEvents: 'none',
-          }}
+          style={HIDDEN_BOOTSTRAP_STYLE}
         >
           {children}
         </div>
@@ -462,29 +499,6 @@ export function PortalLayoutWrapper({
     <style dangerouslySetInnerHTML={{ __html: buttonInteractionCss }} />
   )
 
-  /**
-   * The page the portal is drawn on.
-   *
-   * The theme has always exposed a page background, but only the loading state
-   * ever painted it — every finished screen rendered on whatever the browser
-   * happened to show, which is why a layout shorter than the viewport left a
-   * bare strip below itself. Giving the root the theme's colour and the full
-   * viewport height makes that setting mean something, and gives a layout a
-   * page to fill.
-   *
-   * `flex column` is what lets a layout opt into filling the leftover height
-   * (see the container's `flexGrow`); with a single child it changes nothing
-   * for layouts that don't ask.
-   */
-  const pageSurface: CSSProperties = {
-    ...cssVars,
-    ...darkPalette.vars,
-    minHeight: '100vh',
-    background: 'var(--fk-color-page-bg)',
-    display: 'flex',
-    flexDirection: 'column',
-  }
-
   // The layout is only renderable when it has a `page-content` slot.
   // Without one, applying it would hide the page entirely.
   const layoutIsValid = layoutTree.length > 0 && layoutHasPageContent(layoutTree)
@@ -537,12 +551,23 @@ export function PortalLayoutWrapper({
     )
   }
 
-  if (!pageIsValid || (layoutTree.length > 0 && !layoutIsValid)) {
+  // Custom portal login trees expect username+password immediately and do not
+  // yet implement the two-step identifier-first flow used when password login
+  // is disabled for the realm, so fall back to the standard login page.
+  const useIdentifierFirstFallback =
+    pageType === 'login' && loginSettings?.password_login_enabled === false
+
+  if (useIdentifierFirstFallback || !pageIsValid || (layoutTree.length > 0 && !layoutIsValid)) {
     return (
       <div style={pageSurface}>
         {responsiveStyle}
         {buttonInteractionStyle}
-        {children}
+        <div
+          key={pageType === 'login' ? 'login-fallback' : 'visible-fallback'}
+          style={VISIBLE_FALLBACK_STYLE}
+        >
+          {children}
+        </div>
       </div>
     )
   }

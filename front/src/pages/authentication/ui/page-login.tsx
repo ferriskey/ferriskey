@@ -16,12 +16,22 @@ import { Separator } from '@/components/ui/separator'
 import { ArrowLeft, KeyRound, Mail, ShieldAlert, Wrench } from 'lucide-react'
 import { AUTH_NAMESPACE } from '../constants'
 import AuthShell, { AuthShellCenter } from '../components/auth-shell'
+import {
+  canShowForgotPassword,
+  canShowRegistration,
+  type LoginStep,
+} from '../utils/login-flow'
 
 export type MagicLinkStep = 'idle' | 'form' | 'sent'
 
 export interface PageLoginProps {
   form: UseFormReturn<AuthenticateSchema>
   onSubmit: (data: AuthenticateSchema) => void
+  loginStep?: LoginStep
+  identifiedUsername?: string | null
+  isIdentifying?: boolean
+  isAuthenticating?: boolean
+  onBackToIdentifier?: () => void
   isError?: boolean
   isLoading?: boolean
   loginSettings?: RealmLoginSetting
@@ -40,6 +50,11 @@ export interface PageLoginProps {
 export default function PageLogin({
   form,
   onSubmit,
+  loginStep = 'credentials',
+  identifiedUsername,
+  isIdentifying,
+  isAuthenticating,
+  onBackToIdentifier,
   isError,
   isLoading,
   loginSettings,
@@ -63,6 +78,15 @@ export default function PageLogin({
   if (!loginSettings) return null
 
   const providers = loginSettings.identity_providers ?? []
+  const isIdentifierFirst = loginStep !== 'credentials'
+  const showForgotPassword = canShowForgotPassword(
+    Boolean(loginSettings.forgot_password_enabled),
+    loginStep
+  )
+  const showRegistration = canShowRegistration(
+    Boolean(loginSettings.user_registration_enabled),
+    loginSettings.password_login_enabled ?? true
+  )
 
   const aliases = loginSettings.login_aliases ?? ['username']
   const identifierLabel =
@@ -72,6 +96,18 @@ export default function PageLogin({
         ? t('login.identifier.email')
         : t('login.identifier.username')
 
+  const errorBanner = errorMessage && (
+    isMaintenanceError ? (
+      <div className='rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400 flex items-start gap-2'>
+        <Wrench className='h-4 w-4 mt-0.5 shrink-0' />
+        <span>{errorMessage}</span>
+      </div>
+    ) : (
+      <div className='rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive'>
+        {errorMessage}
+      </div>
+    )
+  )
 
   return (
     <AuthShell
@@ -94,132 +130,271 @@ export default function PageLogin({
         <Form {...form}>
           <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
             <div className='flex flex-col gap-5'>
-              {errorMessage && (
-                isMaintenanceError ? (
-                  <div className='rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400 flex items-start gap-2'>
-                    <Wrench className='h-4 w-4 mt-0.5 shrink-0' />
-                    <span>{errorMessage}</span>
-                  </div>
-                ) : (
-                  <div className='rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive'>
-                    {errorMessage}
-                  </div>
-                )
-              )}
-              <div className='grid gap-2'>
-                <FormField
-                  control={form.control}
-                  name='username'
-                  render={({ field }) => (
-                    <InputText
-                      {...field}
-                      label={identifierLabel}
-                      name='username'
-                      className='w-full'
-                      autoComplete={loginSettings?.passkey_enabled ? 'username webauthn' : 'username'}
-                      error={form.formState.errors.username?.message}
-                    />
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name='password'
-                  render={({ field }) => (
-                    <InputText
-                      {...field}
-                      label={t('login.password')}
-                      name='password'
-                      type='password'
-                      className='w-full'
-                      error={form.formState.errors.password?.message}
-                    />
-                  )}
-                />
-                {(loginSettings?.remember_me_enabled || loginSettings?.forgot_password_enabled) && (
-                  <div className='flex items-center'>
-                    {loginSettings?.remember_me_enabled && (
-                      <FormField
-                        control={form.control}
-                        name='remember_me'
-                        render={({ field }) => (
-                          <label className='flex items-center gap-2 text-xs text-muted-foreground'>
-                            <Checkbox
-                              checked={field.value}
-                              onCheckedChange={(checked) => field.onChange(checked === true)}
-                            />
-                            {t('login.remember_me')}
-                          </label>
-                        )}
-                      />
-                    )}
-                    {loginSettings?.forgot_password_enabled && (
-                    <Link
-                      to={withAuthFlow('../forgot-password', search)}
-                      className='ml-auto text-xs font-medium text-muted-foreground underline-offset-4 transition hover:text-foreground hover:underline'
-                    >
-                      {t('login.forgot_password')}
-                    </Link>
-                    )}
-                  </div>
-                )}
-              </div>
-              <Button type='submit' className='h-10 w-full rounded-lg text-sm'>
-                {t('login.submit')}
-              </Button>
-              {(onPasskeyLogin || onMagicLinkLogin) && (
+              {isIdentifierFirst ? (
                 <>
-                  <div className='relative'>
-                    <Separator />
-                    <span className='absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 bg-card px-2 text-xs text-muted-foreground'>
-                      {t('login.separator')}
-                    </span>
-                  </div>
-                  <div className='flex flex-col gap-2'>
-                    {onPasskeyLogin && (
+                  {providers.length > 0 && (
+                    <div className='grid gap-2'>
+                      <LoginProviders providers={providers} showSeparator={false} />
+                    </div>
+                  )}
+                  {onPasskeyLogin && (
+                    <Button
+                      type='button'
+                      variant='outline'
+                      className='h-10 w-full rounded-lg text-sm'
+                      onClick={onPasskeyLogin}
+                      disabled={isPasskeyLoading}
+                    >
+                      <KeyRound className='mr-2 h-4 w-4' />
+                      {t('login.passkey')}
+                    </Button>
+                  )}
+                  {(providers.length > 0 || onPasskeyLogin) && (
+                    <div className='relative text-center text-xs after:absolute after:inset-0 after:top-1/2 after:z-0 after:flex after:items-center after:border-t after:border-border'>
+                      <span className='relative z-10 bg-card px-2 text-muted-foreground'>
+                        {t('login.break_glass_separator')}
+                      </span>
+                    </div>
+                  )}
+                  {errorBanner}
+                  {loginStep === 'identifier' ? (
+                    <>
+                      <div className='grid gap-2'>
+                        <FormField
+                          control={form.control}
+                          name='username'
+                          render={({ field }) => (
+                            <InputText
+                              {...field}
+                              label={identifierLabel}
+                              name='username'
+                              className='w-full'
+                              autoComplete={
+                                loginSettings?.passkey_enabled ? 'username webauthn' : 'username'
+                              }
+                              error={form.formState.errors.username?.message}
+                            />
+                          )}
+                        />
+                      </div>
                       <Button
-                        type='button'
-                        variant='outline'
+                        type='submit'
                         className='h-10 w-full rounded-lg text-sm'
-                        onClick={onPasskeyLogin}
-                        disabled={isPasskeyLoading}
+                        disabled={isIdentifying}
                       >
-                        <KeyRound className='mr-2 h-4 w-4' />
-                        {t('login.passkey')}
+                        {isIdentifying ? t('login.continuing') : t('login.continue')}
                       </Button>
+                    </>
+                  ) : (
+                    <>
+                      <div className='flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs'>
+                        <span className='truncate font-medium text-foreground'>
+                          {identifiedUsername}
+                        </span>
+                        {onBackToIdentifier && (
+                          <button
+                            type='button'
+                            onClick={onBackToIdentifier}
+                            className='shrink-0 font-medium text-muted-foreground underline-offset-4 transition hover:text-foreground hover:underline'
+                          >
+                            {t('login.change_account')}
+                          </button>
+                        )}
+                      </div>
+                      <div className='grid gap-2'>
+                        <FormField
+                          control={form.control}
+                          name='password'
+                          render={({ field }) => (
+                            <InputText
+                              {...field}
+                              label={t('login.password')}
+                              name='password'
+                              type='password'
+                              className='w-full'
+                              autoComplete='current-password'
+                              error={form.formState.errors.password?.message}
+                            />
+                          )}
+                        />
+                        {(loginSettings?.remember_me_enabled || showForgotPassword) && (
+                          <div className='flex items-center'>
+                            {loginSettings?.remember_me_enabled && (
+                              <FormField
+                                control={form.control}
+                                name='remember_me'
+                                render={({ field }) => (
+                                  <label className='flex items-center gap-2 text-xs text-muted-foreground'>
+                                    <Checkbox
+                                      checked={field.value}
+                                      onCheckedChange={(checked) => field.onChange(checked === true)}
+                                    />
+                                    {t('login.remember_me')}
+                                  </label>
+                                )}
+                              />
+                            )}
+                            {showForgotPassword && (
+                              <Link
+                                to={withAuthFlow('../forgot-password', search)}
+                                className='ml-auto text-xs font-medium text-muted-foreground underline-offset-4 transition hover:text-foreground hover:underline'
+                              >
+                                {t('login.forgot_password')}
+                              </Link>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <Button
+                        type='submit'
+                        className='h-10 w-full rounded-lg text-sm'
+                        disabled={isAuthenticating}
+                      >
+                        {t('login.submit')}
+                      </Button>
+                    </>
+                  )}
+                  {showRegistration && (
+                    <div className='text-center text-xs text-muted-foreground md:text-sm'>
+                      <Trans
+                        i18nKey={`${AUTH_NAMESPACE}:login.no_account`}
+                        components={{
+                          signup: (
+                            <Link
+                              to={withAuthFlow('../register', search)}
+                              className='font-semibold text-foreground underline underline-offset-4'
+                            />
+                          ),
+                        }}
+                      />
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  {errorBanner}
+                  <div className='grid gap-2'>
+                    <FormField
+                      control={form.control}
+                      name='username'
+                      render={({ field }) => (
+                        <InputText
+                          {...field}
+                          label={identifierLabel}
+                          name='username'
+                          className='w-full'
+                          autoComplete={
+                            loginSettings?.passkey_enabled ? 'username webauthn' : 'username'
+                          }
+                          error={form.formState.errors.username?.message}
+                        />
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name='password'
+                      render={({ field }) => (
+                        <InputText
+                          {...field}
+                          label={t('login.password')}
+                          name='password'
+                          type='password'
+                          className='w-full'
+                          error={form.formState.errors.password?.message}
+                        />
+                      )}
+                    />
+                    {(loginSettings?.remember_me_enabled || showForgotPassword) && (
+                      <div className='flex items-center'>
+                        {loginSettings?.remember_me_enabled && (
+                          <FormField
+                            control={form.control}
+                            name='remember_me'
+                            render={({ field }) => (
+                              <label className='flex items-center gap-2 text-xs text-muted-foreground'>
+                                <Checkbox
+                                  checked={field.value}
+                                  onCheckedChange={(checked) => field.onChange(checked === true)}
+                                />
+                                {t('login.remember_me')}
+                              </label>
+                            )}
+                          />
+                        )}
+                        {showForgotPassword && (
+                          <Link
+                            to={withAuthFlow('../forgot-password', search)}
+                            className='ml-auto text-xs font-medium text-muted-foreground underline-offset-4 transition hover:text-foreground hover:underline'
+                          >
+                            {t('login.forgot_password')}
+                          </Link>
+                        )}
+                      </div>
                     )}
-                    {onMagicLinkLogin && (
-                      <Button
-                        type='button'
-                        variant='outline'
-                        className='h-10 w-full rounded-lg text-sm'
-                        onClick={onMagicLinkLogin}
-                        disabled={isMagicLinkLoading}
-                      >
-                        <Mail className='mr-2 h-4 w-4' />
-                        {t('login.magic_link')}
-                      </Button>
+                  </div>
+                  <Button
+                    type='submit'
+                    className='h-10 w-full rounded-lg text-sm'
+                    disabled={isAuthenticating}
+                  >
+                    {t('login.submit')}
+                  </Button>
+                  {(onPasskeyLogin || onMagicLinkLogin) && (
+                    <>
+                      <div className='relative'>
+                        <Separator />
+                        <span className='absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 bg-card px-2 text-xs text-muted-foreground'>
+                          {t('login.separator')}
+                        </span>
+                      </div>
+                      <div className='flex flex-col gap-2'>
+                        {onPasskeyLogin && (
+                          <Button
+                            type='button'
+                            variant='outline'
+                            className='h-10 w-full rounded-lg text-sm'
+                            onClick={onPasskeyLogin}
+                            disabled={isPasskeyLoading}
+                          >
+                            <KeyRound className='mr-2 h-4 w-4' />
+                            {t('login.passkey')}
+                          </Button>
+                        )}
+                        {onMagicLinkLogin && (
+                          <Button
+                            type='button'
+                            variant='outline'
+                            className='h-10 w-full rounded-lg text-sm'
+                            onClick={onMagicLinkLogin}
+                            disabled={isMagicLinkLoading}
+                          >
+                            <Mail className='mr-2 h-4 w-4' />
+                            {t('login.magic_link')}
+                          </Button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                  <div className='space-y-3'>
+                    <LoginProviders providers={providers} />
+                    {showRegistration && (
+                      <div className='text-center text-xs text-muted-foreground md:text-sm'>
+                        <Trans
+                          i18nKey={`${AUTH_NAMESPACE}:login.no_account`}
+                          components={{
+                            signup: (
+                              <Link
+                                to={withAuthFlow('../register', search)}
+                                className='font-semibold text-foreground underline underline-offset-4'
+                              />
+                            ),
+                          }}
+                        />
+                      </div>
                     )}
                   </div>
                 </>
               )}
-              <div className='space-y-3'>
-                <LoginProviders providers={providers} />
-                {loginSettings.user_registration_enabled && (
-                  <div className='text-center text-xs text-muted-foreground md:text-sm'>
-                    <Trans
-                      i18nKey={`${AUTH_NAMESPACE}:login.no_account`}
-                      components={{
-                        signup: (
-                          <Link
-                            to={withAuthFlow('../register', search)}
-                            className='font-semibold text-foreground underline underline-offset-4'
-                          />
-                        ),
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
             </div>
           </form>
         </Form>

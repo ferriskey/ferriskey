@@ -1,6 +1,6 @@
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, EntityTrait,
-    QueryFilter, QueryTrait, Select, TransactionTrait,
+    QueryFilter, QuerySelect, QueryTrait, Select, TransactionTrait,
 };
 
 use crate::{
@@ -20,9 +20,11 @@ use crate::domain::realm::{
     ports::RealmRepository,
 };
 use crate::entity::realms;
+use crate::infrastructure::identity_provider::repositories::identity_provider_postgres_repository::open_identity_provider_config;
 use crate::infrastructure::pagination::{SortColumn, contains, paginate};
 use ferriskey_domain::authentication::assurance::AcrLoaMap;
 use ferriskey_domain::realm::LoginAliases;
+use ferriskey_security::crypto::secret_cipher::SecretCipher;
 use tracing::{error, info_span};
 
 impl SortColumn<realms::Entity> for RealmSortField {
@@ -69,11 +71,16 @@ fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
 #[derive(Debug, Clone)]
 pub struct PostgresRealmRepository {
     pub db: DatabaseConnection,
+    cipher: SecretCipher,
 }
 
 impl PostgresRealmRepository {
     pub fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+        Self::with_cipher(db, SecretCipher::disabled())
+    }
+
+    pub fn with_cipher(db: DatabaseConnection, cipher: SecretCipher) -> Self {
+        Self { db, cipher }
     }
 }
 
@@ -294,13 +301,47 @@ impl RealmRepository for PostgresRealmRepository {
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
+        password_login_enabled: Option<bool>,
+        password_login_exempt_role_id: Option<Option<Uuid>>,
     ) -> Result<RealmSetting, CoreError> {
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+
         let realm_setting = crate::entity::realm_settings::Entity::find()
             .filter(crate::entity::realm_settings::Column::RealmId.eq::<Uuid>(realm_id.into()))
-            .one(&self.db)
+            .lock_exclusive()
+            .one(&txn)
             .await
             .map_err(|_| CoreError::InternalServerError)?
             .ok_or(CoreError::NotFound)?;
+
+        if password_login_enabled == Some(false) {
+            let enabled_idps = crate::entity::identity_providers::Entity::find()
+                .filter(
+                    crate::entity::identity_providers::Column::RealmId.eq::<Uuid>(realm_id.into()),
+                )
+                .filter(crate::entity::identity_providers::Column::Enabled.eq(true))
+                .filter(crate::entity::identity_providers::Column::LinkOnly.eq(false))
+                .all(&txn)
+                .await
+                .map_err(|_| CoreError::InternalServerError)?;
+            let mut has_usable_idp = false;
+            for idp in enabled_idps {
+                let opened = open_identity_provider_config(&self.cipher, idp.id, idp.config)?;
+                if crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                    &opened,
+                ) {
+                    has_usable_idp = true;
+                    break;
+                }
+            }
+            if !has_usable_idp {
+                return Err(CoreError::PasswordLoginRequiresIdentityProvider);
+            }
+        }
 
         let mut realm_setting: crate::entity::realm_settings::ActiveModel = realm_setting.into();
 
@@ -468,12 +509,14 @@ impl RealmRepository for PostgresRealmRepository {
                 Set(serde_json::to_value(&acr_loa_map)
                     .map_err(|_| CoreError::InternalServerError)?);
         }
+        if let Some(enabled) = password_login_enabled {
+            realm_setting.password_login_enabled = Set(enabled);
+        }
+        if let Some(exempt_role_id) = password_login_exempt_role_id {
+            realm_setting.password_login_exempt_role_id = Set(exempt_role_id);
+        }
 
-        let txn = self
-            .db
-            .begin()
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
+        realm_setting.updated_at = Set(Utc::now().naive_utc());
 
         let realm_setting = realm_setting
             .update(&txn)

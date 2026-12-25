@@ -21,16 +21,27 @@ use uuid::Uuid;
 
 use super::change::Change;
 use super::state::TokenState;
+use crate::infrastructure::realm::cache::RealmCaches;
 
 #[derive(Debug, Clone)]
 pub struct InvalidatingRoleRepository<R> {
     inner: Arc<R>,
     state: Arc<TokenState>,
+    realm_caches: Option<RealmCaches>,
 }
 
 impl<R> InvalidatingRoleRepository<R> {
     pub fn new(inner: Arc<R>, state: Arc<TokenState>) -> Self {
-        Self { inner, state }
+        Self {
+            inner,
+            state,
+            realm_caches: None,
+        }
+    }
+
+    pub fn with_realm_caches(mut self, realm_caches: RealmCaches) -> Self {
+        self.realm_caches = Some(realm_caches);
+        self
     }
 }
 
@@ -49,7 +60,12 @@ impl<R: RoleRepository> RoleRepository for InvalidatingRoleRepository<R> {
 
     async fn delete_by_id(&self, role: &Scoped<Role>) -> Result<(), CoreError> {
         let deleted = self.inner.delete_by_id(role).await;
-        self.state.changed(Change::Subjects).await;
+        // Deleting a role can clear `realm_settings.password_login_exempt_role_id`
+        // via `ON DELETE SET NULL`, so invalidate realm caches alongside subjects.
+        if let Some(caches) = &self.realm_caches {
+            caches.clear();
+        }
+        self.state.changed(Change::Everything).await;
         deleted
     }
 
@@ -94,11 +110,21 @@ impl<R: RoleRepository> RoleRepository for InvalidatingRoleRepository<R> {
 pub struct InvalidatingClientRepository<R> {
     inner: R,
     state: Arc<TokenState>,
+    realm_caches: Option<RealmCaches>,
 }
 
 impl<R> InvalidatingClientRepository<R> {
     pub fn new(inner: R, state: Arc<TokenState>) -> Self {
-        Self { inner, state }
+        Self {
+            inner,
+            state,
+            realm_caches: None,
+        }
+    }
+
+    pub fn with_realm_caches(mut self, realm_caches: RealmCaches) -> Self {
+        self.realm_caches = Some(realm_caches);
+        self
     }
 }
 
@@ -153,6 +179,11 @@ impl<R: ClientRepository> ClientRepository for InvalidatingClientRepository<R> {
 
     async fn delete_by_id(&self, client: &Scoped<Client>) -> Result<(), CoreError> {
         let deleted = self.inner.delete_by_id(client).await;
+        // Deleting a client cascades to its roles, which can clear
+        // `realm_settings.password_login_exempt_role_id` via `ON DELETE SET NULL`.
+        if let Some(caches) = &self.realm_caches {
+            caches.clear();
+        }
         self.state.changed(Change::Everything).await;
         deleted
     }
@@ -383,5 +414,64 @@ mod tests {
 
         assert!(deleted.is_err());
         assert_eq!(state.generation(), 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_role_or_client_clears_realm_caches() {
+        use std::time::Duration;
+
+        use ferriskey_domain::realm::Realm;
+        use ferriskey_domain::realm::ports::{MockRealmRepository, RealmRepository};
+
+        use crate::infrastructure::realm::cache::CachedRealmRepository;
+
+        let realm_loads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&realm_loads);
+        let mut realm_inner = MockRealmRepository::new();
+        realm_inner.expect_get_by_name().returning(move |name| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let name = name.to_string();
+            Box::pin(async move { Ok(Some(Realm::new(name))) })
+        });
+        let cached_realms = CachedRealmRepository::new(realm_inner, Duration::from_secs(60));
+        let realm_caches = cached_realms.caches();
+
+        let _ = cached_realms.get_by_name("acme").await.expect("first load");
+        assert_eq!(realm_loads.load(Ordering::SeqCst), 1);
+
+        let state = synced_state();
+        let mut role_inner = MockRoleRepository::new();
+        role_inner
+            .expect_delete_by_id()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let role_repo = InvalidatingRoleRepository::new(Arc::new(role_inner), state.clone())
+            .with_realm_caches(realm_caches.clone());
+        role_repo
+            .delete_by_id(&scoped(role()))
+            .await
+            .expect("delete role");
+
+        let _ = cached_realms
+            .get_by_name("acme")
+            .await
+            .expect("reloaded after role delete");
+        assert_eq!(realm_loads.load(Ordering::SeqCst), 2);
+
+        let mut client_inner = MockClientRepository::new();
+        client_inner
+            .expect_delete_by_id()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let client_repo =
+            InvalidatingClientRepository::new(client_inner, state).with_realm_caches(realm_caches);
+        client_repo
+            .delete_by_id(&scoped(client()))
+            .await
+            .expect("delete client");
+
+        let _ = cached_realms
+            .get_by_name("acme")
+            .await
+            .expect("reloaded after client delete");
+        assert_eq!(realm_loads.load(Ordering::SeqCst), 3);
     }
 }

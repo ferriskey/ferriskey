@@ -140,6 +140,41 @@ where
 
         Ok(links)
     }
+
+    async fn ensure_password_login_retains_identity_provider(
+        &self,
+        scope: &RealmScope,
+        provider: &IdentityProvider,
+    ) -> Result<(), CoreError> {
+        if !provider.enabled {
+            return Ok(());
+        }
+
+        let settings = match scope.settings() {
+            Some(settings) => Some(settings.clone()),
+            None => self.realm_repository.get_realm_settings(scope.id()).await?,
+        };
+
+        if settings.as_ref().is_some_and(|s| !s.password_login_enabled) {
+            let enabled_providers = self
+                .identity_provider_repository
+                .list_identity_providers_by_realm(scope.id(), Some(true))
+                .await?;
+            let another_usable = enabled_providers.iter().any(|p| {
+                p.id != provider.id
+                    && !p.link_only
+                    && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::try_from(
+                        p.config.clone(),
+                    )
+                    .is_ok_and(|cfg| cfg.is_usable())
+            });
+            if !another_usable {
+                return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
+            }
+        }
+
+        Ok(())
+    }
 }
 
 impl<R, P, RR, U, L, SE> IdentityProviderService for IdentityProviderServiceImpl<R, P, RR, U, L, SE>
@@ -329,6 +364,26 @@ where
             patch: input.patch,
         };
 
+        let stored_config = provider.get().config.to_raw_json();
+        let was_usable = provider.get().enabled
+            && !provider.get().link_only
+            && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                &stored_config,
+            );
+        let next_enabled = request.enabled.unwrap_or(provider.get().enabled);
+        let next_link_only = request.link_only.unwrap_or(provider.get().link_only);
+        let resolved_config = request.resolve_config(&stored_config)?;
+        let effective_config = resolved_config.as_ref().unwrap_or(&stored_config);
+        let next_usable = next_enabled
+            && !next_link_only
+            && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                effective_config,
+            );
+        if was_usable && !next_usable {
+            self.ensure_password_login_retains_identity_provider(&scope, provider.get())
+                .await?;
+        }
+
         self.identity_provider_repository
             .update_identity_provider(&provider, request)
             .await
@@ -367,6 +422,9 @@ where
                 .await,
             "insufficient permissions to delete identity provider",
         )?;
+
+        self.ensure_password_login_retains_identity_provider(&scope, provider.get())
+            .await?;
 
         self.identity_provider_repository
             .delete_identity_provider(&provider)
@@ -972,6 +1030,235 @@ mod tests {
                 .await;
 
             assert!(updated.is_ok(), "got {updated:?}");
+        }
+    }
+
+    mod password_login_identity_provider_guard {
+        use super::*;
+        use crate::domain::abyss::identity_provider::{
+            IdentityProviderConfigPatch, IdentityProviderCreationConfig,
+        };
+        use crate::domain::realm::entities::RealmSetting;
+
+        fn realm_with_password_login(password_login_enabled: bool) -> Realm {
+            let mut realm = create_test_realm_with_name("test-realm");
+            let mut settings = RealmSetting::new(realm.id, None);
+            settings.password_login_enabled = password_login_enabled;
+            realm.settings = Some(settings);
+            realm
+        }
+
+        fn test_provider(realm: &Realm, alias: &str, enabled: bool) -> IdentityProvider {
+            IdentityProvider::new(IdentityProviderCreationConfig {
+                realm_id: realm.id,
+                alias: alias.to_string(),
+                provider_id: "oidc".to_string(),
+                enabled,
+                display_name: Some(alias.to_string()),
+                first_broker_login_flow_alias: None,
+                post_broker_login_flow_alias: None,
+                store_token: false,
+                add_read_token_role_on_create: false,
+                trust_email: false,
+                link_only: false,
+                config: serde_json::from_value(serde_json::json!({
+                    "client_id": "client",
+                    "client_secret": "secret",
+                    "authorization_url": "https://idp.example.com/authorize",
+                    "token_url": "https://idp.example.com/token",
+                    "scopes": ["openid", "email"],
+                }))
+                .expect("valid test provider config"),
+            })
+        }
+
+        fn disable_input(alias: &str) -> UpdateIdentityProviderInput {
+            UpdateIdentityProviderInput {
+                realm_name: "test-realm".to_string(),
+                alias: alias.to_string(),
+                enabled: Some(false),
+                display_name: None,
+                first_broker_login_flow_alias: None,
+                post_broker_login_flow_alias: None,
+                store_token: None,
+                add_read_token_role_on_create: None,
+                trust_email: None,
+                link_only: None,
+                config: None,
+                patch: IdentityProviderConfigPatch::default(),
+            }
+        }
+
+        #[tokio::test]
+        async fn update_refuses_disabling_last_enabled_provider_when_password_login_disabled() {
+            let realm = realm_with_password_login(false);
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let admin = role_with(&realm, vec![Permissions::ManageIdentityProviders.name()]);
+            let okta = test_provider(&realm, "okta", true);
+            let okta_for_get = okta.clone();
+            let okta_for_list = okta.clone();
+
+            let mut repository = MockIdentityProviderRepository::new();
+            repository
+                .expect_get_identity_provider_by_realm_and_alias()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(Some(okta_for_get)) }));
+            repository
+                .expect_list_identity_providers_by_realm()
+                .withf(|_, enabled| *enabled == Some(true))
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(vec![okta_for_list]) }));
+            repository.expect_update_identity_provider().never();
+
+            let service = service(realm, caller_id, vec![admin], repository);
+            let err = service
+                .update_identity_provider(identity, disable_input("okta"))
+                .await
+                .expect_err("disabling last enabled IdP must be refused");
+
+            assert!(matches!(
+                err,
+                CoreError::LastIdentityProviderRequiredForPasswordLogin
+            ));
+        }
+
+        #[tokio::test]
+        async fn update_allows_disabling_provider_when_another_enabled_provider_remains() {
+            let realm = realm_with_password_login(false);
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let admin = role_with(&realm, vec![Permissions::ManageIdentityProviders.name()]);
+            let okta = test_provider(&realm, "okta", true);
+            let google = test_provider(&realm, "google", true);
+            let okta_for_get = okta.clone();
+            let mut updated = okta.clone();
+            updated.enabled = false;
+
+            let mut repository = MockIdentityProviderRepository::new();
+            repository
+                .expect_get_identity_provider_by_realm_and_alias()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(Some(okta_for_get)) }));
+            repository
+                .expect_list_identity_providers_by_realm()
+                .withf(|_, enabled| *enabled == Some(true))
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(vec![okta, google]) }));
+            repository
+                .expect_update_identity_provider()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(updated) }));
+
+            let service = service(realm, caller_id, vec![admin], repository);
+            let result = service
+                .update_identity_provider(identity, disable_input("okta"))
+                .await
+                .expect("disabling one of two enabled IdPs should succeed");
+
+            assert!(!result.enabled);
+        }
+
+        #[tokio::test]
+        async fn update_allows_disabling_last_provider_when_password_login_enabled() {
+            let realm = realm_with_password_login(true);
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let admin = role_with(&realm, vec![Permissions::ManageIdentityProviders.name()]);
+            let okta = test_provider(&realm, "okta", true);
+            let okta_for_get = okta.clone();
+            let mut updated = okta.clone();
+            updated.enabled = false;
+
+            let mut repository = MockIdentityProviderRepository::new();
+            repository
+                .expect_get_identity_provider_by_realm_and_alias()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(Some(okta_for_get)) }));
+            repository.expect_list_identity_providers_by_realm().never();
+            repository
+                .expect_update_identity_provider()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(updated) }));
+
+            let service = service(realm, caller_id, vec![admin], repository);
+            let result = service
+                .update_identity_provider(identity, disable_input("okta"))
+                .await
+                .expect("disabling IdP when password login is enabled should succeed");
+
+            assert!(!result.enabled);
+        }
+
+        #[tokio::test]
+        async fn delete_refuses_last_enabled_provider_when_password_login_disabled() {
+            let realm = realm_with_password_login(false);
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let admin = role_with(&realm, vec![Permissions::ManageIdentityProviders.name()]);
+            let okta = test_provider(&realm, "okta", true);
+            let okta_for_get = okta.clone();
+
+            let mut repository = MockIdentityProviderRepository::new();
+            repository
+                .expect_get_identity_provider_by_realm_and_alias()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(Some(okta_for_get)) }));
+            repository
+                .expect_list_identity_providers_by_realm()
+                .withf(|_, enabled| *enabled == Some(true))
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(vec![okta]) }));
+            repository.expect_delete_identity_provider().never();
+
+            let service = service(realm, caller_id, vec![admin], repository);
+            let err = service
+                .delete_identity_provider(
+                    identity,
+                    DeleteIdentityProviderInput {
+                        realm_name: "test-realm".to_string(),
+                        alias: "okta".to_string(),
+                    },
+                )
+                .await
+                .expect_err("deleting last enabled IdP must be refused");
+
+            assert!(matches!(
+                err,
+                CoreError::LastIdentityProviderRequiredForPasswordLogin
+            ));
+        }
+
+        #[tokio::test]
+        async fn delete_allows_disabled_provider_when_password_login_disabled() {
+            let realm = realm_with_password_login(false);
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let admin = role_with(&realm, vec![Permissions::ManageIdentityProviders.name()]);
+            let disabled_idp = test_provider(&realm, "legacy", false);
+
+            let mut repository = MockIdentityProviderRepository::new();
+            repository
+                .expect_get_identity_provider_by_realm_and_alias()
+                .times(1)
+                .return_once(move |_, _| Box::pin(async move { Ok(Some(disabled_idp)) }));
+            repository.expect_list_identity_providers_by_realm().never();
+            repository
+                .expect_delete_identity_provider()
+                .times(1)
+                .return_once(|_| Box::pin(async { Ok(()) }));
+
+            let service = service(realm, caller_id, vec![admin], repository);
+            service
+                .delete_identity_provider(
+                    identity,
+                    DeleteIdentityProviderInput {
+                        realm_name: "test-realm".to_string(),
+                        alias: "legacy".to_string(),
+                    },
+                )
+                .await
+                .expect("deleting an already-disabled IdP should succeed");
         }
     }
 }

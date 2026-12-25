@@ -13,7 +13,8 @@ use crate::domain::{
         entities::{
             AuthInput, AuthOutput, AuthSession, AuthenticateInput, AuthenticateOutput,
             AuthenticationError, AuthorizeRequestInput, AuthorizeRequestOutput, ExchangeTokenInput,
-            JwtToken, TokenIntrospectionResponse, WebAuthnChallenge,
+            IdentifyLoginInput, IdentifyLoginOutput, JwtToken, TokenIntrospectionResponse,
+            WebAuthnChallenge,
         },
         value_objects::{
             CreateAuthSessionRequest, GrantTypeParams, RegisterUserInput, RegisterUserOutput,
@@ -211,6 +212,10 @@ pub trait AuthService: Send + Sync {
         input: AuthenticateInput,
         origin: SessionOrigin,
     ) -> impl Future<Output = Result<AuthenticateOutput, CoreError>> + Send;
+    fn identify_login(
+        &self,
+        input: IdentifyLoginInput,
+    ) -> impl Future<Output = Result<IdentifyLoginOutput, CoreError>> + Send;
     fn register_user(
         &self,
         url_context: RegisterUserUrlContext,

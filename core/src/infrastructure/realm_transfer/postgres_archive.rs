@@ -523,6 +523,17 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
             ));
         }
 
+        // Acquire the realm_settings row lock up front so concurrent admin
+        // updates (which lock realm_settings before identity_providers) follow
+        // the same lock ordering and cannot deadlock against a re-import.
+        let _ = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM realm_settings WHERE realm_id = $1 FOR UPDATE",
+        )
+        .bind(realm_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database)?;
+
         let mut import = Import {
             archive: self,
             realm_id,
@@ -556,6 +567,44 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
 
         if active_keys(&mut tx, realm_id).await? != 1 {
             return Err(CoreError::RealmBundleWithoutKeys);
+        }
+
+        let password_login_disabled = sqlx::query_scalar::<_, bool>(
+            "SELECT NOT password_login_enabled FROM realm_settings WHERE realm_id = $1 FOR UPDATE",
+        )
+        .bind(realm_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database)?
+        .unwrap_or(false);
+
+        if password_login_disabled {
+            let enabled_idps: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
+                "SELECT id, config FROM identity_providers WHERE realm_id = $1 AND enabled = true AND link_only = false",
+            )
+            .bind(realm_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(database)?;
+
+            let mut has_usable_idp = false;
+            for (idp_id, config) in enabled_idps {
+                let opened = crate::infrastructure::identity_provider::repositories::identity_provider_postgres_repository::open_identity_provider_config(
+                    &self.cipher,
+                    idp_id,
+                    config,
+                )?;
+                if crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                    &opened,
+                ) {
+                    has_usable_idp = true;
+                    break;
+                }
+            }
+
+            if !has_usable_idp {
+                return Err(CoreError::PasswordLoginRequiresIdentityProvider);
+            }
         }
 
         tx.commit().await.map_err(database)?;

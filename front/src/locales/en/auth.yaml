@@ -17,6 +17,11 @@ login:
   remember_me: Remember me
   forgot_password: Forgot your password?
   submit: Login
+  continue: Continue
+  continuing: Continuing…
+  change_account: Change account
+  # Divider between SSO providers and the identifier-first break-glass form.
+  break_glass_separator: Or sign in with an account
   # Divider between the password form and the other ways to sign in.
   separator: or
   passkey: Sign in with a passkey

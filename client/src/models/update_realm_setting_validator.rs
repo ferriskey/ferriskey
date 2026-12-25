@@ -42,6 +42,20 @@ pub struct UpdateRealmSettingValidator {
     )]
     pub magic_link_ttl: Option<Option<i32>>,
     #[serde(
+        rename = "password_login_enabled",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub password_login_enabled: Option<Option<bool>>,
+    #[serde(
+        rename = "password_login_exempt_role_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub password_login_exempt_role_id: Option<Option<uuid::Uuid>>,
+    #[serde(
         rename = "remember_me_enabled",
         default,
         with = "::serde_with::rust::double_option",
@@ -64,6 +78,8 @@ impl UpdateRealmSettingValidator {
             forgot_password_enabled: None,
             magic_link_enabled: None,
             magic_link_ttl: None,
+            password_login_enabled: None,
+            password_login_exempt_role_id: None,
             remember_me_enabled: None,
             user_registration_enabled: None,
         }

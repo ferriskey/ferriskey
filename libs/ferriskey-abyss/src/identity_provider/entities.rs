@@ -109,6 +109,30 @@ pub struct IdentityProviderConfig {
     pub extra: JsonValue,
 }
 
+impl IdentityProviderConfig {
+    /// Reconstruct the unmasked JSON object representation for internal
+    /// validation and patch resolution. Never serialize or log the result.
+    pub fn to_raw_json(&self) -> JsonValue {
+        let mut map = match &self.extra {
+            JsonValue::Object(existing) => existing.clone(),
+            _ => serde_json::Map::new(),
+        };
+        if let Some(client_id) = &self.client_id {
+            map.insert(
+                "client_id".to_string(),
+                JsonValue::String(client_id.clone()),
+            );
+        }
+        if let Some(client_secret) = &self.client_secret {
+            map.insert(
+                "client_secret".to_string(),
+                JsonValue::String(client_secret.expose().clone()),
+            );
+        }
+        JsonValue::Object(map)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Ord, PartialOrd, ToSchema)]
 pub struct IdentityProviderPresentation {
     pub id: String,

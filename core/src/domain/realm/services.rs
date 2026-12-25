@@ -856,6 +856,34 @@ where
             "insufficient permissions",
         )?;
 
+        if input.password_login_enabled == Some(false) {
+            let enabled_idps = self
+                .identity_provider_repository
+                .list_identity_providers_by_realm(scope.id(), Some(true))
+                .await?;
+            let has_usable_idp = enabled_idps.iter().any(|idp| {
+                !idp.link_only
+                    && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::try_from(
+                        idp.config.clone(),
+                    )
+                    .is_ok_and(|cfg| cfg.is_usable())
+            });
+            if !has_usable_idp {
+                return Err(CoreError::PasswordLoginRequiresIdentityProvider);
+            }
+        }
+
+        if let Some(Some(exempt_role_id)) = input.password_login_exempt_role_id {
+            let role = self
+                .role_repository
+                .get_by_id(exempt_role_id)
+                .await?
+                .ok_or(CoreError::InvalidPasswordLoginExemptRole)?;
+            if role.in_realm(&scope).is_err() {
+                return Err(CoreError::InvalidPasswordLoginExemptRole);
+            }
+        }
+
         let realm_setting = self
             .realm_repository
             .update_realm_setting(
@@ -899,6 +927,8 @@ where
                 input.require_client_certificate_authentication,
                 input.require_certificate_bound_access_tokens,
                 input.acr_loa_map,
+                input.password_login_enabled,
+                input.password_login_exempt_role_id,
             )
             .await?;
 
@@ -2007,5 +2037,378 @@ mod tests {
             .await;
 
         assert!(result.is_err(), "got {result:?}");
+    }
+
+    fn base_update_realm_setting_input(realm_name: &str) -> UpdateRealmSettingInput {
+        UpdateRealmSettingInput {
+            realm_name: realm_name.to_string(),
+            algorithm: None,
+            user_registration_enabled: None,
+            forgot_password_enabled: None,
+            remember_me_enabled: None,
+            magic_link_enabled: None,
+            magic_link_ttl: None,
+            passkey_enabled: None,
+            compass_enabled: None,
+            access_token_lifetime: None,
+            refresh_token_lifetime: None,
+            id_token_lifetime: None,
+            temporary_token_lifetime: None,
+            reset_password_template_id: None,
+            magic_link_template_id: None,
+            email_verification_template_id: None,
+            email_verification_enabled: None,
+            email_verification_ttl_hours: None,
+            lockout_threshold: None,
+            lockout_duration_seconds: None,
+            login_aliases: None,
+            locales: None,
+            seawatch_pii_mode: None,
+            seawatch_pseudo_key: None,
+            require_mfa: None,
+            edit_username_enabled: None,
+            webhook_retry_max_attempts: None,
+            webhook_retry_base_delay_ms: None,
+            webhook_retry_max_delay_ms: None,
+            webhook_retry_max_total_delay_ms: None,
+            cimd_enabled: None,
+            dcr_enabled: None,
+            cimd_allowed_hosts: None,
+            allowed_resources: None,
+            account_chooser_enabled: None,
+            account_chooser_show_email: None,
+            require_pushed_authorization_requests: None,
+            require_client_certificate_authentication: None,
+            require_certificate_bound_access_tokens: None,
+            acr_loa_map: None,
+            password_login_enabled: None,
+            password_login_exempt_role_id: None,
+        }
+    }
+
+    fn enabled_idp_for(
+        realm_id: RealmId,
+    ) -> crate::domain::abyss::identity_provider::entities::IdentityProvider {
+        let now = chrono::Utc::now();
+        crate::domain::abyss::identity_provider::entities::IdentityProvider {
+            id: crate::domain::abyss::identity_provider::entities::IdentityProviderId::new(
+                uuid::Uuid::now_v7(),
+            ),
+            realm_id,
+            alias: "okta".to_string(),
+            provider_id: "oidc".to_string(),
+            enabled: true,
+            display_name: Some("Okta".to_string()),
+            first_broker_login_flow_alias: None,
+            post_broker_login_flow_alias: None,
+            store_token: false,
+            add_read_token_role_on_create: false,
+            trust_email: true,
+            link_only: false,
+            config: serde_json::from_value(serde_json::json!({
+                "client_id": "client",
+                "client_secret": "secret",
+                "authorization_url": "https://idp.example.com/authorize",
+                "token_url": "https://idp.example.com/token",
+                "scopes": ["openid", "email"],
+            }))
+            .expect("valid enabled IdP config"),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn manage_realm_role(realm_id: RealmId) -> crate::domain::role::entities::Role {
+        let now = chrono::Utc::now();
+        crate::domain::role::entities::Role {
+            id: uuid::Uuid::now_v7(),
+            name: "realm-admin".to_string(),
+            description: None,
+            permissions: vec![Permissions::ManageRealm.name()],
+            realm_id,
+            client_id: None,
+            client: None,
+            require_mfa: false,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn disabling_password_login_without_enabled_idp_is_rejected() {
+        let realm = create_test_realm_with_name("acme");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let user_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("expected user identity"),
+        };
+
+        let mut builder = RealmServiceTestBuilder::new()
+            .with_realm_by_name(realm.clone())
+            .with_user_permissions(user_id, vec![manage_realm_role(realm.id)]);
+        Arc::get_mut(&mut builder.identity_provider)
+            .unwrap()
+            .expect_list_identity_providers_by_realm()
+            .with(
+                mockall::predicate::eq(realm.id),
+                mockall::predicate::eq(Some(true)),
+            )
+            .times(1)
+            .return_once(|_, _| Box::pin(async move { Ok(vec![]) }));
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_update_realm_setting()
+            .never();
+
+        let service = builder.build();
+        let mut input = base_update_realm_setting_input(&realm.name);
+        input.password_login_enabled = Some(false);
+
+        let err = service
+            .update_realm_setting(identity, input)
+            .await
+            .expect_err("disabling password login without an enabled IdP must fail");
+        assert!(matches!(
+            err,
+            CoreError::PasswordLoginRequiresIdentityProvider
+        ));
+    }
+
+    #[tokio::test]
+    async fn disabling_password_login_rejects_enabled_idp_with_incomplete_config() {
+        let realm = create_test_realm_with_name("acme");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let user_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("expected user identity"),
+        };
+
+        let incomplete_idp = crate::domain::abyss::identity_provider::IdentityProvider::new(
+            crate::domain::abyss::identity_provider::IdentityProviderCreationConfig {
+                realm_id: realm.id,
+                alias: "broken-oidc".to_string(),
+                provider_id: "oidc".to_string(),
+                enabled: true,
+                display_name: None,
+                first_broker_login_flow_alias: None,
+                post_broker_login_flow_alias: None,
+                store_token: false,
+                add_read_token_role_on_create: false,
+                trust_email: false,
+                link_only: false,
+                config: crate::domain::abyss::identity_provider::IdentityProviderConfig {
+                    client_id: Some("client".to_string()),
+                    client_secret: None,
+                    extra: serde_json::json!({}),
+                },
+            },
+        );
+
+        let mut builder = RealmServiceTestBuilder::new()
+            .with_realm_by_name(realm.clone())
+            .with_user_permissions(user_id, vec![manage_realm_role(realm.id)]);
+        Arc::get_mut(&mut builder.identity_provider)
+            .unwrap()
+            .expect_list_identity_providers_by_realm()
+            .with(
+                mockall::predicate::eq(realm.id),
+                mockall::predicate::eq(Some(true)),
+            )
+            .times(1)
+            .return_once(move |_, _| Box::pin(async move { Ok(vec![incomplete_idp]) }));
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_update_realm_setting()
+            .never();
+
+        let service = builder.build();
+        let mut input = base_update_realm_setting_input(&realm.name);
+        input.password_login_enabled = Some(false);
+
+        let err = service
+            .update_realm_setting(identity, input)
+            .await
+            .expect_err("incomplete IdP config must not satisfy password-login guard");
+        assert!(matches!(
+            err,
+            CoreError::PasswordLoginRequiresIdentityProvider
+        ));
+    }
+
+    #[tokio::test]
+    async fn setting_foreign_exempt_role_is_rejected() {
+        let realm = create_test_realm_with_name("acme");
+        let other_realm = create_test_realm_with_name("other");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let user_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("expected user identity"),
+        };
+        let foreign_role = manage_realm_role(other_realm.id);
+        let foreign_role_id = foreign_role.id;
+
+        let mut builder = RealmServiceTestBuilder::new()
+            .with_realm_by_name(realm.clone())
+            .with_user_permissions(user_id, vec![manage_realm_role(realm.id)]);
+        Arc::get_mut(&mut builder.role_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .with(mockall::predicate::eq(foreign_role_id))
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(Some(Unscoped::new(foreign_role))) }));
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_update_realm_setting()
+            .never();
+
+        let service = builder.build();
+        let mut input = base_update_realm_setting_input(&realm.name);
+        input.password_login_exempt_role_id = Some(Some(foreign_role_id));
+
+        let err = service
+            .update_realm_setting(identity, input)
+            .await
+            .expect_err("foreign exempt role must be rejected");
+        assert!(matches!(err, CoreError::InvalidPasswordLoginExemptRole));
+    }
+
+    #[tokio::test]
+    async fn setting_missing_exempt_role_is_rejected() {
+        let realm = create_test_realm_with_name("acme");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let user_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("expected user identity"),
+        };
+        let missing_role_id = uuid::Uuid::now_v7();
+
+        let mut builder = RealmServiceTestBuilder::new()
+            .with_realm_by_name(realm.clone())
+            .with_user_permissions(user_id, vec![manage_realm_role(realm.id)]);
+        Arc::get_mut(&mut builder.role_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .with(mockall::predicate::eq(missing_role_id))
+            .times(1)
+            .return_once(|_| Box::pin(async move { Ok(None) }));
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_update_realm_setting()
+            .never();
+
+        let service = builder.build();
+        let mut input = base_update_realm_setting_input(&realm.name);
+        input.password_login_exempt_role_id = Some(Some(missing_role_id));
+
+        let err = service
+            .update_realm_setting(identity, input)
+            .await
+            .expect_err("missing exempt role must be rejected");
+        assert!(matches!(err, CoreError::InvalidPasswordLoginExemptRole));
+    }
+
+    #[tokio::test]
+    async fn disabling_password_login_with_enabled_idp_and_same_realm_exempt_role_succeeds() {
+        let realm = create_test_realm_with_name("acme");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let user_id = match &identity {
+            Identity::User(u) => u.id,
+            _ => panic!("expected user identity"),
+        };
+        let exempt_role = manage_realm_role(realm.id);
+        let exempt_role_id = exempt_role.id;
+        let idp = enabled_idp_for(realm.id);
+        let mut returned_setting = RealmSetting::new(realm.id, Some("RS256".to_string()));
+        returned_setting.password_login_enabled = false;
+        returned_setting.password_login_exempt_role_id = Some(exempt_role_id);
+
+        let mut builder = RealmServiceTestBuilder::new()
+            .with_realm_by_name(realm.clone())
+            .with_user_permissions(user_id, vec![manage_realm_role(realm.id)]);
+        Arc::get_mut(&mut builder.identity_provider)
+            .unwrap()
+            .expect_list_identity_providers_by_realm()
+            .with(
+                mockall::predicate::eq(realm.id),
+                mockall::predicate::eq(Some(true)),
+            )
+            .times(1)
+            .return_once(move |_, _| Box::pin(async move { Ok(vec![idp]) }));
+        Arc::get_mut(&mut builder.role_repo)
+            .unwrap()
+            .expect_get_by_id()
+            .with(mockall::predicate::eq(exempt_role_id))
+            .times(1)
+            .return_once(move |_| Box::pin(async move { Ok(Some(Unscoped::new(exempt_role))) }));
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_update_realm_setting()
+            .times(1)
+            .return_once(
+                move |_,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      _,
+                      password_login_enabled,
+                      password_login_exempt_role_id| {
+                    assert_eq!(password_login_enabled, Some(false));
+                    assert_eq!(password_login_exempt_role_id, Some(Some(exempt_role_id)));
+                    Box::pin(async move { Ok(returned_setting) })
+                },
+            );
+        Arc::get_mut(&mut builder.webhook_repo)
+            .unwrap()
+            .expect_notify::<RealmSetting>()
+            .times(1)
+            .return_once(|_, _| Box::pin(async move { Ok(()) }));
+
+        let service = builder.build();
+        let mut input = base_update_realm_setting_input(&realm.name);
+        input.password_login_enabled = Some(false);
+        input.password_login_exempt_role_id = Some(Some(exempt_role_id));
+
+        let updated = service
+            .update_realm_setting(identity, input)
+            .await
+            .expect("update succeeds");
+        let settings = updated.settings.expect("settings attached");
+        assert!(!settings.password_login_enabled);
+        assert_eq!(settings.password_login_exempt_role_id, Some(exempt_role_id));
     }
 }
