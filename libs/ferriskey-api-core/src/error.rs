@@ -459,6 +459,9 @@ impl From<CoreError> for ApiError {
             CoreError::InvalidSecretGracePeriod(message) => {
                 Self::BadRequest(ApiErrorBody::new(message, reason))
             }
+            CoreError::InvalidSecretLifetime(message) => {
+                Self::BadRequest(ApiErrorBody::new(message, reason))
+            }
             CoreError::ClientHasNoSecret => Self::BadRequest(ApiErrorBody::new(
                 "This client has no secret to rotate",
                 reason,

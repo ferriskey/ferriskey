@@ -94,6 +94,7 @@ pub async fn create_client(
                 certificate_subject: payload.certificate_subject,
                 tls_client_certificate_bound_access_tokens: payload
                     .tls_client_certificate_bound_access_tokens,
+                secret_lifetime_secs: payload.secret_lifetime_secs,
             },
         )
         .await?;

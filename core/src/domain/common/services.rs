@@ -231,6 +231,7 @@ where
                         token_exchange_enabled: false,
                         client_type: ClientType::Public,
                         secret: None,
+                        secret_lifetime_secs: None,
                         require_pkce: true,
                         consent_required: false,
                         registration_source:
@@ -279,6 +280,7 @@ where
                         token_exchange_enabled: false,
                         client_type: ClientType::Confidential,
                         secret: Some(generate_random_string()),
+                        secret_lifetime_secs: None,
                         require_pkce: false,
                         consent_required: false,
                         registration_source:
@@ -320,6 +322,7 @@ where
                         token_exchange_enabled: false,
                         client_type: ClientType::System,
                         secret: None,
+                        secret_lifetime_secs: None,
                         require_pkce: false,
                         consent_required: false,
                         registration_source:
@@ -508,6 +511,7 @@ where
                             token_exchange_enabled: false,
                             client_type: ClientType::Public,
                             secret: None,
+                            secret_lifetime_secs: None,
                             require_pkce: true,
                             consent_required: false,
                             registration_source:
@@ -760,6 +764,8 @@ pub mod tests {
             id: Uuid::new_v4(),
             client_id: "test-client".to_string(),
             secret: Some(maskass::Masked::new("secret".to_string())),
+            secret_expires_at: None,
+            secret_lifetime_secs: None,
             previous_secret: None,
             name: "Test Client".to_string(),
             realm_id,

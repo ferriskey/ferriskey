@@ -257,6 +257,12 @@ pub struct RealmSetting {
     pub require_client_certificate_authentication: bool,
     pub require_certificate_bound_access_tokens: bool,
     pub acr_loa_map: AcrLoaMap,
+    /// Default lifetime in seconds for new and rotated confidential client
+    /// secrets in this realm. `None` leaves client secrets without expiry.
+    pub client_secret_lifetime_secs: Option<i64>,
+    /// Default grace period in seconds applied when rotating a client secret
+    /// without specifying `grace_period_secs`.
+    pub client_secret_default_grace_secs: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -313,6 +319,8 @@ impl RealmSetting {
             require_client_certificate_authentication: false,
             require_certificate_bound_access_tokens: false,
             acr_loa_map: AcrLoaMap::default(),
+            client_secret_lifetime_secs: None,
+            client_secret_default_grace_secs: None,
         }
     }
 }

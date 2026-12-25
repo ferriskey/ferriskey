@@ -1146,13 +1146,25 @@ impl ApplicationService {
             .map_err(|_| CoreError::ClientAuthenticationFailed)?
             .into_inner();
 
-        authenticate_client(
+        if let Err(error) = authenticate_client(
             self.client_assertion_verifier.as_ref(),
             &client,
             presented,
             grant,
         )
-        .await?;
+        .await
+        {
+            if matches!(error, CoreError::ClientAuthenticationFailed) {
+                crate::domain::authentication::client_authentication::record_expired_current_secret_if_due(
+                    self.client_service.client_repository.as_ref(),
+                    self.security_event_repository.as_ref(),
+                    &client,
+                    chrono::Utc::now(),
+                )
+                .await;
+            }
+            return Err(error);
+        }
 
         Ok(client)
     }

@@ -485,6 +485,9 @@ pub enum CoreError {
     #[error("Invalid client secret grace period: {0}")]
     InvalidSecretGracePeriod(String),
 
+    #[error("Invalid client secret lifetime: {0}")]
+    InvalidSecretLifetime(String),
+
     #[error("This client has no secret to rotate")]
     ClientHasNoSecret,
     #[error("Invalid realm bundle: {0}")]
@@ -677,6 +680,7 @@ impl CoreError {
             CoreError::InvalidAuthorizationRequest(_) => "invalid_authorization_request",
             CoreError::AuthorizationNotEnabled => "authorization_not_enabled",
             CoreError::InvalidSecretGracePeriod(_) => "invalid_secret_grace_period",
+            CoreError::InvalidSecretLifetime(_) => "invalid_secret_lifetime",
             CoreError::ClientHasNoSecret => "client_has_no_secret",
             CoreError::InvalidRealmBundle(_) => "invalid_realm_bundle",
             CoreError::RealmBundleConflict(_) => "realm_bundle_conflict",
@@ -1094,6 +1098,10 @@ mod tests {
                 CoreError::InvalidSecretGracePeriod(String::new()),
                 "invalid_secret_grace_period",
             ),
+            (
+                CoreError::InvalidSecretLifetime(String::new()),
+                "invalid_secret_lifetime",
+            ),
             (CoreError::ClientHasNoSecret, "client_has_no_secret"),
             (
                 CoreError::InvalidRealmBundle(String::new()),
@@ -1146,7 +1154,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 155);
+        assert_eq!(every_variant_with_expected_reason().len(), 156);
     }
 
     #[test]

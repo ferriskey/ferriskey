@@ -257,6 +257,8 @@ export type Client = {
    */
   require_pushed_authorization_requests: boolean;
   secret?: (Masked_String | null);
+  secret_expires_at?: (string | null);
+  secret_lifetime_secs?: (number | null);
   service_account_enabled: boolean;
   temporary_token_lifetime?: (number | null);
   tls_client_certificate_bound_access_tokens: boolean;
@@ -276,7 +278,7 @@ export type ProtocolMapper = { client_scope_id: string, config: unknown, created
 export type ClientScope = { attributes?: (Array<ClientScopeAttribute> | null), created_at: string, default_scope_type: ScopeType, description?: (string | null), dynamic_registration_allowed: boolean, id: string, name: string, protocol: string, protocol_mappers?: (Array<ProtocolMapper> | null), realm_id: RealmId, updated_at: string }
 export type ClientScopeMapping = { client_id: string, default_scope_type: ScopeType, scope_id: string }
 export type PreviousClientSecretResponse = { client_secret: string, expires_at: string }
-export type ClientSecretResponse = Partial<{ client_secret: (string | null), previous_secret: (PreviousClientSecretResponse | null) }>
+export type ClientSecretResponse = Partial<{ client_secret: (string | null), previous_secret: (PreviousClientSecretResponse | null), secret_expires_at: (string | null) }>
 export type CodeChallengeMethod = ("S256" | "PLAIN")
 export type FlowId = string
 export type FlowStatus = ("pending" | "success" | "failure" | "expired")
@@ -330,6 +332,7 @@ export type CreateClientValidator = {
    * confidential client, FerrisKey generates one.
    */
   secret?: (string | null);
+  secret_lifetime_secs?: (number | null);
   service_account_enabled?: boolean;
   /**
    * Optional non-nil UUID to assign to the client's service-account user
@@ -386,6 +389,8 @@ export type RealmSetting = {
   allowed_resources: Array<string>;
   cimd_allowed_hosts: Array<string>;
   cimd_enabled: boolean;
+  client_secret_default_grace_secs?: (number | null);
+  client_secret_lifetime_secs?: (number | null);
   compass_enabled: boolean;
   dcr_enabled: boolean;
   default_locale: string;
@@ -881,6 +886,8 @@ export type Paginated_Client = {
      */
     require_pushed_authorization_requests: boolean;
     secret?: (Masked_String | null);
+    secret_expires_at?: (string | null);
+    secret_lifetime_secs?: (number | null);
     service_account_enabled: boolean;
     temporary_token_lifetime?: (number | null);
     tls_client_certificate_bound_access_tokens: boolean;
@@ -1089,8 +1096,9 @@ export type RevokePreviousClientSecretResponse = { message: string }
 export type RevokeTokenRequestValidator = Partial<{ client_assertion: (string | null), client_assertion_type: (string | null), client_id: (string | null), client_secret: (string | null), token: string, token_type_hint: (string | null) }>
 export type RotateClientSecretRequest = Partial<{
   /**
-   * Seconds the secret being replaced keeps working. Omitted or `0` cuts it
-   * off immediately. At most 30 days.
+   * Seconds the secret being replaced keeps working. Omitted uses the
+   * realm's `client_secret_default_grace_secs` (none when unset); `0` cuts
+   * it off immediately. At most 30 days.
    */
   grace_period_secs: (number | null);
 }>
@@ -1100,6 +1108,10 @@ export type RotateClientSecretResponse = {
    * When the replaced secret stops working. Absent when it was cut off.
    */
   previous_secret_expires_at?: (string | null);
+  /**
+   * When the new secret expires, when a secret lifetime policy applies.
+   */
+  secret_expires_at?: (string | null);
 }
 export type RotateSecretResponse = { secret: string }
 export type SamlAttributeName = string
@@ -1256,6 +1268,7 @@ export type UpdateClientValidator = Partial<{
    * Refuse `/auth` requests that were not pushed first (RFC 9126 §6).
    */
   require_pushed_authorization_requests: (boolean | null);
+  secret_lifetime_secs: (number | null);
   temporary_token_lifetime: (number | null);
   tls_client_certificate_bound_access_tokens: (boolean | null);
   token_endpoint_auth_method: (TokenEndpointAuthMethod | null);
@@ -1310,6 +1323,8 @@ export type UpdateRealmSettingValidator = Partial<{
   allowed_resources: (Array<string> | null);
   cimd_allowed_hosts: (Array<string> | null);
   cimd_enabled: (boolean | null);
+  client_secret_default_grace_secs: (number | null);
+  client_secret_lifetime_secs: (number | null);
   compass_enabled: (boolean | null);
   dcr_enabled: (boolean | null);
   default_locale: (string | null);
@@ -2521,7 +2536,7 @@ export type delete_Revoke_previous_client_secret = {
 
     }
 /**
- * Generates a new secret for a confidential client. The secret it had keeps working for `grace_period_secs` (none by default, 30 days at most) so every deployment can switch over, then stops. Rotating again during that window replaces the previous secret, the older one stops at once. Requires ManageClients (or ManageRealm); rotating the secret of a client whose service account holds permissions the caller lacks is refused with 403. Records a `client_secret_rotated` security event.
+ * Generates a new secret for a confidential client. The secret it had keeps working for `grace_period_secs` (falls back to the realm default grace period when omitted, 30 days at most, capped at the new secret's expiry) so every deployment can switch over, then stops. Rotating again during that window replaces the previous secret, the older one stops at once. Requires ManageClients (or ManageRealm); rotating the secret of a client whose service account holds permissions the caller lacks is refused with 403. Records a `client_secret_rotated` security event.
  */
 export type post_Rotate_client_secret = {
       method: "POST",

@@ -47,6 +47,20 @@ pub struct Client {
         skip_serializing_if = "Option::is_none"
     )]
     pub secret: Option<Option<String>>,
+    #[serde(
+        rename = "secret_expires_at",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub secret_expires_at: Option<Option<String>>,
+    #[serde(
+        rename = "secret_lifetime_secs",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub secret_lifetime_secs: Option<Option<i64>>,
     #[serde(rename = "service_account_enabled")]
     pub service_account_enabled: bool,
     #[serde(rename = "updated_at")]
@@ -81,6 +95,8 @@ impl Client {
             realm_id,
             redirect_uris: None,
             secret: None,
+            secret_expires_at: None,
+            secret_lifetime_secs: None,
             service_account_enabled,
             updated_at,
         }

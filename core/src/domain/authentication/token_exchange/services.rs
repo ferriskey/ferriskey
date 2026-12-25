@@ -21,7 +21,7 @@ use crate::domain::authentication::client_assertion::ports::{
     ClientAssertionVerifier, ClientCertificateVerifier,
 };
 use crate::domain::authentication::client_authentication::{
-    ClientPresentation, prove_client, token_binding,
+    ClientPresentation, prove_client, record_expired_current_secret_if_due, token_binding,
 };
 use crate::domain::authentication::entities::GrantType;
 use crate::domain::authentication::token_exchange::entities::{TokenExchangeError, TokenType};
@@ -132,7 +132,7 @@ where
             return Err(TokenExchangeError::InvalidClient);
         }
 
-        prove_client(
+        if let Err(error) = prove_client(
             self.client_assertion_verifier.as_ref(),
             &client,
             ClientPresentation {
@@ -141,12 +141,23 @@ where
             },
         )
         .await
-        .map_err(|error| match error {
-            CoreError::InternalServerError => {
-                TokenExchangeError::ServerError("could not authenticate the client".into())
+        {
+            if matches!(error, CoreError::ClientAuthenticationFailed) {
+                record_expired_current_secret_if_due(
+                    self.client_repository.as_ref(),
+                    self.security_event_repository.as_ref(),
+                    &client,
+                    Utc::now(),
+                )
+                .await;
             }
-            _ => TokenExchangeError::InvalidClient,
-        })?;
+            return Err(match error {
+                CoreError::InternalServerError => {
+                    TokenExchangeError::ServerError("could not authenticate the client".into())
+                }
+                _ => TokenExchangeError::InvalidClient,
+            });
+        }
 
         if !client.enabled
             || !client.token_exchange_enabled

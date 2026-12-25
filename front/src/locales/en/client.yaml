@@ -319,6 +319,9 @@ credentials:
     hide_label: Hide client secret
     forbidden: You need the manage-clients permission to reveal this secret. Ask a realm administrator for access.
     failed: The secret could not be revealed. Please try again.
+    expires: Expires {{date}}
+    expired: Expired on {{date}}. Rotate this secret so the client can authenticate again.
+    never_expires: Does not expire.
     rotation_hint: Rotating replaces this secret. Choose how long the current one keeps working so every deployment can switch over. Rotating again ends any earlier previous secret at once.
   authentication:
     title: Client authentication
@@ -372,9 +375,12 @@ credentials:
   rotate:
     action: Rotate secret
     title: Rotate the client secret?
-    description: A new secret is generated. Applications still using the current one keep working for the grace period you choose, then stop.
+    description: A new secret is generated. Applications still using the current one keep working for the grace period you choose (capped by the current and new secret's expiry when a lifetime policy applies), then stop.
     grace:
       label: Keep the current secret working for
+      realm_default: Realm default ({{duration}})
+      realm_default_none: Realm default (replace immediately)
+      realm_default_loading: Realm default
       none: Not at all, replace it now
       one_hour: 1 hour
       one_day: 24 hours
@@ -385,6 +391,18 @@ credentials:
     cancel: Cancel
     toast:
       rotated: Client secret rotated.
+  lifetime:
+    label: Secret lifetime
+    description: Controls whether and when this client's secret expires.
+    mode:
+      inherit: Inherit realm policy
+      never: Never expires
+      custom: Custom duration
+    inherit_hint_configured: Uses the realm policy ({{duration}}).
+    inherit_hint_none: No secret lifetime policy is configured on this realm.
+    inherit_hint_unavailable: Follows the realm secret lifetime policy.
+    custom_placeholder: Custom lifetime
+    custom_error: Must be between 1 second and 10 years.
   previous:
     label: Previous secret
     description: Still accepted until it expires. It can be revoked before then.

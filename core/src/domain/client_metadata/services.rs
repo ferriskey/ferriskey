@@ -176,6 +176,7 @@ where
                 name,
                 client_id: client_id.to_string(),
                 secret: None,
+                secret_lifetime_secs: None,
                 enabled: true,
                 protocol: AuthProtocol::OpenIdConnect,
                 public_client,
@@ -363,6 +364,8 @@ fn refresh(name: String, auth: ClientAuthSettings) -> UpdateClientRequest {
         jwks_uri: Some(auth.jwks_uri),
         certificate_subject: Some(auth.certificate_subject),
         tls_client_certificate_bound_access_tokens: None,
+        secret_lifetime_secs: None,
+        secret_expires_at: None,
     }
 }
 

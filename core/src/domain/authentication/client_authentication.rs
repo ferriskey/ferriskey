@@ -8,8 +8,12 @@ use crate::domain::authentication::services::client_secret_matches;
 use crate::domain::certificate::{ClientCertificate, Confirmation};
 use crate::domain::client::entities::Client;
 use crate::domain::client::entities::auth_method::TokenEndpointAuthMethod;
+use crate::domain::client::ports::ClientRepository;
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::jwt::ports::RefreshBinding;
+use crate::domain::seawatch::{
+    ActorType, EventStatus, SecurityEvent, SecurityEventRepository, SecurityEventType,
+};
 
 pub use ferriskey_domain::authentication::client_credential::{
     ClientAssertion, ClientCredential, ClientPresentation, ClientProof, JWT_BEARER_ASSERTION_TYPE,
@@ -90,20 +94,91 @@ fn prove_secret(
 /// Whether `presented` is the client's secret, or the one it had before its
 /// last rotation while that one's grace period lasts. Both comparisons always
 /// run, so the time taken does not tell which of them a guess came close to.
+///
+/// Once the current secret has expired (`secret_expires_at <= now`), neither
+/// secret is accepted: an older secret never outlives an expired current one.
 fn secret_is_accepted(client: &Client, presented: Option<&str>, now: DateTime<Utc>) -> bool {
+    let current_valid = client.is_current_secret_valid_at(now);
     let current = matches!(
         (client.secret_str(), presented),
         (Some(stored), Some(presented)) if client_secret_matches(Some(stored), Some(presented))
-    );
+    ) & current_valid;
     let previous = match (&client.previous_secret, presented) {
         (Some(previous), Some(presented)) => {
             client_secret_matches(Some(previous.secret.expose()), Some(presented))
                 & previous.is_valid_at(now)
+                & current_valid
         }
         _ => false,
     };
 
     current | previous
+}
+
+/// Records a `client_secret_expired` security event once when authentication
+/// fails against a confidential client whose current secret has already
+/// expired. Idempotent across concurrent or repeated requests and background
+/// sweeps via `mark_current_secret_expired`.
+pub async fn record_expired_current_secret_if_due<C, SER>(
+    client_repository: &C,
+    security_event_repository: &SER,
+    client: &Client,
+    now: DateTime<Utc>,
+) where
+    C: ClientRepository,
+    SER: SecurityEventRepository,
+{
+    if client.public_client
+        || !client.token_endpoint_auth_method.needs_secret()
+        || !client.is_secret_expired_at(now)
+    {
+        return;
+    }
+
+    match client_repository
+        .mark_current_secret_expired(client.realm_id, client.id, now)
+        .await
+    {
+        Ok(Some(expired)) => {
+            let mut event = SecurityEvent::without_actor(
+                expired.realm_id,
+                SecurityEventType::ClientSecretExpired,
+                EventStatus::Success,
+            )
+            .with_target("client".to_string(), expired.client_id, None)
+            .with_details(serde_json::json!({
+                "expired_at": expired.expired_at,
+                "secret": expired.kind.as_str(),
+            }));
+            event.actor_type = Some(ActorType::System);
+
+            if let Err(error) = security_event_repository.store_event(event).await {
+                tracing::error!(
+                    client = %expired.client_id,
+                    ?error,
+                    "failed to record the expiry of a client secret"
+                );
+                if let Err(unmark_error) = client_repository
+                    .unmark_current_secret_expired(expired.realm_id, expired.client_id, now)
+                    .await
+                {
+                    tracing::error!(
+                        client = %expired.client_id,
+                        ?unmark_error,
+                        "failed to roll back client secret expiry marker after event store failure"
+                    );
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::error!(
+                client = %client.id,
+                ?error,
+                "failed to mark an expired client secret as reported"
+            );
+        }
+    }
 }
 
 /// Whether a client that proved itself with `proof` may use `grant`.
@@ -269,6 +344,8 @@ pub(crate) mod tests {
             enabled: true,
             client_id: "app".to_string(),
             secret: (!public).then(|| maskass::Masked::new(SECRET.to_string())),
+            secret_expires_at: None,
+            secret_lifetime_secs: None,
             previous_secret: None,
             realm_id: RealmId::from(Uuid::new_v4()),
             protocol: AuthProtocol::OpenIdConnect,
@@ -973,5 +1050,144 @@ pub(crate) mod tests {
         assert!(is_invalid_client(
             authenticate(&restricted, Some("wrong"), ClientGrant::Password).await
         ));
+    }
+
+    #[test]
+    fn current_secret_is_accepted_before_expiry_and_refused_at_or_after_expiry() {
+        let now = Utc::now();
+        let mut confidential = client(false);
+        confidential.secret_expires_at = Some(now + Duration::seconds(1));
+        assert!(prove_secret(&confidential, SECRET, now).is_ok());
+
+        confidential.secret_expires_at = Some(now);
+        assert!(is_invalid_client(
+            prove_secret(&confidential, SECRET, now).map(|_| ())
+        ));
+
+        confidential.secret_expires_at = Some(now - Duration::seconds(1));
+        assert!(is_invalid_client(
+            prove_secret(&confidential, SECRET, now).map(|_| ())
+        ));
+    }
+
+    #[test]
+    fn previous_secret_cannot_bypass_an_expired_current_secret() {
+        let now = Utc::now();
+        let mut confidential = client(false);
+        confidential.previous_secret = Some(PreviousClientSecret {
+            secret: maskass::Masked::new(PREVIOUS.to_string()),
+            expires_at: now + Duration::minutes(10),
+        });
+        confidential.secret_expires_at = Some(now + Duration::hours(1));
+        assert!(prove_secret(&confidential, PREVIOUS, now).is_ok());
+
+        confidential.secret_expires_at = Some(now - Duration::seconds(1));
+        assert!(is_invalid_client(
+            prove_secret(&confidential, PREVIOUS, now).map(|_| ())
+        ));
+    }
+
+    #[tokio::test]
+    async fn expired_current_secret_records_event_once_and_skips_valid_clients() {
+        use crate::domain::client::entities::{ExpiredClientSecret, ExpiredSecretKind};
+        use crate::domain::client::ports::MockClientRepository;
+        use crate::domain::seawatch::ports::MockSecurityEventRepository;
+        use crate::domain::seawatch::{ActorType, SecurityEvent, SecurityEventType};
+
+        let now = Utc::now();
+
+        // Valid secret: never hits repository or event store.
+        let mut valid = client(false);
+        valid.secret_expires_at = Some(now + Duration::hours(1));
+        let mut clients = MockClientRepository::new();
+        clients.expect_mark_current_secret_expired().never();
+        let mut events = MockSecurityEventRepository::new();
+        events.expect_store_event().never();
+        super::record_expired_current_secret_if_due(&clients, &events, &valid, now).await;
+
+        // Expired secret: marks atomically and emits ClientSecretExpired once.
+        let mut expired_client = client(false);
+        let expired_at = now - Duration::minutes(5);
+        expired_client.secret_expires_at = Some(expired_at);
+        let cid = expired_client.id;
+        let rid = expired_client.realm_id;
+
+        let mut clients = MockClientRepository::new();
+        clients
+            .expect_mark_current_secret_expired()
+            .withf(move |r, c, _| *r == rid && *c == cid)
+            .times(1)
+            .returning(move |realm_id, client_id, _| {
+                Box::pin(async move {
+                    Ok(Some(ExpiredClientSecret {
+                        client_id,
+                        realm_id,
+                        expired_at,
+                        kind: ExpiredSecretKind::Current,
+                    }))
+                })
+            });
+        let mut events = MockSecurityEventRepository::new();
+        events
+            .expect_store_event()
+            .withf(move |event: &SecurityEvent| {
+                event.event_type == SecurityEventType::ClientSecretExpired
+                    && event.realm_id == rid
+                    && event.target_id == Some(cid)
+                    && event.actor_type == Some(ActorType::System)
+                    && event
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.get("secret"))
+                        .and_then(|v| v.as_str())
+                        == Some("current")
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        super::record_expired_current_secret_if_due(&clients, &events, &expired_client, now).await;
+    }
+
+    #[tokio::test]
+    async fn expired_current_secret_rolls_back_marker_when_event_store_fails() {
+        use crate::domain::client::entities::{ExpiredClientSecret, ExpiredSecretKind};
+        use crate::domain::client::ports::MockClientRepository;
+        use crate::domain::seawatch::ports::MockSecurityEventRepository;
+
+        let now = Utc::now();
+        let mut expired_client = client(false);
+        let expired_at = now - Duration::minutes(5);
+        expired_client.secret_expires_at = Some(expired_at);
+        let cid = expired_client.id;
+        let rid = expired_client.realm_id;
+
+        let mut clients = MockClientRepository::new();
+        clients
+            .expect_mark_current_secret_expired()
+            .withf(move |r, c, t| *r == rid && *c == cid && *t == now)
+            .times(1)
+            .returning(move |realm_id, client_id, _| {
+                Box::pin(async move {
+                    Ok(Some(ExpiredClientSecret {
+                        client_id,
+                        realm_id,
+                        expired_at,
+                        kind: ExpiredSecretKind::Current,
+                    }))
+                })
+            });
+        clients
+            .expect_unmark_current_secret_expired()
+            .withf(move |r, c, marked_at| *r == rid && *c == cid && *marked_at == now)
+            .times(1)
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
+
+        let mut events = MockSecurityEventRepository::new();
+        events
+            .expect_store_event()
+            .times(1)
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+
+        super::record_expired_current_secret_if_due(&clients, &events, &expired_client, now).await;
     }
 }

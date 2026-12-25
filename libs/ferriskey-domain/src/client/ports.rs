@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::auth::Identity;
@@ -13,9 +13,9 @@ use crate::client::{
         DeleteWebOriginInput, ExpiredClientSecret, GetClientInput, GetClientRolesInput,
         GetClientSamlConfigInput, GetPostLogoutRedirectUrisInput, GetRedirectUrisInput,
         GetSamlAttributeMappersInput, GetTokenExchangePoliciesInput, GetWebOriginsInput,
-        RevealedClientSecret, RotateClientSecretInput, RotatedClientSecret, SecretRotation,
-        SetClientSamlConfigInput, UpdateClientInput, UpdatePostLogoutRedirectUriInput,
-        UpdateRedirectUriInput,
+        RevealedClientSecret, RotateClientSecretInput, RotatedClientSecret, SecretGracePeriod,
+        SecretRotation, SetClientSamlConfigInput, UpdateClientInput,
+        UpdatePostLogoutRedirectUriInput, UpdateRedirectUriInput,
     },
     entities::{
         Client, ClientFilter, ClientRegistrationSource, ClientSortField,
@@ -256,15 +256,17 @@ pub trait ClientRepository: Send + Sync {
     ) -> impl Future<Output = Result<u64, CoreError>> + Send;
 
     /// Replaces the secret of `client` with `new_secret`. The secret it had
-    /// becomes the previous one for `grace_period`, or is dropped when that is
-    /// `None`. The old value is read and the expiry computed under a row lock,
-    /// so two concurrent rotations never both keep the same one and a wait for
-    /// the lock never eats into the grace period.
+    /// becomes the previous one for the resolved grace period (clamped to
+    /// `min(now + grace, new_secret_expires_at, old_secret_expires_at)`, unless
+    /// it was already expired), or is dropped when grace is `None`. The realm
+    /// secret policy and client row are locked in order (`realm_settings`
+    /// `FOR SHARE` then `clients` `FOR UPDATE`) so concurrent policy updates
+    /// and rotations are serialized and authoritative.
     fn rotate_secret(
         &self,
         client: &Scoped<Client>,
         new_secret: String,
-        grace_period: Option<Duration>,
+        grace_period: SecretGracePeriod,
     ) -> impl Future<Output = Result<SecretRotation, CoreError>> + Send;
 
     /// Drops the previous secret of `client` while its grace period still
@@ -284,6 +286,35 @@ pub trait ClientRepository: Send + Sync {
         &self,
         now: DateTime<Utc>,
     ) -> impl Future<Output = Result<Vec<ExpiredClientSecret>, CoreError>> + Send;
+
+    /// Marks every confidential client whose current secret expired at or before
+    /// `now` and has not yet emitted an expiry event, returning each newly
+    /// recorded expiry so it is reported once.
+    fn expire_current_secrets(
+        &self,
+        now: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Vec<ExpiredClientSecret>, CoreError>> + Send;
+
+    /// Atomically marks a single client's expired current secret as reported
+    /// when `secret_expires_at <= now` and no expiry event has been recorded
+    /// yet. Returns `Some` only on the first call for that secret.
+    fn mark_current_secret_expired(
+        &self,
+        realm_id: RealmId,
+        client_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Option<ExpiredClientSecret>, CoreError>> + Send;
+
+    /// Rolls back `secret_expired_event_at` when emitting the corresponding
+    /// `client_secret_expired` audit event fails so a subsequent authentication
+    /// attempt or sweep can retry emitting the event instead of losing it
+    /// permanently.
+    fn unmark_current_secret_expired(
+        &self,
+        realm_id: RealmId,
+        client_id: Uuid,
+        marked_at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]

@@ -6040,7 +6040,7 @@ where
             .map_err(|_| CoreError::ClientAuthenticationFailed)?
             .into_inner();
 
-        let client_proof = authenticate_client(
+        let client_proof = match authenticate_client(
             self.client_assertion_verifier.as_ref(),
             &client,
             ClientPresentation {
@@ -6049,7 +6049,22 @@ where
             },
             ClientGrant::for_token_grant(&grant_type)?,
         )
-        .await?;
+        .await
+        {
+            Ok(proof) => proof,
+            Err(error) => {
+                if matches!(error, CoreError::ClientAuthenticationFailed) {
+                    crate::domain::authentication::client_authentication::record_expired_current_secret_if_due(
+                        self.client_repository.as_ref(),
+                        self.security_event_repository.as_ref(),
+                        &client,
+                        Utc::now(),
+                    )
+                    .await;
+                }
+                return Err(error);
+            }
+        };
         let admitted = CertificateRules::from(&scope)
             .check(CertificateUse::from(&client))
             .map_err(|violation| CoreError::UnauthorizedClient(violation.to_string()))
@@ -6775,7 +6790,7 @@ where
             .in_realm(&scope)?
             .into_inner();
 
-        authenticate_client(
+        if let Err(error) = authenticate_client(
             self.client_assertion_verifier.as_ref(),
             &client,
             ClientPresentation {
@@ -6784,7 +6799,19 @@ where
             },
             ClientGrant::Introspection,
         )
-        .await?;
+        .await
+        {
+            if matches!(error, CoreError::ClientAuthenticationFailed) {
+                crate::domain::authentication::client_authentication::record_expired_current_secret_if_due(
+                    self.client_repository.as_ref(),
+                    self.security_event_repository.as_ref(),
+                    &client,
+                    Utc::now(),
+                )
+                .await;
+            }
+            return Err(error);
+        }
         CertificateRules::from(&scope)
             .on_authentication()
             .check(CertificateUse::from(&client))
@@ -6893,7 +6920,7 @@ where
             .map_err(|_| CoreError::ClientAuthenticationFailed)?
             .into_inner();
 
-        authenticate_client(
+        if let Err(error) = authenticate_client(
             self.client_assertion_verifier.as_ref(),
             &client,
             ClientPresentation {
@@ -6902,7 +6929,19 @@ where
             },
             ClientGrant::Revocation,
         )
-        .await?;
+        .await
+        {
+            if matches!(error, CoreError::ClientAuthenticationFailed) {
+                crate::domain::authentication::client_authentication::record_expired_current_secret_if_due(
+                    self.client_repository.as_ref(),
+                    self.security_event_repository.as_ref(),
+                    &client,
+                    Utc::now(),
+                )
+                .await;
+            }
+            return Err(error);
+        }
 
         match PresentedRefreshToken::parse(&input.token) {
             Ok(PresentedRefreshToken::Opaque(opaque)) => {
@@ -8160,6 +8199,8 @@ mod tests {
             enabled: true,
             client_id: "app".to_string(),
             secret: Some(maskass::Masked::new("s3cr3t".to_string())),
+            secret_expires_at: None,
+            secret_lifetime_secs: None,
             previous_secret: None,
             realm_id,
             protocol: AuthProtocol::OpenIdConnect,

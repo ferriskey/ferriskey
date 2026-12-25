@@ -325,6 +325,9 @@ credentials:
     hide_label: Masquer le secret client
     forbidden: Vous avez besoin de la permission manage-clients pour révéler ce secret. Demandez l'accès à un administrateur du realm.
     failed: Le secret n'a pas pu être révélé. Veuillez réessayer.
+    expires: Expire le {{date}}
+    expired: Expiré le {{date}}. Renouvelez ce secret pour que le client puisse à nouveau s'authentifier.
+    never_expires: N'expire pas.
     rotation_hint: Le renouvellement remplace ce secret. Choisissez combien de temps l'actuel reste valide pour que chaque déploiement puisse basculer. Un nouveau renouvellement met fin immédiatement à l'ancien secret précédent.
   authentication:
     title: Authentification du client
@@ -378,9 +381,12 @@ credentials:
   rotate:
     action: Renouveler le secret
     title: Renouveler le secret client ?
-    description: Un nouveau secret est généré. Les applications qui utilisent encore l'actuel continuent de fonctionner pendant la période de grâce choisie, puis sont refusées.
+    description: Un nouveau secret est généré. Les applications qui utilisent encore l'actuel continuent de fonctionner pendant la période de grâce choisie (plafonnée par l'échéance du secret actuel et du nouveau lorsqu'une durée de vie s'applique), puis sont refusées.
     grace:
       label: Garder le secret actuel valide pendant
+      realm_default: Valeur par défaut du realm ({{duration}})
+      realm_default_none: Valeur par défaut du realm (remplacer immédiatement)
+      realm_default_loading: Valeur par défaut du realm
       none: Pas du tout, le remplacer maintenant
       one_hour: 1 heure
       one_day: 24 heures
@@ -391,6 +397,18 @@ credentials:
     cancel: Annuler
     toast:
       rotated: Secret client renouvelé.
+  lifetime:
+    label: Durée de vie du secret
+    description: Contrôle si et quand le secret de ce client expire.
+    mode:
+      inherit: Hériter de la politique du realm
+      never: N'expire jamais
+      custom: Durée personnalisée
+    inherit_hint_configured: Utilise la politique du realm ({{duration}}).
+    inherit_hint_none: Aucune politique de durée de vie des secrets n'est configurée pour ce realm.
+    inherit_hint_unavailable: Suit la politique de durée de vie des secrets du realm.
+    custom_placeholder: Durée personnalisée
+    custom_error: Doit être compris entre 1 seconde et 10 ans.
   previous:
     label: Ancien secret
     description: Toujours accepté jusqu'à son expiration. Il peut être révoqué avant.

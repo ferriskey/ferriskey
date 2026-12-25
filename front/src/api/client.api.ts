@@ -238,6 +238,9 @@ export const useUpdateClient = () => {
 
       toast.success(translate('common:toast.client.updated', { name: payload.data.name }))
       queryClient.setQueryData(keys, payload)
+      await queryClient.invalidateQueries({
+        queryKey: clientSecretKey(variables.path.realm_name, variables.path.client_id),
+      })
       queryClient.invalidateQueries({
         queryKey: keys,
       })
