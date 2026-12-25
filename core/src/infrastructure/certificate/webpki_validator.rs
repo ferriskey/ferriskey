@@ -1164,6 +1164,53 @@ pub(crate) mod tests {
         assert_eq!(sources.gets(), 11);
     }
 
+    #[tokio::test]
+    async fn issue_2195_many_small_lists_do_not_push_out_a_single_large_one() {
+        let large = new_authority("Large CA");
+        let crowded = new_authority("Crowded CA");
+        let sources = Sources::serving_crl(large.crl_revoking_others(200));
+        let cache = CrlCache::holding(3, usize::MAX);
+
+        load(&cache, &sources, &large.anchor, CRL_URL, 0).await;
+        sources.publish(Some(crowded.crl_of_december(&[])));
+        for minutes in 1..=5 {
+            let url = format!("http://crowded.example/{minutes}.crl");
+            load(&cache, &sources, &crowded.anchor, &url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 6);
+
+        load(&cache, &sources, &large.anchor, CRL_URL, 6).await;
+        assert_eq!(sources.gets(), 6);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_requests_already_waiting_share_a_list_that_is_not_kept() {
+        let authority = new_authority("Example CA");
+        let sources = Sources::serving_crl(authority.crl_of_december(&[]));
+        let held = Held::holding(&sources);
+        let cache = CrlCache::holding(256, 0);
+        let ask = || {
+            let clock = Clock::starting_at(mid_december());
+            cache.current(&held, &authority.anchor, CRL_URL, clock, |_| true)
+        };
+
+        let mut first = pin!(ask());
+        let mut second = pin!(ask());
+        let mut third = pin!(ask());
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
+        assert!(poll!(third.as_mut()).is_pending());
+        held.let_through(EVERY_FETCH);
+
+        assert!(first.await.is_some());
+        assert!(second.await.is_some());
+        assert!(third.await.is_some());
+        assert_eq!(sources.gets(), 1);
+
+        assert!(ask().await.is_some());
+        assert_eq!(sources.gets(), 2);
+    }
+
     #[test]
     fn issue_2195_the_heaviest_list_read_fits_the_cache() {
         let smallest_entry = 22;

@@ -7,7 +7,9 @@ use chrono::{DateTime, Duration, Utc};
 const RETRY_AFTER_SECONDS: i64 = 30;
 const MAX_REMEMBERED_FAILURES: usize = 10_000;
 
-pub(crate) type Turn = tokio::sync::Mutex<()>;
+/// Held by the request that fetches; what it leaves there reaches the requests
+/// that wait behind it and is dropped with the last of them.
+pub(crate) type Turn<V> = tokio::sync::Mutex<V>;
 
 #[derive(Debug)]
 pub(crate) struct Failures<K> {
@@ -59,11 +61,11 @@ impl<K: Eq + Hash + Clone> Failures<K> {
 }
 
 #[derive(Debug)]
-pub(crate) struct Turns<K> {
-    taken: Mutex<HashMap<K, Weak<Turn>>>,
+pub(crate) struct Turns<K, V = ()> {
+    taken: Mutex<HashMap<K, Weak<Turn<V>>>>,
 }
 
-impl<K> Default for Turns<K> {
+impl<K, V> Default for Turns<K, V> {
     fn default() -> Self {
         Self {
             taken: Mutex::new(HashMap::new()),
@@ -71,8 +73,8 @@ impl<K> Default for Turns<K> {
     }
 }
 
-impl<K: Eq + Hash + Clone> Turns<K> {
-    pub(crate) fn of(&self, source: &K) -> Arc<Turn> {
+impl<K: Eq + Hash + Clone, V: Default> Turns<K, V> {
+    pub(crate) fn of(&self, source: &K) -> Arc<Turn<V>> {
         let Ok(mut taken) = self.taken.lock() else {
             return Arc::default();
         };
@@ -81,7 +83,7 @@ impl<K: Eq + Hash + Clone> Turns<K> {
         }
 
         taken.retain(|_, turn| turn.strong_count() > 0);
-        let turn = Arc::<Turn>::default();
+        let turn = Arc::<Turn<V>>::default();
         taken.insert(source.clone(), Arc::downgrade(&turn));
         turn
     }

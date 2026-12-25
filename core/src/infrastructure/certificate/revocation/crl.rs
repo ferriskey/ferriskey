@@ -124,7 +124,7 @@ pub(crate) struct CrlCache {
     capacity: usize,
     budget: usize,
     failures: Failures<Published>,
-    fetches: Turns<Published>,
+    fetches: Turns<Published, Option<CachedCrl>>,
 }
 
 impl Default for CrlCache {
@@ -183,11 +183,9 @@ impl CrlCache {
         published: Published,
         candidate: Option<CachedCrl>,
         at: DateTime<Utc>,
-    ) -> Option<SharedCrl> {
+    ) -> Option<CachedCrl> {
         let Ok(mut entries) = self.entries.lock() else {
-            return candidate
-                .filter(|candidate| candidate.is_usable(at))
-                .map(|candidate| candidate.crl);
+            return candidate.filter(|candidate| candidate.is_usable(at));
         };
 
         let newest = candidate.filter(|candidate| {
@@ -196,17 +194,16 @@ impl CrlCache {
                 .is_none_or(|live| live.published_at <= candidate.published_at)
         });
         if let Some(newest) = newest {
-            let crl = Arc::clone(&newest.crl);
-            entries.insert(published, newest);
+            entries.insert(published, newest.clone());
             self.trim(&mut entries, at);
-            return Some(crl);
+            return Some(newest);
         }
 
         self.failures.remember(published.clone(), at);
         entries
             .get(&published)
             .filter(|live| live.is_usable(at))
-            .map(|live| Arc::clone(&live.crl))
+            .cloned()
     }
 
     pub(crate) async fn current<H, P>(
@@ -232,13 +229,17 @@ impl CrlCache {
         };
 
         let turn = self.fetches.of(&published);
-        let _alone = match (turn.try_lock(), in_force) {
+        let mut handed_over = match (turn.try_lock(), in_force) {
             (Ok(alone), _) => alone,
             (Err(_), Some(crl)) => return Some(crl),
             (Err(_), None) => turn.lock().await,
         };
-        if let Observed::Settled(crl) = self.observed(&published, clock.now()) {
+        let now = clock.now();
+        if let Observed::Settled(crl) = self.observed(&published, now) {
             return crl;
+        }
+        if let Some(fetched) = handed_over.as_ref().filter(|crl| crl.is_fresh(now)) {
+            return Some(Arc::clone(&fetched.crl));
         }
 
         let fetched = transport.get(url, MAX_CRL_BYTES).await;
@@ -259,6 +260,7 @@ impl CrlCache {
             }
         };
 
-        self.settle(published, candidate, now)
+        *handed_over = self.settle(published, candidate, now);
+        handed_over.as_ref().map(|served| Arc::clone(&served.crl))
     }
 }
