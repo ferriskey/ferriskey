@@ -979,6 +979,98 @@ fn revoked_session_is_an_invalid_grant(error: CoreError) -> CoreError {
     }
 }
 
+/// The live session `claimed_sid` names, if it names one.
+async fn find_session_binding<S: UserSessionRepository>(
+    user_session_repository: &S,
+    claimed_sid: Option<Uuid>,
+    realm_id: RealmId,
+) -> Result<Option<UserSession>, CoreError> {
+    let session = match claimed_sid {
+        Some(sid) => user_session_repository
+            .find_by_id(sid)
+            .await
+            .map_err(|e| {
+                warn!(session_id = %sid, error = ?e, "Failed to load the session backing a token");
+                CoreError::InternalServerError
+            })?
+            .map(Unscoped::across_realms),
+        None => None,
+    };
+
+    validate_session_binding(claimed_sid, session.as_ref(), realm_id, Utc::now())?;
+
+    Ok(session)
+}
+
+async fn revoke_family_then<R: RefreshTokenRepository>(
+    refresh_token_repository: &R,
+    family_id: Uuid,
+    error: CoreError,
+) -> CoreError {
+    match refresh_token_repository.revoke_family(family_id).await {
+        Ok(()) => error,
+        Err(_) => CoreError::InternalServerError,
+    }
+}
+
+/// Why an opaque refresh token could not be consumed.
+///
+/// A token is a reuse only while its session lives: the first refresh after the session ended
+/// already spent it, so the next ones keep the session's answer. A token of another client or
+/// realm is merely invalid, which tells its bearer nothing and leaves the family alone.
+async fn refusal_for_unconsumed_refresh_token<R, S>(
+    refresh_token_repository: &R,
+    user_session_repository: &S,
+    hash: RefreshTokenHash,
+    binding: &RefreshBinding,
+    client_id: &str,
+    realm: &RealmScope,
+) -> CoreError
+where
+    R: RefreshTokenRepository,
+    S: UserSessionRepository,
+{
+    let invalid = || CoreError::InvalidGrant("The refresh token is invalid.".to_string());
+
+    let stored = match refresh_token_repository
+        .get_by_hash_in_realm(hash, realm.id().into())
+        .await
+    {
+        Ok(Some(stored)) => stored,
+        Ok(None) => return invalid(),
+        Err(_) => return CoreError::InternalServerError,
+    };
+
+    if stored.status.is_active() || stored.client_id.as_deref() != Some(client_id) {
+        return invalid();
+    }
+
+    if let Err(error) = ensure_refresh_binding(stored.certificate_thumbprint.as_deref(), binding) {
+        return error;
+    }
+
+    if refresh_token_repository
+        .revoke_family(stored.family_id)
+        .await
+        .is_err()
+    {
+        return CoreError::InternalServerError;
+    }
+
+    match find_session_binding(user_session_repository, stored.session_id, realm.id()).await {
+        Ok(_) => {
+            warn!(
+                family_id = %stored.family_id,
+                status = stored.status.as_str(),
+                "refresh token reuse detected — revoking family"
+            );
+            CoreError::InvalidGrant("This refresh token has already been used.".to_string())
+        }
+        Err(error @ CoreError::SessionRevoked) => revoked_session_is_an_invalid_grant(error),
+        Err(error) => error,
+    }
+}
+
 /// Re-derive the required actions that gate the token-refresh path (FK-003).
 ///
 /// `ConfigureOtp` is *computed*, never written to `user_required_actions`: the
@@ -2962,22 +3054,7 @@ where
         claimed_sid: Option<Uuid>,
         realm_id: RealmId,
     ) -> Result<Option<UserSession>, CoreError> {
-        let session = match claimed_sid {
-            Some(sid) => self
-                .user_session_repository
-                .find_by_id(sid)
-                .await
-                .map_err(|e| {
-                    warn!(session_id = %sid, error = ?e, "Failed to load the session backing a token");
-                    CoreError::InternalServerError
-                })?
-                .map(Unscoped::across_realms),
-            None => None,
-        };
-
-        validate_session_binding(claimed_sid, session.as_ref(), realm_id, Utc::now())?;
-
-        Ok(session)
+        find_session_binding(self.user_session_repository.as_ref(), claimed_sid, realm_id).await
     }
 
     #[instrument(skip(self, token))]
@@ -4088,40 +4165,7 @@ where
     }
 
     async fn revoke_family_then(&self, family_id: Uuid, error: CoreError) -> CoreError {
-        match self.refresh_token_repository.revoke_family(family_id).await {
-            Ok(()) => error,
-            Err(_) => CoreError::InternalServerError,
-        }
-    }
-
-    async fn refusal_for_unconsumed_refresh_token(
-        &self,
-        hash: RefreshTokenHash,
-        binding: &RefreshBinding,
-    ) -> CoreError {
-        match self.refresh_token_repository.get_by_hash(hash).await {
-            Ok(Some(stored)) if !binding.allows(stored.certificate_thumbprint.as_deref()) => {
-                CoreError::InvalidGrant(
-                    "This refresh token is bound to another certificate.".to_string(),
-                )
-            }
-            Ok(Some(stored)) if !stored.status.is_active() => {
-                warn!(
-                    family_id = %stored.family_id,
-                    status = stored.status.as_str(),
-                    "refresh token reuse detected — revoking family"
-                );
-                self.revoke_family_then(
-                    stored.family_id,
-                    CoreError::InvalidGrant(
-                        "This refresh token has already been used.".to_string(),
-                    ),
-                )
-                .await
-            }
-            Ok(_) => CoreError::InvalidGrant("The refresh token is invalid.".to_string()),
-            Err(_) => CoreError::InternalServerError,
-        }
+        revoke_family_then(self.refresh_token_repository.as_ref(), family_id, error).await
     }
 
     async fn refresh_with_opaque_token(
@@ -4175,9 +4219,15 @@ where
             successor,
         } = outcome
         else {
-            return Err(self
-                .refusal_for_unconsumed_refresh_token(hash, &binding)
-                .await);
+            return Err(refusal_for_unconsumed_refresh_token(
+                self.refresh_token_repository.as_ref(),
+                self.user_session_repository.as_ref(),
+                hash,
+                &binding,
+                &params.client_id,
+                &params.realm,
+            )
+            .await);
         };
         let family_id = consumed.family_id;
 
@@ -9863,6 +9913,345 @@ mod refresh_trace_tests {
                 .expect("fields")
                 .contains_key("session_id")
         );
+    }
+}
+
+#[cfg(test)]
+mod unconsumed_refresh_token_tests {
+    use std::fmt::Debug;
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Metadata, Subscriber};
+
+    use super::*;
+    use crate::domain::common::services::tests::create_test_realm;
+    use crate::domain::jwt::entities::{RefreshToken, RefreshTokenStatus};
+    use crate::domain::jwt::ports::MockRefreshTokenRepository;
+    use crate::domain::session::ports::MockUserSessionRepository;
+
+    const CLIENT: &str = "web";
+    const INVALID: &str = "The refresh token is invalid.";
+    const REUSED: &str = "This refresh token has already been used.";
+    const SESSION_ENDED: &str =
+        "The session backing this refresh token has been revoked or has expired.";
+    const REUSE_WARNING: &str = "refresh token reuse detected — revoking family";
+
+    #[derive(Clone, Default)]
+    struct Messages(Arc<Mutex<Vec<String>>>);
+
+    impl Messages {
+        fn report_a_reuse(&self) -> bool {
+            self.0
+                .lock()
+                .expect("messages")
+                .iter()
+                .any(|message| message == REUSE_WARNING)
+        }
+    }
+
+    impl Visit for Messages {
+        fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+            if field.name() == "message" {
+                self.0.lock().expect("messages").push(format!("{value:?}"));
+            }
+        }
+    }
+
+    impl Subscriber for Messages {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            event.record(&mut self.clone());
+        }
+
+        fn enter(&self, _: &Id) {}
+
+        fn exit(&self, _: &Id) {}
+    }
+
+    fn scope() -> RealmScope {
+        let mut realm = create_test_realm();
+        realm.id = RealmId::new(Uuid::new_v4());
+        RealmScope::from_realm(realm)
+    }
+
+    fn stored(status: RefreshTokenStatus, session_id: Option<Uuid>) -> RefreshToken {
+        RefreshToken {
+            id: Uuid::new_v4(),
+            jti: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            revoked: status == RefreshTokenStatus::Revoked,
+            expires_at: Some(Utc::now() + Duration::hours(1)),
+            created_at: Utc::now(),
+            family_id: Uuid::new_v4(),
+            status,
+            replaced_by: None,
+            rotated_at: None,
+            resource: None,
+            session_id,
+            client_id: Some(CLIENT.to_string()),
+            scope: None,
+            certificate_thumbprint: None,
+        }
+    }
+
+    fn session(realm: &RealmScope, expires_at: DateTime<Utc>) -> UserSession {
+        UserSession {
+            id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            realm_id: realm.id().into(),
+            user_agent: None,
+            ip_address: None,
+            created_at: Utc::now(),
+            expires_at,
+            last_seen_at: None,
+            soft_expiry_duration: None,
+            sso_token_hash: None,
+            persistent: false,
+            authenticated_at: Utc::now(),
+            device_session_id: None,
+            authentication_factors: Vec::new(),
+        }
+    }
+
+    /// A refresh of a token `consume_and_rotate` did not take. The owner's realm is the one the
+    /// token's user belongs to, and `revocations` how many times the family must be revoked.
+    struct Refresh {
+        token: RefreshToken,
+        owner_realm: RealmId,
+        session: Result<Option<UserSession>, SessionError>,
+        client_id: &'static str,
+        binding: RefreshBinding,
+        revocations: usize,
+    }
+
+    impl Refresh {
+        fn of(token: RefreshToken, realm: &RealmScope) -> Self {
+            Self {
+                token,
+                owner_realm: realm.id(),
+                session: Ok(None),
+                client_id: CLIENT,
+                binding: RefreshBinding::Unchecked,
+                revocations: 0,
+            }
+        }
+
+        async fn refused_in(self, realm: &RealmScope) -> (CoreError, bool) {
+            let family_id = self.token.family_id;
+            let mut tokens = MockRefreshTokenRepository::new();
+            tokens
+                .expect_revoke_family()
+                .withf(move |revoked| *revoked == family_id)
+                .times(self.revocations)
+                .returning(|_| Box::pin(async { Ok(()) }));
+            let owner_realm: Uuid = self.owner_realm.into();
+            let token = self.token;
+            tokens
+                .expect_get_by_hash_in_realm()
+                .return_once(move |_, queried_realm| {
+                    Box::pin(async move { Ok((queried_realm == owner_realm).then_some(token)) })
+                });
+
+            let session = self.session;
+            let mut sessions = MockUserSessionRepository::new();
+            sessions.expect_find_by_id().return_once(move |_| {
+                Box::pin(async move { session.map(|s| s.map(Unscoped::new)) })
+            });
+
+            let messages = Messages::default();
+            let _guard = tracing::subscriber::set_default(messages.clone());
+            let refusal = refusal_for_unconsumed_refresh_token(
+                &tokens,
+                &sessions,
+                RefreshTokenHash([7; 32]),
+                &self.binding,
+                self.client_id,
+                realm,
+            )
+            .await;
+
+            (refusal, messages.report_a_reuse())
+        }
+    }
+
+    fn assert_invalid_grant(refusal: &CoreError, expected: &str) {
+        assert!(
+            matches!(refusal, CoreError::InvalidGrant(description) if description == expected),
+            "expected invalid_grant {expected:?}, got {refusal:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_spent_token_of_an_expired_session_keeps_the_session_answer() {
+        for status in [RefreshTokenStatus::Rotated, RefreshTokenStatus::Revoked] {
+            let realm = scope();
+            let expired = session(&realm, Utc::now() - Duration::minutes(1));
+
+            let (refusal, reuse) = Refresh {
+                session: Ok(Some(expired.clone())),
+                revocations: 1,
+                ..Refresh::of(stored(status, Some(expired.id)), &realm)
+            }
+            .refused_in(&realm)
+            .await;
+
+            assert_invalid_grant(&refusal, SESSION_ENDED);
+            assert!(!reuse, "an expired session is not a reuse");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_spent_token_of_a_revoked_session_keeps_the_session_answer() {
+        let realm = scope();
+        let token = stored(RefreshTokenStatus::Revoked, Some(Uuid::new_v4()));
+
+        let (refusal, reuse) = Refresh {
+            revocations: 1,
+            ..Refresh::of(token, &realm)
+        }
+        .refused_in(&realm)
+        .await;
+
+        assert_invalid_grant(&refusal, SESSION_ENDED);
+        assert!(!reuse, "a revoked session is not a reuse");
+    }
+
+    #[tokio::test]
+    async fn a_replay_on_a_live_session_is_a_reuse_and_revokes_the_family() {
+        for status in [RefreshTokenStatus::Rotated, RefreshTokenStatus::Revoked] {
+            let realm = scope();
+            let live = session(&realm, Utc::now() + Duration::hours(1));
+
+            let (refusal, reuse) = Refresh {
+                session: Ok(Some(live.clone())),
+                revocations: 1,
+                ..Refresh::of(stored(status, Some(live.id)), &realm)
+            }
+            .refused_in(&realm)
+            .await;
+
+            assert_invalid_grant(&refusal, REUSED);
+            assert!(reuse, "a replay on a live session is reported");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replay_of_a_token_without_a_session_is_a_reuse() {
+        let realm = scope();
+
+        let (refusal, reuse) = Refresh {
+            revocations: 1,
+            ..Refresh::of(stored(RefreshTokenStatus::Rotated, None), &realm)
+        }
+        .refused_in(&realm)
+        .await;
+
+        assert_invalid_grant(&refusal, REUSED);
+        assert!(reuse, "a replay without a session is reported");
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_lookup_is_an_internal_error_and_not_a_reuse() {
+        let realm = scope();
+        let token = stored(RefreshTokenStatus::Rotated, Some(Uuid::new_v4()));
+
+        let (refusal, reuse) = Refresh {
+            session: Err(SessionError::Invalid),
+            revocations: 1,
+            ..Refresh::of(token, &realm)
+        }
+        .refused_in(&realm)
+        .await;
+
+        assert!(
+            matches!(refusal, CoreError::InternalServerError),
+            "{refusal:?}"
+        );
+        assert!(!reuse, "a failed lookup proves no reuse");
+    }
+
+    #[tokio::test]
+    async fn a_spent_token_of_another_client_is_only_invalid() {
+        for session_expires_in in [Duration::hours(1), Duration::minutes(-1)] {
+            let realm = scope();
+            let session = session(&realm, Utc::now() + session_expires_in);
+            let token = stored(RefreshTokenStatus::Rotated, Some(session.id));
+
+            let (refusal, reuse) = Refresh {
+                session: Ok(Some(session)),
+                client_id: "other",
+                ..Refresh::of(token, &realm)
+            }
+            .refused_in(&realm)
+            .await;
+
+            assert_invalid_grant(&refusal, INVALID);
+            assert!(!reuse, "another client cannot report a reuse");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_spent_token_of_another_realm_is_only_invalid() {
+        for session_expires_in in [Duration::hours(1), Duration::minutes(-1)] {
+            let owner = scope();
+            let session = session(&owner, Utc::now() + session_expires_in);
+            let token = stored(RefreshTokenStatus::Rotated, Some(session.id));
+
+            let (refusal, reuse) = Refresh {
+                session: Ok(Some(session)),
+                ..Refresh::of(token, &owner)
+            }
+            .refused_in(&scope())
+            .await;
+
+            assert_invalid_grant(&refusal, INVALID);
+            assert!(!reuse, "another realm cannot report a reuse");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_bound_to_another_certificate_is_refused_before_its_session_is_read() {
+        let realm = scope();
+        let mut token = stored(RefreshTokenStatus::Rotated, Some(Uuid::new_v4()));
+        token.certificate_thumbprint = Some("owner".to_string());
+
+        let (refusal, reuse) = Refresh {
+            binding: RefreshBinding::Presented(Some("thief".to_string())),
+            ..Refresh::of(token, &realm)
+        }
+        .refused_in(&realm)
+        .await;
+
+        assert_invalid_grant(
+            &refusal,
+            "This refresh token is bound to another certificate.",
+        );
+        assert!(!reuse);
+    }
+
+    #[tokio::test]
+    async fn an_active_token_that_was_not_consumed_is_only_invalid() {
+        let realm = scope();
+
+        let (refusal, reuse) = Refresh::of(stored(RefreshTokenStatus::Active, None), &realm)
+            .refused_in(&realm)
+            .await;
+
+        assert_invalid_grant(&refusal, INVALID);
+        assert!(!reuse);
     }
 }
 
