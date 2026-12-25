@@ -475,14 +475,27 @@ fn spec_2130_update_sets_changes_and_clears_the_settings() {
         assert_eq!(changed.status_code(), 200, "{}", changed.text());
         let changed = changed.json::<Value>();
         assert_eq!(changed["crl_url"], "http://other.example/ca.crl");
-        assert!(changed["ocsp_url"].is_null());
-        assert_eq!(changed["accept_unknown_revocation_status"], false);
+        assert_eq!(changed["ocsp_url"], "https://ocsp.example/");
+        assert_eq!(changed["accept_unknown_revocation_status"], true);
 
-        let cleared = amend(app, &server, &admin, &id, json!({"name": renamed})).await;
+        let cleared = amend(
+            app,
+            &server,
+            &admin,
+            &id,
+            json!({
+                "name": renamed,
+                "crl_url": null,
+                "ocsp_url": null,
+                "accept_unknown_revocation_status": false,
+            }),
+        )
+        .await;
         assert_eq!(cleared.status_code(), 200, "{}", cleared.text());
         let cleared = cleared.json::<Value>();
         assert!(cleared["crl_url"].is_null());
         assert!(cleared["ocsp_url"].is_null());
+        assert_eq!(cleared["accept_unknown_revocation_status"], false);
 
         let fetched = server
             .get(&anchor(app, &id))

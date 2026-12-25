@@ -661,3 +661,46 @@ fn spec_2133_4_the_rules_reach_every_endpoint_a_client_authenticates_at_but_revo
         );
     });
 }
+
+async fn recorded_rule_changes(app: &TestApp) -> Vec<Value> {
+    sqlx::query_scalar(
+        "SELECT details FROM security_events \
+         WHERE realm_id = $1 AND event_type = 'realm_config_changed' ORDER BY created_at",
+    )
+    .bind(app.realm_id)
+    .fetch_all(&app.pool)
+    .await
+    .expect("security events of the realm")
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn issue_2196_changing_a_rule_records_a_security_event() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let already_there = recorded_rule_changes(app).await.len();
+
+        for body in [
+            json!({ BOUND_TOKENS: true }),
+            json!({ BOUND_TOKENS: true }),
+            json!({ "remember_me_enabled": true }),
+            json!({ BOUND_TOKENS: false }),
+        ] {
+            let updated = update(app, &server, &admin, body).await;
+            assert_eq!(updated.status_code(), 200, "{}", updated.text());
+        }
+
+        let recorded = recorded_rule_changes(app).await.split_off(already_there);
+        let rules = |bound: bool| json!({ AUTHENTICATION: false, BOUND_TOKENS: bound });
+        assert_eq!(
+            recorded,
+            [
+                json!({ "before": rules(false), "after": rules(true) }),
+                json!({ "before": rules(true), "after": rules(false) }),
+            ]
+        );
+    });
+}

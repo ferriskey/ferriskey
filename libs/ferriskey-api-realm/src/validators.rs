@@ -433,12 +433,17 @@ pub struct CreateTrustAnchorValidator {
 pub struct UpdateTrustAnchorValidator {
     #[validate(length(min = 1, max = 255, message = "name must be 1 to 255 characters"))]
     pub name: String,
+    /// Absent keeps the current address, `null` removes it.
     #[validate(length(max = 2048, message = "crl_url must be at most 2048 characters"))]
-    #[serde(default)]
-    pub crl_url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<String>)]
+    pub crl_url: Option<Option<String>>,
+    /// Absent keeps the current address, `null` removes it.
     #[validate(length(max = 2048, message = "ocsp_url must be at most 2048 characters"))]
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<String>)]
+    pub ocsp_url: Option<Option<String>>,
+    /// Absent keeps the current value.
     #[serde(default)]
-    pub ocsp_url: Option<String>,
-    #[serde(default)]
-    pub accept_unknown_revocation_status: bool,
+    pub accept_unknown_revocation_status: Option<bool>,
 }

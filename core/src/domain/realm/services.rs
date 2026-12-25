@@ -36,6 +36,7 @@ use crate::domain::{
         ports::RoleRepository,
         value_objects::CreateRoleRequest,
     },
+    seawatch::{EventStatus, SecurityEvent, SecurityEventRepository, SecurityEventType},
     user::ports::{UserRepository, UserRoleRepository},
     webhook::{
         entities::{webhook_payload::WebhookPayload, webhook_trigger::WebhookTrigger},
@@ -46,8 +47,12 @@ use ferriskey_aegis::ports::{
     ClientScopeMappingRepository, ClientScopeRepository, ProtocolMapperRepository,
 };
 use ferriskey_aegis::value_objects::{CreateClientScopeRequest, CreateProtocolMapperRequest};
+use ferriskey_domain::client::certificate_rules::CertificateRules;
 use serde_json::json;
-use tracing::instrument;
+use tracing::{error, instrument};
+use uuid::Uuid;
+
+const REALM_TARGET: &str = "realm";
 
 fn accessible_realm_ids(realms: &[Realm], user_roles: &[Role]) -> Vec<RealmId> {
     realms
@@ -75,7 +80,7 @@ fn accessible_realm_ids(realms: &[Realm], user_roles: &[Role]) -> Vec<RealmId> {
 }
 
 #[derive(Clone, Debug)]
-pub struct RealmServiceImpl<R, U, C, UR, RO, W, I, CS, PM, CSM, RU>
+pub struct RealmServiceImpl<R, U, C, UR, RO, W, I, CS, PM, CSM, RU, SE>
 where
     R: RealmRepository,
     U: UserRepository,
@@ -88,6 +93,7 @@ where
     PM: ProtocolMapperRepository,
     CSM: ClientScopeMappingRepository,
     RU: RedirectUriRepository,
+    SE: SecurityEventRepository,
 {
     pub(crate) realm_repository: Arc<R>,
     pub(crate) user_repository: Arc<U>,
@@ -100,6 +106,7 @@ where
     pub(crate) protocol_mapper_repository: Arc<PM>,
     pub(crate) client_scope_mapping_repository: Arc<CSM>,
     pub(crate) redirect_uri_repository: Arc<RU>,
+    pub(crate) security_event_repository: Arc<SE>,
 
     pub(crate) policy: Arc<FerriskeyPolicy<U, C, UR>>,
 
@@ -107,8 +114,8 @@ where
     pub(crate) webapp_url: String,
 }
 
-impl<R, U, C, UR, RO, W, I, CS, PM, CSM, RU>
-    RealmServiceImpl<R, U, C, UR, RO, W, I, CS, PM, CSM, RU>
+impl<R, U, C, UR, RO, W, I, CS, PM, CSM, RU, SE>
+    RealmServiceImpl<R, U, C, UR, RO, W, I, CS, PM, CSM, RU, SE>
 where
     R: RealmRepository,
     U: UserRepository,
@@ -121,6 +128,7 @@ where
     PM: ProtocolMapperRepository,
     CSM: ClientScopeMappingRepository,
     RU: RedirectUriRepository,
+    SE: SecurityEventRepository,
 {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -135,6 +143,7 @@ where
         protocol_mapper_repository: Arc<PM>,
         client_scope_mapping_repository: Arc<CSM>,
         redirect_uri_repository: Arc<RU>,
+        security_event_repository: Arc<SE>,
         policy: Arc<FerriskeyPolicy<U, C, UR>>,
         webapp_url: String,
     ) -> Self {
@@ -151,7 +160,37 @@ where
             protocol_mapper_repository,
             client_scope_mapping_repository,
             redirect_uri_repository,
+            security_event_repository,
             policy,
+        }
+    }
+
+    async fn record_certificate_rules(
+        &self,
+        identity: &Identity,
+        realm_id: RealmId,
+        (before, after): (CertificateRules, CertificateRules),
+    ) {
+        if before == after {
+            return;
+        }
+        let details = |rules: CertificateRules| {
+            json!({
+                "require_client_certificate_authentication": rules.certificate_authentication,
+                "require_certificate_bound_access_tokens": rules.bound_access_tokens,
+            })
+        };
+        let event = SecurityEvent::new(
+            realm_id,
+            SecurityEventType::RealmConfigChanged,
+            EventStatus::Success,
+            identity.id(),
+        )
+        .with_target(REALM_TARGET.to_string(), realm_id.into(), None)
+        .with_details(json!({ "before": details(before), "after": details(after) }));
+
+        if let Err(error) = self.security_event_repository.store_event(event).await {
+            error!(realm.id = %Uuid::from(realm_id), %error, "could not record a certificate rule change");
         }
     }
 
@@ -329,8 +368,8 @@ where
     }
 }
 
-impl<R, U, C, UR, RO, W, I, CS, PM, CSM, RU> RealmService
-    for RealmServiceImpl<R, U, C, UR, RO, W, I, CS, PM, CSM, RU>
+impl<R, U, C, UR, RO, W, I, CS, PM, CSM, RU, SE> RealmService
+    for RealmServiceImpl<R, U, C, UR, RO, W, I, CS, PM, CSM, RU, SE>
 where
     R: RealmRepository,
     C: ClientRepository,
@@ -343,6 +382,7 @@ where
     PM: ProtocolMapperRepository,
     CSM: ClientScopeMappingRepository,
     RU: RedirectUriRepository,
+    SE: SecurityEventRepository,
 {
     #[instrument(
         skip(self, identity, input),
@@ -901,6 +941,18 @@ where
                 input.acr_loa_map,
             )
             .await?;
+        self.record_certificate_rules(
+            &identity,
+            scope.id(),
+            (
+                scope
+                    .settings()
+                    .map(CertificateRules::from)
+                    .unwrap_or_default(),
+                CertificateRules::from(&realm_setting),
+            ),
+        )
+        .await;
 
         self.webhook_repository
             .notify(
@@ -1135,6 +1187,7 @@ mod tests {
             ports::MockRealmRepository,
         },
         role::ports::MockRoleRepository,
+        seawatch::ports::MockSecurityEventRepository,
         user::ports::{MockUserRepository, MockUserRoleRepository},
         webhook::ports::MockWebhookRepository,
     };
@@ -1152,6 +1205,7 @@ mod tests {
         protocol_mapper_repo: Arc<MockProtocolMapperRepository>,
         client_scope_mapping_repo: Arc<MockClientScopeMappingRepository>,
         redirect_uri_repo: Arc<MockRedirectUriRepository>,
+        security_event_repo: Arc<MockSecurityEventRepository>,
     }
 
     impl RealmServiceTestBuilder {
@@ -1167,6 +1221,7 @@ mod tests {
             let protocol_mapper_repo = Arc::new(MockProtocolMapperRepository::new());
             let client_scope_mapping_repo = Arc::new(MockClientScopeMappingRepository::new());
             let redirect_uri_repo = Arc::new(MockRedirectUriRepository::new());
+            let security_event_repo = Arc::new(MockSecurityEventRepository::new());
 
             Self {
                 realm_repo,
@@ -1180,6 +1235,7 @@ mod tests {
                 protocol_mapper_repo,
                 client_scope_mapping_repo,
                 redirect_uri_repo,
+                security_event_repo,
             }
         }
 
@@ -1675,6 +1731,7 @@ mod tests {
             MockProtocolMapperRepository,
             MockClientScopeMappingRepository,
             MockRedirectUriRepository,
+            MockSecurityEventRepository,
         > {
             let policy = Arc::new(FerriskeyPolicy::new(
                 self.user_repo.clone(),
@@ -1693,9 +1750,44 @@ mod tests {
                 self.protocol_mapper_repo,
                 self.client_scope_mapping_repo,
                 self.redirect_uri_repo,
+                self.security_event_repo,
                 policy,
                 "https://console.example".to_string(),
             )
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2196_a_certificate_rule_is_recorded_only_when_it_changes() {
+        let realm = create_test_realm_with_name("acme");
+        let identity = create_test_user_identity_with_realm(&realm);
+        let realm_id = realm.id;
+        let off = CertificateRules::default();
+        let on = CertificateRules {
+            certificate_authentication: true,
+            ..off
+        };
+        let mut builder = RealmServiceTestBuilder::new();
+        Arc::get_mut(&mut builder.security_event_repo)
+            .expect("unshared")
+            .expect_store_event()
+            .withf(move |event| {
+                let changed = event.details.as_ref().is_some_and(|details| {
+                    let rule = "require_client_certificate_authentication";
+                    details["before"][rule] == false && details["after"][rule] == true
+                });
+                event.event_type == SecurityEventType::RealmConfigChanged
+                    && event.realm_id == realm_id
+                    && changed
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+        let service = builder.build();
+
+        for rules in [(off, off), (off, on), (on, on)] {
+            service
+                .record_certificate_rules(&identity, realm_id, rules)
+                .await;
         }
     }
 

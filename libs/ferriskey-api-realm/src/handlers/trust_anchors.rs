@@ -9,8 +9,9 @@ use ferriskey_api_core::api_entities::{
 use ferriskey_api_core::app_state::AppState;
 use ferriskey_core::domain::authentication::value_objects::Identity;
 use ferriskey_core::domain::certificate::{
-    CreateTrustAnchorInput, RevocationSettings, TrustAnchor, TrustAnchorReference,
-    TrustAnchorService, UnknownRevocationStatus, UpdateTrustAnchorInput, certificate_pem,
+    CreateTrustAnchorInput, RevocationChange, RevocationSettings, TrustAnchor,
+    TrustAnchorReference, TrustAnchorService, UnknownRevocationStatus, UpdateTrustAnchorInput,
+    certificate_pem,
 };
 use ferriskey_core::domain::common::entities::app_errors::CoreError;
 use serde::{Deserialize, Serialize};
@@ -39,19 +40,10 @@ pub struct TrustAnchorResponse {
     pub accept_unknown_revocation_status: bool,
 }
 
-fn revocation_of(
-    crl_url: Option<String>,
-    ocsp_url: Option<String>,
-    accept_unknown: bool,
-) -> RevocationSettings {
-    RevocationSettings {
-        crl_url,
-        ocsp_url,
-        unknown_status: if accept_unknown {
-            UnknownRevocationStatus::Accept
-        } else {
-            UnknownRevocationStatus::Refuse
-        },
+fn unknown_status(accept: bool) -> UnknownRevocationStatus {
+    match accept {
+        true => UnknownRevocationStatus::Accept,
+        false => UnknownRevocationStatus::Refuse,
     }
 }
 
@@ -100,7 +92,7 @@ pub struct DeleteTrustAnchorResponse {
     path = "/{realm_name}/trust-anchors",
     tag = "realm",
     summary = "List the trust anchors of a realm",
-    description = "Lists the CA certificates the realm trusts to issue client certificates, oldest first.",
+    description = "Lists the CA certificates the realm trusts to issue client certificates, oldest first. The query string of a revocation address is left out for a caller who cannot manage the realm.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
     ),
@@ -160,11 +152,11 @@ pub async fn create_trust_anchor(
                 realm_name,
                 name: payload.name,
                 certificate_pem: payload.certificate_pem,
-                revocation: revocation_of(
-                    payload.crl_url,
-                    payload.ocsp_url,
-                    payload.accept_unknown_revocation_status,
-                ),
+                revocation: RevocationSettings {
+                    crl_url: payload.crl_url,
+                    ocsp_url: payload.ocsp_url,
+                    unknown_status: unknown_status(payload.accept_unknown_revocation_status),
+                },
             },
         )
         .await
@@ -237,7 +229,7 @@ pub async fn delete_trust_anchor(
     path = "/{realm_name}/trust-anchors/{id}",
     tag = "realm",
     summary = "Update a trust anchor",
-    description = "Renames a trust anchor and replaces its revocation settings. The certificate cannot be changed. A missing crl_url or ocsp_url removes that source; without any source revocation is not checked. When the status cannot be read the certificate is refused unless accept_unknown_revocation_status is true.",
+    description = "Renames a trust anchor and changes its revocation settings. The certificate cannot be changed. A missing setting keeps its value; a null crl_url or ocsp_url removes that source, and without any source revocation is not checked. When the status cannot be read the certificate is refused unless accept_unknown_revocation_status is true.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
         ("id" = Uuid, Path, description = "Trust anchor id"),
@@ -266,11 +258,11 @@ pub async fn update_trust_anchor(
             UpdateTrustAnchorInput {
                 reference: TrustAnchorReference { realm_name, id },
                 name: payload.name,
-                revocation: revocation_of(
-                    payload.crl_url,
-                    payload.ocsp_url,
-                    payload.accept_unknown_revocation_status,
-                ),
+                revocation: RevocationChange {
+                    crl_url: payload.crl_url,
+                    ocsp_url: payload.ocsp_url,
+                    unknown_status: payload.accept_unknown_revocation_status.map(unknown_status),
+                },
             },
         )
         .await

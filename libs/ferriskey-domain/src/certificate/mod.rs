@@ -14,8 +14,8 @@ pub use subject::{CertificateSubject, InvalidCertificateSubject, SubjectPattern}
 pub use trust_anchor::{
     CertificateTrustError, CertificateTrustValidator, CreateTrustAnchorInput,
     InvalidRevocationSettings, MAX_REVOCATION_URL_LENGTH, MAX_TRUST_ANCHORS_PER_REALM,
-    RevocationSettings, TrustAnchor, TrustAnchorReference, TrustAnchorRepository,
-    TrustAnchorService, UnknownRevocationStatus, UpdateTrustAnchorInput,
+    RevocationChange, RevocationSettings, TrustAnchor, TrustAnchorReference, TrustAnchorRepository,
+    TrustAnchorService, UnknownRevocationStatus, UpdateTrustAnchorInput, without_query,
 };
 
 const THUMBPRINT_LENGTH: usize = 43;

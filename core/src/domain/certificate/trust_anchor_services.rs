@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, SubsecRound, Utc};
 use serde_json::json;
-use tracing::instrument;
+use tracing::{error, instrument};
 
 use crate::domain::authentication::value_objects::Identity;
 use crate::domain::certificate::{
@@ -83,8 +83,10 @@ where
         identity: &Identity,
         event_type: SecurityEventType,
         anchor: &TrustAnchor,
-    ) -> Result<(), CoreError> {
-        self.security_event_repository
+    ) {
+        let revocation = anchor.revocation.without_queries();
+        let recorded = self
+            .security_event_repository
             .store_event(
                 SecurityEvent::new(
                     anchor.realm_id,
@@ -97,13 +99,37 @@ where
                     "name": anchor.name,
                     "subject": anchor.subject,
                     "thumbprint": anchor.thumbprint,
-                    "crl_url": anchor.revocation.crl_url,
-                    "ocsp_url": anchor.revocation.ocsp_url,
+                    "crl_url": revocation.crl_url,
+                    "ocsp_url": revocation.ocsp_url,
                     "accept_unknown_revocation_status":
-                        anchor.revocation.unknown_status == UnknownRevocationStatus::Accept,
+                        revocation.unknown_status == UnknownRevocationStatus::Accept,
                 })),
             )
-            .await
+            .await;
+
+        if let Err(error) = recorded {
+            error!(trust_anchor.id = %anchor.id, %error, "could not record a trust anchor event");
+        }
+    }
+
+    /// The query string of a revocation address may hold a key: only a caller who
+    /// can change it reads it.
+    async fn as_seen_by(
+        &self,
+        identity: &Identity,
+        scope: &RealmScope,
+        mut anchors: Vec<TrustAnchor>,
+    ) -> Result<Vec<TrustAnchor>, CoreError> {
+        if !self
+            .policy
+            .can_update_realm(identity, scope.realm())
+            .await?
+        {
+            for anchor in &mut anchors {
+                anchor.revocation = anchor.revocation.without_queries();
+            }
+        }
+        Ok(anchors)
     }
 }
 
@@ -152,7 +178,7 @@ where
             .create(&anchor, MAX_TRUST_ANCHORS_PER_REALM)
             .await?;
         self.record(&identity, SecurityEventType::TrustAnchorCreated, &anchor)
-            .await?;
+            .await;
         Ok(anchor)
     }
 
@@ -167,7 +193,8 @@ where
             self.policy.can_view_realm(&identity, scope.realm()).await,
             "insufficient permissions to view trust anchors",
         )?;
-        self.trust_anchor_repository.list(scope.id()).await
+        let anchors = self.trust_anchor_repository.list(scope.id()).await?;
+        self.as_seen_by(&identity, &scope, anchors).await
     }
 
     #[instrument(
@@ -185,9 +212,14 @@ where
             self.policy.can_view_realm(&identity, scope.realm()).await,
             "insufficient permissions to view trust anchors",
         )?;
-        self.trust_anchor_repository
+        let anchor = self
+            .trust_anchor_repository
             .get(scope.id(), reference.id)
             .await?
+            .ok_or(CoreError::NotFound)?;
+        self.as_seen_by(&identity, &scope, vec![anchor])
+            .await?
+            .pop()
             .ok_or(CoreError::NotFound)
     }
 
@@ -215,7 +247,8 @@ where
             .delete(scope.id(), anchor.id)
             .await?;
         self.record(&identity, SecurityEventType::TrustAnchorDeleted, &anchor)
-            .await
+            .await;
+        Ok(())
     }
 
     #[instrument(
@@ -240,16 +273,17 @@ where
             .await?
             .ok_or(CoreError::NotFound)?;
         let name = validated_name(&input.name)?;
-        validated_revocation(&input.revocation)?;
+        let revocation = input.revocation.applied_to(existing.revocation.clone());
+        validated_revocation(&revocation)?;
         let anchor = TrustAnchor {
             name: name.to_string(),
-            revocation: input.revocation,
+            revocation,
             updated_at: stored_now(),
             ..existing
         };
         self.trust_anchor_repository.update(&anchor).await?;
         self.record(&identity, SecurityEventType::TrustAnchorUpdated, &anchor)
-            .await?;
+            .await;
         Ok(anchor)
     }
 }
@@ -257,6 +291,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::certificate::RevocationChange;
     use crate::domain::certificate::trust_anchor::MockTrustAnchorRepository;
     use crate::domain::client::ports::MockClientRepository;
     use crate::domain::common::policies::FerriskeyPolicy;
@@ -445,11 +480,7 @@ mod tests {
         }
     }
 
-    fn update_input(
-        id: Uuid,
-        name: &str,
-        revocation: RevocationSettings,
-    ) -> UpdateTrustAnchorInput {
+    fn update_input(id: Uuid, name: &str, revocation: RevocationChange) -> UpdateTrustAnchorInput {
         UpdateTrustAnchorInput {
             reference: reference(id),
             name: name.to_string(),
@@ -779,7 +810,7 @@ mod tests {
         let result = service
             .update_trust_anchor(
                 identity,
-                update_input(Uuid::new_v4(), "a", RevocationSettings::default()),
+                update_input(Uuid::new_v4(), "a", RevocationChange::default()),
             )
             .await;
 
@@ -802,7 +833,7 @@ mod tests {
         let result = service
             .update_trust_anchor(
                 identity,
-                update_input(Uuid::new_v4(), "a", RevocationSettings::default()),
+                update_input(Uuid::new_v4(), "a", RevocationChange::default()),
             )
             .await;
 
@@ -844,13 +875,17 @@ mod tests {
         });
         anchors.expect_update().never();
         let service = service(&realm, manager(), anchors);
-        let ocsp = RevocationSettings {
-            ocsp_url: Some("http://user:pw@ocsp.example".to_string()),
-            ..RevocationSettings::default()
+        let crl = RevocationChange {
+            crl_url: Some(Some("nope".to_string())),
+            ..RevocationChange::default()
+        };
+        let ocsp = RevocationChange {
+            ocsp_url: Some(Some("http://user:pw@ocsp.example".to_string())),
+            ..RevocationChange::default()
         };
 
         let crl = service
-            .update_trust_anchor(identity.clone(), update_input(id, "a", crl_only("nope")))
+            .update_trust_anchor(identity.clone(), update_input(id, "a", crl))
             .await;
         let ocsp = service
             .update_trust_anchor(identity, update_input(id, "a", ocsp))
@@ -896,7 +931,18 @@ mod tests {
         };
 
         let updated = service
-            .update_trust_anchor(identity, update_input(id, "  renamed ", revocation.clone()))
+            .update_trust_anchor(
+                identity,
+                update_input(
+                    id,
+                    "  renamed ",
+                    RevocationChange {
+                        crl_url: Some(revocation.crl_url.clone()),
+                        ocsp_url: Some(None),
+                        unknown_status: Some(revocation.unknown_status),
+                    },
+                ),
+            )
             .await
             .expect("updated");
 
@@ -910,5 +956,143 @@ mod tests {
         assert_eq!(updated.not_before, original.not_before);
         assert_eq!(updated.not_after, original.not_after);
         assert_eq!(updated.created_at, original.created_at);
+    }
+
+    const CRL_WITH_A_KEY: &str = "https://pki.example/ca.crl?key=secret";
+    const CRL_WITHOUT_ITS_KEY: &str = "https://pki.example/ca.crl";
+
+    fn finding(anchor: &TrustAnchor) -> MockTrustAnchorRepository {
+        let mut anchors = MockTrustAnchorRepository::new();
+        let (listed, found) = (anchor.clone(), anchor.clone());
+        anchors.expect_list().returning(move |_| {
+            let listed = listed.clone();
+            Box::pin(async move { Ok(vec![listed]) })
+        });
+        anchors.expect_get().returning(move |_, _| {
+            let found = found.clone();
+            Box::pin(async move { Ok(Some(found)) })
+        });
+        anchors
+            .expect_update()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        anchors
+            .expect_delete()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        anchors
+            .expect_create()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        anchors
+    }
+
+    #[test]
+    fn issue_2196_a_change_keeps_what_it_does_not_name() {
+        let current = RevocationSettings {
+            crl_url: Some(CRL_WITH_A_KEY.to_string()),
+            ocsp_url: Some("https://ocsp.example/".to_string()),
+            unknown_status: UnknownRevocationStatus::Accept,
+        };
+
+        assert_eq!(
+            RevocationChange::default().applied_to(current.clone()),
+            current
+        );
+        assert_eq!(
+            RevocationChange {
+                crl_url: Some(None),
+                unknown_status: Some(UnknownRevocationStatus::Refuse),
+                ..RevocationChange::default()
+            }
+            .applied_to(current.clone()),
+            RevocationSettings {
+                crl_url: None,
+                unknown_status: UnknownRevocationStatus::Refuse,
+                ..current
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn issue_2196_only_a_manager_reads_the_query_of_a_revocation_address() {
+        let (realm, identity) = fixture();
+        let mut anchor = stored(&realm);
+        anchor.revocation = crl_only(CRL_WITH_A_KEY);
+
+        for (caller, expected) in [(manager(), CRL_WITH_A_KEY), (viewer(), CRL_WITHOUT_ITS_KEY)] {
+            let service = service(&realm, caller, finding(&anchor));
+
+            let mut seen = service
+                .list_trust_anchors(identity.clone(), realm.name.clone())
+                .await
+                .expect("listed");
+            seen.push(
+                service
+                    .get_trust_anchor(identity.clone(), reference(anchor.id))
+                    .await
+                    .expect("read"),
+            );
+
+            assert_eq!(seen.len(), 2);
+            for seen in seen {
+                assert_eq!(seen.revocation.crl_url.as_deref(), Some(expected));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2196_an_event_leaves_out_the_query_of_a_revocation_address() {
+        let (realm, identity) = fixture();
+        let mut anchor = stored(&realm);
+        anchor.revocation = crl_only(CRL_WITH_A_KEY);
+        let mut events = MockSecurityEventRepository::new();
+        events
+            .expect_store_event()
+            .withf(|event| {
+                event
+                    .details
+                    .as_ref()
+                    .is_some_and(|details| details["crl_url"] == CRL_WITHOUT_ITS_KEY)
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let service = service_recording(&realm, manager(), finding(&anchor), events);
+
+        let updated = service
+            .update_trust_anchor(
+                identity,
+                update_input(anchor.id, "renamed", RevocationChange::default()),
+            )
+            .await
+            .expect("updated");
+
+        assert_eq!(updated.revocation.crl_url.as_deref(), Some(CRL_WITH_A_KEY));
+    }
+
+    #[tokio::test]
+    async fn issue_2196_a_write_succeeds_when_its_event_cannot_be_stored() {
+        let (realm, identity) = fixture();
+        let anchor = stored(&realm);
+        let mut events = MockSecurityEventRepository::new();
+        events
+            .expect_store_event()
+            .times(3)
+            .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+        let service = service_recording(&realm, manager(), finding(&anchor), events);
+
+        let created = service
+            .create_trust_anchor(identity.clone(), input("a", ca_pem()))
+            .await;
+        let updated = service
+            .update_trust_anchor(
+                identity.clone(),
+                update_input(anchor.id, "b", RevocationChange::default()),
+            )
+            .await;
+        let deleted = service
+            .delete_trust_anchor(identity, reference(anchor.id))
+            .await;
+
+        assert!(created.is_ok(), "{created:?}");
+        assert!(updated.is_ok(), "{updated:?}");
+        assert!(deleted.is_ok(), "{deleted:?}");
     }
 }
