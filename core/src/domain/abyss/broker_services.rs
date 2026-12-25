@@ -32,7 +32,7 @@ use crate::domain::authentication::entities::{
 };
 use crate::domain::authentication::ports::{
     AdmitLoginInput, AuthSessionRepository, LoginAdmission, LoginAdmissionPort, OpenedSsoSession,
-    OwedLoginStep, SsoSessionPort,
+    OwedLoginStep, SessionOrigin, SsoSessionPort,
 };
 use crate::domain::authentication::value_objects::CodeChallengeMethod;
 use crate::domain::client::ports::{ClientRepository, RedirectUriRepository};
@@ -262,6 +262,49 @@ where
         }
 
         url
+    }
+
+    async fn record_broker_login_failure(
+        &self,
+        realm_id: RealmId,
+        actor_id: Option<Uuid>,
+        client_id: Uuid,
+        origin: &SessionOrigin,
+        details: serde_json::Value,
+    ) {
+        let event = match actor_id {
+            Some(user_id) => SecurityEvent::new(
+                realm_id,
+                SecurityEventType::LoginFailure,
+                EventStatus::Failure,
+                user_id,
+            )
+            .with_actor(user_id, ActorType::User),
+            None => SecurityEvent::without_actor(
+                realm_id,
+                SecurityEventType::LoginFailure,
+                EventStatus::Failure,
+            ),
+        }
+        .with_client(client_id)
+        .with_context(
+            origin.ip_address.clone(),
+            origin.user_agent.clone(),
+            origin.trace_id.clone(),
+        )
+        .with_details(details);
+
+        let _ = self
+            .security_event_repository
+            .store_event(event)
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    ?actor_id,
+                    error = ?e,
+                    "Failed to record a brokered login failure in the audit log"
+                )
+            });
     }
 
     /// Finds or creates a user based on the brokered user info
@@ -776,6 +819,7 @@ async fn issue_login_code<ASR, ADM, SSO>(
     urls: LoginUrls<'_>,
     authorization_code: &str,
     compass_flow_id: Option<Uuid>,
+    origin: SessionOrigin,
 ) -> Result<CodeIssue, CoreError>
 where
     ASR: AuthSessionRepository,
@@ -854,6 +898,7 @@ where
             remember_me,
             reauth_session_id,
             factors,
+            origin,
         )
         .await?;
 
@@ -1043,6 +1088,12 @@ where
             return Err(CoreError::BrokerSessionNotFound);
         }
 
+        let origin = SessionOrigin {
+            user_agent: input.user_agent.clone(),
+            ip_address: input.ip_address.clone(),
+            trace_id: input.trace_id.clone(),
+        };
+
         // 1. Handle IdP errors - redirect to client with error
         if let Some(error) = &input.error {
             let error_desc = input.error_description.as_deref().unwrap_or("");
@@ -1055,6 +1106,15 @@ where
             if let Some(state) = &broker_session.get().state {
                 redirect_url.push_str(&format!("&state={}", urlencoding::encode(state)));
             }
+
+            self.record_broker_login_failure(
+                scope.id(),
+                None,
+                broker_session.get().client_id,
+                &origin,
+                serde_json::json!({ "reason": "idp_error" }),
+            )
+            .await;
 
             // Clean up the broker session
             self.broker_session_repository
@@ -1178,6 +1238,17 @@ where
                 );
                 self.flow_recorder
                     .complete_flow(flow_id, FlowStatus::Failure, duration, None);
+                self.record_broker_login_failure(
+                    scope.id(),
+                    None,
+                    session.client_id,
+                    &origin,
+                    serde_json::json!({
+                        "reason": "idp_token_exchange_failed",
+                        "provider": idp.get().alias,
+                    }),
+                )
+                .await;
                 return Err(e);
             }
         };
@@ -1187,25 +1258,68 @@ where
         let ExtractedUserInfo {
             info: user_info,
             userinfo_incomplete,
-        } = self
+        } = match self
             .extract_user_info_for(
                 &oauth_config,
                 &token_response,
                 session.nonce.as_deref(),
                 mappers_need_userinfo(&configured_mappers, &oauth_config),
             )
-            .await?;
+            .await
+        {
+            Ok(extracted) => extracted,
+            Err(e) => {
+                self.record_broker_login_failure(
+                    scope.id(),
+                    None,
+                    session.client_id,
+                    &origin,
+                    serde_json::json!({
+                        "reason": "idp_userinfo_extraction_failed",
+                        "provider": idp.get().alias,
+                    }),
+                )
+                .await;
+                return Err(e);
+            }
+        };
 
         // 8. Find or create user
         let ResolvedUser {
             user,
             is_new: is_new_user,
             first_contact,
-        } = self
+        } = match self
             .find_or_create_user(&scope, &idp, &user_info, Some(&token_response.access_token))
-            .await?;
+            .await
+        {
+            Ok(resolved) => resolved,
+            Err(CoreError::LinkOnlyUserNotFound) => {
+                self.record_broker_login_failure(
+                    scope.id(),
+                    None,
+                    session.client_id,
+                    &origin,
+                    serde_json::json!({
+                        "reason": "link_only_user_not_found",
+                        "provider": idp.get().alias,
+                    }),
+                )
+                .await;
+                return Err(CoreError::LinkOnlyUserNotFound);
+            }
+            Err(e) => return Err(e),
+        };
 
         if !user.enabled {
+            self.record_broker_login_failure(
+                scope.id(),
+                Some(user.id),
+                session.client_id,
+                &origin,
+                serde_json::json!({ "reason": "user_disabled" }),
+            )
+            .await;
             return Err(CoreError::UserDisabled);
         }
 
@@ -1281,6 +1395,7 @@ where
             },
             &authorization_code,
             flow_id.as_ref().map(|id| id.0),
+            origin,
         )
         .await?;
 
@@ -2044,7 +2159,7 @@ mod tests {
         let client_id = session.client_id;
         let mut sso = MockSsoSessionPort::new();
         sso.expect_open_for_login()
-            .withf(move |_, user, client, remember_me, reauth, factors| {
+            .withf(move |_, user, client, remember_me, reauth, factors, _| {
                 *user == user_id
                     && *client == client_id
                     && !*remember_me
@@ -2054,7 +2169,9 @@ mod tests {
                         .any(|used| used.factor == AuthenticationFactor::IdentityProvider)
             })
             .times(1)
-            .returning(move |_, _, _, _, _, _| Box::pin(async move { Ok(opened(sso_session_id)) }));
+            .returning(move |_, _, _, _, _, _, _| {
+                Box::pin(async move { Ok(opened(sso_session_id)) })
+            });
         sso
     }
 
@@ -2101,6 +2218,7 @@ mod tests {
             urls(),
             "the-code",
             None,
+            SessionOrigin::default(),
         )
         .await
         .expect("consent is not an error");
@@ -2147,6 +2265,7 @@ mod tests {
             urls(),
             "the-code",
             None,
+            SessionOrigin::default(),
         )
         .await
         .expect("an admitted login gets its code");
@@ -2188,6 +2307,7 @@ mod tests {
             urls(),
             "the-code",
             None,
+            SessionOrigin::default(),
         )
         .await
         .expect("consent is not an error");
@@ -2229,6 +2349,7 @@ mod tests {
             urls(),
             "the-code",
             None,
+            SessionOrigin::default(),
         )
         .await
         .expect("an admitted login gets its code");
@@ -2273,6 +2394,7 @@ mod tests {
             urls(),
             "the-code",
             None,
+            SessionOrigin::default(),
         )
         .await
         .expect("an owed step is not an error");
@@ -2335,6 +2457,7 @@ mod tests {
             urls(),
             "the-code",
             None,
+            SessionOrigin::default(),
         )
         .await
         .expect("an owed step is not an error");
@@ -2368,6 +2491,7 @@ mod tests {
             urls(),
             "the-code",
             None,
+            SessionOrigin::default(),
         )
         .await
         .expect("an owed step is not an error");
@@ -2414,6 +2538,7 @@ mod tests {
             urls(),
             "the-code",
             Some(flow_id),
+            SessionOrigin::default(),
         )
         .await
         .expect("an owed step is not an error");
@@ -2496,6 +2621,7 @@ mod tests {
             urls(),
             "the-code",
             None,
+            SessionOrigin::default(),
         )
         .await;
 
@@ -2735,6 +2861,7 @@ mod tests {
             urls(),
             "the-code",
             None,
+            SessionOrigin::default(),
         )
         .await;
 
@@ -4545,5 +4672,356 @@ mod mapper_step_tests {
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].email.as_deref(), Some("new@example.com"));
         assert!(reqs[0].email_verified);
+    }
+
+    struct SingleBrokerSession {
+        session: BrokerAuthSession,
+    }
+
+    impl BrokerAuthSessionRepository for SingleBrokerSession {
+        async fn create(
+            &self,
+            _request: CreateBrokerAuthSessionRequest,
+        ) -> Result<BrokerAuthSession, CoreError> {
+            Err(CoreError::InternalServerError)
+        }
+
+        async fn get_by_broker_state(
+            &self,
+            broker_state: &str,
+        ) -> Result<Option<Unscoped<BrokerAuthSession>>, CoreError> {
+            if self.session.broker_state == broker_state {
+                Ok(Some(Unscoped::new(self.session.clone())))
+            } else {
+                Ok(None)
+            }
+        }
+
+        async fn get_by_id(
+            &self,
+            id: Uuid,
+        ) -> Result<Option<Unscoped<BrokerAuthSession>>, CoreError> {
+            if self.session.id == id {
+                Ok(Some(Unscoped::new(self.session.clone())))
+            } else {
+                Ok(None)
+            }
+        }
+
+        async fn delete(&self, _session: &Scoped<BrokerAuthSession>) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        async fn delete_expired(
+            &self,
+            _before: chrono::DateTime<chrono::Utc>,
+            _limit: u64,
+        ) -> Result<u64, CoreError> {
+            Ok(0)
+        }
+    }
+
+    struct CallbackOAuth {
+        exchange: Result<OAuthTokenResponse, CoreError>,
+        jwks: serde_json::Value,
+    }
+
+    impl OAuthClient for CallbackOAuth {
+        async fn exchange_code(
+            &self,
+            _token_url: &str,
+            _code: &str,
+            _redirect_uri: &str,
+            _client_id: &str,
+            _client_secret: &str,
+            _code_verifier: Option<&str>,
+        ) -> Result<OAuthTokenResponse, CoreError> {
+            self.exchange.clone()
+        }
+
+        async fn fetch_userinfo(
+            &self,
+            _userinfo_url: &str,
+            _access_token: &str,
+            _provider_id: Option<&str>,
+            _email_verified_claim: Option<&str>,
+        ) -> Result<BrokeredUserInfo, CoreError> {
+            Err(CoreError::IdpUserInfoFailed("unused".to_string()))
+        }
+
+        async fn fetch_jwks(&self, _jwks_url: &str) -> Result<serde_json::Value, CoreError> {
+            Ok(self.jwks.clone())
+        }
+    }
+
+    type FailureTestBrokerService = BrokerServiceImpl<
+        MockRealmRepository,
+        MockIdentityProviderRepository,
+        SingleBrokerSession,
+        MockIdentityProviderLinkRepository,
+        MockClientRepository,
+        MockRedirectUriRepository,
+        MockUserRepository,
+        MockAuthSessionRepository,
+        CallbackOAuth,
+        MockLoginAdmissionPort,
+        MockSsoSessionPort,
+        MockIdentityProviderMapperRepository,
+        MockSecurityEventRepository,
+    >;
+
+    fn broker_failure_fixture(
+        link_only: bool,
+        exchange: Result<OAuthTokenResponse, CoreError>,
+        jwks: serde_json::Value,
+    ) -> (FailureTestBrokerService, Captured, BrokerAuthSession) {
+        let realm = crate::domain::realm::entities::Realm::new("broker-fail".to_string());
+        let realm_id = realm.id;
+        let client_uuid = Uuid::new_v4();
+        let idp_id = IdentityProviderId::new(Uuid::new_v4());
+
+        let mut realms = MockRealmRepository::new();
+        let realm_clone = realm.clone();
+        realms
+            .expect_get_by_name()
+            .returning(move |_| Box::pin(std::future::ready(Ok(Some(realm_clone.clone())))));
+
+        let idp = IdentityProvider {
+            id: idp_id,
+            realm_id,
+            alias: "corp-oidc".to_string(),
+            provider_id: "oidc".to_string(),
+            enabled: true,
+            display_name: None,
+            first_broker_login_flow_alias: None,
+            post_broker_login_flow_alias: None,
+            store_token: false,
+            add_read_token_role_on_create: false,
+            trust_email: false,
+            link_only,
+            config: serde_json::from_value(json!({
+                "client_id": AUDIENCE,
+                "client_secret": "s",
+                "authorization_url": "https://idp.example.com/authorize",
+                "token_url": "https://idp.example.com/token",
+                "jwks_url": "https://idp.example.com/jwks",
+                "issuer": ISSUER,
+                "scopes": ["openid"],
+            }))
+            .expect("valid idp config"),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let mut idps = MockIdentityProviderRepository::new();
+        idps.expect_get_identity_provider_by_id()
+            .returning(move |_| {
+                let idp = idp.clone();
+                Box::pin(async move { Ok(Some(Unscoped::new(idp))) })
+            });
+
+        let mut client = crate::domain::client::entities::Client::new(
+            crate::domain::client::entities::ClientConfig {
+                realm_id,
+                name: "app".to_string(),
+                client_id: "app".to_string(),
+                secret: None,
+                enabled: true,
+                protocol: AuthProtocol::OpenIdConnect,
+                public_client: true,
+                service_account_enabled: false,
+                direct_access_grants_enabled: Some(false),
+                oauth_device_code_grant_enabled: Some(false),
+                token_exchange_enabled: Some(false),
+                client_type: crate::domain::client::entities::ClientType::Public,
+                access_token_lifetime: None,
+                refresh_token_lifetime: None,
+                id_token_lifetime: None,
+                temporary_token_lifetime: None,
+            },
+        );
+        client.id = client_uuid;
+
+        let mut clients = MockClientRepository::new();
+        clients.expect_get_by_id().returning(move |_, _| {
+            let client = client.clone();
+            Box::pin(async move { Ok(Unscoped::new(client)) })
+        });
+
+        let mut links = MockIdentityProviderLinkRepository::new();
+        links
+            .expect_get_by_provider_and_external_id()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+
+        let mut users = MockUserRepository::new();
+        users
+            .expect_get_by_email()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+
+        let mut mappers = MockIdentityProviderMapperRepository::new();
+        mappers
+            .expect_list_by_provider()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+
+        let session = BrokerAuthSession::new(
+            crate::domain::abyss::identity_provider::broker::entities::BrokerAuthSessionParams {
+                realm_id,
+                identity_provider_id: idp_id,
+                client_id: client_uuid,
+                redirect_uri: "https://app.example.test/cb".to_string(),
+                response_type: "code".to_string(),
+                scope: "openid".to_string(),
+                state: Some("client-state".to_string()),
+                nonce: None,
+                broker_state: "broker-state-123".to_string(),
+                code_verifier: None,
+                code_challenge: None,
+                code_challenge_method: None,
+                auth_session_id: None,
+            },
+        );
+
+        let (events, captured) = recording_events(false);
+        let broker = BrokerServiceImpl::new(
+            Arc::new(realms),
+            Arc::new(idps),
+            Arc::new(SingleBrokerSession {
+                session: session.clone(),
+            }),
+            Arc::new(links),
+            Arc::new(clients),
+            Arc::new(MockRedirectUriRepository::new()),
+            Arc::new(users),
+            Arc::new(MockAuthSessionRepository::new()),
+            Arc::new(CallbackOAuth { exchange, jwks }),
+            Arc::new(MockLoginAdmissionPort::new()),
+            Arc::new(MockSsoSessionPort::new()),
+            Arc::new(mappers),
+            Arc::new(events),
+            FlowRecorder::disabled(),
+        );
+
+        (broker, captured, session)
+    }
+
+    #[tokio::test]
+    async fn broker_callback_records_login_failure_on_idp_refusal_exchange_failure_and_link_only() {
+        // 1. IdP refusal
+        {
+            let (broker, captured, session) = broker_failure_fixture(
+                false,
+                Err(CoreError::InternalServerError),
+                json!({"keys": []}),
+            );
+            let err = broker
+                .handle_callback(BrokerCallbackInput {
+                    realm_name: "broker-fail".to_string(),
+                    alias: "corp-oidc".to_string(),
+                    code: None,
+                    state: session.broker_state.clone(),
+                    error: Some("access_denied".to_string()),
+                    error_description: Some("User cancelled".to_string()),
+                    base_url: "https://auth.example.test".to_string(),
+                    webapp_base_url: "https://app.example.test".to_string(),
+                    ip_address: Some("198.51.100.31".to_string()),
+                    user_agent: Some("BrokerBrowser/1.0".to_string()),
+                    trace_id: Some("trace-idp-refusal".to_string()),
+                    initiated_session_id: Some(session.id),
+                })
+                .await;
+            assert!(matches!(err, Err(CoreError::IdpAuthenticationFailed(_))));
+            let events = captured.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].event_type, SecurityEventType::LoginFailure);
+            assert_eq!(events[0].client_id, Some(session.client_id));
+            assert_eq!(events[0].ip_address.as_deref(), Some("198.51.100.31"));
+            assert_eq!(events[0].user_agent.as_deref(), Some("BrokerBrowser/1.0"));
+            assert_eq!(events[0].trace_id.as_deref(), Some("trace-idp-refusal"));
+            assert_eq!(
+                events[0].details.as_ref().unwrap()["reason"],
+                json!("idp_error")
+            );
+        }
+
+        // 2. Token exchange failure
+        {
+            let (broker, captured, session) = broker_failure_fixture(
+                false,
+                Err(CoreError::IdpTokenExchangeFailed("bad_code".to_string())),
+                json!({"keys": []}),
+            );
+            let err = broker
+                .handle_callback(BrokerCallbackInput {
+                    realm_name: "broker-fail".to_string(),
+                    alias: "corp-oidc".to_string(),
+                    code: Some("bad-code".to_string()),
+                    state: session.broker_state.clone(),
+                    error: None,
+                    error_description: None,
+                    base_url: "https://auth.example.test".to_string(),
+                    webapp_base_url: "https://app.example.test".to_string(),
+                    ip_address: Some("198.51.100.32".to_string()),
+                    user_agent: Some("BrokerBrowser/2.0".to_string()),
+                    trace_id: Some("trace-idp-exchange".to_string()),
+                    initiated_session_id: Some(session.id),
+                })
+                .await;
+            assert!(matches!(err, Err(CoreError::IdpTokenExchangeFailed(_))));
+            let events = captured.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].event_type, SecurityEventType::LoginFailure);
+            assert_eq!(events[0].client_id, Some(session.client_id));
+            assert_eq!(events[0].ip_address.as_deref(), Some("198.51.100.32"));
+            assert_eq!(events[0].user_agent.as_deref(), Some("BrokerBrowser/2.0"));
+            assert_eq!(events[0].trace_id.as_deref(), Some("trace-idp-exchange"));
+            assert_eq!(
+                events[0].details.as_ref().unwrap()["reason"],
+                json!("idp_token_exchange_failed")
+            );
+        }
+
+        // 3. Link-only missing local account
+        {
+            let (id_token, jwks) = signed_token_and_jwks();
+            let (broker, captured, session) = broker_failure_fixture(
+                true,
+                Ok(OAuthTokenResponse {
+                    access_token: "at".to_string(),
+                    token_type: "Bearer".to_string(),
+                    expires_in: None,
+                    refresh_token: None,
+                    id_token: Some(id_token),
+                    scope: None,
+                }),
+                jwks,
+            );
+            let err = broker
+                .handle_callback(BrokerCallbackInput {
+                    realm_name: "broker-fail".to_string(),
+                    alias: "corp-oidc".to_string(),
+                    code: Some("valid-code".to_string()),
+                    state: session.broker_state.clone(),
+                    error: None,
+                    error_description: None,
+                    base_url: "https://auth.example.test".to_string(),
+                    webapp_base_url: "https://app.example.test".to_string(),
+                    ip_address: Some("198.51.100.33".to_string()),
+                    user_agent: Some("BrokerBrowser/3.0".to_string()),
+                    trace_id: Some("trace-link-only".to_string()),
+                    initiated_session_id: Some(session.id),
+                })
+                .await;
+            assert!(matches!(err, Err(CoreError::LinkOnlyUserNotFound)));
+            let events = captured.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].event_type, SecurityEventType::LoginFailure);
+            assert_eq!(events[0].client_id, Some(session.client_id));
+            assert_eq!(events[0].ip_address.as_deref(), Some("198.51.100.33"));
+            assert_eq!(events[0].user_agent.as_deref(), Some("BrokerBrowser/3.0"));
+            assert_eq!(events[0].trace_id.as_deref(), Some("trace-link-only"));
+            assert_eq!(
+                events[0].details.as_ref().unwrap()["reason"],
+                json!("link_only_user_not_found")
+            );
+        }
     }
 }

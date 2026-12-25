@@ -11,7 +11,6 @@ use ferriskey_api_core::url::{FullUrl, WebappUrl};
 use ferriskey_core::domain::authentication::entities::AuthenticateOutput;
 use ferriskey_core::domain::authentication::ports::{
     AccountSelectionService, ListAccountsInput, SelectAccountInput, SelectAccountOutcome,
-    SessionOrigin,
 };
 use ferriskey_core::domain::device_session::entities::AccountEntry;
 use ferriskey_core::domain::session::entities::SessionState;
@@ -168,6 +167,7 @@ fn cookie_value(cookie: &CookieManager, name: &str) -> Option<String> {
 pub async fn list_accounts(
     Path(realm_name): Path<String>,
     State(state): State<AppState>,
+    context: RequestContext,
     cookie: CookieManager,
     Query(params): Query<ListAccountsParams>,
 ) -> Result<Json<AccountListResponse>, ApiError> {
@@ -184,6 +184,7 @@ pub async fn list_accounts(
             max_age: params.max_age,
             client_id: client_id.clone(),
             session_code,
+            origin: context.into(),
         })
         .await?;
 
@@ -246,10 +247,7 @@ pub async fn select_account(
             session_id: payload.session_id,
             max_age: params.max_age,
             webapp_base_url: webapp_url,
-            origin: SessionOrigin {
-                user_agent: context.user_agent,
-                ip_address: context.ip_address,
-            },
+            origin: context.into(),
         })
         .await?;
 

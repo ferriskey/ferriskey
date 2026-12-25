@@ -16,6 +16,7 @@ use ferriskey_api_core::{
     app_state::AppState,
     device_cookie::LoginDevice,
     login_step::{LoginActionStep, LoginStepReply},
+    request_context::RequestContext,
     url::{FullUrl, WebappUrl},
 };
 
@@ -55,12 +56,14 @@ pub struct UpdatePasswordResponse {
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn update_password(
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
     FullUrl(_, base_url): FullUrl,
     WebappUrl(webapp_url): WebappUrl,
     Extension(step): Extension<LoginActionStep>,
+    context: RequestContext,
     device: LoginDevice,
     ValidateJson(payload): ValidateJson<UpdatePasswordRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -83,6 +86,7 @@ pub async fn update_password(
                 session_code: step.auth_session_id.to_string(),
                 second_factor_verified: step.second_factor_verified,
                 webapp_base_url: webapp_url,
+                origin: context.into(),
             },
         )
         .await

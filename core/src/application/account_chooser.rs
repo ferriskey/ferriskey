@@ -3,6 +3,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::application::services::ApplicationAuthService;
+use crate::domain::authentication::ports::SessionOrigin;
 use crate::domain::authentication::services::sso_token_hash;
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::generate_random_token;
@@ -45,6 +46,7 @@ impl SessionResumptionPort for SessionResumptionAdapter {
         session: Scoped<UserSession>,
         requirements: ResumeRequirements,
         client_id: Uuid,
+        origin: &SessionOrigin,
     ) -> Result<(Scoped<UserSession>, User), CoreError> {
         let (session, user, _) = self
             .auth_service
@@ -54,6 +56,7 @@ impl SessionResumptionPort for SessionResumptionAdapter {
                 requirements.max_age,
                 &requirements.acr,
                 client_id,
+                origin,
             )
             .await?;
 

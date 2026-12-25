@@ -8,6 +8,7 @@ use ferriskey_api_core::api_entities::api_error::{ApiError, ApiErrorResponse, Va
 use ferriskey_api_core::api_entities::response::Response;
 use ferriskey_api_core::app_state::AppState;
 use ferriskey_api_core::device_cookie::{attach_login, device_token};
+use ferriskey_api_core::request_context::RequestContext;
 use ferriskey_api_core::sso_cookie;
 use ferriskey_api_core::url::FullUrl;
 use validator::Validate;
@@ -50,6 +51,7 @@ pub async fn post_consent(
     Path(realm_name): Path<String>,
     State(state): State<AppState>,
     FullUrl(_, base_url): FullUrl,
+    context: RequestContext,
     cookie: CookieManager,
     ValidateJson(payload): ValidateJson<PostConsentRequest>,
 ) -> Result<(HeaderMap, Response<PostConsentResponse>), ApiError> {
@@ -60,6 +62,7 @@ pub async fn post_consent(
             &payload.consent_token,
             payload.approved_scopes,
             browser_session(&cookie),
+            context.into(),
         )
         .await
         .map_err(ApiError::from)?;

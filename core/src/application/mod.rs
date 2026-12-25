@@ -383,10 +383,17 @@ pub async fn create_service_with_secrets(
             "WEBHOOK_ALLOW_PRIVATE_ENDPOINTS is on: webhooks may reach loopback and private addresses. Never enable this in production."
         );
     }
-    let webhook = Arc::new(PostgresWebhookRepository::with_cipher(
+    let security_event = Arc::new(PostgresSecurityEventRepository::with_cipher_and_ttl(
+        postgres.get_db(),
+        secret_cipher.clone(),
+        config_cache_ttl,
+    ));
+    let security_event_pii_cache = security_event.pii_cache();
+    let webhook = Arc::new(PostgresWebhookRepository::with_cipher_and_security_events(
         postgres.get_db(),
         private_endpoints,
         secret_cipher.clone(),
+        (*security_event).clone(),
     ));
     let webhook_delivery = Arc::new(PostgresWebhookDeliveryRepository::new(postgres.get_db()));
     let mut stored_refresh_tokens = PostgresRefreshTokenRepository::new(postgres.get_db());
@@ -447,7 +454,6 @@ pub async fn create_service_with_secrets(
         ),
     );
     let recovery_code = Arc::new(RandBytesRecoveryCodeRepository::new(hasher.clone()));
-    let security_event = Arc::new(PostgresSecurityEventRepository::new(postgres.get_db()));
     let consent_decision = Arc::new(
         crate::infrastructure::consent::repositories::consent_decision_postgres_repository::PostgresConsentDecisionRepository::new(
             postgres.get_db(),
@@ -881,6 +887,7 @@ pub async fn create_service_with_secrets(
                         realm: realm_caches,
                         client: client_caches,
                         aegis: aegis_cache,
+                        security_event_pii: security_event_pii_cache,
                     }),
                 ),
                 keystore: keystore.clone(),

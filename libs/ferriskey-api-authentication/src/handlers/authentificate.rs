@@ -12,7 +12,7 @@ use ferriskey_api_core::url::{FullUrl, WebappUrl};
 
 use ferriskey_core::domain::authentication::entities::AuthenticateInput;
 use ferriskey_core::domain::authentication::entities::AuthenticationStepStatus;
-use ferriskey_core::domain::authentication::ports::{AuthService, SessionOrigin};
+use ferriskey_core::domain::authentication::ports::AuthService;
 use ferriskey_core::domain::email_verification::ports::EmailVerificationService;
 use ferriskey_core::domain::user::entities::RequiredAction;
 use serde::{Deserialize, Serialize};
@@ -102,10 +102,7 @@ pub async fn authenticate(
         password,
         payload.remember_me,
     );
-    let origin = SessionOrigin {
-        user_agent: context.user_agent.clone(),
-        ip_address: context.ip_address.clone(),
-    };
+    let origin = context.session_origin();
     let result = state
         .service
         .authenticate_from(authenticate_params, origin)

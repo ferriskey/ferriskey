@@ -371,6 +371,7 @@ pub struct SecurityEvent {
     pub status: EventStatus,
     pub target_type: Option<String>,
     pub target_id: Option<Uuid>,
+    pub client_id: Option<Uuid>,
     pub resource: Option<String>,
     pub timestamp: DateTime<Utc>,
     pub trace_id: Option<String>,
@@ -410,6 +411,7 @@ impl SecurityEvent {
             status,
             target_type: None,
             target_id: None,
+            client_id: None,
             resource: None,
             timestamp: Utc::now(),
             trace_id: None,
@@ -436,6 +438,11 @@ impl SecurityEvent {
         self.target_type = Some(target_type);
         self.target_id = Some(target_id);
         self.resource = resource;
+        self
+    }
+
+    pub fn with_client(mut self, client_id: Uuid) -> Self {
+        self.client_id = Some(client_id);
         self
     }
 

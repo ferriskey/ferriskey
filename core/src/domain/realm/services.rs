@@ -856,6 +856,11 @@ where
             "insufficient permissions",
         )?;
 
+        if let Some(ref mode) = input.seawatch_pii_mode {
+            mode.parse::<crate::domain::seawatch::pii::AuditPiiMode>()
+                .map_err(|_| CoreError::InvalidRequest)?;
+        }
+
         let realm_setting = self
             .realm_repository
             .update_realm_setting(

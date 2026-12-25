@@ -66,6 +66,7 @@ where
         remember_me: bool,
         reauth_session_id: Option<Uuid>,
         factors: Vec<FactorUse>,
+        origin: SessionOrigin,
     ) -> Result<OpenedSsoSession, CoreError> {
         let realm_settings = self
             .realm_repository
@@ -93,7 +94,8 @@ where
             NewSession {
                 lifetime_seconds: lifetimes.refresh_token,
                 persistent: remember_me && realm_settings.remember_me_enabled,
-                origin: &SessionOrigin::default(),
+                client_id: Some(client.id),
+                origin: &origin,
             },
             &factors,
         )
