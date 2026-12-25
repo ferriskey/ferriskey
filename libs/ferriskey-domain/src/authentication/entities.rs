@@ -27,6 +27,8 @@ pub struct JwtToken {
     session_state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     id_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
 }
 
 impl JwtToken {
@@ -47,6 +49,7 @@ impl JwtToken {
             refresh_expires_in: Some(refresh_expires_in),
             session_state,
             id_token,
+            scope: None,
         }
     }
 
@@ -59,7 +62,13 @@ impl JwtToken {
             refresh_expires_in: None,
             session_state: None,
             id_token,
+            scope: None,
         }
+    }
+
+    pub fn with_scope(mut self, scope: Option<String>) -> Self {
+        self.scope = scope;
+        self
     }
 
     pub fn access_token(&self) -> &str {

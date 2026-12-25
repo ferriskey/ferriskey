@@ -62,7 +62,10 @@ pub struct TokenRequestValidator {
     #[serde(default)]
     pub subject_token_type: Option<String>,
 
-    // Token-type URN wanted for the issued token. Defaults to an access token.
+    /// Token-type URN wanted for the issued token. Defaults to
+    /// `urn:ietf:params:oauth:token-type:access_token`; also accepts
+    /// `urn:ietf:params:oauth:token-type:refresh_token` when the target
+    /// token-exchange policy sets `allow_refresh_token = true`.
     #[serde(default)]
     pub requested_token_type: Option<String>,
 

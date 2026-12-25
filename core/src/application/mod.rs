@@ -677,6 +677,7 @@ pub async fn create_service_with_secrets(
         client_metadata_resolver,
         Arc::new(ServiceAccountCache::new(config_cache_ttl)),
         client_assertion_verifier.clone(),
+        token_exchange_policy.clone(),
     )
     .with_refresh_token_format(config.refresh_token_format);
     let login_admission = Arc::new(auth_service.clone());

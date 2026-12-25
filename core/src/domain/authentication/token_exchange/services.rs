@@ -36,7 +36,9 @@ use crate::domain::client::entities::token_exchange_policy::TokenExchangePolicy;
 use crate::domain::client::entities::{Client, ClientRegistrationSource};
 use crate::domain::client::ports::{ClientRepository, TokenExchangePolicyRepository};
 use crate::domain::common::entities::app_errors::CoreError;
-use crate::domain::jwt::entities::{ClaimsTyp, JwtClaim};
+use crate::domain::jwt::entities::{
+    ClaimsTyp, JwtClaim, RefreshTokenExchangeContext, TokenExchangeMode,
+};
 use crate::domain::realm::entities::{RealmScope, UnscopedOption};
 use crate::domain::realm::ports::{RealmRepository, ResourceOwnerRepository};
 use crate::domain::seawatch::{
@@ -328,9 +330,11 @@ where
     ) -> Result<TokenExchangeOutput, TokenExchangeError> {
         let input = params.input;
         TokenType::from_urn(&input.subject_token_type)?.ensure_supported()?;
-        if let Some(requested) = input.requested_token_type.as_deref() {
-            TokenType::from_urn(requested)?.ensure_supported()?;
-        }
+        let requested_token_type = match input.requested_token_type.as_deref() {
+            Some(requested) => TokenType::from_urn(requested)?.ensure_requested_supported()?,
+            None => TokenType::AccessToken,
+        };
+        let wants_refresh = requested_token_type == TokenType::RefreshToken;
 
         // RFC 8693 §2.1: `actor_token_type` is required with `actor_token`
         // and must not appear without it.
@@ -379,12 +383,47 @@ where
                     .await?;
                 (Some(policy), Some(target))
             }
+            // Refresh tokens are strictly opt-in per policy; downscoping
+            // without an audience has no policy and can never mint one.
+            None if wants_refresh => return Err(TokenExchangeError::UnsupportedTokenType),
             // Delegation is only ever granted by a policy, and without an
             // audience there is none to grant it.
             None if actor.is_some() => return Err(TokenExchangeError::UnauthorizedClient),
             None => (None, None),
         };
         trace.policy = policy.as_ref().map(|policy| policy.id);
+
+        if wants_refresh && !policy.as_ref().is_some_and(|p| p.allow_refresh_token) {
+            return Err(TokenExchangeError::UnsupportedTokenType);
+        }
+
+        // Exchanged refresh tokens are bound to the subject's live SSO session so
+        // logout and session revocation cut them off. Non-refresh exchanges keep
+        // accepting session-less subjects (e.g. client_credentials).
+        let refresh_session = if wants_refresh {
+            let session_id = subject.sid.ok_or(TokenExchangeError::InvalidRequest)?;
+            let session_expires_at = self
+                .token_issuer
+                .verify_active_session(params.realm.id(), session_id, user.id)
+                .await
+                .map_err(|err| match err {
+                    CoreError::SessionRevoked
+                    | CoreError::SessionExpired
+                    | CoreError::SessionNotFound
+                    | CoreError::InvalidSession => TokenExchangeError::InvalidRequest,
+                    other => TokenExchangeError::ServerError(other.to_string()),
+                })?;
+            Some((session_id, session_expires_at))
+        } else {
+            None
+        };
+
+        let exchange_mode = if actor.is_some() {
+            TokenExchangeMode::Delegation
+        } else {
+            TokenExchangeMode::Impersonation
+        };
+        let target_client_id = target.as_ref().map(|t| t.id);
 
         let scope = resolve_scope(
             input.scope.as_deref(),
@@ -400,7 +439,7 @@ where
             .settings
             .as_ref()
             .ok_or_else(|| TokenExchangeError::ServerError("realm has no settings".into()))?;
-        let lifetime = TokenLifetimes::resolve(settings, client).access_token;
+        let lifetimes = TokenLifetimes::resolve(settings, client);
 
         // The token is shaped by the client that will consume it: the target
         // when there is one, otherwise the requester narrowing its own token.
@@ -412,33 +451,91 @@ where
             .map_err(|err| TokenExchangeError::ServerError(err.to_string()))?;
 
         let now = Utc::now().timestamp();
-        let claims = exchanged_claims(
+        let act = act_claim(&subject, actor.as_ref());
+        let mut claims = exchanged_claims(
             &subject,
             ExchangedToken {
                 azp: client.client_id.clone(),
-                audience,
+                audience: audience.clone(),
                 scope: scope.clone(),
                 mapped,
-                act: act_claim(&subject, actor.as_ref()),
+                act: act.clone(),
                 confirmation,
             },
             now,
-            lifetime,
+            lifetimes.access_token,
         );
+        if let Some((_, session_expires_at)) = refresh_session {
+            let capped_exp = claims
+                .exp
+                .unwrap_or(now + lifetimes.access_token)
+                .min(session_expires_at.timestamp());
+            if capped_exp <= now {
+                return Err(TokenExchangeError::InvalidRequest);
+            }
+            claims.exp = Some(capped_exp);
+        }
         let exp = claims.exp.unwrap_or(now);
 
         let jwt = self
             .token_issuer
-            .issue_access_token(params.realm.id(), claims)
+            .issue_access_token(params.realm.id(), claims.clone())
             .await
             .map_err(|err| TokenExchangeError::ServerError(err.to_string()))?;
 
+        let (issued_token_type, refresh_token, refresh_expires_in) = if wants_refresh {
+            let (session_id, _) = refresh_session.ok_or(TokenExchangeError::InvalidRequest)?;
+            let policy_id = policy
+                .as_ref()
+                .map(|p| p.id)
+                .ok_or(TokenExchangeError::UnsupportedTokenType)?;
+            let exchange_audience = audience.ok_or(TokenExchangeError::UnsupportedTokenType)?;
+            let target_client_id =
+                target_client_id.ok_or(TokenExchangeError::UnsupportedTokenType)?;
+            let refresh_jwt = self
+                .token_issuer
+                .issue_exchanged_refresh_token(
+                    params.realm.id(),
+                    claims,
+                    session_id,
+                    lifetimes.refresh_token,
+                    RefreshTokenExchangeContext {
+                        policy_id,
+                        audience: exchange_audience,
+                        target_client_id,
+                        mode: exchange_mode,
+                        act,
+                    },
+                )
+                .await
+                .map_err(|err| match err {
+                    CoreError::SessionRevoked
+                    | CoreError::SessionExpired
+                    | CoreError::SessionNotFound
+                    | CoreError::InvalidSession => TokenExchangeError::InvalidRequest,
+                    other => TokenExchangeError::ServerError(other.to_string()),
+                })?;
+
+            // Per the signed-off #2217 contract (Keycloak parity), when a
+            // refresh token is issued alongside the access token, report the
+            // refresh-token URN in `issued_token_type`.
+            (
+                TokenType::RefreshToken,
+                Some(refresh_jwt.token),
+                Some((refresh_jwt.expires_at - now).max(0)),
+            )
+        } else {
+            (TokenType::AccessToken, None, None)
+        };
+
         Ok(TokenExchangeOutput {
             access_token: jwt.token,
-            issued_token_type: TokenType::AccessToken,
+            issued_token_type,
             token_type: "Bearer".to_string(),
             expires_in: (exp - now).max(0),
             scope: (scope != subject.scope).then_some(scope).flatten(),
+            refresh_token,
+            refresh_expires_in,
         })
     }
 
@@ -468,11 +565,13 @@ where
             Some(params.client_id.clone()),
         );
 
+        let refresh_token_issued = matches!(result, Ok(output) if output.refresh_token.is_some());
         let mut details = json!({
             "client_id": params.client_id,
             "audience": params.input.audience,
             "policy_id": trace.policy,
             "actor": trace.actor,
+            "refresh_token_issued": refresh_token_issued,
         });
         if let Err(err) = result {
             details["error_code"] = json!(err.to_string());
@@ -563,9 +662,9 @@ fn split_scope(scope: Option<&str>) -> Vec<&str> {
 ///
 /// A requested scope must fit within the subject token's scope and within the
 /// policy ceiling, when there is one. With nothing requested the token keeps
-/// what both allow. `offline_access` never survives: an exchange issues no
-/// refresh token.
-fn resolve_scope(
+/// what both allow. `offline_access` never survives: exchanged refresh tokens
+/// are session-bound, never offline tokens.
+pub(crate) fn resolve_scope(
     requested: Option<&str>,
     subject: Option<&str>,
     ceiling: Option<&[String]>,
@@ -715,6 +814,7 @@ mod tests {
     use crate::domain::user::ports::MockUserRepository;
 
     const ACCESS_TOKEN_URN: &str = "urn:ietf:params:oauth:token-type:access_token";
+    const REFRESH_TOKEN_URN: &str = "urn:ietf:params:oauth:token-type:refresh_token";
     const SECRET: &str = "s3cret";
     const REQUESTER: &str = "gateway";
     const AUDIENCE: &str = "orders-api";
@@ -781,6 +881,7 @@ mod tests {
                     .map(|scopes| scopes.iter().map(|scope| scope.to_string()).collect()),
                 allow_impersonation: true,
                 allow_delegation: false,
+                allow_refresh_token: false,
             },
         )
     }
@@ -821,6 +922,9 @@ mod tests {
         allowed_resources: Vec<String>,
         owned: Vec<(String, Uuid)>,
         issued: Arc<Mutex<Option<JwtClaim>>>,
+        issued_refresh: Arc<Mutex<Option<(Uuid, i64, RefreshTokenExchangeContext)>>>,
+        session_result: Option<Result<chrono::DateTime<Utc>, CoreError>>,
+        refresh_result: Option<Result<Jwt, CoreError>>,
         events: Arc<Mutex<Vec<SecurityEvent>>>,
     }
 
@@ -837,8 +941,21 @@ mod tests {
                 allowed_resources: Vec::new(),
                 owned: Vec::new(),
                 issued: Arc::default(),
+                issued_refresh: Arc::default(),
+                session_result: None,
+                refresh_result: None,
                 events: Arc::default(),
             }
+        }
+
+        fn with_session_result(mut self, result: Result<chrono::DateTime<Utc>, CoreError>) -> Self {
+            self.session_result = Some(result);
+            self
+        }
+
+        fn with_refresh_result(mut self, result: Result<Jwt, CoreError>) -> Self {
+            self.refresh_result = Some(result);
+            self
         }
 
         fn with_actor(mut self, actor: JwtClaim) -> Self {
@@ -961,6 +1078,30 @@ mod tests {
                         })
                     })
                 });
+            let session_result = self.session_result.clone();
+            issuer
+                .expect_verify_active_session()
+                .returning(move |_, _, _| {
+                    let result = session_result
+                        .clone()
+                        .unwrap_or_else(|| Ok(Utc::now() + chrono::Duration::hours(1)));
+                    Box::pin(async move { result })
+                });
+            let issued_refresh = self.issued_refresh.clone();
+            let refresh_result = self.refresh_result.clone();
+            issuer.expect_issue_exchanged_refresh_token().returning(
+                move |_, _, session_id, lifetime, context| {
+                    *issued_refresh.lock().expect("issued_refresh lock") =
+                        Some((session_id, lifetime, context));
+                    let result = refresh_result.clone().unwrap_or_else(|| {
+                        Ok(Jwt {
+                            token: "exchanged-refresh-token".to_string(),
+                            expires_at: Utc::now().timestamp() + lifetime,
+                        })
+                    });
+                    Box::pin(async move { result })
+                },
+            );
 
             TokenExchangeServiceImpl::new(
                 Arc::new(clients),
@@ -985,6 +1126,13 @@ mod tests {
 
         fn nothing_issued(&self) -> bool {
             self.issued.lock().expect("issued lock").is_none()
+        }
+
+        fn issued_refresh(&self) -> Option<(Uuid, i64, RefreshTokenExchangeContext)> {
+            self.issued_refresh
+                .lock()
+                .expect("issued_refresh lock")
+                .clone()
         }
 
         fn events(&self) -> Vec<SecurityEvent> {
@@ -2048,5 +2196,278 @@ mod tests {
         let events = harness.events();
         let details = events[0].details.clone().expect("details");
         assert_eq!(details["actor"], json!(actor.sub));
+        assert_eq!(details["refresh_token_issued"], json!(false));
+    }
+
+    fn refresh_policy(realm: &Realm, client: &Client) -> TokenExchangePolicy {
+        let mut policy = policy(realm, client, None);
+        policy.allow_refresh_token = true;
+        policy
+    }
+
+    fn refresh_request(scope: Option<&str>, audience: Option<&str>) -> TokenExchangeInput {
+        let mut request = input(scope, audience);
+        request.requested_token_type = Some(REFRESH_TOKEN_URN.to_string());
+        request
+    }
+
+    #[tokio::test]
+    async fn refresh_token_is_refused_when_policy_disables_it() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid orders:read", 60);
+        let harness = Harness::new(&realm, requester.clone(), subject)
+            .with_client(client(&realm, AUDIENCE))
+            .with_policy(policy(&realm, &requester, None));
+
+        let err = harness
+            .build()
+            .exchange(params(
+                &realm,
+                refresh_request(Some("orders:read"), Some(AUDIENCE)),
+            ))
+            .await
+            .expect_err("allow_refresh_token defaults to false");
+
+        assert_eq!(err, TokenExchangeError::UnsupportedTokenType);
+        assert!(harness.nothing_issued());
+        assert!(harness.issued_refresh().is_none());
+    }
+
+    #[tokio::test]
+    async fn refresh_token_is_refused_without_an_audience() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid profile", 60);
+        let harness = Harness::new(&realm, requester, subject);
+
+        let err = harness
+            .build()
+            .exchange(params(&realm, refresh_request(Some("profile"), None)))
+            .await
+            .expect_err("downscoping without an audience cannot issue a refresh token");
+
+        assert_eq!(err, TokenExchangeError::UnsupportedTokenType);
+        assert!(harness.nothing_issued());
+    }
+
+    #[tokio::test]
+    async fn refresh_token_is_issued_when_policy_opts_in_and_subject_has_sid() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid orders:read", 60);
+        let sid = subject.sid.expect("subject has sid");
+        let policy = refresh_policy(&realm, &requester);
+        let harness = Harness::new(&realm, requester.clone(), subject)
+            .with_client(client(&realm, AUDIENCE))
+            .with_policy(policy.clone());
+
+        let output = harness
+            .build()
+            .exchange(params(
+                &realm,
+                refresh_request(Some("orders:read"), Some(AUDIENCE)),
+            ))
+            .await
+            .expect("exchange with allow_refresh_token should succeed");
+
+        assert_eq!(output.access_token, "exchanged-token");
+        assert_eq!(output.issued_token_type, TokenType::RefreshToken);
+        assert_eq!(
+            output.refresh_token.as_deref(),
+            Some("exchanged-refresh-token")
+        );
+        assert!(output.refresh_expires_in.is_some_and(|ttl| ttl > 0));
+        assert_eq!(output.scope.as_deref(), Some("orders:read"));
+
+        let (recorded_sid, _lifetime, context) = harness
+            .issued_refresh()
+            .expect("refresh token should be issued");
+        assert_eq!(recorded_sid, sid);
+        assert_eq!(context.policy_id, policy.id);
+        assert_eq!(context.audience, AUDIENCE);
+        assert_eq!(context.mode, TokenExchangeMode::Impersonation);
+        assert_eq!(context.act, None);
+
+        let events = harness.events();
+        assert_eq!(events.len(), 1);
+        let details = events[0].details.clone().expect("details");
+        assert_eq!(details["refresh_token_issued"], json!(true));
+        assert_eq!(details["policy_id"], json!(policy.id));
+    }
+
+    #[tokio::test]
+    async fn delegated_refresh_token_persists_act_chain() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid", 60);
+        let actor = actor_claims(&realm, REQUESTER);
+        let mut policy = delegating_policy(&realm, &requester);
+        policy.allow_refresh_token = true;
+        let harness = Harness::new(&realm, requester.clone(), subject)
+            .with_client(client(&realm, AUDIENCE))
+            .with_policy(policy)
+            .with_actor(actor.clone());
+
+        let mut request = delegated(Some(AUDIENCE));
+        request.requested_token_type = Some(REFRESH_TOKEN_URN.to_string());
+        let output = harness
+            .build()
+            .exchange(params(&realm, request))
+            .await
+            .expect("delegated exchange with refresh token should succeed");
+
+        assert_eq!(output.issued_token_type, TokenType::RefreshToken);
+        let (_, _, context) = harness
+            .issued_refresh()
+            .expect("refresh token should be issued");
+        assert_eq!(context.mode, TokenExchangeMode::Delegation);
+        assert_eq!(
+            context.act,
+            Some(json!({ "sub": actor.sub, "client_id": REQUESTER }))
+        );
+    }
+
+    #[tokio::test]
+    async fn initial_exchanged_access_token_is_capped_by_session_expiry() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid", 300);
+        let target = client(&realm, AUDIENCE);
+        let session_expires_at = Utc::now() + chrono::Duration::seconds(15);
+        let harness = Harness::new(&realm, requester.clone(), subject)
+            .with_client(target.clone())
+            .with_policy(refresh_policy(&realm, &requester))
+            .with_session_result(Ok(session_expires_at));
+
+        let output = harness
+            .build()
+            .exchange(params(&realm, refresh_request(None, Some(AUDIENCE))))
+            .await
+            .expect("exchange should succeed");
+
+        assert!(
+            output.expires_in <= 15,
+            "initial access token must not outlive SSO session: {}",
+            output.expires_in
+        );
+        assert_eq!(harness.issued().exp, Some(session_expires_at.timestamp()));
+        let (_, _, context) = harness
+            .issued_refresh()
+            .expect("refresh token should be issued");
+        assert_eq!(context.target_client_id, target.id);
+    }
+
+    #[tokio::test]
+    async fn revoked_session_prevents_issuing_initial_access_token() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid", 300);
+        let harness = Harness::new(&realm, requester.clone(), subject)
+            .with_client(client(&realm, AUDIENCE))
+            .with_policy(refresh_policy(&realm, &requester))
+            .with_session_result(Err(CoreError::SessionRevoked));
+
+        let err = harness
+            .build()
+            .exchange(params(&realm, refresh_request(None, Some(AUDIENCE))))
+            .await
+            .expect_err("revoked session must fail before signing access token");
+
+        assert_eq!(err, TokenExchangeError::InvalidRequest);
+        assert!(harness.nothing_issued());
+        assert!(harness.issued_refresh().is_none());
+    }
+
+    #[tokio::test]
+    async fn subject_without_sid_cannot_obtain_refresh_token_but_can_still_exchange_access_token() {
+        let (realm, requester, user) = standard();
+        let mut subject = subject_claims(&user, REQUESTER, "openid", 3600);
+        subject.sid = None;
+        let policy = refresh_policy(&realm, &requester);
+
+        let harness = Harness::new(&realm, requester.clone(), subject.clone())
+            .with_client(client(&realm, AUDIENCE))
+            .with_policy(policy.clone());
+        let err = harness
+            .build()
+            .exchange(params(&realm, refresh_request(None, Some(AUDIENCE))))
+            .await
+            .expect_err("session-less subject must not obtain a refresh token");
+        assert_eq!(err, TokenExchangeError::InvalidRequest);
+        assert!(harness.issued_refresh().is_none());
+
+        let access_only = Harness::new(&realm, requester, subject)
+            .with_client(client(&realm, AUDIENCE))
+            .with_policy(policy);
+        let output = access_only
+            .build()
+            .exchange(params(&realm, input(None, Some(AUDIENCE))))
+            .await
+            .expect("access-token exchange without sid must keep working");
+        assert_eq!(output.issued_token_type, TokenType::AccessToken);
+        assert_eq!(output.refresh_token, None);
+    }
+
+    #[tokio::test]
+    async fn revoked_session_maps_to_invalid_request_when_issuing_refresh_token() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid", 3600);
+        let harness = Harness::new(&realm, requester.clone(), subject)
+            .with_client(client(&realm, AUDIENCE))
+            .with_policy(refresh_policy(&realm, &requester))
+            .with_refresh_result(Err(CoreError::SessionRevoked));
+
+        let err = harness
+            .build()
+            .exchange(params(&realm, refresh_request(None, Some(AUDIENCE))))
+            .await
+            .expect_err("a revoked session cannot mint a refresh token");
+        assert_eq!(err, TokenExchangeError::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn offline_access_remains_refused_when_allow_refresh_token_is_true() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid offline_access", 3600);
+        let harness = Harness::new(&realm, requester.clone(), subject)
+            .with_client(client(&realm, AUDIENCE))
+            .with_policy(refresh_policy(&realm, &requester));
+
+        let err = harness
+            .build()
+            .exchange(params(
+                &realm,
+                refresh_request(Some("offline_access"), Some(AUDIENCE)),
+            ))
+            .await
+            .expect_err("offline_access is never allowed in token exchange");
+        assert_eq!(err, TokenExchangeError::InvalidScope);
+        assert!(harness.issued_refresh().is_none());
+    }
+
+    #[tokio::test]
+    async fn refresh_token_cannot_be_presented_as_subject_or_actor_token_type() {
+        let (realm, requester, user) = standard();
+        let subject = subject_claims(&user, REQUESTER, "openid", 3600);
+        let harness = Harness::new(&realm, requester.clone(), subject)
+            .with_client(client(&realm, AUDIENCE))
+            .with_policy(refresh_policy(&realm, &requester));
+
+        let mut as_subject = input(None, Some(AUDIENCE));
+        as_subject.subject_token_type = REFRESH_TOKEN_URN.to_string();
+        assert_eq!(
+            harness
+                .build()
+                .exchange(params(&realm, as_subject))
+                .await
+                .expect_err("refresh_token subject_token_type must be refused"),
+            TokenExchangeError::UnsupportedTokenType
+        );
+
+        let mut as_actor = delegated(Some(AUDIENCE));
+        as_actor.actor_token_type = Some(REFRESH_TOKEN_URN.to_string());
+        assert_eq!(
+            harness
+                .build()
+                .exchange(params(&realm, as_actor))
+                .await
+                .expect_err("refresh_token actor_token_type must be refused"),
+            TokenExchangeError::UnsupportedTokenType
+        );
     }
 }

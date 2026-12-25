@@ -16,6 +16,7 @@ pub struct TokenExchangePolicy {
     pub allowed_scopes: Option<Vec<String>>,
     pub allow_impersonation: bool,
     pub allow_delegation: bool,
+    pub allow_refresh_token: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -26,6 +27,7 @@ pub struct TokenExchangePolicyDefinition {
     pub allowed_scopes: Option<Vec<String>>,
     pub allow_impersonation: bool,
     pub allow_delegation: bool,
+    pub allow_refresh_token: bool,
 }
 
 impl TokenExchangePolicy {
@@ -44,6 +46,7 @@ impl TokenExchangePolicy {
             allowed_scopes: definition.allowed_scopes,
             allow_impersonation: definition.allow_impersonation,
             allow_delegation: definition.allow_delegation,
+            allow_refresh_token: definition.allow_refresh_token,
             created_at: now,
             updated_at: now,
         }

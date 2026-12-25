@@ -423,6 +423,11 @@ pub trait TokenExchangePolicyRepository: Send + Sync {
         target_audience: String,
     ) -> impl Future<Output = Result<Option<Unscoped<TokenExchangePolicy>>, CoreError>> + Send;
 
+    fn find_by_id(
+        &self,
+        id: Uuid,
+    ) -> impl Future<Output = Result<Option<Unscoped<TokenExchangePolicy>>, CoreError>> + Send;
+
     fn delete(
         &self,
         client_id: Uuid,

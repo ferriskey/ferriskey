@@ -120,6 +120,7 @@ mod tests {
         SecurityEventType::IdentityProviderLinkRemoved,
         SecurityEventType::WebhookDeliveryExhausted,
         SecurityEventType::TokenExchanged,
+        SecurityEventType::ExchangedTokenRefreshed,
         SecurityEventType::AccountSelected,
         SecurityEventType::AccountSelectionDenied,
         SecurityEventType::DeviceSessionCreated,
@@ -199,6 +200,7 @@ mod tests {
                 | SecurityEventType::IdentityProviderLinkRemoved
                 | SecurityEventType::WebhookDeliveryExhausted
                 | SecurityEventType::TokenExchanged
+                | SecurityEventType::ExchangedTokenRefreshed
                 | SecurityEventType::AccountSelected
                 | SecurityEventType::AccountSelectionDenied
                 | SecurityEventType::DeviceSessionCreated

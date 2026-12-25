@@ -35,6 +35,7 @@
 | IdentityProviderLinkRemoved | identity_provider_link_removed |
 | WebhookDeliveryExhausted | webhook_delivery_exhausted |
 | TokenExchanged | token_exchanged |
+| ExchangedTokenRefreshed | exchanged_token_refreshed |
 | AccountSelected | account_selected |
 | AccountSelectionDenied | account_selection_denied |
 | DeviceSessionCreated | device_session_created |

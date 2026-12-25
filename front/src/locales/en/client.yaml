@@ -585,6 +585,7 @@ token_exchange:
     no_scope_cap: No scope cap
     impersonation: Impersonation
     delegation: Delegation
+    refresh_token: Refresh token
     delete: 'Delete the policy for {{name}}'
   create:
     title: New token exchange policy
@@ -606,6 +607,9 @@ token_exchange:
     delegation:
       label: Allow delegation
       description: The client may exchange with an actor_token, which adds an act claim to the token.
+    refresh_token:
+      label: Allow refresh tokens
+      description: The client may request a session-bound refresh token (urn:ietf:params:oauth:token-type:refresh_token). Lifetime is capped by the user's SSO session.
     cancel: Cancel
     submit: Create policy
     submitting: Creating…

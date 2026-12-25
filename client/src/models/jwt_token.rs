@@ -39,6 +39,13 @@ pub struct JwtToken {
     )]
     pub refresh_token: Option<Option<String>>,
     #[serde(
+        rename = "scope",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scope: Option<Option<String>>,
+    #[serde(
         rename = "session_state",
         default,
         with = "::serde_with::rust::double_option",
@@ -57,6 +64,7 @@ impl JwtToken {
             id_token: None,
             refresh_expires_in: None,
             refresh_token: None,
+            scope: None,
             session_state: None,
             token_type,
         }

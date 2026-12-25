@@ -79,6 +79,8 @@ pub enum SecurityEventType {
     WebhookDeliveryExhausted,
     #[serde(rename = "token_exchanged")]
     TokenExchanged,
+    #[serde(rename = "exchanged_token_refreshed")]
+    ExchangedTokenRefreshed,
     #[serde(rename = "account_selected")]
     AccountSelected,
     #[serde(rename = "account_selection_denied")]
@@ -137,6 +139,7 @@ impl std::fmt::Display for SecurityEventType {
             Self::IdentityProviderLinkRemoved => write!(f, "identity_provider_link_removed"),
             Self::WebhookDeliveryExhausted => write!(f, "webhook_delivery_exhausted"),
             Self::TokenExchanged => write!(f, "token_exchanged"),
+            Self::ExchangedTokenRefreshed => write!(f, "exchanged_token_refreshed"),
             Self::AccountSelected => write!(f, "account_selected"),
             Self::AccountSelectionDenied => write!(f, "account_selection_denied"),
             Self::DeviceSessionCreated => write!(f, "device_session_created"),
