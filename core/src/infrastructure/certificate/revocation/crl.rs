@@ -99,35 +99,47 @@ fn bytes_of(entries: &HashMap<Published, Kept>) -> usize {
     entries.values().map(|kept| kept.list.bytes).sum()
 }
 
-/// Among the lists of the realm that weighs the most, picks the one the fewest
-/// realms use, then the one due for refresh first.
-fn the_heaviest_realm_lets_go_of_one<W>(entries: &mut HashMap<Published, Kept>, weight: W) -> bool
+/// While `is_over` holds, the realm that weighs the most lets go of a list: the
+/// one the fewest realms use, then the one due for refresh first. Returns the
+/// lists that left.
+fn lighten<O, W>(entries: &mut HashMap<Published, Kept>, is_over: O, weight: W) -> Vec<Published>
 where
+    O: Fn(&HashMap<Published, Kept>) -> bool,
     W: Fn(&CachedCrl) -> usize,
 {
+    let mut left = Vec::new();
+    if !is_over(entries) {
+        return left;
+    }
+
     let mut held: BTreeMap<RealmId, usize> = BTreeMap::new();
     for kept in entries.values() {
         for realm_id in &kept.realms {
             *held.entry(*realm_id).or_default() += weight(&kept.list);
         }
     }
-    let Some((heaviest, _)) = held.into_iter().max_by_key(|(_, held)| *held) else {
-        return false;
-    };
 
-    let let_go = entries
-        .iter()
-        .filter(|(_, kept)| kept.realms.contains(&heaviest))
-        .min_by_key(|(_, kept)| (kept.realms.len(), kept.list.refresh_at))
-        .map(|(published, _)| published.clone());
-    let Some(published) = let_go else {
-        return false;
-    };
-    if let Some(kept) = entries.get_mut(&published) {
-        kept.realms.remove(&heaviest);
+    while is_over(entries) {
+        let Some((heaviest, weighs)) = held.iter_mut().max_by_key(|(_, weighs)| **weighs) else {
+            break;
+        };
+        let let_go = entries
+            .iter_mut()
+            .filter(|(_, kept)| kept.realms.contains(heaviest))
+            .min_by_key(|(_, kept)| (kept.realms.len(), kept.list.refresh_at));
+        let Some((published, kept)) = let_go else {
+            break;
+        };
+
+        kept.realms.remove(heaviest);
+        *weighs = weighs.saturating_sub(weight(&kept.list));
+        if kept.realms.is_empty() {
+            let published = published.clone();
+            entries.remove(&published);
+            left.push(published);
+        }
     }
-    entries.retain(|_, kept| !kept.realms.is_empty());
-    true
+    left
 }
 
 #[derive(Debug)]
@@ -183,18 +195,18 @@ impl CrlCache {
         }
     }
 
-    fn is_over(&self, entries: &HashMap<Published, Kept>) -> bool {
-        entries.len() > self.capacity || bytes_of(entries) > self.budget
-    }
-
     fn trim(&self, entries: &mut HashMap<Published, Kept>, at: DateTime<Utc>) {
-        if self.is_over(entries) {
+        let has_too_many = |entries: &HashMap<_, _>| entries.len() > self.capacity;
+        let weighs_too_much = |entries: &HashMap<_, _>| bytes_of(entries) > self.budget;
+
+        if has_too_many(entries) || weighs_too_much(entries) {
             entries.retain(|_, kept| kept.list.is_usable(at));
         }
-        while entries.len() > self.capacity && the_heaviest_realm_lets_go_of_one(entries, |_| 1) {}
-        while bytes_of(entries) > self.budget
-            && the_heaviest_realm_lets_go_of_one(entries, |list| list.bytes)
-        {}
+        let mut left = lighten(entries, has_too_many, |_| 1);
+        left.extend(lighten(entries, weighs_too_much, |list| list.bytes));
+        for published in &left {
+            self.failures.forget(published);
+        }
     }
 
     fn settle(

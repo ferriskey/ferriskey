@@ -53,6 +53,12 @@ impl<K: Eq + Hash + Clone> Failures<K> {
         retry_at.insert(source, at + Duration::seconds(RETRY_AFTER_SECONDS));
     }
 
+    pub(crate) fn forget(&self, source: &K) {
+        if let Ok(mut retry_at) = self.retry_at.lock() {
+            retry_at.remove(source);
+        }
+    }
+
     pub(crate) fn holds(&self, source: &K, at: DateTime<Utc>) -> bool {
         self.retry_at
             .lock()

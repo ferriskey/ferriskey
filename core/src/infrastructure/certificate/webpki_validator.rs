@@ -1153,6 +1153,33 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn issue_2195_a_list_that_left_after_a_failed_refresh_is_fetched_at_once() {
+        let first = new_authority("First CA");
+        let second = new_authority("Second CA");
+        let sources = Sources::serving_crl(first.crl_of_december(&[]));
+        let cache = CrlCache::holding(2, usize::MAX);
+
+        load(&cache, &sources, &first.anchor, CRL_URL, 0).await;
+        load(
+            &cache,
+            &sources,
+            &first.anchor,
+            "http://first.example/b.crl",
+            1,
+        )
+        .await;
+        sources.publish(None);
+        load(&cache, &sources, &first.anchor, CRL_URL, 61).await;
+        sources.publish(Some(second.crl_of_december(&[])));
+        load(&cache, &sources, &second.anchor, CRL_URL, 61).await;
+        assert_eq!(sources.gets(), 4);
+
+        sources.publish(Some(first.crl_of_december(&[])));
+        load(&cache, &sources, &first.anchor, CRL_URL, 61).await;
+        assert_eq!(sources.gets(), 5);
+    }
+
+    #[tokio::test]
     async fn issue_2195_an_expired_list_gives_its_place_first() {
         let gone = new_authority("Gone CA");
         let crowded = new_authority("Crowded CA");
