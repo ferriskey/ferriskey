@@ -517,6 +517,55 @@ fn spec_2130_update_sets_changes_and_clears_the_settings() {
 
 #[test]
 #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn issue_2196_simultaneous_updates_do_not_undo_each_other() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let token = app.admin_token(&server).await;
+        let name = unique("simultaneous");
+        let id = created_id(
+            app,
+            &server,
+            &token,
+            &name,
+            &TestAuthority::new("Simultaneous CA"),
+        )
+        .await;
+
+        for round in 0..10 {
+            let crl_url = format!("http://pki.example/{round}.crl");
+            let ocsp_url = format!("http://ocsp.example/{round}");
+            tokio::join!(
+                amend(
+                    app,
+                    &server,
+                    &token,
+                    &id,
+                    json!({ "name": name, "crl_url": crl_url })
+                ),
+                amend(
+                    app,
+                    &server,
+                    &token,
+                    &id,
+                    json!({ "name": name, "ocsp_url": ocsp_url })
+                ),
+                amend(app, &server, &token, &id, json!({ "name": name })),
+            );
+
+            let stored = server
+                .get(&anchor(app, &id))
+                .authorization_bearer(&token)
+                .await
+                .json::<Value>();
+            assert_eq!(stored["crl_url"], crl_url.as_str(), "round {round}");
+            assert_eq!(stored["ocsp_url"], ocsp_url.as_str(), "round {round}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
 fn spec_2130_an_invalid_source_is_refused() {
     rt().block_on(async {
         let app = app();

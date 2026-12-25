@@ -69,6 +69,15 @@ impl RevocationChange {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustAnchorChange {
+    pub realm_id: RealmId,
+    pub id: Uuid,
+    pub name: String,
+    pub revocation: RevocationChange,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// An address without its query string, where a key or a token may be.
 pub fn without_query(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
@@ -169,7 +178,12 @@ pub trait TrustAnchorRepository: Send + Sync {
         id: Uuid,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
-    fn update(&self, anchor: &TrustAnchor) -> impl Future<Output = Result<(), CoreError>> + Send;
+    /// Writes what `change` names and nothing else, so that two updates at the
+    /// same time cannot undo each other. Gives the anchor as it is stored.
+    fn update(
+        &self,
+        change: TrustAnchorChange,
+    ) -> impl Future<Output = Result<TrustAnchor, CoreError>> + Send;
 }
 
 pub trait TrustAnchorService: Send + Sync {

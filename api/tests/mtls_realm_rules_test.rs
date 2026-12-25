@@ -704,3 +704,35 @@ fn issue_2196_changing_a_rule_records_a_security_event() {
         );
     });
 }
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_realm_rules_test -- --ignored"]
+fn issue_2196_simultaneous_changes_of_a_rule_are_all_recorded() {
+    let _settings = one_test_at_a_time();
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let already_there = recorded_rule_changes(app).await.len();
+
+        for _ in 0..10 {
+            tokio::join!(
+                update(app, &server, &admin, json!({ BOUND_TOKENS: true })),
+                update(app, &server, &admin, json!({ BOUND_TOKENS: false })),
+                update(app, &server, &admin, json!({ BOUND_TOKENS: true })),
+                update(app, &server, &admin, json!({ BOUND_TOKENS: false })),
+            );
+        }
+        let left_on = read(app, &server, &admin).await[BOUND_TOKENS] == true;
+        let recorded = recorded_rule_changes(app).await.split_off(already_there);
+        with_rules(app, &server, json!({ BOUND_TOKENS: false })).await;
+
+        let turned = |on: bool| {
+            recorded
+                .iter()
+                .filter(|change| change["after"][BOUND_TOKENS] == on)
+                .count()
+        };
+        assert_eq!(turned(true), turned(false) + usize::from(left_on));
+    });
+}

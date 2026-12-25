@@ -30,6 +30,10 @@ struct Instance {
 }
 
 async fn instance(ring: &str) -> Instance {
+    instance_with(ring, "").await
+}
+
+async fn instance_with(ring: &str, options: &str) -> Instance {
     let base = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://ferriskey:ferriskey@localhost:5432/ferriskey".to_string());
     let schema = format!("realm_transfer_test_{}", Uuid::new_v4().simple());
@@ -43,9 +47,11 @@ async fn instance(ring: &str) -> Instance {
         .expect("create schema");
 
     let separator = if base.contains('?') { '&' } else { '?' };
-    let pool = PgPool::connect(&format!("{base}{separator}options=-c search_path={schema}"))
-        .await
-        .expect("connect schema pool");
+    let pool = PgPool::connect(&format!(
+        "{base}{separator}options=-c search_path={schema}{options}"
+    ))
+    .await
+    .expect("connect schema pool");
     sqlx::migrate!("./migrations")
         .run(&pool)
         .await
@@ -504,6 +510,30 @@ async fn issue_2196_an_imported_anchor_is_read_from_its_certificate() {
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL"]
+async fn issue_2196_an_anchor_travels_whatever_the_bytea_output_of_its_server() {
+    let source = instance_with(RING_A, " -c bytea_output=escape").await;
+    let middle = instance(RING_A).await;
+    let target = instance(RING_B).await;
+    let seeded = seed(&middle, "acme").await;
+    let mut rows = export(&middle, &seeded.realm).await;
+    let der = certificate_of(rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained));
+    rows.push(anchor_row(&seeded.realm, &der));
+    import(&source, &seeded.realm, rows).await.expect("import");
+
+    let rows = export(&source, &seeded.realm).await;
+    import(&target, &seeded.realm, rows).await.expect("import");
+
+    let stored: Vec<u8> =
+        sqlx::query_scalar("SELECT certificate_der FROM realm_trust_anchors WHERE realm_id = $1")
+            .bind(seeded.realm.id)
+            .fetch_one(&target.pool)
+            .await
+            .expect("the anchor");
+    assert_eq!(stored, der);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
 async fn issue_2196_an_anchor_the_api_would_refuse_fails_the_whole_import() {
     let source = instance(RING_A).await;
     let target = instance(RING_B).await;
@@ -515,10 +545,14 @@ async fn issue_2196_an_anchor_the_api_would_refuse_fails_the_whole_import() {
         .row
         .insert("crl_url".to_owned(), "ftp://pki.example/ca.crl".into());
 
+    let mut checked_nowhere = anchor_row(&seeded.realm, &authority);
+    checked_nowhere.row.insert("ocsp_url".to_owned(), 7.into());
+
     for anchor in [
         anchor_row(&seeded.realm, &certificate_of(rcgen::IsCa::NoCa)),
         anchor_row(&seeded.realm, b"not a certificate"),
         badly_checked,
+        checked_nowhere,
     ] {
         let mut rows = rows.clone();
         rows.push(anchor);

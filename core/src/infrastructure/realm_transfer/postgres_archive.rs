@@ -160,9 +160,14 @@ fn read_from_its_certificate(row: &mut Map<String, Value>) -> Result<(), CoreErr
         .and_then(|stored| hex::decode(stored).ok())
         .ok_or_else(|| refused("certificate_der is not a certificate".to_owned()))?;
     let certificate = parse_ca_certificate_der(&der).map_err(|error| refused(error.to_string()))?;
+    let address = |column: &str| match row.get(column) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(url)) => Ok(Some(url.clone())),
+        Some(_) => Err(refused(format!("{column} is not a string"))),
+    };
     RevocationSettings {
-        crl_url: text("crl_url").map(str::to_owned),
-        ocsp_url: text("ocsp_url").map(str::to_owned),
+        crl_url: address("crl_url")?,
+        ocsp_url: address("ocsp_url")?,
         ..RevocationSettings::default()
     }
     .validate()
@@ -498,10 +503,15 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
     ) -> Result<(), CoreError> {
         let realm_id = Uuid::from(realm_id);
         let mut tx = self.pool.begin().await.map_err(database)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .map_err(database)?;
+        for setting in [
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+            "SET LOCAL bytea_output = 'hex'",
+        ] {
+            sqlx::query(setting)
+                .execute(&mut *tx)
+                .await
+                .map_err(database)?;
+        }
         if active_keys(&mut tx, realm_id).await? != 1 {
             return Err(CoreError::RealmBundleWithoutKeys);
         }

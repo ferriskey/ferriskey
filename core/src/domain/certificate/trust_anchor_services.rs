@@ -7,8 +7,8 @@ use tracing::{error, instrument};
 use crate::domain::authentication::value_objects::Identity;
 use crate::domain::certificate::{
     CreateTrustAnchorInput, MAX_TRUST_ANCHORS_PER_REALM, RevocationSettings, TrustAnchor,
-    TrustAnchorReference, TrustAnchorRepository, TrustAnchorService, UnknownRevocationStatus,
-    UpdateTrustAnchorInput, parse_ca_certificate_pem,
+    TrustAnchorChange, TrustAnchorReference, TrustAnchorRepository, TrustAnchorService,
+    UnknownRevocationStatus, UpdateTrustAnchorInput, parse_ca_certificate_pem,
 };
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::generate_uuid_v7;
@@ -267,21 +267,20 @@ where
             self.policy.can_update_realm(&identity, scope.realm()).await,
             "insufficient permissions to manage trust anchors",
         )?;
-        let existing = self
+        let name = validated_name(&input.name)?.to_string();
+        let named = input.revocation.clone();
+        validated_revocation(&named.applied_to(RevocationSettings::default()))?;
+
+        let anchor = self
             .trust_anchor_repository
-            .get(scope.id(), input.reference.id)
-            .await?
-            .ok_or(CoreError::NotFound)?;
-        let name = validated_name(&input.name)?;
-        let revocation = input.revocation.applied_to(existing.revocation.clone());
-        validated_revocation(&revocation)?;
-        let anchor = TrustAnchor {
-            name: name.to_string(),
-            revocation,
-            updated_at: stored_now(),
-            ..existing
-        };
-        self.trust_anchor_repository.update(&anchor).await?;
+            .update(TrustAnchorChange {
+                realm_id: scope.id(),
+                id: input.reference.id,
+                name,
+                revocation: input.revocation,
+                updated_at: stored_now(),
+            })
+            .await?;
         self.record(&identity, SecurityEventType::TrustAnchorUpdated, &anchor)
             .await;
         Ok(anchor)
@@ -290,6 +289,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
+
     use super::*;
     use crate::domain::certificate::RevocationChange;
     use crate::domain::certificate::trust_anchor::MockTrustAnchorRepository;
@@ -821,13 +822,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_of_an_unknown_id_is_not_found_and_stores_nothing() {
+    async fn update_of_an_unknown_id_is_not_found_and_records_nothing() {
         let (realm, identity) = fixture();
         let mut anchors = MockTrustAnchorRepository::new();
         anchors
-            .expect_get()
-            .returning(|_, _| Box::pin(async { Ok(None) }));
-        anchors.expect_update().never();
+            .expect_update()
+            .returning(|_| Box::pin(async { Err(CoreError::NotFound) }));
         let service = service(&realm, manager(), anchors);
 
         let result = service
@@ -866,13 +866,8 @@ mod tests {
     #[tokio::test]
     async fn invalid_sources_are_refused_on_update() {
         let (realm, identity) = fixture();
-        let anchor = stored(&realm);
-        let id = anchor.id;
+        let id = stored(&realm).id;
         let mut anchors = MockTrustAnchorRepository::new();
-        anchors.expect_get().returning(move |_, _| {
-            let anchor = anchor.clone();
-            Box::pin(async move { Ok(Some(anchor)) })
-        });
         anchors.expect_update().never();
         let service = service(&realm, manager(), anchors);
         let crl = RevocationChange {
@@ -909,15 +904,11 @@ mod tests {
         let id = original.id;
         let found = original.clone();
         let mut anchors = MockTrustAnchorRepository::new();
-        anchors.expect_get().returning(move |_, _| {
-            let found = found.clone();
-            Box::pin(async move { Ok(Some(found)) })
-        });
         anchors
             .expect_update()
-            .withf(move |anchor| anchor.realm_id == realm_id && anchor.name == "renamed")
+            .withf(move |change| change.realm_id == realm_id && change.id == id)
             .times(1)
-            .returning(|_| Box::pin(async { Ok(()) }));
+            .returning(move |change| applying(change, &found));
         let service = service_recording(
             &realm,
             manager(),
@@ -961,9 +952,22 @@ mod tests {
     const CRL_WITH_A_KEY: &str = "https://pki.example/ca.crl?key=secret";
     const CRL_WITHOUT_ITS_KEY: &str = "https://pki.example/ca.crl";
 
+    fn applying(
+        change: TrustAnchorChange,
+        stored: &TrustAnchor,
+    ) -> Pin<Box<dyn Future<Output = Result<TrustAnchor, CoreError>> + Send>> {
+        let anchor = TrustAnchor {
+            name: change.name,
+            revocation: change.revocation.applied_to(stored.revocation.clone()),
+            updated_at: change.updated_at,
+            ..stored.clone()
+        };
+        Box::pin(async move { Ok(anchor) })
+    }
+
     fn finding(anchor: &TrustAnchor) -> MockTrustAnchorRepository {
         let mut anchors = MockTrustAnchorRepository::new();
-        let (listed, found) = (anchor.clone(), anchor.clone());
+        let (listed, found, changed) = (anchor.clone(), anchor.clone(), anchor.clone());
         anchors.expect_list().returning(move |_| {
             let listed = listed.clone();
             Box::pin(async move { Ok(vec![listed]) })
@@ -974,7 +978,7 @@ mod tests {
         });
         anchors
             .expect_update()
-            .returning(|_| Box::pin(async { Ok(()) }));
+            .returning(move |change| applying(change, &changed));
         anchors
             .expect_delete()
             .returning(|_, _| Box::pin(async { Ok(()) }));

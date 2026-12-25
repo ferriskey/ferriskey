@@ -22,7 +22,7 @@ use crate::domain::{
     realm::{
         entities::{
             AuthorizationServerSettings, Realm, RealmFilter, RealmId, RealmLoginSetting,
-            RealmScope, RealmSetting, RealmSortField, SmtpConfig,
+            RealmScope, RealmSetting, RealmSettingUpdate, RealmSortField, SmtpConfig,
         },
         ports::{
             CreateRealmInput, CreateRealmWithUserInput, DeleteRealmInput, DeleteSmtpConfigInput,
@@ -896,7 +896,10 @@ where
             "insufficient permissions",
         )?;
 
-        let realm_setting = self
+        let RealmSettingUpdate {
+            before,
+            after: realm_setting,
+        } = self
             .realm_repository
             .update_realm_setting(
                 scope.id(),
@@ -945,10 +948,7 @@ where
             &identity,
             scope.id(),
             (
-                scope
-                    .settings()
-                    .map(CertificateRules::from)
-                    .unwrap_or_default(),
+                CertificateRules::from(&before),
                 CertificateRules::from(&realm_setting),
             ),
         )
