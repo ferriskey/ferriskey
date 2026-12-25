@@ -347,7 +347,8 @@ where
             return Err(TokenExchangeError::InvalidTarget);
         }
 
-        CertificateRules::from(&params.realm)
+        CertificateRules::try_from(&params.realm)
+            .map_err(|_| TokenExchangeError::ServerError("could not read the realm rules".into()))?
             .check(CertificateUse::from(client))
             .map_err(|_| TokenExchangeError::UnauthorizedClient)?;
 

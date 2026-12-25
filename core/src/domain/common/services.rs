@@ -573,7 +573,7 @@ pub mod tests {
     use chrono::Utc;
     use uuid::Uuid;
 
-    use crate::domain::realm::entities::RealmId;
+    use crate::domain::realm::entities::{RealmId, RealmSetting};
     use crate::domain::{
         authentication::value_objects::Identity,
         client::entities::{Client, ClientType, MaintenanceSessionStrategy},
@@ -692,22 +692,16 @@ pub mod tests {
     }
 
     pub fn create_test_realm() -> Realm {
-        Realm {
-            id: RealmId::default(),
-            name: "test-realm".to_string(),
-            display_name: None,
-            settings: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        }
+        create_test_realm_with_name("test-realm")
     }
 
     pub fn create_test_realm_with_name(name: &str) -> Realm {
+        let id = RealmId::default();
         Realm {
-            id: RealmId::default(),
+            id,
             name: name.to_string(),
             display_name: None,
-            settings: None,
+            settings: Some(RealmSetting::new(id, None)),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

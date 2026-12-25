@@ -43,7 +43,8 @@ use crate::domain::authentication::client_assertion::ports::{
 };
 use crate::domain::authentication::client_authentication::{
     ClientGrant, ClientPresentation, ClientProof, authenticate_client, authorize_client,
-    bound_thumbprint, ensure_refresh_binding, refresh_binding, token_binding,
+    bound_thumbprint, ensure_refresh_binding, ensure_refresh_token_bound, refresh_binding,
+    token_binding,
 };
 use crate::domain::authentication::login_context::{LoginContext, VerifiedLogin};
 use crate::domain::authentication::mapper_engine::{
@@ -4099,29 +4100,37 @@ where
         hash: RefreshTokenHash,
         binding: &RefreshBinding,
     ) -> CoreError {
-        match self.refresh_token_repository.get_by_hash(hash).await {
-            Ok(Some(stored)) if !binding.allows(stored.certificate_thumbprint.as_deref()) => {
-                CoreError::InvalidGrant(
-                    "This refresh token is bound to another certificate.".to_string(),
-                )
+        let stored = match self.refresh_token_repository.get_by_hash(hash).await {
+            Ok(Some(stored)) => stored,
+            Ok(None) => {
+                return CoreError::InvalidGrant("The refresh token is invalid.".to_string());
             }
-            Ok(Some(stored)) if !stored.status.is_active() => {
-                warn!(
-                    family_id = %stored.family_id,
-                    status = stored.status.as_str(),
-                    "refresh token reuse detected — revoking family"
-                );
-                self.revoke_family_then(
+            Err(_) => return CoreError::InternalServerError,
+        };
+        let bound = stored.certificate_thumbprint.as_deref();
+
+        if let Err(refused) = ensure_refresh_binding(bound, binding) {
+            return refused;
+        }
+        if !stored.status.is_active() {
+            warn!(
+                family_id = %stored.family_id,
+                status = stored.status.as_str(),
+                "refresh token reuse detected — revoking family"
+            );
+            return self
+                .revoke_family_then(
                     stored.family_id,
                     CoreError::InvalidGrant(
                         "This refresh token has already been used.".to_string(),
                     ),
                 )
-                .await
-            }
-            Ok(_) => CoreError::InvalidGrant("The refresh token is invalid.".to_string()),
-            Err(_) => CoreError::InternalServerError,
+                .await;
         }
+
+        ensure_refresh_token_bound(bound, binding)
+            .err()
+            .unwrap_or_else(|| CoreError::InvalidGrant("The refresh token is invalid.".to_string()))
     }
 
     async fn refresh_with_opaque_token(
@@ -4308,10 +4317,9 @@ where
 
         authorize_client(&client, params.client_proof, ClientGrant::RefreshToken)?;
 
-        ensure_refresh_binding(
-            stored.certificate_thumbprint.as_deref(),
-            &refresh_binding(&client, params.presented_certificate.as_ref()),
-        )?;
+        let bound = stored.certificate_thumbprint.as_deref();
+        let binding = refresh_binding(&client, params.presented_certificate.as_ref());
+        ensure_refresh_binding(bound, &binding)?;
 
         if !stored.status.is_active() {
             warn!(
@@ -4327,6 +4335,7 @@ where
                 "This refresh token has already been used.".to_string(),
             ));
         }
+        ensure_refresh_token_bound(bound, &binding)?;
 
         let settings = self.realm_settings_of(&params.realm).await?;
         let resource = effective_refresh_resource(
@@ -6050,7 +6059,7 @@ where
             ClientGrant::for_token_grant(&grant_type)?,
         )
         .await?;
-        let admitted = CertificateRules::from(&scope)
+        let admitted = CertificateRules::try_from(&scope)?
             .check(CertificateUse::from(&client))
             .map_err(|violation| CoreError::UnauthorizedClient(violation.to_string()))
             .and_then(|()| token_binding(&client, input.client_certificate.as_ref()));
@@ -6785,7 +6794,7 @@ where
             ClientGrant::Introspection,
         )
         .await?;
-        CertificateRules::from(&scope)
+        CertificateRules::try_from(&scope)?
             .on_authentication()
             .check(CertificateUse::from(&client))
             .map_err(|violation| CoreError::UnauthorizedClient(violation.to_string()))?;

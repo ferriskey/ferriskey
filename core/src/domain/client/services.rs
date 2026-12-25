@@ -335,7 +335,7 @@ where
             &input.client_id,
             input.tls_client_certificate_bound_access_tokens,
         )?;
-        CertificateRules::from(&scope)
+        CertificateRules::try_from(&scope)?
             .named_at_creation(input.token_endpoint_auth_method)
             .check(CertificateUse {
                 public_client: input.public_client,
@@ -1393,7 +1393,7 @@ where
                 .merged_auth(target.get())
                 .validate(target.get().public_client)?;
         }
-        CertificateRules::from(&scope)
+        CertificateRules::try_from(&scope)?
             .changed_by(&input.payload, target.get())
             .check(CertificateUse::after(&input.payload, target.get()))
             .map_err(|violation| CoreError::InvalidClientAuthentication(violation.to_string()))?;

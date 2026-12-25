@@ -319,6 +319,7 @@ credentials:
     hide_label: Hide client secret
     forbidden: You need the manage-clients permission to reveal this secret. Ask a realm administrator for access.
     failed: The secret could not be revealed. Please try again.
+    dormant: "Refused while this client authenticates another way. It works again if you go back to a method that uses a secret: rotate it if it may have leaked."
     rotation_hint: Rotating replaces this secret. Choose how long the current one keeps working so every deployment can switch over. Rotating again ends any earlier previous secret at once.
   authentication:
     title: Client authentication

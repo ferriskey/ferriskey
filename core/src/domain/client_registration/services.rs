@@ -81,7 +81,8 @@ where
             .map_err(internal)?;
 
         let validated = validate_registration(request, &registrable)?;
-        CertificateRules::from(scope)
+        CertificateRules::try_from(scope)
+            .map_err(internal)?
             .check(CertificateUse {
                 public_client: validated.public_client,
                 protocol: AuthProtocol::OpenIdConnect,

@@ -333,6 +333,7 @@ credentials:
     # manage-clients is a permission name — never translated.
     forbidden: 显示该密钥需要 manage-clients 权限。请向域管理员申请权限。
     failed: 无法显示该密钥。请重试。
+    dormant: 该客户端使用其他方式认证期间，此密钥会被拒绝。切换回使用密钥的方式后它会重新生效：如果可能已泄露，请轮换。
     rotation_hint: 轮换会替换该密钥。请选择当前密钥继续有效的时长，以便所有部署完成切换。再次轮换会立即终止之前保留的旧密钥。
   authentication:
     title: 客户端认证

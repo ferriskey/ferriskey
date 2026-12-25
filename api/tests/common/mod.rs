@@ -488,6 +488,12 @@ impl TestApp {
         .execute(&self.pool)
         .await
         .expect("insert realm");
+        sqlx::query("INSERT INTO realm_settings (id, realm_id) VALUES ($1, $2)")
+            .bind(Uuid::new_v4())
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .expect("insert realm settings");
         (name, id)
     }
 
