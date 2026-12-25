@@ -716,12 +716,15 @@ fn issue_2196_simultaneous_changes_of_a_rule_are_all_recorded() {
         let already_there = recorded_rule_changes(app).await.len();
 
         for _ in 0..10 {
-            tokio::join!(
+            let (a, b, c, d) = tokio::join!(
                 update(app, &server, &admin, json!({ BOUND_TOKENS: true })),
                 update(app, &server, &admin, json!({ BOUND_TOKENS: false })),
                 update(app, &server, &admin, json!({ BOUND_TOKENS: true })),
                 update(app, &server, &admin, json!({ BOUND_TOKENS: false })),
             );
+            for response in [a, b, c, d] {
+                assert_eq!(response.status_code(), 200, "{}", response.text());
+            }
         }
         let left_on = read(app, &server, &admin).await[BOUND_TOKENS] == true;
         let recorded = recorded_rule_changes(app).await.split_off(already_there);

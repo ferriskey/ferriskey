@@ -535,7 +535,7 @@ fn issue_2196_simultaneous_updates_do_not_undo_each_other() {
         for round in 0..10 {
             let crl_url = format!("http://pki.example/{round}.crl");
             let ocsp_url = format!("http://ocsp.example/{round}");
-            tokio::join!(
+            let (a, b, c) = tokio::join!(
                 amend(
                     app,
                     &server,
@@ -552,6 +552,9 @@ fn issue_2196_simultaneous_updates_do_not_undo_each_other() {
                 ),
                 amend(app, &server, &token, &id, json!({ "name": name })),
             );
+            for response in [a, b, c] {
+                assert_eq!(response.status_code(), 200, "{}", response.text());
+            }
 
             let stored = server
                 .get(&anchor(app, &id))
