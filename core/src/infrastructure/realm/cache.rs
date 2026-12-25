@@ -8,7 +8,9 @@ use uuid::Uuid;
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::locale::SupportedLocales;
 use crate::domain::common::pagination::{Page, PageRequest};
-use crate::domain::realm::entities::{Realm, RealmFilter, RealmId, RealmSetting, RealmSortField};
+use crate::domain::realm::entities::{
+    Realm, RealmFilter, RealmId, RealmSetting, RealmSettingUpdate, RealmSortField,
+};
 use crate::domain::realm::ports::RealmRepository;
 use crate::infrastructure::common::{Retention, TtlCache};
 
@@ -186,7 +188,7 @@ impl<R: RealmRepository> RealmRepository for CachedRealmRepository<R> {
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
-    ) -> Result<RealmSetting, CoreError> {
+    ) -> Result<RealmSettingUpdate, CoreError> {
         let updated = self
             .inner
             .update_realm_setting(

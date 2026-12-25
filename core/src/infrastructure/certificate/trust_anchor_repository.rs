@@ -9,8 +9,8 @@ use tracing::instrument;
 use uuid::Uuid;
 
 use crate::domain::certificate::{
-    CertificateThumbprint, RevocationSettings, TrustAnchor, TrustAnchorRepository,
-    UnknownRevocationStatus,
+    CertificateThumbprint, RevocationChange, RevocationSettings, TrustAnchor, TrustAnchorChange,
+    TrustAnchorRepository, UnknownRevocationStatus,
 };
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::realm::entities::RealmId;
@@ -151,37 +151,43 @@ impl TrustAnchorRepository for PostgresTrustAnchorRepository {
         Ok(())
     }
 
-    #[instrument(skip(self, anchor), fields(realm.id = ?anchor.realm_id))]
-    async fn update(&self, anchor: &TrustAnchor) -> Result<(), CoreError> {
-        let result = rows::Entity::update_many()
-            .col_expr(rows::Column::Name, Expr::value(anchor.name.clone()))
-            .col_expr(
-                rows::Column::CrlUrl,
-                Expr::value(anchor.revocation.crl_url.clone()),
-            )
-            .col_expr(
-                rows::Column::OcspUrl,
-                Expr::value(anchor.revocation.ocsp_url.clone()),
-            )
-            .col_expr(
-                rows::Column::AcceptUnknownRevocationStatus,
-                Expr::value(accepts_unknown(anchor)),
-            )
+    #[instrument(skip(self, change), fields(realm.id = ?change.realm_id))]
+    async fn update(&self, change: TrustAnchorChange) -> Result<TrustAnchor, CoreError> {
+        let RevocationChange {
+            crl_url,
+            ocsp_url,
+            unknown_status,
+        } = change.revocation;
+        let mut update = rows::Entity::update_many()
+            .col_expr(rows::Column::Name, Expr::value(change.name))
             .col_expr(
                 rows::Column::UpdatedAt,
-                Expr::value(anchor.updated_at.fixed_offset()),
-            )
-            .filter(rows::Column::Id.eq(anchor.id))
-            .filter(rows::Column::RealmId.eq(Uuid::from(anchor.realm_id)))
-            .exec(&self.db)
+                Expr::value(change.updated_at.fixed_offset()),
+            );
+        if let Some(crl_url) = crl_url {
+            update = update.col_expr(rows::Column::CrlUrl, Expr::value(crl_url));
+        }
+        if let Some(ocsp_url) = ocsp_url {
+            update = update.col_expr(rows::Column::OcspUrl, Expr::value(ocsp_url));
+        }
+        if let Some(status) = unknown_status {
+            update = update.col_expr(
+                rows::Column::AcceptUnknownRevocationStatus,
+                Expr::value(status == UnknownRevocationStatus::Accept),
+            );
+        }
+
+        update
+            .filter(rows::Column::Id.eq(change.id))
+            .filter(rows::Column::RealmId.eq(Uuid::from(change.realm_id)))
+            .exec_with_returning(&self.db)
             .await
             .map_err(|error| match error.sql_err() {
                 Some(SqlErr::UniqueConstraintViolation(_)) => CoreError::AlreadyExists,
                 _ => storage_error("update")(error),
-            })?;
-        if result.rows_affected == 0 {
-            return Err(CoreError::NotFound);
-        }
-        Ok(())
+            })?
+            .pop()
+            .ok_or(CoreError::NotFound)
+            .and_then(row_to_anchor)
     }
 }

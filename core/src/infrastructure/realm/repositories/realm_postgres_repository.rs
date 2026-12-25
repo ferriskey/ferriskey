@@ -1,6 +1,6 @@
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, EntityTrait,
-    QueryFilter, QueryTrait, Select, TransactionTrait,
+    QueryFilter, QuerySelect, QueryTrait, Select, TransactionTrait, sea_query::LockType,
 };
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::domain::common::pagination::{Page, PageRequest};
 use crate::domain::realm::entities::RealmId;
 use crate::domain::realm::entities::{RealmFilter, RealmSortField};
 use crate::domain::realm::{
-    entities::{Realm, RealmSetting},
+    entities::{Realm, RealmSetting, RealmSettingUpdate},
     ports::RealmRepository,
 };
 use crate::entity::realms;
@@ -294,13 +294,20 @@ impl RealmRepository for PostgresRealmRepository {
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
-    ) -> Result<RealmSetting, CoreError> {
+    ) -> Result<RealmSettingUpdate, CoreError> {
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
         let realm_setting = crate::entity::realm_settings::Entity::find()
             .filter(crate::entity::realm_settings::Column::RealmId.eq::<Uuid>(realm_id.into()))
-            .one(&self.db)
+            .lock(LockType::NoKeyUpdate)
+            .one(&txn)
             .await
             .map_err(|_| CoreError::InternalServerError)?
             .ok_or(CoreError::NotFound)?;
+        let before = RealmSetting::from(realm_setting.clone());
 
         let mut realm_setting: crate::entity::realm_settings::ActiveModel = realm_setting.into();
 
@@ -469,13 +476,7 @@ impl RealmRepository for PostgresRealmRepository {
                     .map_err(|_| CoreError::InternalServerError)?);
         }
 
-        let txn = self
-            .db
-            .begin()
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
-
-        let realm_setting = realm_setting
+        let after = realm_setting
             .update(&txn)
             .await
             .map_err(|_| CoreError::InternalServerError)?
@@ -497,7 +498,7 @@ impl RealmRepository for PostgresRealmRepository {
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
-        Ok(realm_setting)
+        Ok(RealmSettingUpdate { before, after })
     }
 
     async fn get_realm_settings(

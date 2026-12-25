@@ -847,6 +847,7 @@ pub async fn create_service_with_secrets(
             protocol_mapper.clone(),
             scope_mapping.clone(),
             redirect_uri.clone(),
+            security_event.clone(),
             policy.clone(),
             config.webapp_url.clone(),
         ),

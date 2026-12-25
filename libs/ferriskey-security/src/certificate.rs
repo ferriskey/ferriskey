@@ -56,7 +56,10 @@ pub fn parse_ca_certificate_pem(pem: &str) -> Result<CaCertificate, CertificateE
         return Err(CertificateError::Malformed);
     }
 
-    let der = block.contents();
+    parse_ca_certificate_der(block.contents())
+}
+
+pub fn parse_ca_certificate_der(der: &[u8]) -> Result<CaCertificate, CertificateError> {
     let (trailing, certificate) =
         X509Certificate::from_der(der).map_err(|_| CertificateError::Malformed)?;
     if !trailing.is_empty() {

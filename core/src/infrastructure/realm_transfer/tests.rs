@@ -1,10 +1,11 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ferriskey_security::crypto::secret_cipher::SecretCipher;
 use sqlx::{Executor as _, PgPool};
 use uuid::Uuid;
 
 use super::postgres_archive::PostgresRealmArchiveRepository;
 use super::tables::{NOT_EXPORTED, spec_of};
+use crate::domain::certificate::parse_ca_certificate_der;
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::realm::entities::RealmId;
 use crate::domain::realm_transfer::bundle::{BundleHeader, BundleRealm, BundleRow};
@@ -29,6 +30,10 @@ struct Instance {
 }
 
 async fn instance(ring: &str) -> Instance {
+    instance_with(ring, "").await
+}
+
+async fn instance_with(ring: &str, options: &str) -> Instance {
     let base = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://ferriskey:ferriskey@localhost:5432/ferriskey".to_string());
     let schema = format!("realm_transfer_test_{}", Uuid::new_v4().simple());
@@ -42,9 +47,11 @@ async fn instance(ring: &str) -> Instance {
         .expect("create schema");
 
     let separator = if base.contains('?') { '&' } else { '?' };
-    let pool = PgPool::connect(&format!("{base}{separator}options=-c search_path={schema}"))
-        .await
-        .expect("connect schema pool");
+    let pool = PgPool::connect(&format!(
+        "{base}{separator}options=-c search_path={schema}{options}"
+    ))
+    .await
+    .expect("connect schema pool");
     sqlx::migrate!("./migrations")
         .run(&pool)
         .await
@@ -442,6 +449,122 @@ async fn a_row_pointing_into_another_realm_fails_the_whole_import() {
         .await
         .unwrap();
     assert_eq!(realms, 0, "nothing of the refused import is kept");
+}
+
+fn certificate_of(is_ca: rcgen::IsCa) -> Vec<u8> {
+    let key = rcgen::KeyPair::generate().expect("key");
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+    params.is_ca = is_ca;
+    params.not_after = rcgen::date_time_ymd(2040, 1, 1);
+    params
+        .self_signed(&key)
+        .expect("certificate")
+        .der()
+        .to_vec()
+}
+
+fn anchor_row(realm: &BundleRealm, der: &[u8]) -> BundleRow {
+    let row = serde_json::json!({
+        "id": Uuid::now_v7(),
+        "realm_id": realm.id,
+        "name": "Acme CA",
+        "certificate_der": format!("\\x{}", hex::encode(der)),
+        "thumbprint": "of-another-certificate",
+        "subject": "CN=Another CA",
+        "not_before": "2000-01-01T00:00:00Z",
+        "not_after": "2999-01-01T00:00:00Z",
+        "created_at": Utc::now(),
+        "updated_at": Utc::now(),
+        "accept_unknown_revocation_status": false,
+    });
+    BundleRow {
+        table: "realm_trust_anchors".to_owned(),
+        row: row.as_object().expect("an object").clone(),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn issue_2196_an_imported_anchor_is_read_from_its_certificate() {
+    let source = instance(RING_A).await;
+    let target = instance(RING_B).await;
+    let seeded = seed(&source, "acme").await;
+    let mut rows = export(&source, &seeded.realm).await;
+    let der = certificate_of(rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained));
+    let expected = parse_ca_certificate_der(&der).expect("an authority");
+    rows.push(anchor_row(&seeded.realm, &der));
+
+    import(&target, &seeded.realm, rows).await.expect("import");
+
+    let (thumbprint, subject, not_after): (String, String, DateTime<Utc>) = sqlx::query_as(
+        "SELECT thumbprint, subject, not_after FROM realm_trust_anchors WHERE realm_id = $1",
+    )
+    .bind(seeded.realm.id)
+    .fetch_one(&target.pool)
+    .await
+    .expect("the anchor");
+    assert_eq!(thumbprint, expected.thumbprint.as_str());
+    assert_eq!(subject, expected.subject);
+    assert_eq!(not_after, expected.not_after);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn issue_2196_an_anchor_travels_whatever_the_bytea_output_of_its_server() {
+    let source = instance_with(RING_A, " -c bytea_output=escape").await;
+    let middle = instance(RING_A).await;
+    let target = instance(RING_B).await;
+    let seeded = seed(&middle, "acme").await;
+    let mut rows = export(&middle, &seeded.realm).await;
+    let der = certificate_of(rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained));
+    rows.push(anchor_row(&seeded.realm, &der));
+    import(&source, &seeded.realm, rows).await.expect("import");
+
+    let rows = export(&source, &seeded.realm).await;
+    import(&target, &seeded.realm, rows).await.expect("import");
+
+    let stored: Vec<u8> =
+        sqlx::query_scalar("SELECT certificate_der FROM realm_trust_anchors WHERE realm_id = $1")
+            .bind(seeded.realm.id)
+            .fetch_one(&target.pool)
+            .await
+            .expect("the anchor");
+    assert_eq!(stored, der);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn issue_2196_an_anchor_the_api_would_refuse_fails_the_whole_import() {
+    let source = instance(RING_A).await;
+    let target = instance(RING_B).await;
+    let seeded = seed(&source, "acme").await;
+    let rows = export(&source, &seeded.realm).await;
+    let authority = certificate_of(rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained));
+    let mut badly_checked = anchor_row(&seeded.realm, &authority);
+    badly_checked
+        .row
+        .insert("crl_url".to_owned(), "ftp://pki.example/ca.crl".into());
+
+    let mut checked_nowhere = anchor_row(&seeded.realm, &authority);
+    checked_nowhere.row.insert("ocsp_url".to_owned(), 7.into());
+
+    for anchor in [
+        anchor_row(&seeded.realm, &certificate_of(rcgen::IsCa::NoCa)),
+        anchor_row(&seeded.realm, b"not a certificate"),
+        badly_checked,
+        checked_nowhere,
+    ] {
+        let mut rows = rows.clone();
+        rows.push(anchor);
+
+        let refused = import(&target, &seeded.realm, rows).await;
+
+        assert!(
+            matches!(refused, Err(CoreError::InvalidRealmBundle(_))),
+            "{refused:?}"
+        );
+        assert_eq!(count(&target.pool, "realm_trust_anchors").await, 0);
+    }
 }
 
 #[tokio::test]

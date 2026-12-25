@@ -1360,7 +1360,7 @@ export type UpdateThemePageResponse = { data: PortalTheme }
 export type UpdateThemePageValidator = { tree: unknown }
 export type UpdateThemeResponse = { data: PortalTheme }
 export type UpdateThemeValidator = { config: PortalThemeConfig }
-export type UpdateTrustAnchorValidator = { accept_unknown_revocation_status?: boolean, crl_url?: (string | null), name: string, ocsp_url?: (string | null) }
+export type UpdateTrustAnchorValidator = { accept_unknown_revocation_status?: (boolean | null), crl_url?: (string | null), name: string, ocsp_url?: (string | null) }
 export type UpdateUserResponse = { data: User }
 export type UpdateUserValidator = Partial<{ email: (string | null), email_verified: (boolean | null), enabled: (boolean | null), firstname: (string | null), lastname: (string | null), required_actions: (Array<string> | null) }>
 export type UpdateWebhookResponse = { data: Webhook }
@@ -6329,7 +6329,7 @@ export type delete_Delete_smtp_config = {
 
     }
 /**
- * Lists the CA certificates the realm trusts to issue client certificates, oldest first.
+ * Lists the CA certificates the realm trusts to issue client certificates, oldest first. The query string of a revocation address is left out for a caller who cannot manage the realm.
  */
 export type get_List_trust_anchors = {
       method: "GET",
@@ -6395,7 +6395,7 @@ export type get_Get_trust_anchor = {
 
     }
 /**
- * Renames a trust anchor and replaces its revocation settings. The certificate cannot be changed. A missing crl_url or ocsp_url removes that source; without any source revocation is not checked. When the status cannot be read the certificate is refused unless accept_unknown_revocation_status is true.
+ * Renames a trust anchor and changes its revocation settings. The certificate cannot be changed. A missing setting keeps its value; a null crl_url or ocsp_url removes that source, and without any source revocation is not checked. When the status cannot be read the certificate is refused unless accept_unknown_revocation_status is true.
  */
 export type put_Update_trust_anchor = {
       method: "PUT",

@@ -628,6 +628,7 @@ pub struct ApplicationService {
         ProtocolMapperRepo,
         ScopeMappingRepo,
         RedirectUriRepo,
+        SecurityEventRepo,
     >,
     pub(crate) resource_owner_service:
         ResourceOwnerServiceImpl<RealmRepo, ClientRepo, ResourceOwnerRepo, UserRepo, UserRoleRepo>,

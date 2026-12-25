@@ -475,14 +475,27 @@ fn spec_2130_update_sets_changes_and_clears_the_settings() {
         assert_eq!(changed.status_code(), 200, "{}", changed.text());
         let changed = changed.json::<Value>();
         assert_eq!(changed["crl_url"], "http://other.example/ca.crl");
-        assert!(changed["ocsp_url"].is_null());
-        assert_eq!(changed["accept_unknown_revocation_status"], false);
+        assert_eq!(changed["ocsp_url"], "https://ocsp.example/");
+        assert_eq!(changed["accept_unknown_revocation_status"], true);
 
-        let cleared = amend(app, &server, &admin, &id, json!({"name": renamed})).await;
+        let cleared = amend(
+            app,
+            &server,
+            &admin,
+            &id,
+            json!({
+                "name": renamed,
+                "crl_url": null,
+                "ocsp_url": null,
+                "accept_unknown_revocation_status": false,
+            }),
+        )
+        .await;
         assert_eq!(cleared.status_code(), 200, "{}", cleared.text());
         let cleared = cleared.json::<Value>();
         assert!(cleared["crl_url"].is_null());
         assert!(cleared["ocsp_url"].is_null());
+        assert_eq!(cleared["accept_unknown_revocation_status"], false);
 
         let fetched = server
             .get(&anchor(app, &id))
@@ -499,6 +512,58 @@ fn spec_2130_update_sets_changes_and_clears_the_settings() {
                 "trust_anchor_updated",
             ]
         );
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_trust_anchors_test -- --ignored"]
+fn issue_2196_simultaneous_updates_do_not_undo_each_other() {
+    rt().block_on(async {
+        let app = app();
+        let server = app.server();
+        let token = app.admin_token(&server).await;
+        let name = unique("simultaneous");
+        let id = created_id(
+            app,
+            &server,
+            &token,
+            &name,
+            &TestAuthority::new("Simultaneous CA"),
+        )
+        .await;
+
+        for round in 0..10 {
+            let crl_url = format!("http://pki.example/{round}.crl");
+            let ocsp_url = format!("http://ocsp.example/{round}");
+            let (a, b, c) = tokio::join!(
+                amend(
+                    app,
+                    &server,
+                    &token,
+                    &id,
+                    json!({ "name": name, "crl_url": crl_url })
+                ),
+                amend(
+                    app,
+                    &server,
+                    &token,
+                    &id,
+                    json!({ "name": name, "ocsp_url": ocsp_url })
+                ),
+                amend(app, &server, &token, &id, json!({ "name": name })),
+            );
+            for response in [a, b, c] {
+                assert_eq!(response.status_code(), 200, "{}", response.text());
+            }
+
+            let stored = server
+                .get(&anchor(app, &id))
+                .authorization_bearer(&token)
+                .await
+                .json::<Value>();
+            assert_eq!(stored["crl_url"], crl_url.as_str(), "round {round}");
+            assert_eq!(stored["ocsp_url"], ocsp_url.as_str(), "round {round}");
+        }
     });
 }
 

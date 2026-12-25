@@ -50,7 +50,51 @@ pub enum InvalidRevocationSettings {
     UrlTooLong,
 }
 
+/// What an update says about the revocation settings: `None` keeps the current
+/// value, `Some(None)` removes the address.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RevocationChange {
+    pub crl_url: Option<Option<String>>,
+    pub ocsp_url: Option<Option<String>>,
+    pub unknown_status: Option<UnknownRevocationStatus>,
+}
+
+impl RevocationChange {
+    pub fn applied_to(self, current: RevocationSettings) -> RevocationSettings {
+        RevocationSettings {
+            crl_url: self.crl_url.unwrap_or(current.crl_url),
+            ocsp_url: self.ocsp_url.unwrap_or(current.ocsp_url),
+            unknown_status: self.unknown_status.unwrap_or(current.unknown_status),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustAnchorChange {
+    pub realm_id: RealmId,
+    pub id: Uuid,
+    pub name: String,
+    pub revocation: RevocationChange,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// An address without its query string, where a key or a token may be.
+pub fn without_query(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
 impl RevocationSettings {
+    pub fn without_queries(&self) -> Self {
+        let without_query =
+            |url: &Option<String>| url.as_deref().map(|url| without_query(url).to_string());
+
+        Self {
+            crl_url: without_query(&self.crl_url),
+            ocsp_url: without_query(&self.ocsp_url),
+            unknown_status: self.unknown_status,
+        }
+    }
+
     pub fn is_checked(&self) -> bool {
         self.crl_url.is_some() || self.ocsp_url.is_some()
     }
@@ -98,7 +142,7 @@ pub struct CreateTrustAnchorInput {
 pub struct UpdateTrustAnchorInput {
     pub reference: TrustAnchorReference,
     pub name: String,
-    pub revocation: RevocationSettings,
+    pub revocation: RevocationChange,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,7 +178,12 @@ pub trait TrustAnchorRepository: Send + Sync {
         id: Uuid,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
-    fn update(&self, anchor: &TrustAnchor) -> impl Future<Output = Result<(), CoreError>> + Send;
+    /// Writes what `change` names and nothing else, so that two updates at the
+    /// same time cannot undo each other. Gives the anchor as it is stored.
+    fn update(
+        &self,
+        change: TrustAnchorChange,
+    ) -> impl Future<Output = Result<TrustAnchor, CoreError>> + Send;
 }
 
 pub trait TrustAnchorService: Send + Sync {
