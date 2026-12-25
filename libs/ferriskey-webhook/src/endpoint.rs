@@ -28,9 +28,9 @@ const RESERVED_HEADERS: [&str; 7] = [
 /// Whether a webhook endpoint may resolve to a loopback or private address.
 ///
 /// `Forbidden` is the [`Default`] so that a code path which forgets to thread the setting through
-/// fails closed. Link-local addresses stay refused under both values: `169.254.169.254` and its
-/// IPv6 equivalent serve cloud instance metadata, which is the SSRF payoff this guard exists for
-/// and which no local development setup needs.
+/// fails closed. Link-local addresses and the other ones where a cloud serves instance metadata
+/// stay refused under both values: they are the SSRF payoff this guard exists for, and no local
+/// development setup needs them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PrivateEndpoints {
     #[default]
@@ -204,7 +204,9 @@ pub fn is_forbidden_address(ip: IpAddr, policy: PrivateEndpoints) -> bool {
                     || is_ipv6_link_local(v6)
                     || is_ipv6_documentation(v6)
                     || is_ipv6_teredo(v6)
-                    || (!policy.allows_private() && (v6.is_loopback() || is_ipv6_unique_local(v6)))
+                    || is_ipv6_cloud_metadata(v6)
+                    || (!policy.allows_private()
+                        && (v6.is_loopback() || is_ipv6_unique_local(v6) || is_ipv6_site_local(v6)))
             }
         },
     }
@@ -244,11 +246,34 @@ fn is_forbidden_ipv4(v4: Ipv4Addr, policy: PrivateEndpoints) -> bool {
         || v4.octets()[0] == 0
         || v4.octets()[0] >= 240
         || is_ipv4_protocol_assignment(v4)
+        || CLOUD_METADATA_V4.contains(&v4)
         || (!policy.allows_private()
             && (v4.is_loopback()
                 || v4.is_private()
                 || is_ipv4_shared_address(v4)
                 || is_ipv4_benchmarking(v4)))
+}
+
+/// Alibaba Cloud and the Azure host agent serve metadata outside the link-local range.
+const CLOUD_METADATA_V4: [Ipv4Addr; 2] = [
+    Ipv4Addr::new(100, 100, 100, 200),
+    Ipv4Addr::new(168, 63, 129, 16),
+];
+
+/// Google Cloud and Oracle Cloud.
+const CLOUD_METADATA_V6: [Ipv6Addr; 2] = [
+    Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254),
+    Ipv6Addr::new(0xfd00, 0xc1, 0, 0, 0, 0, 0xa9fe, 0xa9fe),
+];
+
+/// The link-local services of an AWS instance answer in `fd00:ec2::/32` over IPv6.
+fn is_ipv6_cloud_metadata(v6: Ipv6Addr) -> bool {
+    v6.segments()[..2] == [0xfd00, 0xec2] || CLOUD_METADATA_V6.contains(&v6)
+}
+
+/// `fec0::/10`, the deprecated predecessor of the unique-local range.
+fn is_ipv6_site_local(v6: Ipv6Addr) -> bool {
+    (v6.segments()[0] & 0xffc0) == 0xfec0
 }
 
 fn is_ipv4_shared_address(v4: Ipv4Addr) -> bool {
@@ -694,6 +719,36 @@ mod private_endpoint_tests {
                 !allowed(ip),
                 "{ip} serves cloud instance metadata and must stay refused even when opted in"
             );
+        }
+    }
+
+    #[test]
+    fn opting_in_still_refuses_metadata_outside_the_link_local_range() {
+        for raw in [
+            "100.100.100.200",
+            "168.63.129.16",
+            "::ffff:168.63.129.16",
+            "fd00:ec2::254",
+            "fd00:ec2::23",
+            "fd20:ce::254",
+            "fd00:c1::a9fe:a9fe",
+        ] {
+            let ip = raw.parse().expect("address");
+            assert!(refused_by_default(ip), "{ip}");
+            assert!(!allowed(ip), "{ip}");
+        }
+
+        for raw in ["100.100.100.201", "168.63.129.17", "fd00:ec3::254"] {
+            assert!(allowed(raw.parse().expect("address")), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_site_local_address_is_a_private_one() {
+        for raw in ["fec0::1", "feff::1"] {
+            let ip = raw.parse().expect("address");
+            assert!(refused_by_default(ip), "{ip}");
+            assert!(allowed(ip), "{ip}");
         }
     }
 

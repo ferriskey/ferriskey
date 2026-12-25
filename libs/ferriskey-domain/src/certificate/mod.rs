@@ -10,7 +10,7 @@ pub mod trust_anchor;
 
 pub use confirmation::Confirmation;
 pub use distinguished_name::{AttributeTypeAndValue, DistinguishedName, InvalidDistinguishedName};
-pub use subject::{CertificateSubject, InvalidCertificateSubject};
+pub use subject::{CertificateSubject, InvalidCertificateSubject, SubjectPattern};
 pub use trust_anchor::{
     CertificateTrustError, CertificateTrustValidator, CreateTrustAnchorInput,
     InvalidRevocationSettings, MAX_REVOCATION_URL_LENGTH, MAX_TRUST_ANCHORS_PER_REALM,

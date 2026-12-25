@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use der::Decode;
+use tokio::task::spawn_blocking;
 use tracing::warn;
 use webpki::{CertRevocationList, OwnedCertRevocationList};
 use x509_cert::crl::CertificateList;
@@ -244,6 +245,8 @@ impl CrlCache {
             .map(|kept| kept.list.clone())
     }
 
+    /// The list in force. `answers` checks a fetched one, its signature included,
+    /// away from the async runtime: a list has up to five megabytes.
     pub(crate) async fn current<H, P>(
         &self,
         transport: &H,
@@ -254,7 +257,7 @@ impl CrlCache {
     ) -> Option<SharedCrl>
     where
         H: RevocationTransport,
-        P: Fn(&CertRevocationList<'static>) -> bool,
+        P: FnOnce(&CertRevocationList<'static>) -> bool + Send + 'static,
     {
         let published = Published {
             issuer: issuer.thumbprint.as_str().to_string(),
@@ -280,24 +283,31 @@ impl CrlCache {
         }
 
         let fetched = transport.get(url, MAX_CRL_BYTES).await;
-        let now = clock.now();
+        let fetched_at = clock.now();
         let candidate = match fetched {
-            Ok(der) => CachedCrl::read(&der, now)
-                .filter(|candidate| candidate.is_in_force(now) && answers(&candidate.crl))
-                .or_else(|| {
-                    warn!(
-                        crl.url = without_query(url),
-                        "the fetched crl could not be used"
-                    );
-                    None
-                }),
+            Ok(der) => spawn_blocking(move || {
+                CachedCrl::read(&der, fetched_at).filter(|candidate| {
+                    candidate.is_in_force(fetched_at) && answers(&candidate.crl)
+                })
+            })
+            .await
+            .ok()
+            .flatten()
+            .filter(|candidate| candidate.is_in_force(clock.now()))
+            .or_else(|| {
+                warn!(
+                    crl.url = without_query(url),
+                    "the fetched crl could not be used"
+                );
+                None
+            }),
             Err(error) => {
                 warn!(crl.url = without_query(url), %error, "the crl could not be fetched");
                 None
             }
         };
 
-        *handed_over = self.settle(published, issuer.realm_id, candidate, now);
+        *handed_over = self.settle(published, issuer.realm_id, candidate, clock.now());
         handed_over.as_ref().map(|served| Arc::clone(&served.crl))
     }
 }

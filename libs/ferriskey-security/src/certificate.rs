@@ -18,8 +18,11 @@ const ED25519_OID: &str = "1.3.101.112";
 const P256_OID: &str = "1.2.840.10045.3.1.7";
 const P384_OID: &str = "1.3.132.0.34";
 const P521_OID: &str = "1.3.132.0.35";
+const RSASSA_PSS_OID: &str = "1.2.840.113549.1.1.10";
 const UNCOMPRESSED_POINT: u8 = 0x04;
 const PEM_TAG: &str = "CERTIFICATE";
+const MIN_RSA_BITS: usize = 2048;
+const MAX_RSA_BITS: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CertificateError {
@@ -27,6 +30,12 @@ pub enum CertificateError {
     Malformed,
     #[error("the certificate is not a certificate authority")]
     NotACertificateAuthority,
+    #[error("the key usage of the certificate does not allow it to sign certificates")]
+    CannotSignCertificates,
+    #[error("the RSA key of the certificate must have {MIN_RSA_BITS} to {MAX_RSA_BITS} bits")]
+    RsaKeySize,
+    #[error("a certificate whose key is an RSASSA-PSS one cannot be used to verify others")]
+    RsaPssKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +65,17 @@ pub fn parse_ca_certificate_pem(pem: &str) -> Result<CaCertificate, CertificateE
     if !certificate.is_ca() {
         return Err(CertificateError::NotACertificateAuthority);
     }
+    if !may_sign_certificates(&certificate)? {
+        return Err(CertificateError::CannotSignCertificates);
+    }
+    if certificate.public_key().algorithm.algorithm.to_id_string() == RSASSA_PSS_OID {
+        return Err(CertificateError::RsaPssKey);
+    }
+    if let CertificatePublicKey::Rsa { modulus, .. } = public_key(certificate.public_key())
+        && !(MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits(&modulus))
+    {
+        return Err(CertificateError::RsaKeySize);
+    }
 
     let validity = certificate.validity();
     let instant =
@@ -67,6 +87,21 @@ pub fn parse_ca_certificate_pem(pem: &str) -> Result<CaCertificate, CertificateE
         subject: subject(&certificate).to_rfc4514(),
         not_before: instant(validity.not_before.timestamp())?,
         not_after: instant(validity.not_after.timestamp())?,
+    })
+}
+
+/// Authorities older than RFC 5280 have no key usage: nothing is forbidden to them.
+fn may_sign_certificates(certificate: &X509Certificate<'_>) -> Result<bool, CertificateError> {
+    let usage = certificate
+        .key_usage()
+        .map_err(|_| CertificateError::Malformed)?;
+
+    Ok(usage.is_none_or(|usage| usage.value.key_cert_sign()))
+}
+
+fn bits(magnitude: &[u8]) -> usize {
+    magnitude.first().map_or(0, |first| {
+        magnitude.len() * 8 - usize::try_from(first.leading_zeros()).unwrap_or(0)
     })
 }
 
@@ -479,6 +514,50 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    fn authority_used_for(key_usages: Vec<rcgen::KeyUsagePurpose>) -> String {
+        let key = KeyPair::generate().expect("generate key");
+        let mut params = CertificateParams::new(Vec::new()).expect("certificate params");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.key_usages = key_usages;
+
+        params.self_signed(&key).expect("self sign").pem()
+    }
+
+    #[test]
+    fn issue_2196_an_authority_whose_key_usage_excludes_certificates_is_refused() {
+        use rcgen::KeyUsagePurpose::{CrlSign, KeyCertSign};
+
+        assert_eq!(
+            parse_ca_certificate_pem(&authority_used_for(vec![CrlSign])),
+            Err(CertificateError::CannotSignCertificates)
+        );
+        for allowed in [vec![], vec![KeyCertSign], vec![KeyCertSign, CrlSign]] {
+            assert!(
+                parse_ca_certificate_pem(&authority_used_for(allowed.clone())).is_ok(),
+                "{allowed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn issue_2196_an_authority_with_a_short_rsa_key_is_refused() {
+        assert_eq!(
+            parse_ca_certificate_pem(include_str!("../tests/fixtures/rsa_1024_ca.pem")),
+            Err(CertificateError::RsaKeySize)
+        );
+        assert!(
+            parse_ca_certificate_pem(include_str!("../tests/fixtures/rsa_2048_ca.pem")).is_ok()
+        );
+    }
+
+    #[test]
+    fn issue_2196_an_authority_no_signature_can_be_verified_with_is_refused() {
+        assert_eq!(
+            parse_ca_certificate_pem(include_str!("../tests/fixtures/rsa_pss_ca.pem")),
+            Err(CertificateError::RsaPssKey)
+        );
     }
 
     #[test]
