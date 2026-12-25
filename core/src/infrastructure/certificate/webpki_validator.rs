@@ -211,6 +211,15 @@ fn in_force(anchor: &TrustAnchor, at: DateTime<Utc>) -> bool {
     anchor.not_before <= at && at < anchor.not_after
 }
 
+/// Reading a revocation status can outlast the certificate.
+fn still_valid(
+    certificate: &ClientCertificate,
+    issuer: &TrustAnchor,
+    at: DateTime<Utc>,
+) -> Result<(), CertificateTrustError> {
+    issued_by(certificate, issuer, at, None).map_err(refusal)
+}
+
 /// The anchors that have to accept the certificate once one in force issued it.
 /// An authority renewed with its key also issued the certificates of the anchor
 /// it replaces: when none in force checks revocation, the replaced ones still do.
@@ -273,7 +282,10 @@ impl<H: RevocationTransport> CertificateTrustValidator for WebpkiTrustValidator<
                 .collect::<Result<(), _>>()?;
         }
 
-        Ok(())
+        match checked.first() {
+            Some(issuer) => still_valid(certificate, issuer, clock.now()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1801,6 +1813,40 @@ pub(crate) mod tests {
             Ok(())
         );
         assert_eq!(sources.gets(), 0);
+    }
+
+    #[tokio::test]
+    async fn issue_2196_a_certificate_that_expires_during_the_check_is_refused() {
+        let authority = new_authority("Example CA").checking(Some(CRL_URL), Some(OCSP_URL));
+        let anchors = [authority.anchor.clone()];
+        let last_second = published_on(2026, 12, 11) + Span::milliseconds(700);
+
+        for (last_day, expected) in [
+            (11, Err(CertificateTrustError::NotValidAtThisTime)),
+            (12, Ok(())),
+        ] {
+            let mut params = named("billing");
+            params.not_after = rcgen::date_time_ymd(2026, 12, last_day);
+            let certificate = authority.issue(&params);
+            let sources = Sources::serving_crl(authority.crl_of_december(&[]));
+            let validator = validator(&sources);
+            let loaded = validator
+                .validate(&certificate, &anchors, last_second - Span::minutes(2))
+                .await;
+            assert_eq!(loaded, Ok(()));
+
+            sources.answer_with(Box::new(|_| {
+                std::thread::sleep(Duration::from_millis(600));
+                Err(TransportError("timed out"))
+            }));
+            assert_eq!(
+                validator
+                    .validate(&certificate, &anchors, last_second)
+                    .await,
+                expected
+            );
+            assert_eq!(sources.gets(), 1);
+        }
     }
 
     #[tokio::test]
