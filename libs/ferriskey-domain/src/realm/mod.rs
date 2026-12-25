@@ -12,9 +12,7 @@ use crate::authentication::assurance::AcrLoaMap;
 use crate::common::locale::Locale;
 use crate::{generate_timestamp, generate_uuid_v7};
 
-#[derive(
-    Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Ord, PartialOrd, ToSchema,
-)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Ord, PartialOrd, ToSchema)]
 pub struct RealmId(Uuid);
 
 impl RealmId {

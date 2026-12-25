@@ -1129,6 +1129,30 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn issue_2195_a_list_several_realms_use_is_counted_once() {
+        let shared = new_authority("Shared CA");
+        let other = new_authority("Other CA");
+        let largest = other.crl_revoking_others(300);
+        let used_by_five = shared.crl_revoking_others(100);
+        let cache = CrlCache::holding(
+            256,
+            bytes_in_memory(largest.len(), 300) + bytes_in_memory(used_by_five.len(), 100),
+        );
+        let sources = Sources::serving_crl(largest);
+
+        load(&cache, &sources, &other.anchor, CRL_URL, 0).await;
+        sources.publish(Some(used_by_five));
+        let realms = [(); 5].map(|()| in_another_realm(&shared.anchor));
+        for realm in realms.iter().chain(&realms) {
+            load(&cache, &sources, realm, CRL_URL, 1).await;
+        }
+        assert_eq!(sources.gets(), 2);
+
+        load(&cache, &sources, &other.anchor, CRL_URL, 2).await;
+        assert_eq!(sources.gets(), 2, "a list was counted once per realm");
+    }
+
+    #[tokio::test]
     async fn issue_2195_an_expired_list_gives_its_place_first() {
         let gone = new_authority("Gone CA");
         let crowded = new_authority("Crowded CA");
@@ -1256,7 +1280,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn issue_2195_an_older_list_fetched_meanwhile_does_not_hide_the_newer_one() {
+    async fn issue_2195_realms_asking_together_share_one_fetch() {
         let authority = new_authority("Shared CA").checking(Some(CRL_URL), None);
         let certificate = authority.numbered("billing", BILLING_SERIAL);
         let older = authority.crl_published_on_december(1, &[]);
@@ -1278,7 +1302,7 @@ pub(crate) mod tests {
         held.let_through(1);
 
         assert_eq!(second.await, Err(CertificateTrustError::Revoked));
-        assert_eq!(sources.gets(), 2);
+        assert_eq!(sources.gets(), 1);
     }
 
     #[test]
