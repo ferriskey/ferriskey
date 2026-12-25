@@ -278,7 +278,9 @@ where
                 public_client: auth.method.is_public(),
                 protocol: AuthProtocol::OpenIdConnect,
                 method: auth.method,
-                bound_access_tokens: false,
+                bound_access_tokens: existing
+                    .as_ref()
+                    .is_some_and(|client| client.tls_client_certificate_bound_access_tokens),
             })?;
 
         if existing
@@ -633,6 +635,48 @@ mod tests {
             assert_eq!(
                 code(resolver.resolve(&realm, URL, CALLBACK, IP).await),
                 "invalid_client"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2196_a_known_client_is_judged_on_the_binding_it_has() {
+        for (bound, expected) in [(true, "ok"), (false, "invalid_client")] {
+            let mut clients = MockClientRepository::new();
+            clients
+                .expect_get_by_client_id()
+                .returning(move |client_id, realm_id| {
+                    let mut client = metadata_client(realm_id, client_id);
+                    client.public_client = false;
+                    client.client_type = ClientType::Confidential;
+                    client.token_endpoint_auth_method = TokenEndpointAuthMethod::PrivateKeyJwt;
+                    client.jwks_uri = Some(JWKS_URI.to_string());
+                    client.tls_client_certificate_bound_access_tokens = bound;
+                    Box::pin(async move { Ok(Unscoped::new(client)) })
+                });
+            let mut redirects = MockRedirectUriRepository::new();
+            redirects.expect_get_by_client_id().returning(|client_id| {
+                Box::pin(async move {
+                    Ok(vec![RedirectUri {
+                        id: uuid::Uuid::new_v4(),
+                        client_id,
+                        value: CALLBACK.to_string(),
+                        enabled: true,
+                        created_at: chrono::Utc::now(),
+                        updated_at: chrono::Utc::now(),
+                    }])
+                })
+            });
+            let resolver = resolver(fetcher_returning(signed_document(URL)), clients, redirects);
+            let realm = scope(|settings| {
+                settings.cimd_enabled = true;
+                settings.require_certificate_bound_access_tokens = true;
+            });
+
+            assert_eq!(
+                code(resolver.resolve(&realm, URL, CALLBACK, IP).await),
+                expected,
+                "bound: {bound}"
             );
         }
     }
