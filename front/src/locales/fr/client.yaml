@@ -325,6 +325,7 @@ credentials:
     hide_label: Masquer le secret client
     forbidden: Vous avez besoin de la permission manage-clients pour révéler ce secret. Demandez l'accès à un administrateur du realm.
     failed: Le secret n'a pas pu être révélé. Veuillez réessayer.
+    dormant: "Refusé tant que ce client s'authentifie autrement. Il fonctionne de nouveau si vous revenez à une méthode qui utilise un secret : renouvelez-le s'il a pu fuiter."
     rotation_hint: Le renouvellement remplace ce secret. Choisissez combien de temps l'actuel reste valide pour que chaque déploiement puisse basculer. Un nouveau renouvellement met fin immédiatement à l'ancien secret précédent.
   authentication:
     title: Authentification du client

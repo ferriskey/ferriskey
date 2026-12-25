@@ -72,7 +72,8 @@ FROM (
     FROM refresh_tokens
     WHERE token_hash = $1 AND client_id = $2 AND status = 'active'
       AND (expires_at IS NULL OR expires_at > $4)
-      AND ($8 IS NOT TRUE OR certificate_thumbprint IS NULL OR certificate_thumbprint = $9)
+      AND ($8 IS NOT TRUE OR certificate_thumbprint = $9
+           OR (certificate_thumbprint IS NULL AND $11 IS NOT TRUE))
     FOR UPDATE
 ) o
 WHERE t.id = o.id
@@ -169,48 +170,6 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             previous_jti: Set(None),
             previous_token_hash: Set(None),
             certificate_thumbprint: Set(certificate_thumbprint),
-            previous_certificate_thumbprint: Set(None),
-        };
-
-        let refresh_token = model
-            .insert(&self.issued_db)
-            .await
-            .map_err(|e| JwtError::GenerationError(e.to_string()))?;
-
-        Ok(refresh_token.into())
-    }
-
-    async fn create_in_family(
-        &self,
-        jti: Uuid,
-        user_id: Uuid,
-        family_id: Uuid,
-        expires_at: Option<DateTime<Utc>>,
-        session_id: Option<Uuid>,
-        resource: Option<String>,
-        token_hash: Option<RefreshTokenHash>,
-        client_id: Option<String>,
-        scope: Option<String>,
-    ) -> Result<RefreshToken, JwtError> {
-        let model = crate::entity::refresh_tokens::ActiveModel {
-            id: Set(generate_uuid_v7()),
-            jti: Set(jti),
-            user_id: Set(user_id),
-            revoked: Set(false),
-            created_at: Set(Utc::now().naive_utc()),
-            expires_at: Set(expires_at.map(|dt| dt.naive_utc())),
-            family_id: Set(family_id),
-            status: Set("active".to_string()),
-            replaced_by: Set(None),
-            rotated_at: Set(None),
-            session_id: Set(session_id),
-            resource: Set(resource),
-            token_hash: Set(hash_value(token_hash)),
-            client_id: Set(client_id),
-            scope: Set(scope),
-            previous_jti: Set(None),
-            previous_token_hash: Set(None),
-            certificate_thumbprint: Set(None),
             previous_certificate_thumbprint: Set(None),
         };
 
@@ -322,9 +281,10 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
         binding: RefreshBinding,
     ) -> Result<ConsumeOutcome, JwtError> {
         let now = Utc::now();
-        let (checked, presented) = match binding {
-            RefreshBinding::Unchecked => (false, None),
-            RefreshBinding::Presented(presented) => (true, presented),
+        let (checked, required, presented) = match binding {
+            RefreshBinding::Unchecked => (false, false, None),
+            RefreshBinding::Presented(presented) => (true, false, presented),
+            RefreshBinding::Required(presented) => (true, true, presented),
         };
 
         let row = self
@@ -343,6 +303,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
                     checked.into(),
                     presented.into(),
                     successor.certificate_thumbprint.into(),
+                    required.into(),
                 ],
             ))
             .await
@@ -938,6 +899,39 @@ mod tests {
         let (unbound, _) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
         assert!(matches!(
             consume_with(unbound, RefreshBinding::Presented(None)).await,
+            ConsumeOutcome::Rotated { .. }
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn issue_2196_an_unbound_token_is_not_consumed_when_a_binding_is_required() {
+        let seeded = seed().await;
+        let consume = |token: OpaqueRefreshToken| {
+            let repository = &seeded.repository;
+            async move {
+                repository
+                    .consume_and_rotate(
+                        token.hash(),
+                        "web",
+                        successor(),
+                        RefreshBinding::Required(Some(THUMBPRINT.to_string())),
+                    )
+                    .await
+                    .expect("consume")
+            }
+        };
+        let (unbound, _) = issue_opaque(&seeded, "web", chrono::Duration::hours(1)).await;
+        let (bound, _) =
+            issue_opaque_bound_to(&seeded, "web", chrono::Duration::hours(1), Some(THUMBPRINT))
+                .await;
+
+        assert!(matches!(
+            consume(unbound).await,
+            ConsumeOutcome::NotConsumed
+        ));
+        assert!(matches!(
+            consume(bound).await,
             ConsumeOutcome::Rotated { .. }
         ));
     }

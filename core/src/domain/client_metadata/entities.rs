@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use ferriskey_domain::client::certificate_rules::CertificateRuleViolation;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -70,6 +71,9 @@ pub enum ClientMetadataError {
 
     #[error("the client_id is already used by a client that is not a metadata document client")]
     ClientIdTaken,
+
+    #[error("the metadata document describes a client the realm refuses: {0}")]
+    RealmRule(#[from] CertificateRuleViolation),
 }
 
 impl From<ClientMetadataError> for CoreError {

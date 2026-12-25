@@ -52,6 +52,7 @@ export interface ClientCredentialsTabProps {
   revoking: boolean
   onToggleReveal: () => void
   showSecret: boolean
+  dormantSecret: boolean
   authentication?: ClientAuthenticationSectionProps
   onRotate: (gracePeriodSecs: number) => void
   onRevokePrevious: () => void
@@ -207,6 +208,7 @@ export default function ClientCredentialsTab({
   revoking,
   onToggleReveal,
   showSecret,
+  dormantSecret,
   authentication,
   onRotate,
   onRevokePrevious,
@@ -266,6 +268,12 @@ export default function ClientCredentialsTab({
                   <CopyButton value={secret ?? ''} disabled={!secret} />
                 </div>
 
+                {dormantSecret && (
+                  <p className='flex items-start gap-1.5 text-xs text-fk-amber'>
+                    <ShieldAlert className='mt-0.5 size-3.5 shrink-0' />
+                    {t('credentials.secret.dormant')}
+                  </p>
+                )}
                 {forbidden && (
                   <p className='flex items-start gap-1.5 text-xs text-fk-amber'>
                     <ShieldAlert className='mt-0.5 size-3.5 shrink-0' />

@@ -1,9 +1,11 @@
 use thiserror::Error;
+use tracing::error;
 
 use crate::authentication::entities::AuthProtocol;
 use crate::client::entities::Client;
 use crate::client::entities::auth_method::TokenEndpointAuthMethod;
 use crate::client::value_objects::UpdateClientRequest;
+use crate::common::app_errors::CoreError;
 use crate::realm::RealmSetting;
 use crate::realm::scope::RealmScope;
 
@@ -102,9 +104,15 @@ impl CertificateUse {
     }
 }
 
-impl From<&RealmScope> for CertificateRules {
-    fn from(scope: &RealmScope) -> Self {
-        scope.settings().map(Self::from).unwrap_or_default()
+impl TryFrom<&RealmScope> for CertificateRules {
+    type Error = CoreError;
+
+    fn try_from(scope: &RealmScope) -> Result<Self, CoreError> {
+        let Some(settings) = scope.settings() else {
+            error!(realm_name = %scope.name(), "the certificate rules of a realm were asked for without its settings");
+            return Err(CoreError::InternalServerError);
+        };
+        Ok(Self::from(settings))
     }
 }
 
@@ -121,7 +129,7 @@ impl From<&RealmSetting> for CertificateRules {
 mod tests {
     use super::*;
     use crate::client::entities::{ClientConfig, ClientType};
-    use crate::realm::RealmId;
+    use crate::realm::{Realm, RealmId};
 
     const BOTH: CertificateRules = CertificateRules {
         certificate_authentication: true,
@@ -295,6 +303,24 @@ mod tests {
             CertificateRules::default()
                 .named_at_creation(Some(TokenEndpointAuthMethod::ClientSecretBasic)),
             CertificateRules::default()
+        );
+    }
+
+    #[test]
+    fn issue_2196_a_scope_without_settings_has_no_rules_to_read() {
+        let mut realm = Realm::new("acme".to_string());
+        let without = RealmScope::from_realm(realm.clone());
+        let mut settings = RealmSetting::new(realm.id, None);
+        settings.require_client_certificate_authentication = true;
+        realm.settings = Some(settings);
+
+        assert!(CertificateRules::try_from(&without).is_err());
+        assert_eq!(
+            CertificateRules::try_from(&RealmScope::from_realm(realm)).ok(),
+            Some(CertificateRules {
+                certificate_authentication: true,
+                bound_access_tokens: false,
+            })
         );
     }
 

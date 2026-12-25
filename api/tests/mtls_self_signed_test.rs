@@ -280,6 +280,29 @@ fn spec_2128_3_a_secret_or_an_assertion_is_refused_for_a_certificate_client() {
 
 #[test]
 #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_self_signed_test -- --ignored"]
+fn issue_2196_an_empty_secret_does_not_refuse_a_certificate_client() {
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = through_the_proxy(app);
+        let certificate = TestCertificate::self_signed();
+        let client = self_signed_client(&server, app, &certificate).await;
+
+        let response = presenting(
+            server.post(&app.oidc("token")).form(&[
+                ("grant_type", "client_credentials"),
+                ("client_id", client.client_id.as_str()),
+                ("client_secret", ""),
+            ]),
+            &certificate,
+        )
+        .await;
+
+        assert_eq!(response.status_code(), 200, "{}", response.text());
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_self_signed_test -- --ignored"]
 fn spec_2128_4_saving_the_method_needs_keys_and_certificate_handling() {
     rt().block_on(async {
         let on = mtls_app();

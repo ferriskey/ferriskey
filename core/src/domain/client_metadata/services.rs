@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use tracing::warn;
 
 use crate::domain::aegis::ports::{ClientScopeMappingRepository, ClientScopeRepository};
@@ -271,6 +272,14 @@ where
         let fetched = self.fetcher.fetch(client_id).await?;
         validate_document(client_id, &fetched.document, redirect_uri)?;
         let auth = document_auth(&fetched.document)?;
+        CertificateRules::try_from(scope)
+            .map_err(|_| ClientMetadataError::FetchFailed("the realm rules could not be read"))?
+            .check(CertificateUse {
+                public_client: auth.method.is_public(),
+                protocol: AuthProtocol::OpenIdConnect,
+                method: auth.method,
+                bound_access_tokens: false,
+            })?;
 
         if existing
             .as_ref()
@@ -601,6 +610,31 @@ mod tests {
             code(resolver.resolve(&enabled(), URL, CALLBACK, IP).await),
             "invalid_client"
         );
+    }
+
+    #[tokio::test]
+    async fn issue_2196_a_client_the_realm_rules_refuse_is_not_stored() {
+        let rules: [fn(&mut RealmSetting); 2] = [
+            |settings| settings.require_client_certificate_authentication = true,
+            |settings| settings.require_certificate_bound_access_tokens = true,
+        ];
+
+        for rule in rules {
+            let resolver = resolver(
+                fetcher_returning(signed_document(URL)),
+                missing_client(),
+                MockRedirectUriRepository::new(),
+            );
+            let realm = scope(|settings| {
+                settings.cimd_enabled = true;
+                rule(settings);
+            });
+
+            assert_eq!(
+                code(resolver.resolve(&realm, URL, CALLBACK, IP).await),
+                "invalid_client"
+            );
+        }
     }
 
     #[tokio::test]
