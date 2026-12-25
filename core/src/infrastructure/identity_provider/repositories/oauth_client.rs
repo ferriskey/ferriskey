@@ -707,7 +707,7 @@ mod tests {
         assert_eq!(user_info.preferred_username.as_deref(), Some("octocat"));
         assert_eq!(user_info.email.as_deref(), Some("octocat@github.com"));
         assert_eq!(user_info.email_verified, Some(true));
-        let login = ClaimPath::try_from("login").unwrap();
+        let login = "login".parse::<ClaimPath>().unwrap();
         assert_eq!(
             user_info.claims.get(&login),
             Some(&serde_json::json!("octocat"))

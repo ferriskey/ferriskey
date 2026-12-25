@@ -1,4 +1,5 @@
 use std::fmt;
+use std::str::FromStr;
 
 use aws_lc_rs::{
     digest::{SHA256, digest},
@@ -70,10 +71,10 @@ impl OpaqueRefreshToken {
     }
 }
 
-impl TryFrom<&str> for OpaqueRefreshToken {
-    type Error = MalformedOpaqueRefreshToken;
+impl FromStr for OpaqueRefreshToken {
+    type Err = MalformedOpaqueRefreshToken;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let encoded = value
             .strip_prefix(PREFIX)
             .filter(|encoded| encoded.len() == ENCODED_LEN)
@@ -99,7 +100,7 @@ impl PresentedRefreshToken {
         if token.contains('.') {
             return Ok(Self::Legacy(token.to_owned()));
         }
-        OpaqueRefreshToken::try_from(token).map(Self::Opaque)
+        token.parse::<OpaqueRefreshToken>().map(Self::Opaque)
     }
 }
 
@@ -126,7 +127,10 @@ mod tests {
     fn a_generated_token_survives_a_parse_round_trip() {
         let token = OpaqueRefreshToken::generate();
 
-        let parsed = OpaqueRefreshToken::try_from(token.as_str()).expect("a generated token");
+        let parsed = token
+            .as_str()
+            .parse::<OpaqueRefreshToken>()
+            .expect("a generated token");
 
         assert_eq!(parsed, token);
         assert_eq!(parsed.hash(), token.hash());
@@ -142,7 +146,8 @@ mod tests {
 
     #[test]
     fn the_hash_is_the_sha256_of_the_token_text() {
-        let token = OpaqueRefreshToken::try_from("fkr_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        let token = "fkr_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            .parse::<OpaqueRefreshToken>()
             .expect("a well-formed token");
 
         let expected = digest(&SHA256, b"fkr_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
@@ -183,7 +188,7 @@ mod tests {
 
         for (name, input) in cases {
             assert!(
-                OpaqueRefreshToken::try_from(input.as_str()).is_err(),
+                input.parse::<OpaqueRefreshToken>().is_err(),
                 "{name}: {input}"
             );
         }

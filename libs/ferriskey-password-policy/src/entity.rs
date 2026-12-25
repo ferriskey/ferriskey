@@ -87,6 +87,19 @@ impl PasswordPolicy {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdatePasswordPolicy {
+    pub min_length: Option<i32>,
+    pub require_uppercase: Option<bool>,
+    pub require_lowercase: Option<bool>,
+    pub require_number: Option<bool>,
+    pub require_special: Option<bool>,
+    pub max_age_days: Option<i32>,
+    pub min_entropy_bits: Option<i32>,
+    pub forbid_common: Option<bool>,
+    pub check_breached: Option<bool>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,17 +194,4 @@ mod tests {
                 .any(|e| matches!(e, PasswordPolicyError::MissingSpecialCharacter))
         );
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct UpdatePasswordPolicy {
-    pub min_length: Option<i32>,
-    pub require_uppercase: Option<bool>,
-    pub require_lowercase: Option<bool>,
-    pub require_number: Option<bool>,
-    pub require_special: Option<bool>,
-    pub max_age_days: Option<i32>,
-    pub min_entropy_bits: Option<i32>,
-    pub forbid_common: Option<bool>,
-    pub check_breached: Option<bool>,
 }

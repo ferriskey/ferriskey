@@ -1,4 +1,5 @@
 use std::fmt;
+use std::str::FromStr;
 
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value};
@@ -18,10 +19,10 @@ impl ClaimPath {
     }
 }
 
-impl TryFrom<&str> for ClaimPath {
-    type Error = IdpMapperError;
+impl FromStr for ClaimPath {
+    type Err = IdpMapperError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let mut segments = Vec::new();
         let mut current = String::new();
         let mut chars = value.chars();
@@ -299,7 +300,7 @@ mod tests {
     use super::*;
 
     fn path(raw: &str) -> ClaimPath {
-        ClaimPath::try_from(raw).expect("valid path")
+        raw.parse::<ClaimPath>().expect("valid path")
     }
 
     fn claims(value: Value) -> UpstreamClaims {
@@ -327,7 +328,7 @@ mod tests {
     fn rejects_empty_segments_and_dangling_escape() {
         for raw in ["", ".", "a.", ".a", "a..b", "a\\"] {
             assert_eq!(
-                ClaimPath::try_from(raw),
+                raw.parse::<ClaimPath>(),
                 Err(IdpMapperError::InvalidClaimPath),
                 "{raw:?}"
             );

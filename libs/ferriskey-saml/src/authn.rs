@@ -1,4 +1,5 @@
 use std::fmt::{self, Display, Formatter};
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use quick_xml::events::{BytesRef, BytesStart, Event};
@@ -250,10 +251,10 @@ pub struct AuthnRequest {
     pub is_passive: bool,
 }
 
-impl TryFrom<&str> for AuthnRequest {
-    type Error = AuthnError;
+impl FromStr for AuthnRequest {
+    type Err = AuthnError;
 
-    fn try_from(xml: &str) -> Result<Self, Self::Error> {
+    fn from_str(xml: &str) -> Result<Self, Self::Err> {
         Self::parse(xml)
     }
 }
@@ -1115,8 +1116,8 @@ mod tests {
     }
 
     #[test]
-    fn try_from_is_the_same_parse() {
-        let request: AuthnRequest = CHATWOOT_REQUEST.try_into().expect("parse via try_into");
+    fn from_str_is_the_same_parse() {
+        let request: AuthnRequest = CHATWOOT_REQUEST.parse().expect("parse via FromStr");
 
         assert_eq!(request.id.as_str(), "_324d8ca747d9c07921d2abe9df447832");
     }
