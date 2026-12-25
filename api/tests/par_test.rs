@@ -435,12 +435,6 @@ fn a_realm_that_requires_par_refuses_plain_requests_and_says_so_in_discovery() {
     rt().block_on(async {
         let server = app.server();
         let (realm, realm_id) = app.create_realm().await;
-        sqlx::query("INSERT INTO realm_settings (id, realm_id) VALUES ($1, $2)")
-            .bind(Uuid::new_v4())
-            .bind(realm_id)
-            .execute(&app.pool)
-            .await
-            .expect("insert realm settings");
         let client = app.client_in(realm_id, ClientSpec::public()).await;
 
         let metadata = server
