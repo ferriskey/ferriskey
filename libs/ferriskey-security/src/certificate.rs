@@ -18,6 +18,7 @@ const ED25519_OID: &str = "1.3.101.112";
 const P256_OID: &str = "1.2.840.10045.3.1.7";
 const P384_OID: &str = "1.3.132.0.34";
 const P521_OID: &str = "1.3.132.0.35";
+const RSASSA_PSS_OID: &str = "1.2.840.113549.1.1.10";
 const UNCOMPRESSED_POINT: u8 = 0x04;
 const PEM_TAG: &str = "CERTIFICATE";
 const MIN_RSA_BITS: usize = 2048;
@@ -33,6 +34,8 @@ pub enum CertificateError {
     CannotSignCertificates,
     #[error("the RSA key of the certificate must have {MIN_RSA_BITS} to {MAX_RSA_BITS} bits")]
     RsaKeySize,
+    #[error("a certificate whose key is an RSASSA-PSS one cannot be used to verify others")]
+    RsaPssKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +67,9 @@ pub fn parse_ca_certificate_pem(pem: &str) -> Result<CaCertificate, CertificateE
     }
     if !may_sign_certificates(&certificate)? {
         return Err(CertificateError::CannotSignCertificates);
+    }
+    if certificate.public_key().algorithm.algorithm.to_id_string() == RSASSA_PSS_OID {
+        return Err(CertificateError::RsaPssKey);
     }
     if let CertificatePublicKey::Rsa { modulus, .. } = public_key(certificate.public_key())
         && !(MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits(&modulus))
@@ -543,6 +549,14 @@ mod tests {
         );
         assert!(
             parse_ca_certificate_pem(include_str!("../tests/fixtures/rsa_2048_ca.pem")).is_ok()
+        );
+    }
+
+    #[test]
+    fn issue_2196_an_authority_no_signature_can_be_verified_with_is_refused() {
+        assert_eq!(
+            parse_ca_certificate_pem(include_str!("../tests/fixtures/rsa_pss_ca.pem")),
+            Err(CertificateError::RsaPssKey)
         );
     }
 

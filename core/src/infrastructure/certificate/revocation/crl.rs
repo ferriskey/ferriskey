@@ -283,15 +283,17 @@ impl CrlCache {
         }
 
         let fetched = transport.get(url, MAX_CRL_BYTES).await;
-        let now = clock.now();
+        let fetched_at = clock.now();
         let candidate = match fetched {
             Ok(der) => spawn_blocking(move || {
-                CachedCrl::read(&der, now)
-                    .filter(|candidate| candidate.is_in_force(now) && answers(&candidate.crl))
+                CachedCrl::read(&der, fetched_at).filter(|candidate| {
+                    candidate.is_in_force(fetched_at) && answers(&candidate.crl)
+                })
             })
             .await
             .ok()
             .flatten()
+            .filter(|candidate| candidate.is_in_force(clock.now()))
             .or_else(|| {
                 warn!(
                     crl.url = without_query(url),
@@ -305,7 +307,7 @@ impl CrlCache {
             }
         };
 
-        *handed_over = self.settle(published, issuer.realm_id, candidate, now);
+        *handed_over = self.settle(published, issuer.realm_id, candidate, clock.now());
         handed_over.as_ref().map(|served| Arc::clone(&served.crl))
     }
 }

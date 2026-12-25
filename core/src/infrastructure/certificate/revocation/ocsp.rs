@@ -227,13 +227,12 @@ fn verdict(answer: &SingleResponse, at: DateTime<Utc>) -> Option<Verdict> {
             if at >= next_update + skew {
                 return None;
             }
-            match at < next_update {
-                true => next_update
-                    .min(too_old_at)
-                    .min(at + Duration::minutes(CACHED_FOR_AT_MOST_MINUTES)),
+            let kept_until = match at < next_update {
+                true => next_update.min(at + Duration::minutes(CACHED_FOR_AT_MOST_MINUTES)),
                 false => (next_update + skew)
                     .min(at + Duration::minutes(CACHED_PAST_NEXT_UPDATE_MINUTES)),
-            }
+            };
+            kept_until.min(too_old_at)
         }
         None => {
             if this_update < at - Duration::minutes(ACCEPTED_AGE_WITHOUT_NEXT_UPDATE_MINUTES) {
