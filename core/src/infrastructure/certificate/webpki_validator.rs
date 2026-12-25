@@ -1021,6 +1021,13 @@ pub(crate) mod tests {
         assert_eq!(sources.gets(), 4);
     }
 
+    fn in_another_realm(anchor: &TrustAnchor) -> TrustAnchor {
+        TrustAnchor {
+            realm_id: RealmId::from(Uuid::new_v4()),
+            ..anchor.clone()
+        }
+    }
+
     async fn load(
         cache: &CrlCache,
         sources: &Arc<Sources>,
@@ -1105,10 +1112,7 @@ pub(crate) mod tests {
     async fn issue_2195_a_realm_keeps_the_list_of_an_authority_another_realm_also_trusts() {
         let shared = new_authority("Shared CA");
         let light = shared.anchor.clone();
-        let heavy = TrustAnchor {
-            realm_id: RealmId::from(Uuid::new_v4()),
-            ..shared.anchor.clone()
-        };
+        let heavy = in_another_realm(&shared.anchor);
         let sources = Sources::serving_crl(shared.crl_of_december(&[]));
         let cache = CrlCache::holding(3, usize::MAX);
 
@@ -1197,9 +1201,17 @@ pub(crate) mod tests {
         let mut first = pin!(ask());
         let mut second = pin!(ask());
         let mut third = pin!(ask());
+        let mut once_due = pin!(cache.current(
+            &held,
+            &authority.anchor,
+            CRL_URL,
+            Clock::starting_at(mid_december() + Span::minutes(61)),
+            |_| true,
+        ));
         assert!(poll!(first.as_mut()).is_pending());
         assert!(poll!(second.as_mut()).is_pending());
         assert!(poll!(third.as_mut()).is_pending());
+        assert!(poll!(once_due.as_mut()).is_pending());
         held.let_through(EVERY_FETCH);
 
         assert!(first.await.is_some());
@@ -1207,7 +1219,65 @@ pub(crate) mod tests {
         assert!(third.await.is_some());
         assert_eq!(sources.gets(), 1);
 
+        assert!(once_due.await.is_some());
+        assert_eq!(sources.gets(), 2, "a list due for refresh was handed over");
+
         assert!(ask().await.is_some());
+        assert_eq!(sources.gets(), 3);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_realm_does_not_go_back_to_a_list_older_than_another_realm_read() {
+        let authority = new_authority("Shared CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let older = authority.crl_published_on_december(1, &[]);
+        let sources =
+            Sources::serving_crl(authority.crl_published_on_december(9, &[BILLING_SERIAL]));
+        let validator = WebpkiTrustValidator::new(Arc::clone(&sources));
+        let elsewhere = [in_another_realm(&authority.anchor)];
+        let here = [authority.anchor];
+
+        assert_eq!(
+            validator
+                .validate(&certificate, &elsewhere, mid_december())
+                .await,
+            Err(CertificateTrustError::Revoked)
+        );
+        sources.publish(Some(older));
+
+        for minutes in [1, 61, 62] {
+            let at = mid_december() + Span::minutes(minutes);
+            assert_eq!(
+                validator.validate(&certificate, &here, at).await,
+                Err(CertificateTrustError::Revoked),
+                "after {minutes} minutes"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2195_an_older_list_fetched_meanwhile_does_not_hide_the_newer_one() {
+        let authority = new_authority("Shared CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let older = authority.crl_published_on_december(1, &[]);
+        let sources =
+            Sources::serving_crl(authority.crl_published_on_december(9, &[BILLING_SERIAL]));
+        let held = Held::holding(&sources);
+        let validator = WebpkiTrustValidator::new(Arc::clone(&held));
+        let elsewhere = [in_another_realm(&authority.anchor)];
+        let here = [authority.anchor];
+
+        let mut first = pin!(validator.validate(&certificate, &elsewhere, mid_december()));
+        let mut second = pin!(validator.validate(&certificate, &here, mid_december()));
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
+
+        held.let_through(1);
+        assert_eq!(first.await, Err(CertificateTrustError::Revoked));
+        sources.publish(Some(older));
+        held.let_through(1);
+
+        assert_eq!(second.await, Err(CertificateTrustError::Revoked));
         assert_eq!(sources.gets(), 2);
     }
 

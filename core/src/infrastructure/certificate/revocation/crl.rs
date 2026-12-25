@@ -70,6 +70,10 @@ impl CachedCrl {
         })
     }
 
+    fn age_order(&self) -> (DateTime<Utc>, DateTime<Utc>) {
+        (self.published_at, self.refresh_at)
+    }
+
     fn is_fresh(&self, at: DateTime<Utc>) -> bool {
         at < self.refresh_at
     }
@@ -88,6 +92,12 @@ struct Published {
     realm_id: RealmId,
     issuer: String,
     url: String,
+}
+
+impl Published {
+    fn has_the_source_of(&self, other: &Self) -> bool {
+        self.issuer == other.issuer && self.url == other.url
+    }
 }
 
 fn bytes_of(entries: &HashMap<Published, CachedCrl>) -> usize {
@@ -144,15 +154,39 @@ impl CrlCache {
         }
     }
 
+    /// The newest list read from a source, whichever realm read it: `published`
+    /// gets its own copy, so that it never goes back to an older one.
+    fn newest_of(
+        &self,
+        entries: &mut HashMap<Published, CachedCrl>,
+        published: &Published,
+        at: DateTime<Utc>,
+    ) -> Option<CachedCrl> {
+        let newest = entries
+            .iter()
+            .filter(|(other, _)| other.has_the_source_of(published))
+            .max_by_key(|(_, entry)| entry.age_order())
+            .map(|(_, entry)| entry.clone())?;
+        let has_it = entries
+            .get(published)
+            .is_some_and(|own| own.age_order() == newest.age_order());
+
+        if !has_it {
+            entries.insert(published.clone(), newest.clone());
+            self.trim(entries, at);
+        }
+        Some(newest)
+    }
+
     fn observed(&self, published: &Published, at: DateTime<Utc>) -> Observed {
         let (fresh, in_force) = match self.entries.lock() {
-            Ok(entries) => {
-                let entry = entries.get(published);
+            Ok(mut entries) => {
+                let entry = self.newest_of(&mut entries, published, at);
                 (
-                    entry.is_some_and(|entry| entry.is_fresh(at)),
+                    entry.as_ref().is_some_and(|entry| entry.is_fresh(at)),
                     entry
                         .filter(|entry| entry.is_usable(at))
-                        .map(|entry| Arc::clone(&entry.crl)),
+                        .map(|entry| entry.crl),
                 )
             }
             Err(_) => (false, None),
@@ -188,9 +222,9 @@ impl CrlCache {
             return candidate.filter(|candidate| candidate.is_usable(at));
         };
 
+        let live = self.newest_of(&mut entries, &published, at);
         let newest = candidate.filter(|candidate| {
-            entries
-                .get(&published)
+            live.as_ref()
                 .is_none_or(|live| live.published_at <= candidate.published_at)
         });
         if let Some(newest) = newest {
@@ -199,11 +233,8 @@ impl CrlCache {
             return Some(newest);
         }
 
-        self.failures.remember(published.clone(), at);
-        entries
-            .get(&published)
-            .filter(|live| live.is_usable(at))
-            .cloned()
+        self.failures.remember(published, at);
+        live.filter(|live| live.is_usable(at))
     }
 
     pub(crate) async fn current<H, P>(
