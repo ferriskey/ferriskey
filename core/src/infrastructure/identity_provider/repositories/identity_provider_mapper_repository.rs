@@ -50,7 +50,7 @@ fn write_error(context: &'static str) -> impl Fn(DbErr) -> CoreError {
 
 fn row_to_mapper(row: rows::Model) -> Result<IdentityProviderMapper, CoreError> {
     let config = IdpMapperConfig::from_wire(&row.mapper_type, &row.config)?;
-    let sync_mode = IdpMapperSyncMode::try_from(row.sync_mode.as_str())?;
+    let sync_mode = row.sync_mode.parse::<IdpMapperSyncMode>()?;
     Ok(IdentityProviderMapper {
         id: row.id,
         identity_provider_id: IdentityProviderId::from(row.identity_provider_id),

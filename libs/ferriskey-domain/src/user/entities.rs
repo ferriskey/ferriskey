@@ -94,6 +94,109 @@ pub enum UserSortField {
     UpdatedAt,
 }
 
+pub struct UserConfig {
+    pub id: Option<Uuid>,
+    pub realm_id: RealmId,
+    pub client_id: Option<Uuid>,
+    pub username: String,
+    pub firstname: Option<String>,
+    pub lastname: Option<String>,
+    pub email: Option<String>,
+    pub email_verified: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+pub enum RequiredAction {
+    #[serde(rename = "configure_otp")]
+    ConfigureOtp,
+
+    #[serde(rename = "verify_email")]
+    VerifyEmail,
+
+    #[serde(rename = "update_password")]
+    UpdatePassword,
+
+    #[serde(rename = "configure_passkey")]
+    ConfigurePasskey,
+}
+
+impl RequiredAction {
+    pub fn allowed_values() -> Vec<&'static str> {
+        vec![
+            "configure_otp",
+            "verify_email",
+            "update_password",
+            "configure_passkey",
+        ]
+    }
+}
+
+impl Display for RequiredAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RequiredAction::ConfigureOtp => write!(f, "configure_otp"),
+            RequiredAction::VerifyEmail => write!(f, "verify_email"),
+            RequiredAction::UpdatePassword => write!(f, "update_password"),
+            RequiredAction::ConfigurePasskey => write!(f, "configure_passkey"),
+        }
+    }
+}
+
+impl TryFrom<String> for RequiredAction {
+    type Error = RequiredActionError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "configure_otp" => Ok(RequiredAction::ConfigureOtp),
+            "verify_email" => Ok(RequiredAction::VerifyEmail),
+            "update_password" => Ok(RequiredAction::UpdatePassword),
+            "configure_passkey" => Ok(RequiredAction::ConfigurePasskey),
+            _ => Err(RequiredActionError::Invalid),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Error)]
+pub enum RequiredActionError {
+    #[error("Required action not found")]
+    NotFound,
+    #[error("Required action already exists")]
+    AlreadyExists,
+    #[error("Invalid required action")]
+    Invalid,
+    #[error("Internal server error")]
+    InternalServerError,
+}
+
+impl User {
+    pub fn new(user_config: UserConfig) -> Self {
+        let now = Utc::now();
+        let id = user_config.id.unwrap_or_else(generate_uuid_v7);
+
+        Self {
+            id,
+            realm_id: user_config.realm_id,
+            client_id: user_config.client_id,
+            username: user_config.username,
+            firstname: user_config.firstname,
+            lastname: user_config.lastname,
+            email: user_config.email,
+            email_verified: user_config.email_verified,
+            enabled: user_config.enabled,
+            roles: Some(Vec::new()),
+            realm: None,
+            required_actions: Vec::new(),
+            created_at: now,
+            updated_at: now,
+            failed_login_attempts: 0,
+            locked_until: None,
+            locale: None,
+            federation_provider_id: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,108 +301,5 @@ mod tests {
         user.failed_login_attempts = 0;
         user.locked_until = Some(Utc::now());
         assert!(user.needs_lockout_reset());
-    }
-}
-
-pub struct UserConfig {
-    pub id: Option<Uuid>,
-    pub realm_id: RealmId,
-    pub client_id: Option<Uuid>,
-    pub username: String,
-    pub firstname: Option<String>,
-    pub lastname: Option<String>,
-    pub email: Option<String>,
-    pub email_verified: bool,
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
-pub enum RequiredAction {
-    #[serde(rename = "configure_otp")]
-    ConfigureOtp,
-
-    #[serde(rename = "verify_email")]
-    VerifyEmail,
-
-    #[serde(rename = "update_password")]
-    UpdatePassword,
-
-    #[serde(rename = "configure_passkey")]
-    ConfigurePasskey,
-}
-
-impl RequiredAction {
-    pub fn allowed_values() -> Vec<&'static str> {
-        vec![
-            "configure_otp",
-            "verify_email",
-            "update_password",
-            "configure_passkey",
-        ]
-    }
-}
-
-impl Display for RequiredAction {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RequiredAction::ConfigureOtp => write!(f, "configure_otp"),
-            RequiredAction::VerifyEmail => write!(f, "verify_email"),
-            RequiredAction::UpdatePassword => write!(f, "update_password"),
-            RequiredAction::ConfigurePasskey => write!(f, "configure_passkey"),
-        }
-    }
-}
-
-impl TryFrom<String> for RequiredAction {
-    type Error = RequiredActionError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        match value.as_str() {
-            "configure_otp" => Ok(RequiredAction::ConfigureOtp),
-            "verify_email" => Ok(RequiredAction::VerifyEmail),
-            "update_password" => Ok(RequiredAction::UpdatePassword),
-            "configure_passkey" => Ok(RequiredAction::ConfigurePasskey),
-            _ => Err(RequiredActionError::Invalid),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Error)]
-pub enum RequiredActionError {
-    #[error("Required action not found")]
-    NotFound,
-    #[error("Required action already exists")]
-    AlreadyExists,
-    #[error("Invalid required action")]
-    Invalid,
-    #[error("Internal server error")]
-    InternalServerError,
-}
-
-impl User {
-    pub fn new(user_config: UserConfig) -> Self {
-        let now = Utc::now();
-        let id = user_config.id.unwrap_or_else(generate_uuid_v7);
-
-        Self {
-            id,
-            realm_id: user_config.realm_id,
-            client_id: user_config.client_id,
-            username: user_config.username,
-            firstname: user_config.firstname,
-            lastname: user_config.lastname,
-            email: user_config.email,
-            email_verified: user_config.email_verified,
-            enabled: user_config.enabled,
-            roles: Some(Vec::new()),
-            realm: None,
-            required_actions: Vec::new(),
-            created_at: now,
-            updated_at: now,
-            failed_login_attempts: 0,
-            locked_until: None,
-            locale: None,
-            federation_provider_id: None,
-        }
     }
 }

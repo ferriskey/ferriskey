@@ -9876,7 +9876,10 @@ mod refresh_plan_tests {
 
         let token = plan.opaque_token().expect("an opaque token");
 
-        let parsed = OpaqueRefreshToken::try_from(token.token.as_str()).expect("well formed");
+        let parsed = token
+            .token
+            .parse::<OpaqueRefreshToken>()
+            .expect("well formed");
         assert_eq!(plan.hash(), Some(parsed.hash()));
         assert_eq!(token.expires_at, plan.expires_at.timestamp());
     }
