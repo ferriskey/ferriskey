@@ -8,6 +8,9 @@ use crate::auth::Identity;
 use crate::common::app_errors::CoreError;
 use crate::realm::RealmId;
 
+pub const MAX_TRUST_ANCHORS_PER_REALM: u64 = 50;
+pub const MAX_REVOCATION_URL_LENGTH: usize = 2048;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustAnchor {
     pub id: Uuid,
@@ -43,6 +46,8 @@ pub enum InvalidRevocationSettings {
     CrlUrl,
     #[error("ocsp_url must be an http(s) url without credentials")]
     OcspUrl,
+    #[error("a revocation url must be at most {MAX_REVOCATION_URL_LENGTH} characters")]
+    UrlTooLong,
 }
 
 impl RevocationSettings {
@@ -51,6 +56,13 @@ impl RevocationSettings {
     }
 
     pub fn validate(&self) -> Result<(), InvalidRevocationSettings> {
+        if [&self.crl_url, &self.ocsp_url]
+            .into_iter()
+            .flatten()
+            .any(|url| url.chars().count() > MAX_REVOCATION_URL_LENGTH)
+        {
+            return Err(InvalidRevocationSettings::UrlTooLong);
+        }
         if self.crl_url.as_deref().is_some_and(|url| !is_http_url(url)) {
             return Err(InvalidRevocationSettings::CrlUrl);
         }
@@ -97,7 +109,13 @@ pub struct TrustAnchorReference {
 
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait TrustAnchorRepository: Send + Sync {
-    fn create(&self, anchor: &TrustAnchor) -> impl Future<Output = Result<(), CoreError>> + Send;
+    /// Fails with [`CoreError::TrustAnchorLimitReached`] when the realm already
+    /// holds `limit` anchors, however many are created at the same time.
+    fn create(
+        &self,
+        anchor: &TrustAnchor,
+        limit: u64,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
     fn list(
         &self,
@@ -198,6 +216,27 @@ mod tests {
             RevocationSettings::default().unknown_status,
             UnknownRevocationStatus::Refuse
         );
+    }
+
+    #[test]
+    fn a_source_has_a_bounded_length() {
+        let url_of = |length: usize| {
+            let start = "http://pki.example/";
+            format!("{start}{}", "a".repeat(length - start.len()))
+        };
+        let longest = url_of(MAX_REVOCATION_URL_LENGTH);
+        let too_long = url_of(MAX_REVOCATION_URL_LENGTH + 1);
+
+        assert_eq!(settings(Some(&longest), Some(&longest)).validate(), Ok(()));
+        for too_long in [
+            settings(Some(&too_long), None),
+            settings(None, Some(&too_long)),
+        ] {
+            assert_eq!(
+                too_long.validate(),
+                Err(InvalidRevocationSettings::UrlTooLong)
+            );
+        }
     }
 
     #[test]

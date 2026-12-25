@@ -75,13 +75,7 @@ impl<H: RevocationTransport> WebpkiTrustValidator<H> {
 
         match self
             .crls
-            .current(
-                &self.transport,
-                issuer.thumbprint.as_str(),
-                url,
-                clock,
-                answers,
-            )
+            .current(&self.transport, issuer, url, clock, answers)
             .await
         {
             Some(crl) => status(&crl),
@@ -257,6 +251,9 @@ pub(crate) mod tests {
         RevocationSettings, parse_ca_certificate_pem, parse_client_certificate,
     };
     use crate::domain::realm::entities::RealmId;
+    use crate::infrastructure::certificate::revocation::crl::{
+        MAX_CACHED_BYTES, MAX_CRL_BYTES, bytes_in_memory,
+    };
     use crate::infrastructure::certificate::revocation::transport::TransportError;
 
     const CRL_URL: &str = "http://pki.example/ca.crl";
@@ -959,7 +956,7 @@ pub(crate) mod tests {
     async fn a_full_crl_cache_drops_the_list_due_for_refresh_first() {
         let authority = new_authority("Example CA");
         let sources = Sources::serving_crl(authority.crl_of_december(&[]));
-        let cache = CrlCache::holding(2);
+        let cache = CrlCache::holding(2, usize::MAX);
         let urls = [
             "http://pki.example/a.crl",
             "http://pki.example/b.crl",
@@ -970,7 +967,13 @@ pub(crate) mod tests {
             let at = mid_december() + Span::minutes(minutes);
             assert!(
                 cache
-                    .current(&sources, "ca", url, Clock::starting_at(at), |_| true)
+                    .current(
+                        &sources,
+                        &authority.anchor,
+                        url,
+                        Clock::starting_at(at),
+                        |_| true
+                    )
                     .await
                     .is_some()
             );
@@ -980,24 +983,361 @@ pub(crate) mod tests {
         let later = mid_december() + Span::minutes(10);
         assert!(
             cache
-                .current(&sources, "ca", urls[1], Clock::starting_at(later), |_| true)
+                .current(
+                    &sources,
+                    &authority.anchor,
+                    urls[1],
+                    Clock::starting_at(later),
+                    |_| true
+                )
                 .await
                 .is_some()
         );
         assert!(
             cache
-                .current(&sources, "ca", urls[2], Clock::starting_at(later), |_| true)
+                .current(
+                    &sources,
+                    &authority.anchor,
+                    urls[2],
+                    Clock::starting_at(later),
+                    |_| true
+                )
                 .await
                 .is_some()
         );
         assert_eq!(sources.gets(), 3);
         assert!(
             cache
-                .current(&sources, "ca", urls[0], Clock::starting_at(later), |_| true)
+                .current(
+                    &sources,
+                    &authority.anchor,
+                    urls[0],
+                    Clock::starting_at(later),
+                    |_| true
+                )
                 .await
                 .is_some()
         );
         assert_eq!(sources.gets(), 4);
+    }
+
+    fn in_another_realm(anchor: &TrustAnchor) -> TrustAnchor {
+        TrustAnchor {
+            realm_id: RealmId::from(Uuid::new_v4()),
+            ..anchor.clone()
+        }
+    }
+
+    async fn load(
+        cache: &CrlCache,
+        sources: &Arc<Sources>,
+        issuer: &TrustAnchor,
+        url: &str,
+        minutes: i64,
+    ) {
+        let clock = Clock::starting_at(mid_december() + Span::minutes(minutes));
+        assert!(
+            cache
+                .current(sources, issuer, url, clock, |_| true)
+                .await
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_heavy_realm_gives_up_its_own_lists_first() {
+        let light = new_authority("Light CA");
+        let heavy = new_authority("Heavy CA");
+        let small = light.crl_of_december(&[]);
+        let large = heavy.crl_revoking_others(200);
+        let small_bytes = bytes_in_memory(small.len(), 0);
+        let large_bytes = bytes_in_memory(large.len(), 200);
+        let cache = CrlCache::holding(256, small_bytes + 2 * large_bytes);
+        let sources = Sources::serving_crl(small);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 0).await;
+        sources.publish(Some(large));
+        for (minutes, url) in [(1, "a"), (2, "b"), (3, "c")] {
+            let url = format!("http://heavy.example/{url}.crl");
+            load(&cache, &sources, &heavy.anchor, &url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 4);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 4).await;
+        for url in ["b", "c"] {
+            let url = format!("http://heavy.example/{url}.crl");
+            load(&cache, &sources, &heavy.anchor, &url, 4).await;
+        }
+        assert_eq!(sources.gets(), 4, "a list that had room was given up");
+
+        load(
+            &cache,
+            &sources,
+            &heavy.anchor,
+            "http://heavy.example/a.crl",
+            4,
+        )
+        .await;
+        assert_eq!(sources.gets(), 5, "the byte budget was exceeded");
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_list_heavier_than_every_realm_is_served_but_not_kept() {
+        let first = new_authority("First CA");
+        let second = new_authority("Second CA");
+        let heavy = new_authority("Heavy CA");
+        let small = first.crl_of_december(&[]);
+        let large = heavy.crl_revoking_others(200);
+        let cache = CrlCache::holding(
+            256,
+            bytes_in_memory(small.len(), 0) + bytes_in_memory(large.len(), 200),
+        );
+        let sources = Sources::serving_crl(small);
+
+        load(&cache, &sources, &first.anchor, CRL_URL, 0).await;
+        load(&cache, &sources, &second.anchor, CRL_URL, 1).await;
+        sources.publish(Some(large));
+        load(&cache, &sources, &heavy.anchor, CRL_URL, 2).await;
+        assert_eq!(sources.gets(), 3);
+
+        load(&cache, &sources, &first.anchor, CRL_URL, 3).await;
+        load(&cache, &sources, &second.anchor, CRL_URL, 3).await;
+        assert_eq!(sources.gets(), 3, "a lighter realm lost its list");
+
+        load(&cache, &sources, &heavy.anchor, CRL_URL, 3).await;
+        assert_eq!(sources.gets(), 4);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_realm_keeps_the_list_of_an_authority_another_realm_also_trusts() {
+        let shared = new_authority("Shared CA");
+        let light = shared.anchor.clone();
+        let heavy = in_another_realm(&shared.anchor);
+        let sources = Sources::serving_crl(shared.crl_of_december(&[]));
+        let cache = CrlCache::holding(3, usize::MAX);
+
+        load(&cache, &sources, &heavy, CRL_URL, 0).await;
+        load(&cache, &sources, &light, CRL_URL, 1).await;
+        for minutes in 2..=6 {
+            let url = format!("http://heavy.example/{minutes}.crl");
+            load(&cache, &sources, &heavy, &url, minutes).await;
+        }
+        let gets = sources.gets();
+
+        load(&cache, &sources, &light, CRL_URL, 7).await;
+        assert_eq!(sources.gets(), gets);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_list_several_realms_use_is_counted_once() {
+        let shared = new_authority("Shared CA");
+        let other = new_authority("Other CA");
+        let largest = other.crl_revoking_others(300);
+        let used_by_five = shared.crl_revoking_others(100);
+        let cache = CrlCache::holding(
+            256,
+            bytes_in_memory(largest.len(), 300) + bytes_in_memory(used_by_five.len(), 100),
+        );
+        let sources = Sources::serving_crl(largest);
+
+        load(&cache, &sources, &other.anchor, CRL_URL, 0).await;
+        sources.publish(Some(used_by_five));
+        let realms = [(); 5].map(|()| in_another_realm(&shared.anchor));
+        for realm in realms.iter().chain(&realms) {
+            load(&cache, &sources, realm, CRL_URL, 1).await;
+        }
+        assert_eq!(sources.gets(), 2);
+
+        load(&cache, &sources, &other.anchor, CRL_URL, 2).await;
+        assert_eq!(sources.gets(), 2, "a list was counted once per realm");
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_list_that_left_after_a_failed_refresh_is_fetched_at_once() {
+        let first = new_authority("First CA");
+        let second = new_authority("Second CA");
+        let sources = Sources::serving_crl(first.crl_of_december(&[]));
+        let cache = CrlCache::holding(2, usize::MAX);
+
+        load(&cache, &sources, &first.anchor, CRL_URL, 0).await;
+        load(
+            &cache,
+            &sources,
+            &first.anchor,
+            "http://first.example/b.crl",
+            1,
+        )
+        .await;
+        sources.publish(None);
+        load(&cache, &sources, &first.anchor, CRL_URL, 61).await;
+        sources.publish(Some(second.crl_of_december(&[])));
+        load(&cache, &sources, &second.anchor, CRL_URL, 61).await;
+        assert_eq!(sources.gets(), 4);
+
+        sources.publish(Some(first.crl_of_december(&[])));
+        load(&cache, &sources, &first.anchor, CRL_URL, 61).await;
+        assert_eq!(sources.gets(), 5);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_an_expired_list_gives_its_place_first() {
+        let gone = new_authority("Gone CA");
+        let crowded = new_authority("Crowded CA");
+        let sources = Sources::serving_crl(gone.crl_of_december_days(1, 11, &[]));
+        let cache = CrlCache::holding(3, usize::MAX);
+        let expired = 24 * 60;
+
+        load(&cache, &sources, &gone.anchor, CRL_URL, 0).await;
+        sources.publish(Some(crowded.crl_of_december(&[])));
+        let urls = ["a", "b", "c"].map(|name| format!("http://crowded.example/{name}.crl"));
+        for (minutes, url) in (expired..).zip(&urls) {
+            load(&cache, &sources, &crowded.anchor, url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 4);
+
+        for url in &urls {
+            load(&cache, &sources, &crowded.anchor, url, expired + 3).await;
+        }
+        assert_eq!(sources.gets(), 4);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_realm_with_many_lists_gives_up_its_own_first() {
+        let light = new_authority("Light CA");
+        let crowded = new_authority("Crowded CA");
+        let sources = Sources::serving_crl(light.crl_of_december(&[]));
+        let cache = CrlCache::holding(3, usize::MAX);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 0).await;
+        for minutes in 1..=10 {
+            let url = format!("http://crowded.example/{minutes}.crl");
+            load(&cache, &sources, &crowded.anchor, &url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 11);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 11).await;
+        assert_eq!(sources.gets(), 11);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_many_small_lists_do_not_push_out_a_single_large_one() {
+        let large = new_authority("Large CA");
+        let crowded = new_authority("Crowded CA");
+        let sources = Sources::serving_crl(large.crl_revoking_others(200));
+        let cache = CrlCache::holding(3, usize::MAX);
+
+        load(&cache, &sources, &large.anchor, CRL_URL, 0).await;
+        sources.publish(Some(crowded.crl_of_december(&[])));
+        for minutes in 1..=5 {
+            let url = format!("http://crowded.example/{minutes}.crl");
+            load(&cache, &sources, &crowded.anchor, &url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 6);
+
+        load(&cache, &sources, &large.anchor, CRL_URL, 6).await;
+        assert_eq!(sources.gets(), 6);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_requests_already_waiting_share_a_list_that_is_not_kept() {
+        let authority = new_authority("Example CA");
+        let sources = Sources::serving_crl(authority.crl_of_december(&[]));
+        let held = Held::holding(&sources);
+        let cache = CrlCache::holding(256, 0);
+        let ask = || {
+            let clock = Clock::starting_at(mid_december());
+            cache.current(&held, &authority.anchor, CRL_URL, clock, |_| true)
+        };
+
+        let mut first = pin!(ask());
+        let mut second = pin!(ask());
+        let mut third = pin!(ask());
+        let mut once_due = pin!(cache.current(
+            &held,
+            &authority.anchor,
+            CRL_URL,
+            Clock::starting_at(mid_december() + Span::minutes(61)),
+            |_| true,
+        ));
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
+        assert!(poll!(third.as_mut()).is_pending());
+        assert!(poll!(once_due.as_mut()).is_pending());
+        held.let_through(EVERY_FETCH);
+
+        assert!(first.await.is_some());
+        assert!(second.await.is_some());
+        assert!(third.await.is_some());
+        assert_eq!(sources.gets(), 1);
+
+        assert!(once_due.await.is_some());
+        assert_eq!(sources.gets(), 2, "a list due for refresh was handed over");
+
+        assert!(ask().await.is_some());
+        assert_eq!(sources.gets(), 3);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_realm_does_not_go_back_to_a_list_older_than_another_realm_read() {
+        let authority = new_authority("Shared CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let older = authority.crl_published_on_december(1, &[]);
+        let sources =
+            Sources::serving_crl(authority.crl_published_on_december(9, &[BILLING_SERIAL]));
+        let validator = WebpkiTrustValidator::new(Arc::clone(&sources));
+        let elsewhere = [in_another_realm(&authority.anchor)];
+        let here = [authority.anchor];
+
+        assert_eq!(
+            validator
+                .validate(&certificate, &elsewhere, mid_december())
+                .await,
+            Err(CertificateTrustError::Revoked)
+        );
+        sources.publish(Some(older));
+
+        for minutes in [1, 61, 62] {
+            let at = mid_december() + Span::minutes(minutes);
+            assert_eq!(
+                validator.validate(&certificate, &here, at).await,
+                Err(CertificateTrustError::Revoked),
+                "after {minutes} minutes"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2195_realms_asking_together_share_one_fetch() {
+        let authority = new_authority("Shared CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let older = authority.crl_published_on_december(1, &[]);
+        let sources =
+            Sources::serving_crl(authority.crl_published_on_december(9, &[BILLING_SERIAL]));
+        let held = Held::holding(&sources);
+        let validator = WebpkiTrustValidator::new(Arc::clone(&held));
+        let elsewhere = [in_another_realm(&authority.anchor)];
+        let here = [authority.anchor];
+
+        let mut first = pin!(validator.validate(&certificate, &elsewhere, mid_december()));
+        let mut second = pin!(validator.validate(&certificate, &here, mid_december()));
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
+
+        held.let_through(1);
+        assert_eq!(first.await, Err(CertificateTrustError::Revoked));
+        sources.publish(Some(older));
+        held.let_through(1);
+
+        assert_eq!(second.await, Err(CertificateTrustError::Revoked));
+        assert_eq!(sources.gets(), 1);
+    }
+
+    #[test]
+    fn issue_2195_the_heaviest_list_read_fits_the_cache() {
+        let smallest_entry = 22;
+        let heaviest = bytes_in_memory(MAX_CRL_BYTES, MAX_CRL_BYTES / smallest_entry);
+
+        assert!(heaviest < MAX_CACHED_BYTES, "{heaviest}");
     }
 
     #[tokio::test]

@@ -1,7 +1,9 @@
 use chrono::Utc;
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder,
-    SqlErr, sea_query::Expr,
+    ActiveValue::Set,
+    ColumnTrait, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, SqlErr, TransactionTrait,
+    sea_query::{Expr, LockType},
 };
 use tracing::instrument;
 use uuid::Uuid;
@@ -12,7 +14,7 @@ use crate::domain::certificate::{
 };
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::realm::entities::RealmId;
-use crate::entity::realm_trust_anchors as rows;
+use crate::entity::{realm_trust_anchors as rows, realms};
 
 #[derive(Debug, Clone)]
 pub struct PostgresTrustAnchorRepository {
@@ -66,10 +68,11 @@ fn accepts_unknown(anchor: &TrustAnchor) -> bool {
 
 impl TrustAnchorRepository for PostgresTrustAnchorRepository {
     #[instrument(skip(self, anchor), fields(realm.id = ?anchor.realm_id))]
-    async fn create(&self, anchor: &TrustAnchor) -> Result<(), CoreError> {
+    async fn create(&self, anchor: &TrustAnchor, limit: u64) -> Result<(), CoreError> {
+        let realm_id = Uuid::from(anchor.realm_id);
         let model = rows::ActiveModel {
             id: Set(anchor.id),
-            realm_id: Set(Uuid::from(anchor.realm_id)),
+            realm_id: Set(realm_id),
             name: Set(anchor.name.clone()),
             certificate_der: Set(anchor.certificate_der.clone()),
             thumbprint: Set(anchor.thumbprint.as_str().to_string()),
@@ -82,15 +85,30 @@ impl TrustAnchorRepository for PostgresTrustAnchorRepository {
             ocsp_url: Set(anchor.revocation.ocsp_url.clone()),
             accept_unknown_revocation_status: Set(accepts_unknown(anchor)),
         };
+        let tx = self.db.begin().await.map_err(storage_error("create"))?;
+        realms::Entity::find_by_id(realm_id)
+            .lock(LockType::NoKeyUpdate)
+            .one(&tx)
+            .await
+            .map_err(storage_error("create"))?
+            .ok_or(CoreError::NotFound)?;
+        let held = rows::Entity::find()
+            .filter(rows::Column::RealmId.eq(realm_id))
+            .count(&tx)
+            .await
+            .map_err(storage_error("create"))?;
+        if held >= limit {
+            return Err(CoreError::TrustAnchorLimitReached(limit));
+        }
         rows::Entity::insert(model)
-            .exec_without_returning(&self.db)
+            .exec_without_returning(&tx)
             .await
             .map_err(|error| match error.sql_err() {
                 Some(SqlErr::UniqueConstraintViolation(_)) => CoreError::AlreadyExists,
                 Some(SqlErr::ForeignKeyConstraintViolation(_)) => CoreError::NotFound,
                 _ => storage_error("create")(error),
             })?;
-        Ok(())
+        tx.commit().await.map_err(storage_error("create"))
     }
 
     #[instrument(skip(self), fields(realm.id = ?realm_id))]

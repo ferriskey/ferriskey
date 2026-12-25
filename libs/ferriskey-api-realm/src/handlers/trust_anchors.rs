@@ -131,18 +131,18 @@ pub async fn list_trust_anchors(
     path = "/{realm_name}/trust-anchors",
     tag = "realm",
     summary = "Register a trust anchor",
-    description = "Registers a CA certificate (PEM) the realm trusts to issue client certificates. Only a certificate authority is accepted. The name and the certificate are unique per realm.",
+    description = "Registers a CA certificate (PEM) the realm trusts to issue client certificates. Only a certificate authority that has not expired is accepted. The name and the certificate are unique per realm, and a realm holds at most 50 trust anchors.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
     ),
     request_body = CreateTrustAnchorValidator,
     responses(
         (status = 201, description = "Trust anchor created", body = TrustAnchorResponse),
-        (status = 400, description = "Invalid name or certificate, or not a certificate authority", body = ApiErrorResponse),
+        (status = 400, description = "Invalid name or certificate, expired certificate, or not a certificate authority", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
         (status = 404, description = "Realm not found", body = ApiErrorResponse),
-        (status = 409, description = "Name or certificate already registered in the realm", body = ApiErrorResponse),
+        (status = 409, description = "Name or certificate already registered in the realm, or limit of trust anchors reached", body = ApiErrorResponse),
         (status = 422, description = "The name or the certificate is empty or too long", body = ValidationErrorResponse),
     ),
 )]

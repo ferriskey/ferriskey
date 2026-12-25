@@ -13,8 +13,9 @@ pub use distinguished_name::{AttributeTypeAndValue, DistinguishedName, InvalidDi
 pub use subject::{CertificateSubject, InvalidCertificateSubject};
 pub use trust_anchor::{
     CertificateTrustError, CertificateTrustValidator, CreateTrustAnchorInput,
-    InvalidRevocationSettings, RevocationSettings, TrustAnchor, TrustAnchorReference,
-    TrustAnchorRepository, TrustAnchorService, UnknownRevocationStatus, UpdateTrustAnchorInput,
+    InvalidRevocationSettings, MAX_REVOCATION_URL_LENGTH, MAX_TRUST_ANCHORS_PER_REALM,
+    RevocationSettings, TrustAnchor, TrustAnchorReference, TrustAnchorRepository,
+    TrustAnchorService, UnknownRevocationStatus, UpdateTrustAnchorInput,
 };
 
 const THUMBPRINT_LENGTH: usize = 43;

@@ -6,9 +6,9 @@ use tracing::instrument;
 
 use crate::domain::authentication::value_objects::Identity;
 use crate::domain::certificate::{
-    CreateTrustAnchorInput, RevocationSettings, TrustAnchor, TrustAnchorReference,
-    TrustAnchorRepository, TrustAnchorService, UnknownRevocationStatus, UpdateTrustAnchorInput,
-    parse_ca_certificate_pem,
+    CreateTrustAnchorInput, MAX_TRUST_ANCHORS_PER_REALM, RevocationSettings, TrustAnchor,
+    TrustAnchorReference, TrustAnchorRepository, TrustAnchorService, UnknownRevocationStatus,
+    UpdateTrustAnchorInput, parse_ca_certificate_pem,
 };
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::generate_uuid_v7;
@@ -130,6 +130,11 @@ where
         let certificate = parse_ca_certificate_pem(&input.certificate_pem)
             .map_err(|error| CoreError::InvalidCertificate(error.to_string()))?;
         let now = stored_now();
+        if certificate.not_after <= now {
+            return Err(CoreError::InvalidCertificate(
+                "the certificate authority has expired".to_string(),
+            ));
+        }
         let anchor = TrustAnchor {
             id: generate_uuid_v7(),
             realm_id: scope.id(),
@@ -143,7 +148,9 @@ where
             updated_at: now,
             revocation: input.revocation,
         };
-        self.trust_anchor_repository.create(&anchor).await?;
+        self.trust_anchor_repository
+            .create(&anchor, MAX_TRUST_ANCHORS_PER_REALM)
+            .await?;
         self.record(&identity, SecurityEventType::TrustAnchorCreated, &anchor)
             .await?;
         Ok(anchor)
@@ -272,11 +279,26 @@ mod tests {
         MockSecurityEventRepository,
     >;
 
-    fn pem_of(is_ca: IsCa) -> String {
+    fn params_of(is_ca: IsCa) -> CertificateParams {
         let mut params = CertificateParams::new(Vec::new()).expect("params");
         params.is_ca = is_ca;
+        params
+    }
+
+    fn self_signed(params: CertificateParams) -> String {
         let key = KeyPair::generate().expect("key");
         params.self_signed(&key).expect("certificate").pem()
+    }
+
+    fn pem_of(is_ca: IsCa) -> String {
+        self_signed(params_of(is_ca))
+    }
+
+    fn ca_pem_valid(from: i32, until: i32) -> String {
+        let mut params = params_of(IsCa::Ca(BasicConstraints::Unconstrained));
+        params.not_before = rcgen::date_time_ymd(from, 1, 1);
+        params.not_after = rcgen::date_time_ymd(until, 1, 1);
+        self_signed(params)
     }
 
     fn ca_pem() -> String {
@@ -511,6 +533,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_refuses_an_expired_authority() {
+        let (realm, identity) = fixture();
+        let service = service(&realm, manager(), untouched());
+
+        let result = service
+            .create_trust_anchor(identity, input("a", ca_pem_valid(2020, 2021)))
+            .await;
+
+        assert!(
+            matches!(&result, Err(CoreError::InvalidCertificate(reason)) if reason.contains("expired")),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_accepts_an_authority_that_is_not_valid_yet() {
+        let (realm, identity) = fixture();
+        let mut anchors = MockTrustAnchorRepository::new();
+        anchors
+            .expect_create()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        let service = service_recording(
+            &realm,
+            manager(),
+            anchors,
+            recording(SecurityEventType::TrustAnchorCreated, None),
+        );
+
+        let result = service
+            .create_trust_anchor(identity, input("a", ca_pem_valid(2090, 2091)))
+            .await;
+
+        assert!(result.is_ok(), "got {result:?}");
+    }
+
+    #[tokio::test]
+    async fn create_past_the_limit_is_refused_and_leaves_no_event() {
+        let (realm, identity) = fixture();
+        let mut anchors = MockTrustAnchorRepository::new();
+        anchors.expect_create().returning(|_, limit| {
+            Box::pin(async move { Err(CoreError::TrustAnchorLimitReached(limit)) })
+        });
+        let service = service(&realm, manager(), anchors);
+
+        let result = service
+            .create_trust_anchor(identity, input("a", ca_pem()))
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::TrustAnchorLimitReached(_))),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn create_refuses_unreadable_pem() {
         let (realm, identity) = fixture();
         let service = service(&realm, manager(), untouched());
@@ -560,9 +638,13 @@ mod tests {
         let mut anchors = MockTrustAnchorRepository::new();
         anchors
             .expect_create()
-            .withf(move |anchor| anchor.realm_id == realm_id && anchor.name == "my ca")
+            .withf(move |anchor, limit| {
+                anchor.realm_id == realm_id
+                    && anchor.name == "my ca"
+                    && *limit == MAX_TRUST_ANCHORS_PER_REALM
+            })
             .times(1)
-            .returning(|_| Box::pin(async { Ok(()) }));
+            .returning(|_, _| Box::pin(async { Ok(()) }));
         let service = service_recording(
             &realm,
             manager(),
