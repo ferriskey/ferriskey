@@ -1403,7 +1403,7 @@ where
             .update_client(&target, input.payload)
             .await
             .map_err(|refused| match refused {
-                CoreError::InvalidClientAuthentication(_) => refused,
+                CoreError::InvalidClientAuthentication(_) | CoreError::Invalid => refused,
                 _ => CoreError::NotFound,
             })?;
 
@@ -1653,6 +1653,7 @@ mod tests {
                 refresh_token_lifetime: None,
                 id_token_lifetime: None,
                 temporary_token_lifetime: None,
+                session_lifetimes: Default::default(),
                 maintenance_enabled: None,
                 maintenance_reason: None,
                 maintenance_session_strategy: None,
@@ -2003,6 +2004,7 @@ mod tests {
                         refresh_token_lifetime: None,
                         id_token_lifetime: None,
                         temporary_token_lifetime: None,
+                        session_lifetimes: Default::default(),
                         maintenance_enabled: None,
                         maintenance_reason: None,
                         maintenance_session_strategy: None,
@@ -2291,6 +2293,7 @@ mod tests {
                 refresh_token_lifetime: None,
                 id_token_lifetime: None,
                 temporary_token_lifetime: None,
+                session_lifetimes: Default::default(),
                 maintenance_enabled: None,
                 maintenance_reason: None,
                 maintenance_session_strategy: None,

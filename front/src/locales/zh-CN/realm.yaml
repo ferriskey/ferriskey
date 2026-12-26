@@ -141,6 +141,21 @@ tokens:
   temporary:
     label: 临时令牌有效期
     description: 临时令牌保持有效的时长，例如用于密码重置的令牌。
+  sessions:
+    title: 会话有效期
+    description: 用户保持登录的时长，与各个令牌的有效期无关。未覆盖这些设置的每个客户端都会继承它们。留空则不设置该项限制。
+    sso_idle:
+      label: SSO 会话空闲超时
+      description: 会话在这段时间内未被使用便会结束。每次刷新令牌和每次单点登录都会重新计时。若未设置任何 SSO 限制，会话时长等于刷新令牌有效期。
+    sso_max:
+      label: SSO 会话最长时长
+      description: 无论使用多频繁，会话都会在用户登录后经过这段时间结束。
+    offline_idle:
+      label: 离线会话空闲超时
+      description: 获得 offline_access 的应用会保持登录，直到在这段时间内未被使用。未设置任何离线限制时为 30 天。
+    offline_max:
+      label: 离线会话最长时长
+      description: 无论使用多频繁，离线会话都会在授予后经过这段时间结束。
 
 mcp:
   title: MCP / 客户端注册

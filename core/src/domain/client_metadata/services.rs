@@ -365,6 +365,7 @@ fn refresh(name: String, auth: ClientAuthSettings) -> UpdateClientRequest {
         refresh_token_lifetime: None,
         id_token_lifetime: None,
         temporary_token_lifetime: None,
+        session_lifetimes: Default::default(),
         maintenance_enabled: None,
         maintenance_reason: None,
         maintenance_session_strategy: None,

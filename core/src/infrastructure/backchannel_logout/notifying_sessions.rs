@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use ferriskey_domain::token_lifetime::SessionSlide;
 use uuid::Uuid;
 
 use crate::domain::authentication::backchannel_logout::{
@@ -145,8 +146,12 @@ where
         self.inner.delete_expired(before, limit).await
     }
 
-    async fn update_last_seen(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
-        self.inner.update_last_seen(session).await
+    async fn update_last_seen(
+        &self,
+        session: &Scoped<UserSession>,
+        slide: Option<SessionSlide>,
+    ) -> Result<(), SessionError> {
+        self.inner.update_last_seen(session, slide).await
     }
 
     async fn set_sso_token_hash(
@@ -157,8 +162,12 @@ where
         self.inner.set_sso_token_hash(session, sso_token_hash).await
     }
 
-    async fn reauthenticate(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
-        self.inner.reauthenticate(session).await
+    async fn reauthenticate(
+        &self,
+        session: &Scoped<UserSession>,
+        keeps_later_expiry: bool,
+    ) -> Result<(), SessionError> {
+        self.inner.reauthenticate(session, keeps_later_expiry).await
     }
 
     async fn clear_sso_token_hash(

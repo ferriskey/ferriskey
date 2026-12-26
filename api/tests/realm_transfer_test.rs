@@ -371,6 +371,54 @@ async fn keyless_bundle(passphrase: &str) -> Bytes {
     Bytes::from(bundle)
 }
 
+/// Give every session lifetime of the realm and of its client a value of its
+/// own, and turn the first session of the realm into an offline copy.
+async fn bound_sessions(instance: &TestApp, realm: &Realm, client: &SeededClient) {
+    for statement in [
+        "UPDATE realm_settings SET sso_session_idle_timeout_secs = 90001, sso_session_max_lifespan_secs = 90002, \
+         offline_session_idle_timeout_secs = 90003, offline_session_max_lifespan_secs = 90004 \
+         WHERE realm_id = $1 AND $2::uuid IS NOT NULL",
+        "UPDATE clients SET sso_session_idle_timeout_secs = 90005, sso_session_max_lifespan_secs = 90006, \
+         offline_session_idle_timeout_secs = 90007, offline_session_max_lifespan_secs = 90008 \
+         WHERE realm_id = $1 AND id = $2",
+        "INSERT INTO user_sessions (id, user_id, realm_id, created_at, expires_at, offline) \
+         SELECT gen_random_uuid(), user_id, realm_id, created_at, expires_at, true \
+         FROM user_sessions WHERE realm_id = $1 AND $2::uuid IS NOT NULL LIMIT 1",
+    ] {
+        let changed = sqlx::query(statement)
+            .bind(realm.id)
+            .bind(client.id)
+            .execute(&instance.pool)
+            .await
+            .expect("bound the sessions");
+        assert_eq!(changed.rows_affected(), 1, "{statement}");
+    }
+}
+
+/// The four lifetimes of the realm, then those of its only bounded client.
+async fn session_lifetimes(instance: &TestApp, realm_id: Uuid) -> Vec<Option<i32>> {
+    sqlx::query_scalar(
+        "SELECT unnest(ARRAY[r.sso_session_idle_timeout_secs, r.sso_session_max_lifespan_secs, \
+                             r.offline_session_idle_timeout_secs, r.offline_session_max_lifespan_secs, \
+                             c.sso_session_idle_timeout_secs, c.sso_session_max_lifespan_secs, \
+                             c.offline_session_idle_timeout_secs, c.offline_session_max_lifespan_secs]) \
+         FROM realm_settings r JOIN clients c ON c.realm_id = r.realm_id \
+         WHERE r.realm_id = $1 AND c.sso_session_idle_timeout_secs IS NOT NULL",
+    )
+    .bind(realm_id)
+    .fetch_all(&instance.pool)
+    .await
+    .expect("read the session lifetimes")
+}
+
+async fn offline_sessions(instance: &TestApp, realm_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM user_sessions WHERE realm_id = $1 AND offline")
+        .bind(realm_id)
+        .fetch_one(&instance.pool)
+        .await
+        .expect("count the offline sessions")
+}
+
 #[test]
 #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test realm_transfer_test -- --ignored"]
 fn a_realm_moved_to_another_instance_keeps_tokens_sessions_and_logins_working() {
@@ -402,6 +450,8 @@ fn a_realm_moved_to_another_instance_keeps_tokens_sessions_and_logins_working() 
         let access_token = tokens["access_token"].as_str().expect("access token").to_string();
         let refresh_token = tokens["refresh_token"].as_str().expect("refresh token").to_string();
         let sso = sso_cookie(&source_server, &on_source, &client, &username).await;
+
+        bound_sessions(&source, &realm, &client).await;
 
         let source_admin = admin_token(&source, &source_server).await;
         let bundle = export(&source_server, &source_admin, &realm, PASSPHRASE).await;
@@ -439,6 +489,11 @@ fn a_realm_moved_to_another_instance_keeps_tokens_sessions_and_logins_working() 
         .await
         .expect("active key");
         assert!(sealed.starts_with("fk1:target-ring:"), "the key is sealed for the target");
+
+        let lifetimes = session_lifetimes(&target, realm.id).await;
+        assert_eq!(lifetimes, session_lifetimes(&source, realm.id).await);
+        assert_eq!(lifetimes, (90_001..=90_008).map(Some).collect::<Vec<_>>());
+        assert_eq!(offline_sessions(&target, realm.id).await, 1);
 
         let on_target = target.realm_view(&realm.name, realm.id);
 

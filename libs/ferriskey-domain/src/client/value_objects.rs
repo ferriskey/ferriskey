@@ -11,6 +11,7 @@ use crate::client::entities::auth_method::{
 use crate::client::entities::{ClientRegistrationSource, ClientType, MaintenanceSessionStrategy};
 use crate::common::app_errors::CoreError;
 use crate::realm::RealmId;
+use crate::token_lifetime::SessionLifetimesUpdate;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CreateClientRequest {
@@ -122,10 +123,13 @@ pub struct UpdateClientRequest {
     pub require_pushed_authorization_requests: Option<bool>,
     pub backchannel_logout_uri: Option<Option<String>>,
     pub backchannel_logout_session_required: Option<bool>,
-    pub access_token_lifetime: Option<i64>,
-    pub refresh_token_lifetime: Option<i64>,
-    pub id_token_lifetime: Option<i64>,
-    pub temporary_token_lifetime: Option<i64>,
+    /// For each lifetime, `None` keeps the stored value and `Some(None)` clears it.
+    pub access_token_lifetime: Option<Option<i64>>,
+    pub refresh_token_lifetime: Option<Option<i64>>,
+    pub id_token_lifetime: Option<Option<i64>>,
+    pub temporary_token_lifetime: Option<Option<i64>>,
+    #[serde(default)]
+    pub session_lifetimes: SessionLifetimesUpdate,
     pub maintenance_enabled: Option<bool>,
     pub maintenance_reason: Option<Option<String>>,
     pub maintenance_session_strategy: Option<MaintenanceSessionStrategy>,

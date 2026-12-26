@@ -6,7 +6,7 @@ import { useDeleteClient, useGetClient, useUpdateClient } from '@/api/client.api
 import { useCreateRedirectUri, useDeleteRedirectUri } from '@/api/redirect_uris.api'
 import { useCreateWebOrigin, useDeleteWebOrigin, useGetWebOrigins } from '@/api/web_origins.api'
 import { DERIVED_ORIGIN_SENTINEL, isWebOriginValue } from '@/lib/web-origin'
-import { updateClientSchema } from '@/pages/iam/client/schemas/update-client.schema'
+import { sessionLifetimeErrors, updateClientSchema } from '@/pages/iam/client/schemas/update-client.schema'
 import type { Schemas } from '@/api/api.client'
 import { CONSOLE_APPLICATIONS_URL } from '../application-routes'
 import ApplicationSettingsTab, {
@@ -35,6 +35,10 @@ const pristineDraft = (application: Client): Draft => ({
   refreshTokenLifetime: application.refresh_token_lifetime ?? null,
   idTokenLifetime: application.id_token_lifetime ?? null,
   temporaryTokenLifetime: application.temporary_token_lifetime ?? null,
+  ssoSessionIdleTimeout: application.sso_session_idle_timeout ?? null,
+  ssoSessionMaxLifespan: application.sso_session_max_lifespan ?? null,
+  offlineSessionIdleTimeout: application.offline_session_idle_timeout ?? null,
+  offlineSessionMaxLifespan: application.offline_session_max_lifespan ?? null,
 })
 
 export interface ApplicationSettingsTabFeatureProps {
@@ -62,12 +66,27 @@ export default function ApplicationSettingsTabFeature({
 
   const pristine = pristineDraft(application)
   const [draft, setDraft] = useState<Draft>(pristine)
+  const [touched, setTouched] = useState<Set<keyof ApplicationSettingsDraft>>(() => new Set())
   const [callbackError, setCallbackError] = useState<string>()
   const [originError, setOriginError] = useState<string>()
 
-  if (draft.key !== application.id) setDraft(pristine)
+  if (draft.key !== application.id) {
+    setDraft(pristine)
+    setTouched(new Set())
+  }
 
   const current = draft.key === application.id ? draft : pristine
+
+  const onDraftChange = (patch: Partial<ApplicationSettingsDraft>) => {
+    setDraft((d) => ({ ...d, ...patch }))
+    setTouched((prev) => {
+      const next = new Set(prev)
+      for (const key of Object.keys(patch) as (keyof ApplicationSettingsDraft)[]) {
+        next.add(key)
+      }
+      return next
+    })
+  }
 
   const parsed = updateClientSchema.safeParse({
     ...current,
@@ -75,7 +94,10 @@ export default function ApplicationSettingsTabFeature({
   })
   const errors = parsed.success
     ? {}
-    : { name: parsed.error.issues.find((i) => i.path[0] === 'name')?.message }
+    : {
+        name: parsed.error.issues.find((i) => i.path[0] === 'name')?.message,
+        ...sessionLifetimeErrors(parsed.error),
+      }
 
   const dirtyKeys = (Object.keys(pristine) as (keyof Draft)[]).filter(
     (key) => key !== 'key' && current[key] !== pristine[key]
@@ -84,21 +106,38 @@ export default function ApplicationSettingsTabFeature({
   const save = () => {
     if (!parsed.success) return
 
-    updateClient({
-      body: {
-        client_id: application.client_id,
-        name: current.name,
-        enabled: current.enabled,
-        direct_access_grants_enabled: current.directAccessGrants,
-        oauth_device_code_grant_enabled: current.deviceCodeGrant,
-        require_pkce: current.requirePkce,
-        access_token_lifetime: current.accessTokenLifetime,
-        refresh_token_lifetime: current.refreshTokenLifetime,
-        id_token_lifetime: current.idTokenLifetime,
-        temporary_token_lifetime: current.temporaryTokenLifetime,
+    updateClient(
+      {
+        body: {
+          client_id: application.client_id,
+          name: current.name,
+          enabled: current.enabled,
+          direct_access_grants_enabled: current.directAccessGrants,
+          oauth_device_code_grant_enabled: current.deviceCodeGrant,
+          require_pkce: current.requirePkce,
+          access_token_lifetime: current.accessTokenLifetime,
+          refresh_token_lifetime: current.refreshTokenLifetime,
+          id_token_lifetime: current.idTokenLifetime,
+          temporary_token_lifetime: current.temporaryTokenLifetime,
+          ...(touched.has('ssoSessionIdleTimeout') && {
+            sso_session_idle_timeout: current.ssoSessionIdleTimeout,
+          }),
+          ...(touched.has('ssoSessionMaxLifespan') && {
+            sso_session_max_lifespan: current.ssoSessionMaxLifespan,
+          }),
+          ...(touched.has('offlineSessionIdleTimeout') && {
+            offline_session_idle_timeout: current.offlineSessionIdleTimeout,
+          }),
+          ...(touched.has('offlineSessionMaxLifespan') && {
+            offline_session_max_lifespan: current.offlineSessionMaxLifespan,
+          }),
+        },
+        path: { client_id: application.id, realm_name: realm },
       },
-      path: { client_id: application.id, realm_name: realm },
-    })
+      {
+        onSuccess: () => setTouched(new Set()),
+      }
+    )
   }
 
   const handleDelete = async () => {
@@ -212,10 +251,13 @@ export default function ApplicationSettingsTabFeature({
       callbackError={callbackError}
       origins={webOrigins.map((origin) => origin.value)}
       originError={originError}
-      onDraftChange={(patch) => setDraft((d) => ({ ...d, ...patch }))}
+      onDraftChange={onDraftChange}
       onCallbacksChange={(next) => void handleCallbacksChange(next)}
       onOriginsChange={(next) => void handleOriginsChange(next)}
-      onDiscard={() => setDraft(pristine)}
+      onDiscard={() => {
+        setDraft(pristine)
+        setTouched(new Set())
+      }}
       onSave={save}
       onDelete={() => void handleDelete()}
     />

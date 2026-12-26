@@ -160,6 +160,7 @@ where
             refresh_token_lifetime: None,
             id_token_lifetime: None,
             temporary_token_lifetime: None,
+            session_lifetimes: Default::default(),
             maintenance_enabled: Some(request.enabled),
             maintenance_reason: Some(request.reason.clone()),
             maintenance_session_strategy: request.session_strategy.clone(),

@@ -4999,6 +4999,16 @@ components:
           format: int64
         name:
           type: string
+        offline_session_idle_timeout:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        offline_session_max_lifespan:
+          type:
+          - integer
+          - 'null'
+          format: int64
         protocol:
           type: string
         public_client:
@@ -5022,6 +5032,16 @@ components:
           - 'null'
         service_account_enabled:
           type: boolean
+        sso_session_idle_timeout:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        sso_session_max_lifespan:
+          type:
+          - integer
+          - 'null'
+          format: int64
         temporary_token_lifetime:
           type:
           - integer
@@ -6208,6 +6228,16 @@ components:
           type: integer
           format: int32
           minimum: 0
+        offline_session_idle_timeout:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        offline_session_max_lifespan:
+          type:
+          - integer
+          - 'null'
+          format: int64
         realm_id:
           $ref: '#/components/schemas/RealmId'
         refresh_token_lifetime:
@@ -6215,6 +6245,16 @@ components:
           format: int64
         remember_me_enabled:
           type: boolean
+        sso_session_idle_timeout:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        sso_session_max_lifespan:
+          type:
+          - integer
+          - 'null'
+          format: int64
         temporary_token_lifetime:
           type: integer
           format: int64
@@ -6749,11 +6789,39 @@ components:
           type:
           - string
           - 'null'
+        offline_session_idle_timeout:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          maximum: 2147483647
+          minimum: 1
+        offline_session_max_lifespan:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          maximum: 2147483647
+          minimum: 1
         refresh_token_lifetime:
           type:
           - integer
           - 'null'
           format: int64
+        sso_session_idle_timeout:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          maximum: 2147483647
+          minimum: 1
+        sso_session_max_lifespan:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          maximum: 2147483647
+          minimum: 1
         temporary_token_lifetime:
           type:
           - integer
@@ -6960,6 +7028,20 @@ components:
           - 'null'
           format: int32
           minimum: 0
+        offline_session_idle_timeout:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          maximum: 2147483647
+          minimum: 1
+        offline_session_max_lifespan:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          maximum: 2147483647
+          minimum: 1
         refresh_token_lifetime:
           type:
           - integer
@@ -6969,6 +7051,20 @@ components:
           type:
           - boolean
           - 'null'
+        sso_session_idle_timeout:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          maximum: 2147483647
+          minimum: 1
+        sso_session_max_lifespan:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          maximum: 2147483647
+          minimum: 1
         temporary_token_lifetime:
           type:
           - integer
