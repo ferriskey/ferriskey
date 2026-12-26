@@ -58,15 +58,14 @@ fn accessible_realm_ids(user_realm: &Realm, realms: &[Realm], user_roles: &[Role
         .iter()
         .filter(|realm| from_master || realm.id == user_realm.id)
         .filter(|realm| {
-            let client_name = format!("{}-realm", realm.name);
+            let client_id = format!("{}-realm", realm.name);
             let permissions = user_roles
                 .iter()
                 .filter(|role| {
                     !from_master
-                        || role
-                            .client
-                            .as_ref()
-                            .is_some_and(|c| c.realm_id == user_realm.id && c.name == client_name)
+                        || role.client.as_ref().is_some_and(|c| {
+                            c.realm_id == user_realm.id && c.client_id == client_id
+                        })
                 })
                 .flat_map(|role| role.permissions.iter())
                 .filter_map(|perm_str| Permissions::from_name(perm_str))
@@ -2018,6 +2017,24 @@ mod tests {
             [tenant_a.id]
         );
         assert!(accessible_realm_ids(&tenant_a, &realms, &[unrelated]).is_empty());
+    }
+
+    #[test]
+    fn a_master_user_reaches_a_realm_by_client_id_not_display_name() {
+        let master = create_test_realm_with_name("master");
+        let tenant = create_test_realm_with_name("tenant");
+        let realms = [master.clone(), tenant.clone()];
+
+        let mut renamed = realm_access_role(&master, Some("tenant-realm"), Permissions::ViewRealm);
+        renamed.client.as_mut().unwrap().name = "Tenant".to_string();
+        let mut lookalike = realm_access_role(&master, Some("other"), Permissions::ViewRealm);
+        lookalike.client.as_mut().unwrap().name = "tenant-realm".to_string();
+
+        assert_eq!(
+            accessible_realm_ids(&master, &realms, &[renamed]),
+            [tenant.id]
+        );
+        assert!(accessible_realm_ids(&master, &realms, &[lookalike]).is_empty());
     }
 
     #[tokio::test]
