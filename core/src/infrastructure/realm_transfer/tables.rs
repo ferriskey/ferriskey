@@ -159,6 +159,10 @@ pub(super) const TABLES: &[TableSpec] = &[
          AND ({a}.federation_provider_id IS NULL OR {a}.federation_provider_id IN (SELECT id FROM user_federation_providers WHERE realm_id = {realm}))",
     ),
     TableSpec::new(
+        "user_failed_login_sources",
+        "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm})",
+    ),
+    TableSpec::new(
         "credentials",
         "{a}.user_id IN (SELECT id FROM users WHERE realm_id = {realm})",
     ),

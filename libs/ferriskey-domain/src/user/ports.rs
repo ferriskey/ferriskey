@@ -138,6 +138,21 @@ pub trait UserService: Send + Sync {
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
+/// Canonical source-IP attribution for per-user lockout increments.
+///
+/// Tracks per-source contributions in persistent storage so a single IP cannot
+/// lock out a legitimate account owner across IP-throttle windows, restarts, or
+/// replicas, regardless of the realm's `lockout_threshold`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedLoginSource {
+    /// Hex-encoded SHA-256 of the canonical source IP bucket (IPv4 or IPv6 `/64`).
+    pub ip_hash: String,
+    /// Maximum lockout increments this source may contribute in a single lockout
+    /// cycle. Always strictly less than the realm's `lockout_threshold` (`0`
+    /// when `lockout_threshold <= 1`, requiring at least two distinct sources).
+    pub max_attempts_per_source: i32,
+}
+
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait UserRepository: Send + Sync {
     fn create_user(
@@ -218,6 +233,7 @@ pub trait UserRepository: Send + Sync {
         user_id: Uuid,
         threshold: i32,
         locked_until: DateTime<Utc>,
+        source: Option<FailedLoginSource>,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
     fn reset_failed_login_attempts(

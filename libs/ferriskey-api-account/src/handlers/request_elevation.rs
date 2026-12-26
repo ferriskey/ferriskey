@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::validators::RequestElevationValidator;
 use ferriskey_api_core::caller_session::CallerSession;
+use ferriskey_api_core::request_context::RequestContext;
 
 #[derive(Debug, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct ElevationResponse {
@@ -47,6 +48,7 @@ pub struct ElevationResponse {
         (status = 403, description = "The caller is not a regular user", body = ApiErrorResponse),
         (status = 404, description = "No such realm", body = ApiErrorResponse),
         (status = 409, description = "The account signs in through an external directory and has no local password", body = ApiErrorResponse),
+        (status = 429, description = "Too many failed verification attempts from this address; retry after the `Retry-After` delay", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
@@ -55,6 +57,7 @@ pub async fn request_elevation(
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
     CallerSession(session_id): CallerSession,
+    context: RequestContext,
     ValidateJson(payload): ValidateJson<RequestElevationValidator>,
 ) -> Result<Response<ElevationResponse>, ApiError> {
     let proof = match (payload.password, payload.otp_code) {
@@ -76,6 +79,7 @@ pub async fn request_elevation(
                 realm_name,
                 session_id,
                 proof,
+                ip_address: context.ip_address,
             },
         )
         .await

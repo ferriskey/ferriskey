@@ -413,6 +413,9 @@ pub enum CoreError {
     #[error("Account is temporarily locked due to too many failed login attempts")]
     AccountLocked,
 
+    #[error("Too many requests; retry after {retry_after_seconds} seconds")]
+    TooManyRequests { retry_after_seconds: u32 },
+
     #[error("Client is under maintenance: {0}")]
     ClientUnderMaintenance(String),
 
@@ -654,6 +657,7 @@ impl CoreError {
             CoreError::UnmetAuthenticationRequirements => "unmet_authentication_requirements",
             CoreError::UserDisabled => "user_disabled",
             CoreError::AccountLocked => "account_locked",
+            CoreError::TooManyRequests { .. } => "too_many_requests",
             CoreError::ClientUnderMaintenance(_) => "client_under_maintenance",
             CoreError::EmailTemplateNotFound => "email_template_not_found",
             CoreError::NoActiveEmailTemplate(_) => "no_active_email_template",
@@ -1020,6 +1024,12 @@ mod tests {
             ),
             (CoreError::UserDisabled, "user_disabled"),
             (CoreError::AccountLocked, "account_locked"),
+            (
+                CoreError::TooManyRequests {
+                    retry_after_seconds: 60,
+                },
+                "too_many_requests",
+            ),
             (
                 CoreError::ClientUnderMaintenance(payload.clone()),
                 "client_under_maintenance",

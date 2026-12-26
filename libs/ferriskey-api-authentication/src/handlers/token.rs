@@ -104,7 +104,7 @@ pub(super) fn throttled() -> ApiError {
         (status = 200, body = TokenResponse),
         (status = 400, description = "RFC 6749 error (`invalid_request`, `invalid_scope`, `invalid_target`, `unauthorized_client`, ...)", body = OAuth2ErrorResponse),
         (status = 401, description = "Realm not found or client authentication failed. Token exchange always answers with the RFC 6749 body (`invalid_client`).", body = TokenUnauthorizedResponse),
-        (status = 429, description = "Too many failed client authentications from this address; retry after the `Retry-After` delay.", body = OAuth2ErrorResponse),
+        (status = 429, description = "Too many failed authentication attempts from this address; retry after the `Retry-After` delay.", body = OAuth2ErrorResponse),
         (status = 404, description = "Client not found", body = ApiErrorResponse),
         (status = 500, description = "Internal Server Error", body = ApiErrorResponse),
     )
@@ -212,6 +212,14 @@ fn token_endpoint_error(error: CoreError) -> ApiError {
         CoreError::InvalidRequest => ApiError::OAuthError {
             error: "invalid_request".into(),
             error_description: "The token request is invalid.".into(),
+        },
+        CoreError::TooManyRequests {
+            retry_after_seconds,
+        } => ApiError::OAuthTooManyRequests {
+            error: "temporarily_unavailable".into(),
+            error_description: "Too many failed login attempts from this address; retry later."
+                .into(),
+            retry_after_seconds,
         },
         other => other.into(),
     }
@@ -558,6 +566,21 @@ mod tests {
             oauth_code(malformed_token_request(&rejection.body_text())),
             (400, "unsupported_grant_type".to_string())
         );
+    }
+
+    #[test]
+    fn throttled_login_maps_to_oauth_too_many_requests_with_retry_after() {
+        let error = token_endpoint_error(CoreError::TooManyRequests {
+            retry_after_seconds: 16,
+        });
+        assert!(matches!(
+            error,
+            ApiError::OAuthTooManyRequests {
+                ref error,
+                retry_after_seconds: 16,
+                ..
+            } if error == "temporarily_unavailable"
+        ));
     }
 
     #[test]

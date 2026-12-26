@@ -38,6 +38,9 @@ use crate::domain::account_security::entities::{
 use crate::domain::account_security::ports::{
     AccountSecurityService, OtherSessionsRevocationPort, PasskeyRegistrationRepository,
 };
+use crate::domain::common::rate_limit::{
+    LoginAttempt, LoginFailureOutcome, LoginThrottle, retry_after_seconds,
+};
 use crate::domain::seawatch::entities::{ActorType, EventStatus, SecurityEvent, SecurityEventType};
 use crate::domain::seawatch::ports::SecurityEventRepository;
 use crate::domain::trident::ports::OtpEnrollmentRepository;
@@ -77,6 +80,7 @@ where
     pub(crate) user_required_action_repository: Arc<URA>,
     pub(crate) passkey_registration_repository: Arc<PRR>,
     pub(crate) security_event_repository: Arc<SER>,
+    pub(crate) login_throttle: Arc<LoginThrottle>,
 }
 
 impl<CR, H, UR, RR, PPR, OER, URR, ER, OSR, URA, PRR, SER>
@@ -123,7 +127,70 @@ where
             user_required_action_repository,
             passkey_registration_repository,
             security_event_repository,
+            login_throttle: Arc::new(LoginThrottle::default()),
         }
+    }
+
+    #[must_use]
+    pub fn with_login_throttle(mut self, login_throttle: Arc<LoginThrottle>) -> Self {
+        self.login_throttle = login_throttle;
+        self
+    }
+
+    fn reserve_login_attempt(
+        &self,
+        realm_name: &str,
+        ip_address: Option<&str>,
+    ) -> Result<Option<LoginAttempt<'_>>, CoreError> {
+        self.login_throttle
+            .reserve_str(ip_address)
+            .map_err(|delay| {
+                let secs = retry_after_seconds(delay);
+                warn!(
+                    realm = %realm_name,
+                    retry_after_seconds = secs,
+                    "Rejected an elevation request: source address is throttled"
+                );
+                CoreError::TooManyRequests {
+                    retry_after_seconds: secs,
+                }
+            })
+    }
+
+    async fn record_throttled_failure(
+        &self,
+        realm_id: RealmId,
+        ip_address: Option<&str>,
+        attempt: Option<LoginAttempt<'_>>,
+    ) -> Option<LoginFailureOutcome> {
+        let outcome = attempt?.failed();
+        if let Some(cooldown) = outcome.cooldown {
+            let secs = retry_after_seconds(cooldown);
+            warn!(
+                realm_id = ?realm_id,
+                retry_after_seconds = secs,
+                "Source address reached per-IP login failure throttle during elevation"
+            );
+            let event = SecurityEvent::without_actor(
+                realm_id,
+                SecurityEventType::LoginFailure,
+                EventStatus::Failure,
+            )
+            .with_context(ip_address.map(str::to_string), None, None)
+            .with_details(serde_json::json!({
+                "reason": "ip_throttled",
+                "retry_after_seconds": secs,
+            }));
+            if let Err(e) = self.security_event_repository.store_event(event).await {
+                warn!(
+                    realm_id = ?realm_id,
+                    retry_after_seconds = secs,
+                    error = ?e,
+                    "Failed to record a per-IP throttle event in the audit log"
+                );
+            }
+        }
+        Some(outcome)
     }
 
     async fn caller(
@@ -197,9 +264,19 @@ where
         }
     }
 
-    async fn record_failed_proof(&self, scope: &RealmScope, user: &Scoped<User>) {
+    async fn record_failed_proof(
+        &self,
+        scope: &RealmScope,
+        user: &Scoped<User>,
+        ip_address: Option<&str>,
+        already_throttled: bool,
+    ) {
         self.record_login_failure(scope.id(), user.get().id, "invalid_elevation_proof")
             .await;
+
+        if already_throttled {
+            return;
+        }
 
         let settings = match self.realm_repository.get_realm_settings(scope.id()).await {
             Ok(settings) => settings,
@@ -213,12 +290,17 @@ where
             return;
         };
 
+        let source = self
+            .login_throttle
+            .failed_login_source(ip_address, settings.lockout_threshold);
+
         if let Err(e) = self
             .user_repository
             .increment_failed_login_attempts(
                 user.get().id,
                 settings.lockout_threshold,
                 Utc::now() + chrono::Duration::seconds(settings.lockout_duration_seconds as i64),
+                source,
             )
             .await
         {
@@ -320,11 +402,14 @@ where
         identity: Identity,
         input: RequestElevationInput,
     ) -> Result<RequestElevationOutput, CoreError> {
+        let attempt = self.reserve_login_attempt(&input.realm_name, input.ip_address.as_deref())?;
         let (scope, user) = match self.caller(&identity, &input.realm_name).await {
             Err(CoreError::AccountLocked) => {
                 if let Ok(scope) =
                     RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await
                 {
+                    self.record_throttled_failure(scope.id(), input.ip_address.as_deref(), attempt)
+                        .await;
                     self.record_login_failure(scope.id(), identity.id(), "account_locked")
                         .await;
                 }
@@ -365,7 +450,16 @@ where
         };
 
         if !accepted {
-            self.record_failed_proof(&scope, &user).await;
+            let outcome = self
+                .record_throttled_failure(scope.id(), input.ip_address.as_deref(), attempt)
+                .await;
+            self.record_failed_proof(
+                &scope,
+                &user,
+                input.ip_address.as_deref(),
+                outcome.is_some_and(|outcome| outcome.already_throttled),
+            )
+            .await;
             warn!(user_id = %user_id, "Refused an elevation request: the proof did not check out");
             return Err(CoreError::InvalidPassword);
         }
@@ -835,7 +929,7 @@ mod tests {
         MockSecurityEventRepository,
     >;
 
-    const SECRET: &str = "JBSWY3DPEHPK3PXP";
+    const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
     struct Harness {
         credentials: MockCredentialRepository,
@@ -1413,6 +1507,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: Uuid::now_v7(),
                     proof: ElevationProof::Password("hunter2".into()),
+                    ip_address: None,
                 },
             )
             .await;
@@ -1459,7 +1554,7 @@ mod tests {
             .users
             .expect_increment_failed_login_attempts()
             .times(1)
-            .returning(|_, _, _| Box::pin(async move { Ok(()) }));
+            .returning(|_, _, _, _| Box::pin(async move { Ok(()) }));
         harness.elevations.expect_start().never();
 
         let refused = harness
@@ -1470,6 +1565,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: Uuid::now_v7(),
                     proof: ElevationProof::Password("wrong".into()),
+                    ip_address: None,
                 },
             )
             .await;
@@ -1490,13 +1586,14 @@ mod tests {
         harness
             .users
             .expect_increment_failed_login_attempts()
-            .withf(move |id, threshold, locked_until| {
+            .withf(move |id, threshold, locked_until, source| {
                 *id == user_id
                     && *threshold == 10
                     && (*locked_until - Utc::now()).num_seconds() > 890
+                    && source.is_none()
             })
             .times(1)
-            .returning(|_, _, _| Box::pin(async move { Ok(()) }));
+            .returning(|_, _, _, _| Box::pin(async move { Ok(()) }));
         harness.elevations.expect_start().never();
 
         let refused = harness
@@ -1507,11 +1604,83 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: Uuid::now_v7(),
                     proof: ElevationProof::Password("wrong".into()),
+                    ip_address: None,
                 },
             )
             .await;
 
         assert!(matches!(refused, Err(CoreError::InvalidPassword)));
+    }
+
+    #[tokio::test]
+    async fn elevation_throttles_source_ip_before_repeating_lockout_increments() {
+        use crate::domain::common::rate_limit::{LoginThrottle, LoginThrottleConfig};
+        use std::time::Duration as StdDuration;
+
+        let (realm, user, identity) = actors();
+        let mut harness = Harness::new();
+        harness.resolving(&realm, &user);
+        harness.with_password(user.id, false);
+        harness.counting_failures(realm.id, 10);
+        harness
+            .events
+            .expect_store_event()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        harness
+            .users
+            .expect_increment_failed_login_attempts()
+            .withf(|_, _, _, source| {
+                source
+                    .as_ref()
+                    .is_some_and(|s| s.ip_hash.len() == 64 && s.max_attempts_per_source == 2)
+            })
+            .times(2)
+            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
+        harness.elevations.expect_start().never();
+
+        let throttle = Arc::new(LoginThrottle::new(LoginThrottleConfig {
+            failure_threshold: 2,
+            base_delay: StdDuration::from_secs(30),
+            max_delay: StdDuration::from_secs(60),
+            window: StdDuration::from_secs(120),
+            max_tracked: 16,
+        }));
+        let service = harness.build().with_login_throttle(throttle);
+
+        for _ in 0..2 {
+            let err = service
+                .request_elevation(
+                    identity.clone(),
+                    RequestElevationInput {
+                        realm_name: "acme".into(),
+                        session_id: Uuid::now_v7(),
+                        proof: ElevationProof::Password("wrong".into()),
+                        ip_address: Some("203.0.113.55".into()),
+                    },
+                )
+                .await
+                .expect_err("wrong password must fail");
+            assert!(matches!(err, CoreError::InvalidPassword));
+        }
+
+        let throttled = service
+            .request_elevation(
+                identity,
+                RequestElevationInput {
+                    realm_name: "acme".into(),
+                    session_id: Uuid::now_v7(),
+                    proof: ElevationProof::Password("wrong".into()),
+                    ip_address: Some("203.0.113.55".into()),
+                },
+            )
+            .await
+            .expect_err("third request from same IP must be throttled");
+        assert!(matches!(
+            throttled,
+            CoreError::TooManyRequests {
+                retry_after_seconds
+            } if retry_after_seconds >= 1
+        ));
     }
 
     #[tokio::test]
@@ -1555,6 +1724,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: session,
                     proof: ElevationProof::Password("hunter2".into()),
+                    ip_address: None,
                 },
             )
             .await
@@ -1578,7 +1748,7 @@ mod tests {
             .users
             .expect_increment_failed_login_attempts()
             .times(1)
-            .returning(|_, _, _| Box::pin(async move { Ok(()) }));
+            .returning(|_, _, _, _| Box::pin(async move { Ok(()) }));
         harness.elevations.expect_start().never();
 
         let refused = harness
@@ -1589,6 +1759,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: Uuid::now_v7(),
                     proof: ElevationProof::Otp("123456".into()),
+                    ip_address: None,
                 },
             )
             .await;
@@ -1671,6 +1842,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: session,
                     proof: ElevationProof::Password("hunter2".into()),
+                    ip_address: None,
                 },
             )
             .await;
@@ -1711,6 +1883,7 @@ mod tests {
                     realm_name: "acme".into(),
                     session_id: Uuid::now_v7(),
                     proof: ElevationProof::Password("directory-secret".into()),
+                    ip_address: None,
                 },
             )
             .await;

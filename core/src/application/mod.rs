@@ -23,8 +23,8 @@ use crate::domain::authentication::pushed_authorization::services::PushedAuthori
 use crate::domain::client_metadata::services::ClientMetadataResolverImpl;
 use crate::domain::client_registration::services::ClientRegistrationServiceImpl;
 use crate::domain::common::rate_limit::{
-    CIMD_FETCHES_PER_MINUTE, DEFAULT_REQUESTS_PER_MINUTE, IpRateLimiter,
-    REALM_REGISTRATIONS_PER_HOUR, RealmBudget,
+    CIMD_FETCHES_PER_MINUTE, DEFAULT_REQUESTS_PER_MINUTE, IpRateLimiter, LoginThrottle,
+    LoginThrottleConfig, REALM_REGISTRATIONS_PER_HOUR, RealmBudget,
 };
 use crate::infrastructure::authz::principal_slice::PostgresPrincipalSliceRepository;
 use crate::infrastructure::authz::repository::PostgresAuthzRepository;
@@ -258,6 +258,19 @@ pub async fn create_service(config: FerriskeyConfig) -> Result<ApplicationServic
 pub async fn create_service_with_secrets(
     config: FerriskeyConfig,
     secrets_encryption_keys: &str,
+) -> Result<ApplicationService, CoreError> {
+    create_service_with_login_throttle(
+        config,
+        secrets_encryption_keys,
+        LoginThrottleConfig::default(),
+    )
+    .await
+}
+
+pub async fn create_service_with_login_throttle(
+    config: FerriskeyConfig,
+    secrets_encryption_keys: &str,
+    login_throttle_config: LoginThrottleConfig,
 ) -> Result<ApplicationService, CoreError> {
     let secret_cipher = SecretCipher::from_config(secrets_encryption_keys)
         .map_err(|error| CoreError::Configuration(error.to_string()))?;
@@ -642,6 +655,8 @@ pub async fn create_service_with_secrets(
         ))),
     ));
 
+    let login_throttle = Arc::new(LoginThrottle::new(login_throttle_config));
+
     let auth_service = AuthServiceImpl::new(
         realm.clone(),
         client.clone(),
@@ -678,7 +693,8 @@ pub async fn create_service_with_secrets(
         Arc::new(ServiceAccountCache::new(config_cache_ttl)),
         client_assertion_verifier.clone(),
     )
-    .with_refresh_token_format(config.refresh_token_format);
+    .with_refresh_token_format(config.refresh_token_format)
+    .with_login_throttle(Arc::clone(&login_throttle));
     let login_admission = Arc::new(auth_service.clone());
     let session_resumption = Arc::new(
         crate::application::account_chooser::SessionResumptionAdapter::new(Arc::new(
@@ -932,7 +948,8 @@ pub async fn create_service_with_secrets(
             elevation.clone(),
             login_admission.clone(),
             flow_recorder.clone(),
-        ),
+        )
+        .with_login_throttle(Arc::clone(&login_throttle)),
         account_security_service:
             crate::domain::account_security::services::AccountSecurityServiceImpl::new(
                 credential.clone(),
@@ -947,7 +964,8 @@ pub async fn create_service_with_secrets(
                 user_required_action.clone(),
                 passkey_registration.clone(),
                 security_event.clone(),
-            ),
+            )
+            .with_login_throttle(login_throttle),
         user_service: UserServiceImpl::new(
             realm.clone(),
             user.clone(),

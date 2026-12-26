@@ -89,8 +89,10 @@ use crate::domain::{
     },
     client_metadata::{ports::ClientMetadataResolver, validation::client_uri_host},
     common::{
-        RefreshTokenFormat, entities::app_errors::CoreError, generate_random_string,
-        generate_random_token,
+        RefreshTokenFormat,
+        entities::app_errors::CoreError,
+        generate_random_string, generate_random_token,
+        rate_limit::{LoginAttempt, LoginFailureOutcome, LoginThrottle, retry_after_seconds},
     },
     credential::{entities::CredentialType, ports::CredentialRepository},
     crypto::HasherRepository,
@@ -1504,6 +1506,57 @@ pub struct AuthServiceImpl<
     pub(crate) service_account_cache: Arc<ServiceAccountCache>,
     pub(crate) client_assertion_verifier: Arc<CAV>,
     pub(crate) refresh_token_format: RefreshTokenFormat,
+    pub(crate) login_throttle: Arc<LoginThrottle>,
+}
+
+enum CredentialCheck {
+    Valid,
+    Rejected {
+        reason: &'static str,
+        count_for_user_lockout: bool,
+    },
+}
+
+async fn classify_federated_auth_result<H: HasherRepository>(
+    hasher: &H,
+    user_id: Uuid,
+    password: &str,
+    auth_result: Result<crate::domain::abyss::federation::entities::FederatedUser, CoreError>,
+) -> Result<CredentialCheck, CoreError> {
+    match auth_result {
+        Ok(_) => Ok(CredentialCheck::Valid),
+        Err(CoreError::FederationAuthenticationFailed(reason)) => {
+            error!(user_id = %user_id, error = %reason, "LDAP authentication rejected credentials");
+            hasher.hash_password(password).await.map_err(|e| {
+                error!(user_id = %user_id, error = %e, "Dummy password hashing failed after LDAP rejection");
+                CoreError::InternalServerError
+            })?;
+            Ok(CredentialCheck::Rejected {
+                reason: "ldap_authentication_failed",
+                count_for_user_lockout: true,
+            })
+        }
+        Err(e) => {
+            error!(user_id = %user_id, error = %e, "LDAP authentication failed with technical error");
+            Err(e)
+        }
+    }
+}
+
+fn map_credentials_auth_error(error: CoreError) -> CoreError {
+    match error {
+        CoreError::InvalidCredentials
+        | CoreError::InvalidPassword
+        | CoreError::UserNotFound
+        | CoreError::NotFound
+        | CoreError::InvalidUser
+        | CoreError::AccountLocked
+        | CoreError::UserDisabled
+        | CoreError::InvalidClient
+        | CoreError::InvalidGrant(_) => CoreError::InvalidCredentials,
+        CoreError::GetUserCredentialsError => CoreError::InternalServerError,
+        other => other,
+    }
 }
 
 impl<
@@ -1679,12 +1732,19 @@ where
             service_account_cache,
             client_assertion_verifier,
             refresh_token_format: RefreshTokenFormat::default(),
+            login_throttle: Arc::new(LoginThrottle::default()),
         }
     }
 
     #[must_use]
     pub fn with_refresh_token_format(mut self, refresh_token_format: RefreshTokenFormat) -> Self {
         self.refresh_token_format = refresh_token_format;
+        self
+    }
+
+    #[must_use]
+    pub fn with_login_throttle(mut self, login_throttle: Arc<LoginThrottle>) -> Self {
+        self.login_throttle = login_throttle;
         self
     }
 }
@@ -2468,6 +2528,94 @@ where
                     "Failed to record a login failure in the audit log"
                 )
             });
+    }
+
+    fn check_login_throttle(
+        &self,
+        realm_id: RealmId,
+        ip_address: Option<&str>,
+    ) -> Result<(), CoreError> {
+        self.login_throttle.check_str(ip_address).map_err(|delay| {
+            let secs = retry_after_seconds(delay);
+            warn!(
+                realm_id = ?realm_id,
+                retry_after_seconds = secs,
+                "Rejected a login attempt: source address is throttled"
+            );
+            CoreError::TooManyRequests {
+                retry_after_seconds: secs,
+            }
+        })
+    }
+
+    fn reserve_login_attempt(
+        &self,
+        realm_id: RealmId,
+        ip_address: Option<&str>,
+    ) -> Result<Option<LoginAttempt<'_>>, CoreError> {
+        self.login_throttle
+            .reserve_str(ip_address)
+            .map_err(|delay| {
+                let secs = retry_after_seconds(delay);
+                warn!(
+                    realm_id = ?realm_id,
+                    retry_after_seconds = secs,
+                    "Rejected a login attempt: source address is throttled"
+                );
+                CoreError::TooManyRequests {
+                    retry_after_seconds: secs,
+                }
+            })
+    }
+
+    async fn record_ip_throttled(
+        &self,
+        realm_id: RealmId,
+        ip_address: Option<&str>,
+        retry_after_seconds: u32,
+    ) {
+        let event = SecurityEvent::without_actor(
+            realm_id,
+            SecurityEventType::LoginFailure,
+            EventStatus::Failure,
+        )
+        .with_context(ip_address.map(str::to_string), None, None)
+        .with_details(serde_json::json!({
+            "reason": "ip_throttled",
+            "retry_after_seconds": retry_after_seconds,
+        }));
+
+        let _ = self
+            .security_event_repository
+            .store_event(event)
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    realm_id = ?realm_id,
+                    retry_after_seconds,
+                    error = ?e,
+                    "Failed to record a per-IP throttle event in the audit log"
+                )
+            });
+    }
+
+    async fn record_throttled_failure(
+        &self,
+        realm_id: RealmId,
+        ip_address: Option<&str>,
+        attempt: Option<LoginAttempt<'_>>,
+    ) -> Option<LoginFailureOutcome> {
+        let outcome = attempt?.failed();
+        if let Some(cooldown) = outcome.cooldown {
+            let secs = retry_after_seconds(cooldown);
+            warn!(
+                realm_id = ?realm_id,
+                retry_after_seconds = secs,
+                "Source address reached per-IP login failure throttle"
+            );
+            self.record_ip_throttled(realm_id, ip_address, secs).await;
+        }
+        Some(outcome)
     }
 
     async fn enforce_maintenance_mode(
@@ -3769,8 +3917,10 @@ where
         username: &str,
         password: &str,
         requested_level: Option<LevelOfAssurance>,
+        ip_address: Option<&str>,
     ) -> Result<VerifiedLogin<'c>, CoreError> {
         let realm_id = scope.id();
+        let attempt = self.reserve_login_attempt(realm_id, ip_address)?;
         let settings = self.realm_settings_of(scope).await.ok();
         let settings = settings.as_deref();
         let login_aliases = settings
@@ -3786,17 +3936,33 @@ where
         .await?;
 
         let Some(user) = user else {
+            self.hasher_repository
+                .hash_password(password)
+                .await
+                .map_err(|e| {
+                    error!(error = %e, "Dummy password hashing failed for unknown user");
+                    CoreError::InternalServerError
+                })?;
+            self.record_throttled_failure(realm_id, ip_address, attempt)
+                .await;
             self.record_login_failure(realm_id, None, "user_not_found")
                 .await;
-            let _ = self.hasher_repository.hash_password(password).await;
             return Err(CoreError::InvalidPassword);
         };
 
         let now = Utc::now();
         if user.is_locked(now) {
+            self.hasher_repository
+                .hash_password(password)
+                .await
+                .map_err(|e| {
+                    error!(user_id = %user.id, error = %e, "Dummy password hashing failed for locked user");
+                    CoreError::InternalServerError
+                })?;
+            self.record_throttled_failure(realm_id, ip_address, attempt)
+                .await;
             self.record_login_failure(realm_id, Some(user.id), "account_locked")
                 .await;
-            let _ = self.hasher_repository.hash_password(password).await;
             return Err(CoreError::InvalidPassword);
         }
 
@@ -3813,34 +3979,52 @@ where
             credentials,
         };
 
-        let (is_valid, failure) = match context.federated_by {
-            Some(provider_id) => (
+        let credential_check = match context.federated_by {
+            Some(provider_id) => {
                 self.verify_federated_password(scope, &context, provider_id, password)
-                    .await?,
-                "ldap_authentication_failed",
-            ),
-            None => (
-                self.verify_local_password(&context, password).await,
-                "invalid_credentials",
-            ),
+                    .await?
+            }
+            None => {
+                if self.verify_local_password(&context, password).await? {
+                    CredentialCheck::Valid
+                } else {
+                    CredentialCheck::Rejected {
+                        reason: "invalid_credentials",
+                        count_for_user_lockout: true,
+                    }
+                }
+            }
         };
 
-        if !is_valid {
-            let lockout_threshold = settings
-                .map(|settings| settings.lockout_threshold)
-                .unwrap_or(10);
-            let lockout_duration_seconds = settings
-                .map(|settings| settings.lockout_duration_seconds)
-                .unwrap_or(900);
-            let _ = self
-                .user_repository
-                .increment_failed_login_attempts(
-                    context.user.id,
-                    lockout_threshold,
-                    now + Duration::seconds(lockout_duration_seconds as i64),
-                )
+        if let CredentialCheck::Rejected {
+            reason,
+            count_for_user_lockout,
+        } = credential_check
+        {
+            let outcome = self
+                .record_throttled_failure(realm_id, ip_address, attempt)
                 .await;
-            self.record_login_failure(realm_id, Some(context.user.id), failure)
+            if count_for_user_lockout && !outcome.is_some_and(|outcome| outcome.already_throttled) {
+                let lockout_threshold = settings
+                    .map(|settings| settings.lockout_threshold)
+                    .unwrap_or(10);
+                let lockout_duration_seconds = settings
+                    .map(|settings| settings.lockout_duration_seconds)
+                    .unwrap_or(900);
+                let source = self
+                    .login_throttle
+                    .failed_login_source(ip_address, lockout_threshold);
+                let _ = self
+                    .user_repository
+                    .increment_failed_login_attempts(
+                        context.user.id,
+                        lockout_threshold,
+                        now + Duration::seconds(lockout_duration_seconds as i64),
+                        source,
+                    )
+                    .await;
+            }
+            self.record_login_failure(realm_id, Some(context.user.id), reason)
                 .await;
             return Err(CoreError::InvalidPassword);
         }
@@ -3868,7 +4052,11 @@ where
         })
     }
 
-    async fn verify_local_password(&self, context: &LoginContext<'_>, password: &str) -> bool {
+    async fn verify_local_password(
+        &self,
+        context: &LoginContext<'_>,
+        password: &str,
+    ) -> Result<bool, CoreError> {
         match context.password_credential() {
             Some(credential) => {
                 verify_password_credential(
@@ -3881,8 +4069,14 @@ where
                 .await
             }
             None => {
-                let _ = self.hasher_repository.hash_password(password).await;
-                false
+                self.hasher_repository
+                    .hash_password(password)
+                    .await
+                    .map_err(|e| {
+                        error!(user_id = %context.user.id, error = %e, "Dummy password hashing failed for user without local password");
+                        CoreError::InternalServerError
+                    })?;
+                Ok(false)
             }
         }
     }
@@ -3893,7 +4087,7 @@ where
         context: &LoginContext<'_>,
         provider_id: Uuid,
         password: &str,
-    ) -> Result<bool, CoreError> {
+    ) -> Result<CredentialCheck, CoreError> {
         let provider = self
             .federation_repository
             .get_by_id(provider_id)
@@ -3905,22 +4099,30 @@ where
 
         if !provider.enabled {
             error!(provider = %provider.name, "Refused a login through a disabled federation provider");
-            self.record_login_failure(scope.id(), Some(context.user.id), "provider_disabled")
-                .await;
-            return Err(CoreError::InvalidPassword);
+            self.hasher_repository
+                .hash_password(password)
+                .await
+                .map_err(|e| {
+                    error!(provider = %provider.name, error = %e, "Dummy password hashing failed for disabled federation provider");
+                    CoreError::InternalServerError
+                })?;
+            return Ok(CredentialCheck::Rejected {
+                reason: "provider_disabled",
+                count_for_user_lockout: false,
+            });
         }
 
-        match self
+        let auth_result = self
             .ldap_client
             .authenticate_user(&provider, &context.user.username, password)
-            .await
-        {
-            Ok(_) => Ok(true),
-            Err(e) => {
-                error!(user_id = %context.user.id, error = %e, "LDAP authentication failed");
-                Ok(false)
-            }
-        }
+            .await;
+        classify_federated_auth_result(
+            self.hasher_repository.as_ref(),
+            context.user.id,
+            password,
+            auth_result,
+        )
+        .await
     }
 
     async fn issue_step_token(
@@ -3977,7 +4179,14 @@ where
             .await?;
 
         let login = self
-            .verify_login(&params.realm, &client, &username, &password, None)
+            .verify_login(
+                &params.realm,
+                &client,
+                &username,
+                &password,
+                None,
+                params.ip_address.as_deref(),
+            )
             .instrument(info_span!("auth.password.verify_login"))
             .await
             .map_err(|error| match error {
@@ -3996,14 +4205,20 @@ where
             return Err(error);
         }
 
-        if user.needs_lockout_reset() {
-            let _ = self
+        let realm_settings = params.realm.settings().ok_or(CoreError::InvalidRealm)?;
+        if (user.needs_lockout_reset() || realm_settings.lockout_threshold <= 1)
+            && let Err(err) = self
                 .user_repository
                 .reset_failed_login_attempts(user.id)
-                .await;
+                .await
+        {
+            tracing::warn!(
+                user_id = %user.id,
+                error = %err,
+                "failed to reset lockout attempts after password grant login"
+            );
         }
 
-        let realm_settings = params.realm.settings().ok_or(CoreError::InvalidRealm)?;
         let (final_scope, client_scopes) = self
             .resolve_client_scopes(client.id, params.scope.as_deref())
             .await?;
@@ -4489,14 +4704,7 @@ where
 
         let client = self.client_of_session(&params.realm, &auth_session).await?;
         let auth_result = self
-            .using_session_code(
-                &params.realm,
-                &client,
-                &auth_session,
-                &params.username,
-                &params.password,
-                &params.base_url,
-            )
+            .using_session_code(&params, &client, &auth_session, origin)
             .await
             .map_err(|e| {
                 warn!("authentication using session code error: {:?}", e);
@@ -5039,26 +5247,40 @@ where
 
     async fn using_session_code(
         &self,
-        scope: &RealmScope,
+        params: &CredentialsAuthParams,
         client: &Client,
         auth_session: &AuthSession,
-        username: &str,
-        password: &str,
-        base_url: &str,
+        origin: &SessionOrigin,
     ) -> Result<AuthenticationResult, CoreError> {
+        let scope = &params.realm;
+        let realm_settings = self.realm_settings_of(scope).await?;
         let requested_level = auth_session
             .acr_request()
-            .required_level(&self.realm_settings_of(scope).await?.acr_loa_map);
+            .required_level(&realm_settings.acr_loa_map);
         let login = self
-            .verify_login(scope, client, username, password, requested_level)
+            .verify_login(
+                scope,
+                client,
+                &params.username,
+                &params.password,
+                requested_level,
+                origin.ip_address.as_deref(),
+            )
             .await?;
         let user_id = login.context.user.id;
 
-        if !login.otp_challenge_follows() && login.context.user.needs_lockout_reset() {
-            let _ = self
+        if !login.otp_challenge_follows()
+            && (login.context.user.needs_lockout_reset() || realm_settings.lockout_threshold <= 1)
+            && let Err(err) = self
                 .user_repository
                 .reset_failed_login_attempts(user_id)
-                .await;
+                .await
+        {
+            tracing::warn!(
+                user_id = %user_id,
+                error = %err,
+                "failed to reset lockout attempts after interactive login"
+            );
         }
 
         let credentials = login.context.credential_names();
@@ -5071,7 +5293,7 @@ where
                         &login.context.user,
                         login.context.client,
                         auth_session,
-                        base_url,
+                        &params.base_url,
                     )
                     .await?;
 
@@ -5090,7 +5312,7 @@ where
                         &login.context.user,
                         login.context.client,
                         auth_session,
-                        base_url,
+                        &params.base_url,
                     )
                     .await?;
 
@@ -6069,6 +6291,9 @@ where
         // renewal and would dominate the table (see #1307). The client
         // credentials grant is the same kind of machine traffic: only its
         // failures are traced.
+        if grant_type == GrantType::Password {
+            self.check_login_throttle(scope.id(), input.ip_address.as_deref())?;
+        }
         let is_refresh_grant = grant_type == GrantType::RefreshToken;
         let is_credentials_grant = grant_type == GrantType::Credentials;
         let credentials_client_id = is_credentials_grant.then(|| input.client_id.clone());
@@ -6107,6 +6332,7 @@ where
                     resource: input.resource,
                     confirmation,
                     presented_certificate,
+                    ip_address: input.ip_address.clone(),
                 };
 
                 self.authenticate_with_grant_type(grant_type, params)
@@ -6460,7 +6686,7 @@ where
 
                 self.handle_user_credentials_authentication(params, auth_session, &origin)
                     .await
-                    .map_err(|_| CoreError::InvalidCredentials)
+                    .map_err(map_credentials_auth_error)
             }
         }
     }
@@ -9207,6 +9433,107 @@ mod password_hash_tests {
             false,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn federated_technical_errors_propagate_without_credential_rejection() {
+        let mut hasher = MockHasherRepository::new();
+        hasher.expect_hash_password().never();
+
+        let err = super::classify_federated_auth_result(
+            &hasher,
+            Uuid::new_v4(),
+            "secret",
+            Err(super::CoreError::External(
+                "LDAP Connection timeout".to_string(),
+            )),
+        )
+        .await
+        .err()
+        .expect("technical LDAP error must propagate");
+        assert!(matches!(err, super::CoreError::External(_)));
+    }
+
+    #[tokio::test]
+    async fn federated_invalid_credentials_reject_uniformly_after_dummy_hash() {
+        let mut hasher = MockHasherRepository::new();
+        hasher
+            .expect_hash_password()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(argon2id_hash()) }));
+
+        let outcome = super::classify_federated_auth_result(
+            &hasher,
+            Uuid::new_v4(),
+            "wrong",
+            Err(super::CoreError::FederationAuthenticationFailed(
+                "Invalid LDAP credentials".to_string(),
+            )),
+        )
+        .await
+        .expect("credential rejection maps to CredentialCheck::Rejected");
+        assert!(matches!(
+            outcome,
+            super::CredentialCheck::Rejected {
+                reason: "ldap_authentication_failed",
+                count_for_user_lockout: true,
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn federated_dummy_hash_failure_propagates_as_internal_error() {
+        let mut hasher = MockHasherRepository::new();
+        hasher.expect_hash_password().times(1).returning(|_| {
+            Box::pin(async { Err(SecurityError::HashingError("memory budget".to_string())) })
+        });
+
+        let err = super::classify_federated_auth_result(
+            &hasher,
+            Uuid::new_v4(),
+            "wrong",
+            Err(super::CoreError::FederationAuthenticationFailed(
+                "Invalid LDAP credentials".to_string(),
+            )),
+        )
+        .await
+        .err()
+        .expect("dummy hash failure must propagate as internal error");
+        assert!(matches!(err, super::CoreError::InternalServerError));
+    }
+
+    #[test]
+    fn browser_credentials_error_mapping_preserves_technical_and_throttle_errors() {
+        assert!(matches!(
+            super::map_credentials_auth_error(super::CoreError::TooManyRequests {
+                retry_after_seconds: 5,
+            }),
+            super::CoreError::TooManyRequests {
+                retry_after_seconds: 5,
+            }
+        ));
+        assert!(matches!(
+            super::map_credentials_auth_error(super::CoreError::InternalServerError),
+            super::CoreError::InternalServerError
+        ));
+        assert!(matches!(
+            super::map_credentials_auth_error(super::CoreError::ServiceUnavailable(
+                "busy".to_string()
+            )),
+            super::CoreError::ServiceUnavailable(_)
+        ));
+        assert!(matches!(
+            super::map_credentials_auth_error(super::CoreError::External("ldap down".to_string())),
+            super::CoreError::External(_)
+        ));
+        assert!(matches!(
+            super::map_credentials_auth_error(super::CoreError::InvalidPassword),
+            super::CoreError::InvalidCredentials
+        ));
+        assert!(matches!(
+            super::map_credentials_auth_error(super::CoreError::UserDisabled),
+            super::CoreError::InvalidCredentials
+        ));
     }
 }
 
