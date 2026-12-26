@@ -19,7 +19,8 @@ use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::generate_uuid_v7;
 use crate::domain::common::policies::ensure_policy;
 use crate::domain::organization::ports::{
-    GroupId, GroupRepository, OrganizationId, OrganizationPolicy, OrganizationRepository,
+    GroupId, GroupRepository, GroupRoleRepository, OrganizationId, OrganizationPolicy,
+    OrganizationRepository,
 };
 use crate::domain::realm::entities::{RealmScope, Unscoped};
 use crate::domain::realm::ports::RealmRepository;
@@ -71,7 +72,7 @@ fn stored_now() -> DateTime<Utc> {
 }
 
 #[derive(Clone, Debug)]
-pub struct IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G, SE>
+pub struct IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G, GR, SE>
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
@@ -80,6 +81,7 @@ where
     RO: RoleRepository,
     O: OrganizationRepository,
     G: GroupRepository,
+    GR: GroupRoleRepository,
     SE: SecurityEventRepository,
 {
     mapper_repository: Arc<M>,
@@ -89,10 +91,12 @@ where
     role_repository: Arc<RO>,
     organization_repository: Arc<O>,
     group_repository: Arc<G>,
+    group_role_repository: Arc<GR>,
     security_event_repository: Arc<SE>,
 }
 
-impl<M, IP, P, RR, RO, O, G, SE> IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G, SE>
+impl<M, IP, P, RR, RO, O, G, GR, SE>
+    IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G, GR, SE>
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
@@ -101,6 +105,7 @@ where
     RO: RoleRepository,
     O: OrganizationRepository,
     G: GroupRepository,
+    GR: GroupRoleRepository,
     SE: SecurityEventRepository,
 {
     #[allow(clippy::too_many_arguments)]
@@ -112,6 +117,7 @@ where
         role_repository: Arc<RO>,
         organization_repository: Arc<O>,
         group_repository: Arc<G>,
+        group_role_repository: Arc<GR>,
         security_event_repository: Arc<SE>,
     ) -> Self {
         Self {
@@ -122,6 +128,7 @@ where
             role_repository,
             organization_repository,
             group_repository,
+            group_role_repository,
             security_event_repository,
         }
     }
@@ -207,6 +214,28 @@ where
         Ok(())
     }
 
+    async fn ensure_group_grantable(
+        &self,
+        identity: &Identity,
+        scope: &RealmScope,
+        group_id: Uuid,
+    ) -> Result<(), CoreError> {
+        let permissions = self
+            .group_role_repository
+            .list_effective_permissions(GroupId::from(group_id))
+            .await?;
+        if !self
+            .policy
+            .can_grant_permissions(identity, scope.realm(), &permissions)
+            .await?
+        {
+            return Err(CoreError::Forbidden(
+                "cannot map a group granting permissions you do not hold".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn validate_write(
         &self,
         identity: &Identity,
@@ -248,6 +277,8 @@ where
                     ));
                 }
                 self.ensure_group_in_realm(scope, *organization_id, *group_id)
+                    .await?;
+                self.ensure_group_grantable(identity, scope, *group_id)
                     .await?
             }
             IdpMapperConfig::ClaimToAttribute { .. } | IdpMapperConfig::ClaimToProperty { .. } => {}
@@ -267,8 +298,8 @@ where
     }
 }
 
-impl<M, IP, P, RR, RO, O, G, SE> IdentityProviderMapperService
-    for IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G, SE>
+impl<M, IP, P, RR, RO, O, G, GR, SE> IdentityProviderMapperService
+    for IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G, GR, SE>
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
@@ -277,6 +308,7 @@ where
     RO: RoleRepository,
     O: OrganizationRepository,
     G: GroupRepository,
+    GR: GroupRoleRepository,
     SE: SecurityEventRepository,
 {
     #[instrument(
@@ -483,7 +515,8 @@ mod tests {
     use crate::domain::seawatch::ports::MockSecurityEventRepository;
     use crate::domain::user::ports::{MockUserRepository, MockUserRoleRepository};
     use ferriskey_organization::{
-        Group, MockGroupRepository, MockOrganizationRepository, Organization,
+        Group, MockGroupRepository, MockGroupRoleRepository, MockOrganizationRepository,
+        Organization,
     };
     use std::sync::Mutex;
 
@@ -495,6 +528,7 @@ mod tests {
         MockRoleRepository,
         MockOrganizationRepository,
         MockGroupRepository,
+        MockGroupRoleRepository,
         MockSecurityEventRepository,
     >;
 
@@ -505,6 +539,7 @@ mod tests {
         roles: MockRoleRepository,
         organizations: MockOrganizationRepository,
         groups: MockGroupRepository,
+        group_roles: MockGroupRoleRepository,
         events: MockSecurityEventRepository,
     }
 
@@ -610,6 +645,7 @@ mod tests {
             Arc::new(mocks.roles),
             Arc::new(mocks.organizations),
             Arc::new(mocks.groups),
+            Arc::new(mocks.group_roles),
             Arc::new(mocks.events),
         )
     }
@@ -880,6 +916,41 @@ mod tests {
         ));
     }
 
+    fn granting(permissions: Vec<String>) -> MockGroupRoleRepository {
+        let mut group_roles = MockGroupRoleRepository::new();
+        group_roles
+            .expect_list_effective_permissions()
+            .times(1)
+            .returning(move |_| {
+                let permissions = permissions.clone();
+                Box::pin(async move { Ok(permissions) })
+            });
+        group_roles
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_group_granting_permissions_the_caller_lacks() {
+        let (realm, identity) = fixture();
+        let organization_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        let mut mocks = group_found(&realm, organization_id, group_id, organization_id);
+        mocks.group_roles = granting(vec![Permissions::ManageRealm.name()]);
+        mocks.mappers.expect_create().never();
+        let service = service(&realm, group_manager(), mocks);
+
+        let result = service
+            .create_mapper(
+                identity,
+                create_input(group_config(organization_id, group_id)),
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "got {result:?}"
+        );
+    }
+
     #[tokio::test]
     async fn create_refuses_a_group_whose_members_the_caller_does_not_manage() {
         let (realm, identity) = fixture();
@@ -916,6 +987,7 @@ mod tests {
             let mapper = mapper.clone();
             Box::pin(async move { Ok(mapper) })
         });
+        mocks.group_roles = granting(vec![Permissions::ManageOrganizations.name()]);
         mocks.events = recording();
         let service = service(&realm, group_manager(), mocks);
 

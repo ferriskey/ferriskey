@@ -311,6 +311,13 @@ pub trait GroupRoleRepository: Send + Sync {
         &self,
         group_id: GroupId,
     ) -> impl Future<Output = Result<Vec<Uuid>, CoreError>> + Send;
+
+    /// Names of the permissions a member of the group receives, through its own roles and
+    /// those of its ancestors.
+    fn list_effective_permissions(
+        &self,
+        group_id: GroupId,
+    ) -> impl Future<Output = Result<Vec<String>, CoreError>> + Send;
 }
 
 /// Persistence for group attributes.

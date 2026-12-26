@@ -710,6 +710,7 @@ pub struct ApplicationService {
         RoleRepo,
         OrganizationRepo,
         GroupRepo,
+        GroupRoleRepo,
         SecurityEventRepo,
     >,
     pub(crate) federation_service:

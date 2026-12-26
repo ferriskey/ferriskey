@@ -190,6 +190,13 @@ impl<R: GroupRoleRepository> GroupRoleRepository for InvalidatingGroupRoleReposi
     async fn list_role_ids(&self, group_id: GroupId) -> Result<Vec<Uuid>, CoreError> {
         self.inner.list_role_ids(group_id).await
     }
+
+    async fn list_effective_permissions(
+        &self,
+        group_id: GroupId,
+    ) -> Result<Vec<String>, CoreError> {
+        self.inner.list_effective_permissions(group_id).await
+    }
 }
 
 #[cfg(test)]

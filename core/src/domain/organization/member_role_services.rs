@@ -19,7 +19,10 @@ use crate::domain::{
         RevokeMemberRoleInput,
     },
     realm::ports::RealmRepository,
-    role::{entities::Role, ports::RoleRepository},
+    role::{
+        entities::Role,
+        ports::{RolePolicy, RoleRepository},
+    },
     user::ports::{UserRepository, UserRoleRepository},
 };
 
@@ -154,6 +157,17 @@ where
             .load_member_of_organization(&org, input.user_id)
             .await?;
         let role = self.load_role_in_realm(input.role_id, &scope).await?;
+
+        if !self
+            .policy
+            .can_grant_permissions(&identity, scope.realm(), &role.get().permissions)
+            .await?
+        {
+            return Err(CoreError::Forbidden(
+                "cannot assign a role granting permissions you do not hold".to_string(),
+            ));
+        }
+
         self.organization_member_role_repository
             .assign_role(member.id, &role)
             .await
@@ -417,7 +431,7 @@ mod tests {
             created_at: Utc::now(),
         };
         let member_row_id = member.id;
-        let role = make_role(realm_id, "view_users");
+        let role = make_role(realm_id, "manage_organizations");
         let role_id = role.id;
 
         let mut org_repo = MockOrganizationRepository::new();
@@ -459,6 +473,65 @@ mod tests {
             .await;
 
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn assign_role_refuses_a_role_granting_permissions_the_caller_lacks() {
+        let realm_id = RealmId::new(Uuid::new_v4());
+        let realm = make_realm(realm_id);
+        let admin = make_user(&realm);
+        let identity = Identity::User(admin.clone());
+        let org = make_org(realm_id);
+        let org_id = org.id;
+        let target_user_id = Uuid::new_v4();
+        let member = OrganizationMember {
+            id: Uuid::new_v4(),
+            organization_id: org_id,
+            user_id: target_user_id,
+            created_at: Utc::now(),
+        };
+        let role = make_role(realm_id, "manage_realm");
+        let role_id = role.id;
+
+        let mut org_repo = MockOrganizationRepository::new();
+        org_repo
+            .expect_get_organization_by_id()
+            .return_once(move |_| Box::pin(async move { Ok(Some(Unscoped::new(org))) }));
+
+        let mut member_repo = MockOrganizationMemberRepository::new();
+        member_repo
+            .expect_get_member()
+            .return_once(move |_, _| Box::pin(async move { Ok(Some(member)) }));
+
+        let mut member_role_repo = MockOrganizationMemberRoleRepository::new();
+        member_role_repo.expect_assign_role().never();
+
+        let service = build_service_with_roles(
+            realm_repo_returning(realm_id),
+            admin_user_repo(admin),
+            admin_role_repo(realm_id, "manage_organizations"),
+            role_repo_returning(role),
+            org_repo,
+            member_repo,
+            member_role_repo,
+        );
+
+        let result = service
+            .assign_role(
+                identity,
+                AssignMemberRoleInput {
+                    realm_name: "test-realm".to_string(),
+                    organization_id: org_id,
+                    user_id: target_user_id,
+                    role_id,
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "got {result:?}"
+        );
     }
 
     #[tokio::test]

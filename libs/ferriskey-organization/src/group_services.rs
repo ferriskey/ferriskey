@@ -10,7 +10,7 @@ use ferriskey_domain::common::policies::ensure_policy;
 use ferriskey_domain::realm::ports::RealmRepository;
 use ferriskey_domain::realm::scope::{RealmScope, Scoped};
 use ferriskey_domain::role::entities::Role;
-use ferriskey_domain::role::ports::RoleRepository;
+use ferriskey_domain::role::ports::{RolePolicy, RoleRepository};
 use ferriskey_domain::user::ports::{UserRepository, UserRoleRepository};
 use tracing::warn;
 use uuid::Uuid;
@@ -158,6 +158,39 @@ where
                 CoreError::NotFound
             })?
             .in_realm(scope)
+    }
+
+    async fn ensure_grantable(
+        &self,
+        identity: &Identity,
+        scope: &RealmScope,
+        permissions: &[String],
+    ) -> Result<(), CoreError> {
+        if !self
+            .policy
+            .can_grant_permissions(identity, scope.realm(), permissions)
+            .await?
+        {
+            return Err(CoreError::Forbidden(
+                "cannot hand out, through a group, permissions you do not hold".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Joining a group hands over its roles and those of its ancestors, so it is bounded like
+    /// assigning them.
+    async fn ensure_group_grantable(
+        &self,
+        identity: &Identity,
+        scope: &RealmScope,
+        group_id: GroupId,
+    ) -> Result<(), CoreError> {
+        let permissions = self
+            .group_role_repository
+            .list_effective_permissions(group_id)
+            .await?;
+        self.ensure_grantable(identity, scope, &permissions).await
     }
 
     /// Reject a parent assignment that would create a cycle (parent is the group itself
@@ -308,6 +341,10 @@ where
         if let Some(Some(parent_id)) = input.parent_group_id {
             self.validate_parent(org.get().id, group.id, parent_id)
                 .await?;
+            if group.parent_group_id != Some(parent_id) {
+                self.ensure_group_grantable(&identity, &scope, parent_id)
+                    .await?;
+            }
         }
 
         self.group_repository
@@ -383,6 +420,9 @@ where
             return Err(CoreError::AlreadyExists);
         }
 
+        self.ensure_group_grantable(&identity, &scope, group.id)
+            .await?;
+
         self.group_member_repository
             .add_member(group.id, input.user_id)
             .await
@@ -454,6 +494,8 @@ where
             .load_group_of_organization(input.group_id, &org)
             .await?;
         let role = self.load_role_in_realm(input.role_id, &scope).await?;
+        self.ensure_grantable(&identity, &scope, &role.get().permissions)
+            .await?;
         self.group_role_repository
             .assign_role(group.id, &role)
             .await?;
@@ -1176,6 +1218,113 @@ mod tests {
         assert!(
             matches!(result, Err(CoreError::NotFound)),
             "a role of another realm must not be attachable to this group, got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn assign_role_refuses_a_role_granting_permissions_the_caller_lacks() {
+        let realm_id = RealmId::new(Uuid::new_v4());
+        let (identity, realm_repo, user_role_repo) =
+            same_realm_actor(realm_id, &["manage_organizations"]);
+        let org = make_org(realm_id);
+        let org_id = org.id;
+        let group = make_group(org_id);
+        let group_id = group.id;
+        let role = make_role_with_permission(realm_id, "manage_realm");
+        let role_id = role.id;
+
+        let mut role_repo = MockRoleRepository::new();
+        role_repo.expect_get_by_id().returning(move |_| {
+            let r = role.clone();
+            Box::pin(async move { Ok(Some(Unscoped::new(r))) })
+        });
+        let mut group_role_repo = MockGroupRoleRepository::new();
+        group_role_repo.expect_assign_role().never();
+
+        let service = build_service_with_roles(
+            realm_repo,
+            MockUserRepository::new(),
+            user_role_repo,
+            role_repo,
+            org_repo_returning(org),
+            group_repo_returning(group),
+            MockGroupMemberRepository::new(),
+            group_role_repo,
+        );
+
+        let result = service
+            .assign_role(
+                identity,
+                AssignGroupRoleInput {
+                    realm_name: "test-realm".to_string(),
+                    organization_id: org_id,
+                    group_id,
+                    role_id,
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn add_member_refuses_a_group_granting_permissions_the_caller_lacks() {
+        let realm_id = RealmId::new(Uuid::new_v4());
+        let (identity, realm_repo, user_role_repo) =
+            same_realm_actor(realm_id, &["manage_organizations"]);
+        let org = make_org(realm_id);
+        let org_id = org.id;
+        let group = make_group(org_id);
+        let group_id = group.id;
+        let user = make_user(&make_realm(realm_id, "test-realm"));
+        let user_id = user.id;
+
+        let mut user_repo = MockUserRepository::new();
+        user_repo.expect_get_by_id().returning(move |_| {
+            let u = user.clone();
+            Box::pin(async move { Ok(Unscoped::new(u)) })
+        });
+        let mut group_member_repo = MockGroupMemberRepository::new();
+        group_member_repo
+            .expect_get_member()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        group_member_repo.expect_add_member().never();
+        let mut group_role_repo = MockGroupRoleRepository::new();
+        group_role_repo
+            .expect_list_effective_permissions()
+            .withf(move |id| *id == group_id)
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(vec!["manage_realm".to_string()]) }));
+
+        let service = build_service_with_roles(
+            realm_repo,
+            user_repo,
+            user_role_repo,
+            MockRoleRepository::new(),
+            org_repo_returning(org),
+            group_repo_returning(group),
+            group_member_repo,
+            group_role_repo,
+        );
+
+        let result = service
+            .add_member(
+                identity,
+                AddGroupMemberInput {
+                    realm_name: "test-realm".to_string(),
+                    organization_id: org_id,
+                    group_id,
+                    user_id,
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::Forbidden(_))),
+            "got {result:?}"
         );
     }
 

@@ -1019,6 +1019,7 @@ pub async fn create_service_with_secrets(
             role.clone(),
             organization.clone(),
             group.clone(),
+            group_role.clone(),
             security_event.clone(),
         ),
         federation_service: FederationServiceImpl::new(

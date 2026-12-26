@@ -1,11 +1,15 @@
 use chrono::Utc;
 use sea_orm::ActiveValue::Set;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
+    QuerySelect, Statement,
+};
 use tracing::error;
 use uuid::Uuid;
 
 use ferriskey_domain::realm::scope::Scoped;
 use ferriskey_domain::role::entities::Role;
+use ferriskey_domain::role::permission::Permissions;
 use ferriskey_organization::{GroupId, GroupRoleMapping, GroupRoleRepository};
 
 use crate::domain::common::entities::app_errors::CoreError;
@@ -13,6 +17,22 @@ use crate::domain::common::generate_timestamp;
 use crate::entity::organization_group_roles::{
     ActiveModel as RoleActiveModel, Column as RoleColumn, Entity as RoleEntity, Model as RoleModel,
 };
+
+const EFFECTIVE_PERMISSIONS_SQL: &str = r#"
+WITH RECURSIVE lineage AS (
+    SELECT id, parent_group_id
+    FROM organization_groups
+    WHERE id = $1
+  UNION
+    SELECT p.id, p.parent_group_id
+    FROM organization_groups p
+    JOIN lineage l ON l.parent_group_id = p.id
+)
+SELECT COALESCE(bit_or(r.permissions), 0) AS permissions
+FROM lineage l
+JOIN organization_group_roles gr ON gr.group_id = l.id
+JOIN roles r ON r.id = gr.role_id
+"#;
 
 #[derive(Debug, Clone)]
 pub struct PostgresGroupRoleRepository {
@@ -88,5 +108,31 @@ impl GroupRoleRepository for PostgresGroupRoleRepository {
             })?;
 
         Ok(ids)
+    }
+
+    async fn list_effective_permissions(
+        &self,
+        group_id: GroupId,
+    ) -> Result<Vec<String>, CoreError> {
+        let bitfield = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                EFFECTIVE_PERMISSIONS_SQL,
+                [group_id.as_uuid().into()],
+            ))
+            .await
+            .and_then(|row| row.map_or(Ok(0), |row| row.try_get::<i64>("", "permissions")))
+            .map_err(|e| {
+                error!(
+                    "Failed to resolve the effective permissions of a group: {}",
+                    e
+                );
+                CoreError::InternalServerError
+            })?;
+
+        Ok(Permissions::to_names(&Permissions::from_bitfield(
+            bitfield as u64,
+        )))
     }
 }

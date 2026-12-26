@@ -211,6 +211,7 @@ pub async fn get_group(
     responses(
         (status = 200, description = "Group updated", body = Group),
         (status = 400, description = "Invalid parent (cycle)", body = ApiErrorResponse),
+        (status = 403, description = "The new parent grants permissions the caller does not hold", body = ApiErrorResponse),
         (status = 404, description = "Not found", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     ),
@@ -363,6 +364,7 @@ pub async fn list_group_members(
     ),
     responses(
         (status = 201, description = "Member added", body = GroupMember),
+        (status = 403, description = "The group grants permissions the caller does not hold", body = ApiErrorResponse),
         (status = 404, description = "Not found", body = ApiErrorResponse),
         (status = 409, description = "Already a member", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
@@ -477,6 +479,7 @@ pub async fn list_group_roles(
     ),
     responses(
         (status = 204, description = "Role assigned"),
+        (status = 403, description = "The role grants permissions the caller does not hold", body = ApiErrorResponse),
         (status = 404, description = "Not found", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     ),
