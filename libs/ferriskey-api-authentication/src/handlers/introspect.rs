@@ -27,7 +27,7 @@ use ferriskey_core::domain::common::entities::app_errors::CoreError;
     path = "/protocol/openid-connect/token/introspect",
     tag = "auth",
     summary = "Token introspection",
-    description = "OAuth2/OIDC Token Introspection (RFC 7662). Only confidential clients may call this endpoint, authenticated with their registered method: client_secret_basic, client_secret_post, client_secret_jwt or private_key_jwt. Any enabled confidential client of the realm may introspect its access tokens; no role is required. A refresh token is reported only to the client it was issued to: any other client gets `active: false`.",
+    description = "OAuth2/OIDC Token Introspection (RFC 7662). Only confidential clients may call this endpoint, authenticated with their registered method: client_secret_basic, client_secret_post, client_secret_jwt or private_key_jwt. By default, any enabled confidential client of the realm may introspect its access tokens; no role is required. When `require_introspection_audience` is enabled on the introspecting client or on the realm, access-token introspection requires the caller to match `aud` (by `client_id` or via an owned RFC 8707 resource) and otherwise returns `active: false`. Changes propagate across replicas within the configuration cache TTL. A refresh token is reported only to the client it was issued to: any other client gets `active: false`.",
     request_body = IntrospectRequestValidator,
     params(
       ("realm_name" = String, Path, description = "Realm name")

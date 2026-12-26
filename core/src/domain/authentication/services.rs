@@ -105,7 +105,7 @@ use crate::domain::{
     },
     realm::{
         entities::{RealmId, RealmScope, RealmSetting, Scoped, Unscoped, UnscopedOption},
-        ports::RealmRepository,
+        ports::{RealmRepository, ResourceOwnerRepository},
     },
     role::entities::Role,
     seawatch::{ActorType, EventStatus, SecurityEvent, SecurityEventRepository, SecurityEventType},
@@ -442,6 +442,51 @@ async fn resolve_introspection_mapper_clients<C: ClientRepository>(
         Err(CoreError::NotFound) => Ok(IntrospectionMapperClients::Unavailable),
         Err(err) => Err(err),
     }
+}
+
+/// Enforce optional RFC 7662 audience scoping on access-token introspection.
+///
+/// When enabled on either the introspecting client or the realm, the caller
+/// must either appear directly in `claims.aud` (by `client_id`) or own at
+/// least one RFC 8707 resource URI listed in both `claims.aud` and
+/// `settings.allowed_resources`. Direct `client_id` matching is evaluated
+/// first (OR semantics, matching token exchange): if a URL-valued client's
+/// `client_id` coincides with an allowed resource URI owned by another client,
+/// both the matching client and the registered resource owner qualify.
+/// `claims.azp` is intentionally excluded: a gateway that exchanged a token
+/// for a downstream audience (`azp = gateway`, `aud = [downstream]`) is not an
+/// intended audience of that downstream token.
+async fn introspection_audience_allows_with<RO>(
+    resource_owner_repository: &RO,
+    scope: &RealmScope,
+    settings: &RealmSetting,
+    caller: &Client,
+    claims: &JwtClaim,
+) -> Result<bool, CoreError>
+where
+    RO: ResourceOwnerRepository,
+{
+    if !(caller.require_introspection_audience || settings.require_introspection_audience) {
+        return Ok(true);
+    }
+
+    if claims.aud.iter().any(|aud| aud == &caller.client_id) {
+        return Ok(true);
+    }
+
+    let candidates: Vec<String> = claims
+        .aud
+        .iter()
+        .filter(|entry| settings.allowed_resources.contains(entry))
+        .cloned()
+        .collect();
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+
+    resource_owner_repository
+        .owns_any(scope.id(), caller.id, &candidates)
+        .await
 }
 
 async fn filter_introspection_claims_with<C, CSM, PM>(
@@ -1435,6 +1480,7 @@ pub struct AuthServiceImpl<
     CO,
     CM,
     CAV,
+    RO,
 > where
     R: RealmRepository,
     C: ClientRepository,
@@ -1467,6 +1513,7 @@ pub struct AuthServiceImpl<
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier + ClientCertificateVerifier,
+    RO: ResourceOwnerRepository,
 {
     pub(crate) realm_repository: Arc<R>,
     pub(crate) client_repository: Arc<C>,
@@ -1503,6 +1550,7 @@ pub struct AuthServiceImpl<
     pub(crate) client_metadata_resolver: Arc<CM>,
     pub(crate) service_account_cache: Arc<ServiceAccountCache>,
     pub(crate) client_assertion_verifier: Arc<CAV>,
+    pub(crate) resource_owner_repository: Arc<RO>,
     pub(crate) refresh_token_format: RefreshTokenFormat,
 }
 
@@ -1538,6 +1586,7 @@ impl<
     CO,
     CM,
     CAV,
+    RO,
 >
     AuthServiceImpl<
         R,
@@ -1571,6 +1620,7 @@ impl<
         CO,
         CM,
         CAV,
+        RO,
     >
 where
     R: RealmRepository,
@@ -1604,6 +1654,7 @@ where
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier + ClientCertificateVerifier,
+    RO: ResourceOwnerRepository,
 {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -1641,6 +1692,7 @@ where
         client_metadata_resolver: Arc<CM>,
         service_account_cache: Arc<ServiceAccountCache>,
         client_assertion_verifier: Arc<CAV>,
+        resource_owner_repository: Arc<RO>,
     ) -> Self {
         Self {
             realm_repository,
@@ -1678,6 +1730,7 @@ where
             client_metadata_resolver,
             service_account_cache,
             client_assertion_verifier,
+            resource_owner_repository,
             refresh_token_format: RefreshTokenFormat::default(),
         }
     }
@@ -1721,6 +1774,7 @@ impl<
     CO,
     CM,
     CAV,
+    RO,
 >
     AuthServiceImpl<
         R,
@@ -1754,6 +1808,7 @@ impl<
         CO,
         CM,
         CAV,
+        RO,
     >
 where
     R: RealmRepository,
@@ -1787,6 +1842,7 @@ where
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier + ClientCertificateVerifier,
+    RO: ResourceOwnerRepository,
 {
     /// Everything `/auth` checks before it opens a login session. The PAR
     /// endpoint runs the same checks before it stores a request.
@@ -5574,6 +5630,23 @@ where
         })
     }
 
+    async fn introspection_audience_allows(
+        &self,
+        scope: &RealmScope,
+        caller: &Client,
+        claims: &JwtClaim,
+    ) -> Result<bool, CoreError> {
+        let settings = self.realm_settings_of(scope).await?;
+        introspection_audience_allows_with(
+            self.resource_owner_repository.as_ref(),
+            scope,
+            settings.as_ref(),
+            caller,
+            claims,
+        )
+        .await
+    }
+
     async fn filter_introspection_claims(
         &self,
         scope: &RealmScope,
@@ -5680,6 +5753,7 @@ impl<
     CO,
     CM,
     CAV,
+    RO,
 > LoginAdmissionPort
     for AuthServiceImpl<
         R,
@@ -5713,6 +5787,7 @@ impl<
         CO,
         CM,
         CAV,
+        RO,
     >
 where
     R: RealmRepository,
@@ -5746,6 +5821,7 @@ where
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier + ClientCertificateVerifier,
+    RO: ResourceOwnerRepository,
 {
     async fn admit(&self, input: AdmitLoginInput) -> Result<LoginAdmission, CoreError> {
         let client = self
@@ -5861,6 +5937,7 @@ impl<
     CO,
     CM,
     CAV,
+    RO,
 > AuthService
     for AuthServiceImpl<
         R,
@@ -5894,6 +5971,7 @@ impl<
         CO,
         CM,
         CAV,
+        RO,
     >
 where
     R: RealmRepository,
@@ -5927,6 +6005,7 @@ where
     CO: ConsentDecisionRepository,
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier + ClientCertificateVerifier,
+    RO: ResourceOwnerRepository,
 {
     async fn auth(&self, input: AuthInput) -> Result<AuthOutput, CoreError> {
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
@@ -6837,10 +6916,21 @@ where
             let mut claims: JwtClaim = serde_json::from_value(stored.claims)
                 .map_err(|_| CoreError::InternalServerError)?;
 
+            if claims.typ != ClaimsTyp::Bearer {
+                return Ok(inactive);
+            }
+
             match self.ensure_session_binding(claims.sid, scope.id()).await {
                 Ok(_) => {}
                 Err(CoreError::SessionRevoked) => return Ok(inactive),
                 Err(error) => return Err(error),
+            }
+
+            if !self
+                .introspection_audience_allows(&scope, &client, &claims)
+                .await?
+            {
+                return Ok(inactive);
             }
 
             self.filter_introspection_claims(&scope, &client, &mut claims)
@@ -6867,10 +6957,10 @@ where
             return Ok(inactive);
         }
 
-        // If the token is a refresh token (or hinted as such), enforce refresh token repository checks.
-        if input.token_type_hint.as_deref() == Some("refresh_token")
-            || claims.typ == ClaimsTyp::Refresh
-        {
+        // Dispatch on verified token type per RFC 7662 §2.1: `token_type_hint`
+        // is advisory and an inaccurate hint must not skip audience enforcement
+        // or reject a valid bearer token.
+        if claims.typ == ClaimsTyp::Refresh {
             if claims.azp != client.client_id {
                 return Ok(inactive);
             }
@@ -6879,6 +6969,17 @@ where
                 Ok((c, stored, _)) if stored.status.is_active() => c,
                 _ => return Ok(inactive),
             };
+        } else {
+            if claims.typ != ClaimsTyp::Bearer {
+                return Ok(inactive);
+            }
+
+            if !self
+                .introspection_audience_allows(&scope, &client, &claims)
+                .await?
+            {
+                return Ok(inactive);
+            }
         }
 
         self.filter_introspection_claims(&scope, &client, &mut claims)
@@ -8179,6 +8280,7 @@ mod tests {
             token_exchange_enabled: false,
             require_pkce: false,
             require_pushed_authorization_requests: false,
+            require_introspection_audience: false,
             client_type: ClientType::Confidential,
             name: "app".to_string(),
             redirect_uris: None,
@@ -10963,6 +11065,249 @@ mod introspection_response_tests {
 
             assert!(!claims.additional_claims.contains_key("secret_claim"));
             assert!(!claims.additional_claims.contains_key("azp_secret_claim"));
+        }
+    }
+
+    #[tokio::test]
+    async fn introspection_audience_allows_with_enforces_direct_aud_and_resource_ownership() {
+        use crate::domain::realm::ports::MockResourceOwnerRepository;
+        use ferriskey_domain::realm::Realm;
+
+        let realm_id = RealmId::new(Uuid::new_v4());
+        let mut realm = Realm::new("acme".to_string());
+        realm.id = realm_id;
+        let scope = RealmScope::from_realm(realm);
+
+        let mut settings = RealmSetting::new(realm_id, None);
+        settings.allowed_resources = vec![
+            "https://mcp.example.com".to_string(),
+            "https://billing.example.com".to_string(),
+        ];
+
+        let mut caller = Client::from_realm_and_client_id(realm_id, "api-a".to_string());
+        let caller_id = caller.id;
+
+        let make_claims = |azp: &str, aud: Vec<&str>| {
+            JwtClaim::new(
+                Uuid::new_v4(),
+                "alice".to_string(),
+                "https://auth.example/realms/acme".to_string(),
+                aud.into_iter().map(str::to_string).collect(),
+                ClaimsTyp::Bearer,
+                azp.to_string(),
+                None,
+                Some("openid".to_string()),
+                300,
+            )
+        };
+
+        // 1. Disabled on both client and realm (default): allows any audience with zero repo calls.
+        {
+            let mut resource_owners = MockResourceOwnerRepository::new();
+            resource_owners.expect_owns_any().never();
+            let claims = make_claims("other-app", vec!["unrelated-api"]);
+
+            let allowed = introspection_audience_allows_with(
+                &resource_owners,
+                &scope,
+                &settings,
+                &caller,
+                &claims,
+            )
+            .await
+            .expect("disabled check succeeds");
+            assert!(allowed);
+        }
+
+        // 2. Enabled on client: direct `client_id` match in multi-valued `aud` succeeds with zero repo calls.
+        {
+            caller.require_introspection_audience = true;
+            let mut resource_owners = MockResourceOwnerRepository::new();
+            resource_owners.expect_owns_any().never();
+            let claims = make_claims("frontend", vec!["acme-realm", "api-a", "api-b"]);
+
+            let allowed = introspection_audience_allows_with(
+                &resource_owners,
+                &scope,
+                &settings,
+                &caller,
+                &claims,
+            )
+            .await
+            .expect("direct aud match succeeds");
+            assert!(allowed);
+        }
+
+        // 3. Enabled on client: caller missing from `aud` is rejected even when `azp == caller.client_id`.
+        {
+            caller.require_introspection_audience = true;
+            let mut resource_owners = MockResourceOwnerRepository::new();
+            resource_owners.expect_owns_any().never();
+            let claims = make_claims("api-a", vec!["downstream-api"]);
+
+            let allowed = introspection_audience_allows_with(
+                &resource_owners,
+                &scope,
+                &settings,
+                &caller,
+                &claims,
+            )
+            .await
+            .expect("mismatch returns Ok(false)");
+            assert!(!allowed);
+        }
+
+        // 4. Enabled on client: RFC 8707 resource URI in `aud` owned by caller succeeds.
+        {
+            caller.require_introspection_audience = true;
+            let mut resource_owners = MockResourceOwnerRepository::new();
+            resource_owners
+                .expect_owns_any()
+                .withf(move |rid, cid, uris| {
+                    *rid == realm_id
+                        && *cid == caller_id
+                        && uris == ["https://mcp.example.com".to_string()]
+                })
+                .times(1)
+                .returning(|_, _, _| Box::pin(async { Ok(true) }));
+            let claims = make_claims(
+                "gateway",
+                vec!["https://mcp.example.com", "https://unlisted.example.com"],
+            );
+
+            let allowed = introspection_audience_allows_with(
+                &resource_owners,
+                &scope,
+                &settings,
+                &caller,
+                &claims,
+            )
+            .await
+            .expect("owned resource succeeds");
+            assert!(allowed);
+        }
+
+        // 5. Enabled on realm only (client flag false): RFC 8707 resource not owned by caller is rejected.
+        {
+            caller.require_introspection_audience = false;
+            settings.require_introspection_audience = true;
+            let mut resource_owners = MockResourceOwnerRepository::new();
+            resource_owners
+                .expect_owns_any()
+                .withf(move |rid, cid, uris| {
+                    *rid == realm_id
+                        && *cid == caller_id
+                        && uris == ["https://billing.example.com".to_string()]
+                })
+                .times(1)
+                .returning(|_, _, _| Box::pin(async { Ok(false) }));
+            let claims = make_claims("gateway", vec!["https://billing.example.com"]);
+
+            let allowed = introspection_audience_allows_with(
+                &resource_owners,
+                &scope,
+                &settings,
+                &caller,
+                &claims,
+            )
+            .await
+            .expect("unowned resource returns Ok(false)");
+            assert!(!allowed);
+        }
+
+        // 6. Repository errors propagate instead of failing open.
+        {
+            let mut resource_owners = MockResourceOwnerRepository::new();
+            resource_owners
+                .expect_owns_any()
+                .times(1)
+                .returning(|_, _, _| Box::pin(async { Err(CoreError::InternalServerError) }));
+            let claims = make_claims("gateway", vec!["https://mcp.example.com"]);
+
+            let err = introspection_audience_allows_with(
+                &resource_owners,
+                &scope,
+                &settings,
+                &caller,
+                &claims,
+            )
+            .await
+            .expect_err("repo error must propagate");
+            assert!(matches!(err, CoreError::InternalServerError));
+        }
+
+        // 7. Empty `aud` and unlisted resource URIs are rejected with zero repo calls.
+        {
+            caller.require_introspection_audience = true;
+            let mut resource_owners = MockResourceOwnerRepository::new();
+            resource_owners.expect_owns_any().never();
+
+            for aud in [vec![], vec!["https://unlisted.example.com"]] {
+                let claims = make_claims("api-a", aud);
+                let allowed = introspection_audience_allows_with(
+                    &resource_owners,
+                    &scope,
+                    &settings,
+                    &caller,
+                    &claims,
+                )
+                .await
+                .expect("check succeeds");
+                assert!(!allowed);
+            }
+        }
+
+        // 8. Resource URI / client_id collision: OR semantics allow both the
+        //    URL-valued client matching `aud` directly and the registered owner.
+        {
+            let mut url_client =
+                Client::from_realm_and_client_id(realm_id, "https://mcp.example.com".to_string());
+            url_client.require_introspection_audience = true;
+
+            let mut owner_client =
+                Client::from_realm_and_client_id(realm_id, "mcp-backend".to_string());
+            owner_client.require_introspection_audience = true;
+            let owner_id = owner_client.id;
+
+            let claims = make_claims("gateway", vec!["https://mcp.example.com"]);
+
+            // Direct client_id match takes precedence with zero repo calls.
+            let mut no_lookup = MockResourceOwnerRepository::new();
+            no_lookup.expect_owns_any().never();
+            assert!(
+                introspection_audience_allows_with(
+                    &no_lookup,
+                    &scope,
+                    &settings,
+                    &url_client,
+                    &claims,
+                )
+                .await
+                .expect("direct URL client_id match succeeds")
+            );
+
+            // Registered resource owner also qualifies via owns_any.
+            let mut owner_lookup = MockResourceOwnerRepository::new();
+            owner_lookup
+                .expect_owns_any()
+                .withf(move |rid, cid, uris| {
+                    *rid == realm_id
+                        && *cid == owner_id
+                        && uris == ["https://mcp.example.com".to_string()]
+                })
+                .times(1)
+                .returning(|_, _, _| Box::pin(async { Ok(true) }));
+            assert!(
+                introspection_audience_allows_with(
+                    &owner_lookup,
+                    &scope,
+                    &settings,
+                    &owner_client,
+                    &claims,
+                )
+                .await
+                .expect("registered resource owner succeeds")
+            );
         }
     }
 }

@@ -171,6 +171,10 @@ pub struct Client {
     /// Whether `/auth` only accepts requests pushed first to the PAR endpoint
     /// (RFC 9126 §6).
     pub require_pushed_authorization_requests: bool,
+    /// Whether access-token introspection by this client returns active only
+    /// when this client is an intended audience of the token (RFC 7662 §2.2 / §4).
+    #[serde(default)]
+    pub require_introspection_audience: bool,
     pub token_exchange_enabled: bool,
     /// Where FerrisKey POSTs a logout token when a session this client took
     /// part in ends (OIDC Back-Channel Logout 1.0). `None` opts out.
@@ -263,6 +267,7 @@ impl Client {
                 .unwrap_or_default(),
             require_pkce: false,
             require_pushed_authorization_requests: false,
+            require_introspection_audience: false,
             token_exchange_enabled: config.token_exchange_enabled.unwrap_or_default(),
             backchannel_logout_uri: None,
             backchannel_logout_session_required: true,
@@ -305,6 +310,7 @@ impl Client {
             oauth_device_code_grant_enabled: false,
             require_pkce: false,
             require_pushed_authorization_requests: false,
+            require_introspection_audience: false,
             token_exchange_enabled: false,
             backchannel_logout_uri: None,
             backchannel_logout_session_required: true,

@@ -81,6 +81,7 @@ impl From<Model> for RealmSetting {
             account_chooser_enabled: value.account_chooser_enabled,
             account_chooser_show_email: value.account_chooser_show_email,
             require_pushed_authorization_requests: value.require_pushed_authorization_requests,
+            require_introspection_audience: value.require_introspection_audience,
             require_client_certificate_authentication: value
                 .require_client_certificate_authentication,
             require_certificate_bound_access_tokens: value.require_certificate_bound_access_tokens,
@@ -141,6 +142,7 @@ mod tests {
             account_chooser_enabled: false,
             account_chooser_show_email: false,
             require_pushed_authorization_requests: false,
+            require_introspection_audience: false,
             require_client_certificate_authentication: false,
             require_certificate_bound_access_tokens: false,
             acr_loa_map: serde_json::json!({}),
