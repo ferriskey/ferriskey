@@ -13,11 +13,14 @@ Planned by release:
   - [identity provider mappers: claims to roles, groups and attributes](https://github.com/ferriskey/ferriskey/issues/1963)
   - first part of [performance and operational hardening](https://github.com/ferriskey/ferriskey/issues/2046)
   - [external OIDC conformance check](https://github.com/ferriskey/ferriskey/issues/1940)
-- **v0.14**: [token signing beyond RS256](https://github.com/ferriskey/ferriskey/issues/2102)
+- **v0.14**:
+  - [token signing beyond RS256](https://github.com/ferriskey/ferriskey/issues/2102)
+  - first part of [security events in a SIEM](https://github.com/ferriskey/ferriskey/issues/2253): event severity, an order a consumer can resume from, and events for MFA, account lockout, client changes and the client_credentials grant
 - **v0.15**:
   - [DPoP and FAPI 2.0 conformance](https://github.com/ferriskey/ferriskey/issues/2107)
   - [signing keys held in OpenBao or Vault](https://github.com/ferriskey/ferriskey/issues/2112)
   - [cross-domain identity chaining: ID-JAG issuance and the jwt-bearer grant](https://github.com/ferriskey/ferriskey/issues/2173)
+  - the rest of [security events in a SIEM](https://github.com/ferriskey/ferriskey/issues/2253): incremental export, OCSF format, and streaming to stdout and OTLP
 - **v0.16**:
   - [checking a policy change before it is applied](https://github.com/ferriskey/ferriskey/issues/2118)
   - [post-quantum signatures](https://github.com/ferriskey/ferriskey/issues/2124)
