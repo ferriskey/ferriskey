@@ -15,6 +15,7 @@ docker-compose.local.yaml
 node_modules
 
 # project
+/conformance
 /docs
 /libs/ferriskey-saml/fuzz
 /infrastructure
