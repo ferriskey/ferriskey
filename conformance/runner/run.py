@@ -42,7 +42,7 @@ SCOPES_OFF_BY_DEFAULT = ["profile", "email", "roles", "organization"]
 SCOPES_ON_REQUEST = ["profile", "email", "address", "phone"]
 PAGE_A_SCREENSHOT_MUST_SHOW = {
     "ExpectSecondLoginPage": "login-page",
-    "ExpectRedirectUriErrorPage": "error-page",
+    "ExpectRedirectUriErrorPage": "redirect-uri-error-page",
 }
 ONE_PIXEL_PNG = (
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABh6FO1AAAAABJRU5ErkJggg=="
@@ -181,6 +181,8 @@ class EndUser:
         pages_seen = []
         for _ in range(20):
             if not response.is_redirect:
+                if response.status_code >= 500:
+                    raise RuntimeError(f"{response.request.method} {response.url}: {response.status_code} {response.text}")
                 pages_seen.append("error-page" if response.status_code >= 400 else f"page-{response.status_code}")
                 return pages_seen
 
@@ -190,8 +192,10 @@ class EndUser:
                 pages_seen.append("suite")
                 return pages_seen
             if urlsplit(location).path == LOGIN_PAGE_PATH:
-                if "login_error" in dict(parse_qsl(urlsplit(location).query)):
-                    pages_seen.append("error-page")
+                login_error = dict(parse_qsl(urlsplit(location).query)).get("login_error")
+                if login_error is not None:
+                    refuses_redirect_uri = "redirect uri" in login_error.lower()
+                    pages_seen.append("redirect-uri-error-page" if refuses_redirect_uri else "error-page")
                     return pages_seen
                 pages_seen.append("login-page")
                 location = self.sign_in(location)
