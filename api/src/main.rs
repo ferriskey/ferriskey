@@ -14,13 +14,16 @@
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::sync::Arc;
 
+use axum_server::Handle;
 use clap::Parser;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 
 use crate::application::http::server::http_server::{router, state};
 use crate::application::http::server::openapi::ApiDoc;
-use crate::application::http::server::tls::{listeners, serve, serve_plain, server_config};
+use crate::application::http::server::tls::{
+    listeners, serve, serve_plain, server_config, shutdown_on_signal,
+};
 use crate::args::{Args, Command, LogArgs, ObservabilityArgs};
 use ferriskey_core::domain::common::entities::StartupConfig;
 use ferriskey_core::domain::common::ports::CoreService;
@@ -223,6 +226,9 @@ async fn main() -> Result<(), anyhow::Error> {
         debug!("loading tls config");
     }
 
+    let shutdown = Handle::new();
+    shutdown_on_signal(shutdown.clone())?;
+
     let mut servers = JoinSet::new();
     for listener in listeners(&args.server) {
         let addr = SocketAddr::new(addr.ip(), listener.port);
@@ -236,10 +242,10 @@ async fn main() -> Result<(), anyhow::Error> {
         match &args.server.tls {
             Some(tls) => {
                 let config = server_config(tls, listener.client_auth)?;
-                servers.spawn(serve(socket, config, router));
+                servers.spawn(serve(socket, config, router, shutdown.clone()));
             }
             None => {
-                servers.spawn(serve_plain(socket, router));
+                servers.spawn(serve_plain(socket, router, shutdown.clone()));
             }
         }
     }
