@@ -1,0 +1,97 @@
+name: ferriskey-conformance
+
+services:
+  db:
+    image: ${POSTGRES_IMAGE:-postgres:18.2}
+    environment:
+      PGUSER: ferriskey
+      POSTGRES_DB: ferriskey
+      POSTGRES_PASSWORD: ferriskey
+      POSTGRES_USER: ferriskey
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready
+        - -d
+        - ferriskey
+      interval: 2s
+      retries: 30
+      timeout: 5s
+
+  migrations:
+    image: ${FERRISKEY_API_IMAGE:-ferriskey-api:conformance}
+    build:
+      context: ..
+      target: api
+    entrypoint:
+      - sqlx
+    command:
+      - migrate
+      - run
+      - --source
+      - /usr/local/src/ferriskey/migrations
+    environment:
+      DATABASE_URL: postgresql://ferriskey:ferriskey@db/ferriskey
+    restart: no
+    depends_on:
+      db:
+        condition: service_healthy
+
+  ferriskey:
+    image: ${FERRISKEY_API_IMAGE:-ferriskey-api:conformance}
+    build:
+      context: ..
+      target: api
+    environment:
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: admin
+      DATABASE_HOST: db
+      DATABASE_NAME: ferriskey
+      DATABASE_PASSWORD: ferriskey
+      DATABASE_USER: ferriskey
+      SERVER_PUBLIC_URL: http://ferriskey:3333
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+
+  mongodb:
+    image: mongo:6.0.13
+
+  # The suite's nginx image proxies to a host named `server`.
+  server:
+    image: registry.gitlab.com/openid/conformance-suite:release-v5.3.6
+    environment:
+      BASE_URL: https://localhost.emobix.co.uk:8443
+      BASE_MTLS_URL: https://localhost.emobix.co.uk:8444
+      MONGODB_HOST: mongodb
+      SPRING_PROFILES_ACTIVE: dev
+      OIDC_GOOGLE_CLIENTID: unused
+      OIDC_GOOGLE_SECRET: unused
+      OIDC_GITLAB_CLIENTID: unused
+      OIDC_GITLAB_SECRET: unused
+    depends_on:
+      - mongodb
+
+  nginx:
+    image: registry.gitlab.com/openid/conformance-suite/nginx:release-v5.3.6
+    ports:
+      - 127.0.0.1:${SUITE_PORT:-8443}:8443
+    networks:
+      default:
+        aliases:
+          - localhost.emobix.co.uk
+    depends_on:
+      - server
+
+  runner:
+    build:
+      context: runner
+    volumes:
+      - ./expected-failures.json:/conformance/expected-failures.json:ro
+      - ./expected-skips.json:/conformance/expected-skips.json:ro
+      - ./results:/results
+    depends_on:
+      - ferriskey
+      - nginx
+    profiles:
+      - run

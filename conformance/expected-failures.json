@@ -1,0 +1,182 @@
+[
+  {
+    "test-name": "oidcc-server",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "EnsureMinimumAuthorizationCodeEntropy",
+    "expected-result": "failure",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2298"
+  },
+  {
+    "test-name": "oidcc-response-type-missing",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "EnsureErrorFromAuthorizationEndpointResponse",
+    "expected-result": "failure",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2299"
+  },
+  {
+    "test-name": "oidcc-response-type-missing",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "RejectAuthCodeInAuthorizationEndpointResponse",
+    "expected-result": "failure",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2299"
+  },
+  {
+    "test-name": "oidcc-response-type-missing",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "CheckErrorFromAuthorizationEndpointErrorInvalidRequestOrUnsupportedResponseType",
+    "expected-result": "failure",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2299"
+  },
+  {
+    "test-name": "oidcc-scope-address",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "ValidateIdTokenStandardClaims",
+    "expected-result": "failure",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2302"
+  },
+  {
+    "test-name": "oidcc-scope-all",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "ValidateIdTokenStandardClaims",
+    "expected-result": "failure",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2302"
+  },
+  {
+    "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "CheckStateInAuthorizationResponse",
+    "expected-result": "failure",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2300"
+  },
+  {
+    "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "ValidateIdTokenNonce",
+    "expected-result": "failure",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2300"
+  },
+  {
+    "test-name": "oidcc-server",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "",
+    "condition": "EnsureIdTokenDoesNotContainNonRequestedClaims",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2302"
+  },
+  {
+    "test-name": "oidcc-response-type-missing",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "CheckForUnexpectedParametersInErrorResponseFromAuthorizationEndpoint",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2299"
+  },
+  {
+    "test-name": "oidcc-userinfo-post-body",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "",
+    "condition": "UserInfoEndpointWithAccessTokenInBodyNotSupported",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2304"
+  },
+  {
+    "test-name": "oidcc-scope-profile",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "",
+    "condition": "VerifyScopesReturnedInUserInfoClaims",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2303"
+  },
+  {
+    "test-name": "oidcc-scope-email",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2302"
+  },
+  {
+    "test-name": "oidcc-scope-address",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "",
+    "condition": "VerifyScopesReturnedInUserInfoClaims",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2303"
+  },
+  {
+    "test-name": "oidcc-scope-phone",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "",
+    "condition": "VerifyScopesReturnedInUserInfoClaims",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2303"
+  },
+  {
+    "test-name": "oidcc-scope-all",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "",
+    "condition": "VerifyScopesReturnedInUserInfoClaims",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2303"
+  },
+  {
+    "test-name": "oidcc-alternate-happy-flow",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2302"
+  },
+  {
+    "test-name": "oidcc-ensure-post-request-succeeds",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "",
+    "condition": "ExpectRedirectUriHasBeenCalled",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2301"
+  },
+  {
+    "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "CheckDiscEndpointRequestParameterSupported",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2300"
+  },
+  {
+    "test-name": "oidcc-claims-essential",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "",
+    "condition": "EnsureUserInfoContainsName",
+    "expected-result": "warning",
+    "comment": "https://github.com/ferriskey/ferriskey/issues/2303"
+  }
+]

@@ -1,0 +1,94 @@
+name: conformance
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/conformance.yaml
+      - conformance/**
+      - .dockerignore
+      - Cargo.toml
+      - Cargo.lock
+      - Dockerfile
+      - api/**
+      - core/**
+      - libs/**
+      - '!api/tests/**'
+      - '!**.md'
+  pull_request:
+    paths:
+      - .github/workflows/conformance.yaml
+      - conformance/**
+      - .dockerignore
+      - Cargo.toml
+      - Cargo.lock
+      - Dockerfile
+      - api/**
+      - core/**
+      - libs/**
+      - '!api/tests/**'
+      - '!**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  openid-basic-op:
+    name: openid basic op
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: set up buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Reads the layers the docker workflow saves on main, and never writes.
+      - name: restore layer cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/.buildx-cache
+          key: buildx-${{ runner.arch }}-api-${{ github.sha }}
+          restore-keys: |
+            buildx-${{ runner.arch }}-api-
+
+      - name: build the api image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: api
+          tags: ferriskey-api:conformance
+          cache-from: type=local,src=${{ runner.temp }}/.buildx-cache
+          load: true
+          push: false
+
+      - name: create the results directory as the runner user
+        run: mkdir -p conformance/results
+
+      - name: build the runner image
+        run: docker compose -f conformance/docker-compose.yaml build runner
+
+      - name: run the basic op plan
+        run: docker compose -f conformance/docker-compose.yaml run --rm runner
+
+      - name: collect the container logs
+        if: always()
+        run: docker compose -f conformance/docker-compose.yaml logs --no-color ferriskey server > conformance/results/containers.log
+
+      - name: upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openid-basic-op
+          path: conformance/results/
+          if-no-files-found: warn
+          retention-days: 14

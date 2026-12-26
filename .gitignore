@@ -9,3 +9,5 @@
 
 openapi.json
 /tools/pnpm/node_modules
+
+/conformance/results/
