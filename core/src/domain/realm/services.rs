@@ -54,14 +54,24 @@ use uuid::Uuid;
 
 const REALM_TARGET: &str = "realm";
 
-fn accessible_realm_ids(realms: &[Realm], user_roles: &[Role]) -> Vec<RealmId> {
+/// Follows the policy engine: a master user reaches a realm through its client in master,
+/// any other user reaches only their own realm.
+fn accessible_realm_ids(user_realm: &Realm, realms: &[Realm], user_roles: &[Role]) -> Vec<RealmId> {
+    let from_master = user_realm.name == "master";
+
     realms
         .iter()
+        .filter(|realm| from_master || realm.id == user_realm.id)
         .filter(|realm| {
-            let client_name = format!("{}-realm", realm.name);
+            let client_id = format!("{}-realm", realm.name);
             let permissions = user_roles
                 .iter()
-                .filter(|role| role.client.as_ref().is_some_and(|c| c.name == client_name))
+                .filter(|role| {
+                    !from_master
+                        || role.client.as_ref().is_some_and(|c| {
+                            c.realm_id == user_realm.id && c.client_id == client_id
+                        })
+                })
                 .flat_map(|role| role.permissions.iter())
                 .filter_map(|perm_str| Permissions::from_name(perm_str))
                 .collect::<HashSet<Permissions>>();
@@ -830,7 +840,7 @@ where
 
         let user_roles = self.user_role_repository.get_user_roles(user.id).await?;
         let realms = self.realm_repository.fetch_realm().await?;
-        let accessible = accessible_realm_ids(&realms, &user_roles);
+        let accessible = accessible_realm_ids(realm, &realms, &user_roles);
 
         self.realm_repository.list(&accessible, &request).await
     }
@@ -2078,6 +2088,45 @@ mod tests {
 
         assert_eq!(page.metadata().total, 3);
         assert_eq!(page.data()[0].name, "alpha");
+    }
+
+    #[test]
+    fn a_tenant_user_reaches_only_their_own_realm() {
+        let tenant_a = create_test_realm_with_name("tenant-a");
+        let tenant_b = create_test_realm_with_name("tenant-b");
+        let realms = [tenant_a.clone(), tenant_b];
+        let on_lookalike_client =
+            realm_access_role(&tenant_a, Some("tenant-b-realm"), Permissions::ViewRealm);
+        let on_own_realm = realm_access_role(&tenant_a, None, Permissions::ManageRealm);
+        let unrelated = realm_access_role(&tenant_a, None, Permissions::ViewUsers);
+
+        assert_eq!(
+            accessible_realm_ids(&tenant_a, &realms, &[on_lookalike_client]),
+            [tenant_a.id]
+        );
+        assert_eq!(
+            accessible_realm_ids(&tenant_a, &realms, &[on_own_realm]),
+            [tenant_a.id]
+        );
+        assert!(accessible_realm_ids(&tenant_a, &realms, &[unrelated]).is_empty());
+    }
+
+    #[test]
+    fn a_master_user_reaches_a_realm_by_client_id_not_display_name() {
+        let master = create_test_realm_with_name("master");
+        let tenant = create_test_realm_with_name("tenant");
+        let realms = [master.clone(), tenant.clone()];
+
+        let mut renamed = realm_access_role(&master, Some("tenant-realm"), Permissions::ViewRealm);
+        renamed.client.as_mut().unwrap().name = "Tenant".to_string();
+        let mut lookalike = realm_access_role(&master, Some("other"), Permissions::ViewRealm);
+        lookalike.client.as_mut().unwrap().name = "tenant-realm".to_string();
+
+        assert_eq!(
+            accessible_realm_ids(&master, &realms, &[renamed]),
+            [tenant.id]
+        );
+        assert!(accessible_realm_ids(&master, &realms, &[lookalike]).is_empty());
     }
 
     #[tokio::test]

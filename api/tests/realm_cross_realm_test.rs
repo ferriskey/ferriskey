@@ -899,6 +899,63 @@ mod tests {
 
     #[test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test realm_cross_realm_test -- --ignored"]
+    fn a_client_named_after_another_tenant_does_not_list_that_tenant() {
+        rt().block_on(async {
+            let server = make_server();
+            let suffix = &Uuid::new_v4().simple().to_string()[..8];
+            let lookalike = format!("{}-realm", tenant_b());
+
+            let client = server
+                .post(&format!("/realms/{}/clients", tenant_a()))
+                .add_header("Authorization", auth_header(admin_token()))
+                .json(&json!({
+                    "name": lookalike,
+                    "client_id": lookalike,
+                    "client_type": "confidential",
+                    "protocol": "openid-connect",
+                    "enabled": true,
+                    "public_client": false,
+                    "service_account_enabled": false,
+                }))
+                .await;
+            assert_eq!(client.status_code(), 201, "{}", client.text());
+            let client: Value = client.json();
+            let client_id = client["id"].as_str().expect("created client id");
+
+            let role = server
+                .post(&format!(
+                    "/realms/{}/clients/{}/roles",
+                    tenant_a(),
+                    client_id
+                ))
+                .add_header("Authorization", auth_header(admin_token()))
+                .json(&json!({ "name": "peek", "permissions": ["view_realm"] }))
+                .await;
+            assert_eq!(role.status_code(), 201, "{}", role.text());
+            let role: Value = role.json();
+            let role_id = role["id"].as_str().expect("created role id");
+
+            let username = format!("bob-{suffix}");
+            let user_id = create_user(&server, admin_token(), tenant_a(), &username).await;
+            set_password(&server, admin_token(), tenant_a(), &user_id, ALICE_PASSWORD).await;
+            assign_role(&server, admin_token(), tenant_a(), &user_id, role_id).await;
+            let token = direct_grant(&server, tenant_a(), &username, ALICE_PASSWORD).await;
+
+            let response = my_realms(&server, &token, tenant_a(), "").await;
+            assert_eq!(response.status_code(), 200, "{}", response.text());
+            let body: Value = response.json();
+            let names: Vec<&str> = body["data"]
+                .as_array()
+                .unwrap_or_else(|| panic!("data array in realm listing: {body}"))
+                .iter()
+                .filter_map(|realm| realm["name"].as_str())
+                .collect();
+            assert_eq!(names, [tenant_a()]);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test realm_cross_realm_test -- --ignored"]
     fn the_master_administrators_realm_listing_names_every_tenant() {
         rt().block_on(async {
             let server = make_server();
