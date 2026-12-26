@@ -1,8 +1,9 @@
 use chrono::{DateTime, Utc};
 use jsonwebtoken::jwk::JwkSet;
-use uuid::Uuid;
 
-use crate::domain::authentication::client_assertion::entities::ClientAssertionError;
+use crate::domain::authentication::client_assertion::entities::{
+    AssertionIssuer, ClientAssertionError,
+};
 use crate::domain::authentication::client_authentication::{ClientAssertion, ClientProof};
 use crate::domain::certificate::ClientCertificate;
 use crate::domain::client::entities::Client;
@@ -24,10 +25,12 @@ pub trait ClientJwksFetcher: Send + Sync {
 /// Remembers the `jti` of every accepted assertion until it expires.
 #[cfg_attr(test, mockall::automock)]
 pub trait ClientAssertionReplayStore: Send + Sync {
-    /// `false` when this client already used `jti` and it has not expired.
+    /// `false` when an assertion of `issuer` already used `jti` and it has not
+    /// expired. `expires_at` comes from `remembered_until`; any limit on how far
+    /// away it is belongs to the caller.
     fn record(
         &self,
-        client_id: Uuid,
+        issuer: &AssertionIssuer,
         jti: &str,
         expires_at: DateTime<Utc>,
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;

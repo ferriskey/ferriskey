@@ -7,8 +7,9 @@ use tracing::warn;
 
 use crate::domain::authentication::client_assertion::certificate::key_set_holds;
 use crate::domain::authentication::client_assertion::entities::{
-    ASSERTION_LEEWAY_SECONDS, AssertionClaims, CLIENT_SECRET_JWT_ALGORITHMS, ClientAssertionError,
-    MAX_ASSERTION_LIFETIME_SECONDS, MAX_JTI_CHARS, PRIVATE_KEY_JWT_ALGORITHMS,
+    ASSERTION_LEEWAY_SECONDS, AssertionClaims, AssertionIssuer, CLIENT_SECRET_JWT_ALGORITHMS,
+    ClientAssertionError, MAX_ASSERTION_LIFETIME_SECONDS, MAX_JTI_CHARS,
+    PRIVATE_KEY_JWT_ALGORITHMS, remembered_until,
 };
 use crate::domain::authentication::client_assertion::ports::{
     ClientAssertionReplayStore, ClientAssertionVerifier, ClientCertificateVerifier,
@@ -126,7 +127,7 @@ where
 
         let first_use = self
             .replay_store
-            .record(client.id, &jti, expires_at)
+            .record(&AssertionIssuer::LocalClient(client.id), &jti, expires_at)
             .await
             .map_err(|_| ClientAssertionError::Store)?;
 
@@ -340,13 +341,14 @@ fn bounded_expiry(exp: i64, now: DateTime<Utc>) -> Result<DateTime<Utc>, ClientA
         return Err(ClientAssertionError::TooLongLived);
     }
 
-    DateTime::from_timestamp(exp.saturating_add(ASSERTION_LEEWAY_SECONDS as i64), 0).ok_or(
-        ClientAssertionError::Rejected("exp is out of range".to_string()),
-    )
+    remembered_until(exp).ok_or(ClientAssertionError::Rejected(
+        "exp is out of range".to_string(),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Mutex;
 
     use chrono::Utc;
@@ -447,14 +449,19 @@ mod tests {
     }
 
     fn remembering_store() -> MockClientAssertionReplayStore {
-        let seen = Mutex::new(Vec::<String>::new());
+        let seen = Mutex::new(HashMap::<(AssertionIssuer, String), DateTime<Utc>>::new());
         let mut store = MockClientAssertionReplayStore::new();
-        store.expect_record().returning(move |_, jti, _| {
-            let mut seen = seen.lock().expect("lock");
-            let fresh = !seen.iter().any(|known| known == jti);
-            seen.push(jti.to_string());
-            Box::pin(async move { Ok(fresh) })
-        });
+        store
+            .expect_record()
+            .returning(move |issuer, jti, expires_at| {
+                let mut seen = seen.lock().expect("lock");
+                let key = (issuer.clone(), jti.to_string());
+                let fresh = seen.get(&key).is_none_or(|until| *until < Utc::now());
+                if fresh {
+                    seen.insert(key, expires_at);
+                }
+                Box::pin(async move { Ok(fresh) })
+            });
         store
     }
 
@@ -859,6 +866,72 @@ mod tests {
         assert_eq!(
             check(&verifier, &client, &assertion).await,
             Err(ClientAssertionError::Replayed)
+        );
+    }
+
+    #[tokio::test]
+    async fn clients_sharing_a_client_id_across_realms_do_not_share_their_jtis() {
+        let signer = signer();
+        let first = private_key_client(Some(key_set(&[&signer])), None);
+        let mut second = first.clone();
+        second.id = Uuid::new_v4();
+        second.realm_id = RealmId::new(Uuid::new_v4());
+        let verifier = verifier(no_fetch(), remembering_store());
+        let assertion = sign(&signer, &claims("app"));
+
+        assert!(check(&verifier, &first, &assertion).await.is_ok());
+        assert!(check(&verifier, &second, &assertion).await.is_ok());
+        assert_eq!(
+            check(&verifier, &first, &assertion).await,
+            Err(ClientAssertionError::Replayed)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_assertion_past_its_exp_but_within_the_leeway_cannot_be_replayed() {
+        let signer = signer();
+        let client = private_key_client(Some(key_set(&[&signer])), None);
+        let verifier = verifier(no_fetch(), remembering_store());
+        let mut claims = claims("app");
+        claims["exp"] = json!(Utc::now().timestamp() - ASSERTION_LEEWAY_SECONDS as i64 / 2);
+        let assertion = sign(&signer, &claims);
+
+        assert!(check(&verifier, &client, &assertion).await.is_ok());
+        assert_eq!(
+            check(&verifier, &client, &assertion).await,
+            Err(ClientAssertionError::Replayed)
+        );
+    }
+
+    #[test]
+    fn a_jti_is_remembered_through_the_last_second_its_assertion_is_accepted() {
+        let exp = 1_800_000_000;
+        let last_accepted = DateTime::from_timestamp(exp + ASSERTION_LEEWAY_SECONDS as i64, 0)
+            .expect("in range")
+            + chrono::Duration::milliseconds(999);
+
+        let until = remembered_until(exp).expect("in range");
+
+        assert!(until > last_accepted);
+        assert_eq!(until.timestamp(), last_accepted.timestamp() + 1);
+    }
+
+    #[test]
+    fn an_exp_out_of_range_is_not_remembered() {
+        assert_eq!(remembered_until(i64::MAX), None);
+        assert_eq!(remembered_until(i64::MAX / 2), None);
+    }
+
+    #[test]
+    fn the_lifetime_of_a_client_assertion_is_capped_at_an_hour_plus_the_leeway() {
+        let now = Utc::now();
+        let longest =
+            now.timestamp() + MAX_ASSERTION_LIFETIME_SECONDS + ASSERTION_LEEWAY_SECONDS as i64;
+
+        assert_eq!(bounded_expiry(longest, now).ok(), remembered_until(longest));
+        assert_eq!(
+            bounded_expiry(longest + 1, now),
+            Err(ClientAssertionError::TooLongLived)
         );
     }
 
