@@ -28,6 +28,7 @@ use crate::domain::seawatch::{
 };
 use crate::domain::user::ports::{UserRepository, UserRoleRepository};
 use ferriskey_security::crypto::bundle_envelope::BundleKey;
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::ports::KeyStoreRepository;
 
 const MASTER_REALM: &str = "master";
@@ -307,7 +308,7 @@ where
             "insufficient permissions",
         )?;
         self.keystore
-            .get_or_generate_key(scope.id())
+            .get_or_generate_key(scope.id(), SigningAlgorithm::Rs256)
             .await
             .map_err(|error| {
                 warn!(%error, realm = %scope.name(), "the realm has no signing key to export");

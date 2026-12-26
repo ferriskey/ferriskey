@@ -22,6 +22,7 @@ pub struct Model {
     pub rotated_at: Option<DateTime>,
     pub retire_at: Option<DateTime>,
     pub revoked_at: Option<DateTime>,
+    pub algorithm: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -35,6 +36,7 @@ pub enum Column {
     RotatedAt,
     RetireAt,
     RevokedAt,
+    Algorithm,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -59,7 +61,7 @@ impl ColumnTrait for Column {
     fn def(&self) -> ColumnDef {
         match self {
             Self::Id => ColumnType::Uuid.def(),
-            Self::RealmId => ColumnType::Uuid.def().unique(),
+            Self::RealmId => ColumnType::Uuid.def(),
             Self::PrivateKey => ColumnType::Text.def(),
             Self::PublicKey => ColumnType::Text.def(),
             Self::CreatedAt => ColumnType::DateTime.def(),
@@ -67,6 +69,7 @@ impl ColumnTrait for Column {
             Self::RotatedAt => ColumnType::DateTime.def().null(),
             Self::RetireAt => ColumnType::DateTime.def().null(),
             Self::RevokedAt => ColumnType::DateTime.def().null(),
+            Self::Algorithm => ColumnType::Text.def(),
         }
     }
 }

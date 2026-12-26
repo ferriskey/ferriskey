@@ -328,6 +328,9 @@ impl From<JwtError> for ApiError {
             JwtError::InvalidKey(e) => {
                 Self::InternalServerError(ApiErrorBody::new(e, "invalid_key"))
             }
+            JwtError::UnsupportedAlgorithm(e) => {
+                Self::InternalServerError(ApiErrorBody::new(e, "unsupported_signing_algorithm"))
+            }
             JwtError::ParsingError(e) => {
                 Self::InternalServerError(ApiErrorBody::new(e, "token_parsing_error"))
             }

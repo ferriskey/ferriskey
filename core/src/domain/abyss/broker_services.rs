@@ -1610,6 +1610,7 @@ mod tests {
     use super::*;
 
     use chrono::Duration;
+    use ferriskey_security::jwt::algorithm::SigningAlgorithm;
     use ferriskey_security::jwt::entities::JwtKeyPair;
     use uuid::Uuid;
 
@@ -1622,11 +1623,19 @@ mod tests {
     }
 
     fn idp_key(kid: &str) -> IdpKey {
-        let (private_pem, public_pem) = JwtKeyPair::generate().expect("generate rsa key");
-        let key_pair =
-            JwtKeyPair::from_pem(&private_pem, &public_pem, "", Uuid::nil(), Uuid::nil())
-                .expect("idp key pair");
-        let public = key_pair.to_jwk_key().expect("idp jwk");
+        let (private_pem, public_pem) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate rsa key");
+        let key_pair = JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
+            &private_pem,
+            &public_pem,
+            None,
+            Uuid::nil(),
+            Uuid::nil(),
+        )
+        .expect("idp key pair");
+        let public = serde_json::to_value(key_pair.to_jwk_key().expect("idp jwk"))
+            .expect("serialize the idp jwk");
         let encoding = key_pair.encoding_key;
         let jwks = serde_json::json!({
             "keys": [{
@@ -1634,8 +1643,8 @@ mod tests {
                 "use": "sig",
                 "kid": kid,
                 "alg": "RS256",
-                "n": public.n,
-                "e": public.e,
+                "n": public["n"],
+                "e": public["e"],
             }]
         });
 
@@ -3888,14 +3897,23 @@ mod mapper_step_tests {
     }
 
     fn signed_token_and_jwks() -> (String, serde_json::Value) {
+        use ferriskey_security::jwt::algorithm::SigningAlgorithm;
         use ferriskey_security::jwt::entities::JwtKeyPair;
-        let (private_pem, public_pem) = JwtKeyPair::generate().unwrap();
-        let pair =
-            JwtKeyPair::from_pem(&private_pem, &public_pem, "", Uuid::nil(), Uuid::nil()).unwrap();
-        let public = pair.to_jwk_key().unwrap();
+        let (private_pem, public_pem) = JwtKeyPair::generate(SigningAlgorithm::Rs256).unwrap();
+        let pair = JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
+            &private_pem,
+            &public_pem,
+            None,
+            Uuid::nil(),
+            Uuid::nil(),
+        )
+        .unwrap();
+        let public =
+            serde_json::to_value(pair.to_jwk_key().unwrap()).expect("serialize the idp jwk");
         let jwks = json!({"keys": [{
             "kty": "RSA", "use": "sig", "kid": "k", "alg": "RS256",
-            "n": public.n, "e": public.e,
+            "n": public["n"], "e": public["e"],
         }]});
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
         header.kid = Some("k".to_string());
