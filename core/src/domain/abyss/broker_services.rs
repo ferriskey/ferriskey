@@ -1636,7 +1636,8 @@ mod tests {
         .expect("idp key pair");
         let public = serde_json::to_value(key_pair.to_jwk_key().expect("idp jwk"))
             .expect("serialize the idp jwk");
-        let encoding = key_pair.encoding_key;
+        let encoding =
+            jsonwebtoken::EncodingKey::from_rsa_pem(private_pem.as_bytes()).expect("encoding key");
         let jwks = serde_json::json!({
             "keys": [{
                 "kty": "RSA",
@@ -3925,8 +3926,10 @@ mod mapper_step_tests {
             "email_verified": true,
             "department": "from-token",
         });
+        let encoding =
+            jsonwebtoken::EncodingKey::from_rsa_pem(private_pem.as_bytes()).expect("encoding key");
         (
-            jsonwebtoken::encode(&header, &claims, &pair.encoding_key).unwrap(),
+            jsonwebtoken::encode(&header, &claims, &encoding).unwrap(),
             jwks,
         )
     }

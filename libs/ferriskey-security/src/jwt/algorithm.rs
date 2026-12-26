@@ -1,5 +1,7 @@
 use std::fmt;
 
+use aws_lc_rs::digest::{SHA256, SHA512, digest};
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -27,6 +29,19 @@ impl SigningAlgorithm {
             Self::Es256 => "ES256",
             Self::EdDsa => "EdDSA",
         }
+    }
+
+    /// The `at_hash` of an access token in an ID token signed with this
+    /// algorithm: the left half of the hash the algorithm itself uses.
+    pub fn at_hash(self, access_token: &str) -> String {
+        let hash = match self {
+            Self::Rs256 | Self::Ps256 | Self::Es256 => &SHA256,
+            Self::EdDsa => &SHA512,
+        };
+        let digest = digest(hash, access_token.as_bytes());
+        let (left, _) = digest.as_ref().split_at(hash.output_len() / 2);
+
+        BASE64_URL_SAFE_NO_PAD.encode(left)
     }
 }
 
@@ -62,6 +77,18 @@ mod tests {
                 serde_json::to_value(algorithm).expect("json"),
                 algorithm.as_str()
             );
+        }
+    }
+
+    #[test]
+    fn spec_2099_6_at_hash_is_the_left_half_of_the_hash_of_the_algorithm() {
+        for algorithm in SigningAlgorithm::ALL {
+            let expected = match algorithm {
+                SigningAlgorithm::EdDsa => "3a81oZNherrMQXNJriBBMRLm-k6JqX6iCp7u5ktV05o",
+                _ => "ungWv48Bz-pBQUDeXa4iIw",
+            };
+
+            assert_eq!(algorithm.at_hash("abc"), expected, "{algorithm}");
         }
     }
 
