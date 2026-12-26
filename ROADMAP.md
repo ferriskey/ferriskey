@@ -13,17 +13,19 @@ Planned by release:
   - [identity provider mappers: claims to roles, groups and attributes](https://github.com/ferriskey/ferriskey/issues/1963)
   - first part of [performance and operational hardening](https://github.com/ferriskey/ferriskey/issues/2046)
   - [external OIDC conformance check](https://github.com/ferriskey/ferriskey/issues/1940)
-- **v0.14**: [token signing beyond RS256](https://github.com/ferriskey/ferriskey/issues/2102)
+- **v0.14**:
+  - [token signing beyond RS256](https://github.com/ferriskey/ferriskey/issues/2102)
+  - login hardening: [per-IP throttling](https://github.com/ferriskey/ferriskey/issues/1597), [progressive account lockout](https://github.com/ferriskey/ferriskey/issues/2218) and [password login turned off per realm](https://github.com/ferriskey/ferriskey/issues/1964)
 - **v0.15**:
   - [DPoP and FAPI 2.0 conformance](https://github.com/ferriskey/ferriskey/issues/2107)
-  - [signing keys held in OpenBao or Vault](https://github.com/ferriskey/ferriskey/issues/2112)
   - [cross-domain identity chaining: ID-JAG issuance and the jwt-bearer grant](https://github.com/ferriskey/ferriskey/issues/2173)
-- **v0.16**:
-  - [checking a policy change before it is applied](https://github.com/ferriskey/ferriskey/issues/2118)
-  - [post-quantum signatures](https://github.com/ferriskey/ferriskey/issues/2124)
+- **v0.16**: [signing keys held in OpenBao, Vault or an HSM](https://github.com/ferriskey/ferriskey/issues/2112)
+- **v0.17**: [security events exported to a SIEM](https://github.com/ferriskey/ferriskey/issues/2253)
 
 Not yet scheduled:
 
+- [Checking a policy change before it is applied](https://github.com/ferriskey/ferriskey/issues/2118)
+- [Post-quantum signatures](https://github.com/ferriskey/ferriskey/issues/2124)
 - [Pooled realms: host many tenants as realms on one instance](https://github.com/ferriskey/ferriskey/issues/1610)
 - the rest of [performance and operational hardening](https://github.com/ferriskey/ferriskey/issues/2046)
 
