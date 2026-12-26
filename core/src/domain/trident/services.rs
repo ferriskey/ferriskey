@@ -664,7 +664,7 @@ where
             .await
             .map_err(|e| {
                 warn!(
-                    auth_session_id = %auth_session.id,
+                    client_id = %auth_session.client_id,
                     sso_session_id = %sso_session.session_id,
                     error = ?e,
                     "failed to complete the login on the auth session"
@@ -2210,7 +2210,7 @@ where
             .auth_session_repository
             .get_by_session_code(session_code)
             .await
-            .inspect_err(|_| error!("Session not found for code: {}", session_code))
+            .inspect_err(|_| error!("the sign-in of a magic link could not be loaded"))
             .map_err(|_| CoreError::SessionNotFound)?
             .across_realms();
 

@@ -275,7 +275,7 @@ where
             .await
             .map_err(|reason| {
                 error!(
-                    auth_session_id = %auth_session.id,
+                    client_id = %auth_session.client_id,
                     %reason,
                     "refusing to issue a saml assertion the authorization code could not be spent for"
                 );
@@ -525,7 +525,7 @@ where
 
         if auth_session.protocol != AuthProtocol::Saml {
             warn!(
-                auth_session_id = %auth_session.id,
+                client_id = %auth_session.client_id,
                 protocol = %auth_session.protocol,
                 "rejecting a saml continuation: the code was minted for another protocol"
             );
@@ -535,7 +535,7 @@ where
 
         if auth_session.authenticated {
             warn!(
-                auth_session_id = %auth_session.id,
+                client_id = %auth_session.client_id,
                 "rejecting a saml continuation: the code has already been redeemed"
             );
 

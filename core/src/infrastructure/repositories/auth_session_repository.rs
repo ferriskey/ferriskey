@@ -37,7 +37,7 @@ impl TryFrom<crate::entity::auth_sessions::Model> for AuthSession {
 
         let protocol = model.protocol.parse::<AuthProtocol>().map_err(|reason| {
             error!(
-                auth_session_id = %model.id,
+                client_id = %model.client_id,
                 %reason,
                 "stored auth session carries a protocol this build cannot serve"
             );
@@ -75,7 +75,7 @@ impl TryFrom<crate::entity::auth_sessions::Model> for AuthSession {
             acr_values: model.acr_values,
             acr_essential: model.acr_essential,
             verified_factors: serde_json::from_value(model.verified_factors).unwrap_or_else(|e| {
-                error!(auth_session_id = %model.id, error = %e, "Ignoring unreadable verified factors");
+                error!(client_id = %model.client_id, error = %e, "Ignoring unreadable verified factors");
                 Vec::new()
             }),
             password_updated_by: model.password_updated_by,

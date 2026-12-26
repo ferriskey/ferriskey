@@ -80,7 +80,7 @@ impl BrokerAuthSessionRepository for PostgresBrokerAuthSessionRepository {
         Ok(session)
     }
 
-    #[instrument(skip(self), fields(session_id = %id))]
+    #[instrument(skip_all)]
     async fn get_by_id(&self, id: Uuid) -> Result<Option<Unscoped<BrokerAuthSession>>, CoreError> {
         let session = BrokerAuthSessionEntity::find()
             .filter(Column::Id.eq(id))
@@ -96,7 +96,7 @@ impl BrokerAuthSessionRepository for PostgresBrokerAuthSessionRepository {
         Ok(session)
     }
 
-    #[instrument(skip(self), fields(session_id = %session.get().id))]
+    #[instrument(skip_all)]
     async fn delete(&self, session: &Scoped<BrokerAuthSession>) -> Result<(), CoreError> {
         BrokerAuthSessionEntity::delete_many()
             .filter(Column::Id.eq(session.get().id))

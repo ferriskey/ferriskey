@@ -1168,7 +1168,7 @@ fn validate_authorization_code_request(
 ) -> Result<(), CoreError> {
     if auth_session.protocol != AuthProtocol::OpenIdConnect {
         warn!(
-            auth_session_id = %auth_session.id,
+            client_id = %auth_session.client_id,
             protocol = ?auth_session.protocol,
             "authorization_code: refusing to redeem a code minted for another protocol"
         );
@@ -5009,7 +5009,7 @@ where
             .await
             .map_err(|e| {
                 warn!(
-                    session_code = %session_code,
+                    client_id = %auth_session.client_id,
                     sso_session_id = %sso_session_id,
                     error = ?e,
                     "failed to complete the login on the auth session"
@@ -6289,7 +6289,7 @@ where
 
         if auth_session.realm_id != user.realm_id {
             warn!(
-                auth_session_id = %auth_session.id,
+                client_id = %auth_session.client_id,
                 session_realm = ?auth_session.realm_id,
                 user_realm = ?user.realm_id,
                 "Refusing a login action: the authorization request belongs to another realm"

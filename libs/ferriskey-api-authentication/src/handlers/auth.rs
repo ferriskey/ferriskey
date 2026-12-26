@@ -654,7 +654,6 @@ pub async fn auth_handler(
                 warn!(
                     realm = %realm_name,
                     client_id = %params.client_id,
-                    session_code = %result.session.id,
                     error = ?e,
                     "SSO session refused, falling back to the login page"
                 );
