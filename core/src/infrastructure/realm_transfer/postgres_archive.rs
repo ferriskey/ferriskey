@@ -8,6 +8,7 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::tables::{SEALED_COLUMNS, SealedColumn, TABLES, TableSpec, spec_of};
+use crate::domain::certificate::{RevocationSettings, parse_ca_certificate_der};
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::realm::entities::RealmId;
 use crate::domain::realm_transfer::bundle::{BundleHeader, BundleRow};
@@ -21,6 +22,8 @@ const BATCH_ROWS: usize = 500;
 // Far below the 1 GiB PostgreSQL allows for the one JSONB parameter a batch
 // is sent as, with room for a last row at the bundle's line limit.
 const BATCH_BYTES: usize = 64 * 1024 * 1024;
+
+const TRUST_ANCHORS: &str = "realm_trust_anchors";
 
 const ACTIVE_KEYS_SQL: &str = "SELECT COUNT(*) FROM jwt_keys \
      WHERE realm_id = $1 AND rotated_at IS NULL AND revoked_at IS NULL";
@@ -144,6 +147,41 @@ fn import_error(table: &str, error: sqlx::Error) -> CoreError {
         }
         _ => database(error),
     }
+}
+
+/// An authority is what its certificate says, whatever the bundle says beside it.
+fn read_from_its_certificate(row: &mut Map<String, Value>) -> Result<(), CoreError> {
+    let refused =
+        |reason: String| CoreError::InvalidRealmBundle(format!("{TRUST_ANCHORS}: {reason}"));
+    let text = |column: &str| row.get(column).and_then(Value::as_str);
+
+    let der = text("certificate_der")
+        .and_then(|stored| stored.strip_prefix(r"\x"))
+        .and_then(|stored| hex::decode(stored).ok())
+        .ok_or_else(|| refused("certificate_der is not a certificate".to_owned()))?;
+    let certificate = parse_ca_certificate_der(&der).map_err(|error| refused(error.to_string()))?;
+    let address = |column: &str| match row.get(column) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(url)) => Ok(Some(url.clone())),
+        Some(_) => Err(refused(format!("{column} is not a string"))),
+    };
+    RevocationSettings {
+        crl_url: address("crl_url")?,
+        ocsp_url: address("ocsp_url")?,
+        ..RevocationSettings::default()
+    }
+    .validate()
+    .map_err(|error| refused(error.to_string()))?;
+
+    for (column, value) in [
+        ("thumbprint", certificate.thumbprint.as_str().to_owned()),
+        ("subject", certificate.subject),
+        ("not_before", certificate.not_before.to_rfc3339()),
+        ("not_after", certificate.not_after.to_rfc3339()),
+    ] {
+        row.insert(column.to_owned(), Value::String(value));
+    }
+    Ok(())
 }
 
 impl PostgresRealmArchiveRepository {
@@ -347,6 +385,9 @@ impl Import<'_> {
             known
         });
         self.archive.seal_secrets(spec.name, &mut values)?;
+        if spec.name == TRUST_ANCHORS {
+            read_from_its_certificate(&mut values)?;
+        }
 
         self.table = Some(spec);
         self.batch_bytes += object_size(&values);
@@ -462,10 +503,15 @@ impl RealmArchiveRepository for PostgresRealmArchiveRepository {
     ) -> Result<(), CoreError> {
         let realm_id = Uuid::from(realm_id);
         let mut tx = self.pool.begin().await.map_err(database)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .map_err(database)?;
+        for setting in [
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+            "SET LOCAL bytea_output = 'hex'",
+        ] {
+            sqlx::query(setting)
+                .execute(&mut *tx)
+                .await
+                .map_err(database)?;
+        }
         if active_keys(&mut tx, realm_id).await? != 1 {
             return Err(CoreError::RealmBundleWithoutKeys);
         }

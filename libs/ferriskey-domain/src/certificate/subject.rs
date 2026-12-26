@@ -1,8 +1,10 @@
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 
 use regex::{Regex, RegexBuilder};
 use regex_syntax::ast::parse::Parser;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use thiserror::Error;
 use url::Url;
 use utoipa::ToSchema;
@@ -22,11 +24,60 @@ const NAME_SEPARATORS: [&str; 2] = [",", ", "];
 )]
 pub enum CertificateSubject {
     SubjectDn(String),
-    SubjectDnPattern(String),
+    #[schema(value_type = String)]
+    SubjectDnPattern(SubjectPattern),
     SanDns(String),
     SanUri(String),
     SanIp(String),
     SanEmail(String),
+}
+
+/// A regular expression over the whole distinguished name, compiled once for all
+/// the copies of the subject that holds it.
+#[derive(Debug, Clone)]
+pub struct SubjectPattern {
+    written: String,
+    whole_name: Regex,
+}
+
+impl SubjectPattern {
+    fn matches(&self, name: &DistinguishedName) -> bool {
+        NAME_SEPARATORS
+            .iter()
+            .any(|separator| self.whole_name.is_match(&name.written_with(separator)))
+    }
+}
+
+impl PartialEq for SubjectPattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.written == other.written
+    }
+}
+
+impl Eq for SubjectPattern {}
+
+impl PartialOrd for SubjectPattern {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SubjectPattern {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.written.cmp(&other.written)
+    }
+}
+
+impl Hash for SubjectPattern {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.written.hash(state);
+    }
+}
+
+impl Serialize for SubjectPattern {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.written.serialize(serializer)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -81,8 +132,8 @@ impl CertificateSubject {
 
     pub fn value(&self) -> String {
         match self {
+            Self::SubjectDnPattern(pattern) => pattern.written.clone(),
             Self::SubjectDn(value)
-            | Self::SubjectDnPattern(value)
             | Self::SanDns(value)
             | Self::SanUri(value)
             | Self::SanIp(value)
@@ -111,11 +162,7 @@ impl CertificateSubject {
         match self {
             Self::SubjectDn(expected) => DistinguishedName::parse_rfc4514(expected)
                 .is_ok_and(|expected| expected.matches(certificate.subject())),
-            Self::SubjectDnPattern(pattern) => whole_name_pattern(pattern).is_some_and(|pattern| {
-                NAME_SEPARATORS.iter().any(|separator| {
-                    pattern.is_match(&certificate.subject().written_with(separator))
-                })
-            }),
+            Self::SubjectDnPattern(pattern) => pattern.matches(certificate.subject()),
             Self::SanDns(expected) => names
                 .dns
                 .iter()
@@ -222,7 +269,12 @@ impl TryFrom<UncheckedCertificateSubject> for CertificateSubject {
                     })
             }
             UncheckedCertificateSubject::SubjectDnPattern(pattern) => whole_name_pattern(&pattern)
-                .map(|_| Self::SubjectDnPattern(pattern))
+                .map(|whole_name| {
+                    Self::SubjectDnPattern(SubjectPattern {
+                        written: pattern,
+                        whole_name,
+                    })
+                })
                 .ok_or(InvalidCertificateSubject::Pattern),
             UncheckedCertificateSubject::SanDns(value) => {
                 let name = value.trim().to_ascii_lowercase();

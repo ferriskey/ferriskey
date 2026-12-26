@@ -143,10 +143,8 @@ export default function ClientCredentialsTabFeature({
         )
       }}
       onRevokePrevious={() => revokePrevious({ path })}
-      showSecret={
-        Boolean(client.secret) &&
-        (client.public_client || usesSecret(client.token_endpoint_auth_method))
-      }
+      showSecret={Boolean(client.secret)}
+      dormantSecret={!client.public_client && !usesSecret(client.token_endpoint_auth_method)}
       authentication={
         client.protocol !== 'openid-connect'
           ? undefined

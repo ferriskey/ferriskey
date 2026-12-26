@@ -3,6 +3,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures::future;
 use rustls_pki_types::{CertificateDer, UnixTime};
+use tokio::task::spawn_blocking;
 use tracing::warn;
 use webpki::{
     ALL_VERIFICATION_ALGS, CertRevocationList, EndEntityCert, Error, ExpirationPolicy, KeyUsage,
@@ -61,31 +62,29 @@ impl<H: RevocationTransport> WebpkiTrustValidator<H> {
         let Some(url) = &issuer.revocation.crl_url else {
             return RevocationStatus::Unknown;
         };
-        let status = |crl: &CertRevocationList<'static>| match issued_by(
-            certificate,
-            issuer,
-            clock.now(),
-            Some(crl),
-        ) {
-            Ok(()) => RevocationStatus::Good,
-            Err(Error::CertRevoked) => RevocationStatus::Revoked,
-            Err(_) => RevocationStatus::Unknown,
+        let verified = {
+            let (certificate, issuer) = (certificate.clone(), issuer.clone());
+            move |crl: &CertRevocationList<'static>| {
+                verified_status(&certificate, &issuer, clock.now(), crl)
+            }
         };
-        let answers = |crl: &CertRevocationList<'static>| status(crl) != RevocationStatus::Unknown;
+        let answers = {
+            let verified = verified.clone();
+            move |crl: &CertRevocationList<'static>| verified(crl) != RevocationStatus::Unknown
+        };
 
-        match self
+        let Some(crl) = self
             .crls
-            .current(
-                &self.transport,
-                issuer.thumbprint.as_str(),
-                url,
-                clock,
-                answers,
-            )
+            .current(&self.transport, issuer, url, clock, answers)
             .await
-        {
-            Some(crl) => status(&crl),
-            None => RevocationStatus::Unknown,
+        else {
+            return RevocationStatus::Unknown;
+        };
+        match listed_status(certificate, &crl) {
+            Some(status) => status,
+            None => spawn_blocking(move || verified(&crl))
+                .await
+                .unwrap_or(RevocationStatus::Unknown),
         }
     }
 
@@ -173,31 +172,93 @@ fn issued_by(
         .map(|_| ())
 }
 
+/// Checks the signature of the list, which reads all of it.
+fn verified_status(
+    certificate: &ClientCertificate,
+    issuer: &TrustAnchor,
+    at: DateTime<Utc>,
+    crl: &CertRevocationList<'static>,
+) -> RevocationStatus {
+    match issued_by(certificate, issuer, at, Some(crl)) {
+        Ok(()) => RevocationStatus::Good,
+        Err(Error::CertRevoked) => RevocationStatus::Revoked,
+        Err(_) => RevocationStatus::Unknown,
+    }
+}
+
+/// Looks a certificate up in a list the cache serves. The cache only keeps lists
+/// whose signature its issuer made, so a list that covers every certificate of
+/// that issuer needs no other check. One with an issuing distribution point may
+/// not cover this certificate: it gives `None`.
+fn listed_status(
+    certificate: &ClientCertificate,
+    crl: &CertRevocationList<'static>,
+) -> Option<RevocationStatus> {
+    if crl.issuing_distribution_point().is_some() {
+        return None;
+    }
+    let presented = CertificateDer::from(certificate.der());
+    let serial = EndEntityCert::try_from(&presented).ok()?;
+
+    Some(match crl.find_serial(serial.serial()) {
+        Ok(None) => RevocationStatus::Good,
+        Ok(Some(_)) => RevocationStatus::Revoked,
+        Err(_) => RevocationStatus::Unknown,
+    })
+}
+
 fn in_force(anchor: &TrustAnchor, at: DateTime<Utc>) -> bool {
     anchor.not_before <= at && at < anchor.not_after
 }
 
-fn issuers<'a>(
+/// Reading a revocation status can outlast the certificate.
+fn still_valid(
+    certificate: &ClientCertificate,
+    issuer: &TrustAnchor,
+    at: DateTime<Utc>,
+) -> Result<(), CertificateTrustError> {
+    issued_by(certificate, issuer, at, None).map_err(refusal)
+}
+
+/// The anchors that have to accept the certificate once one in force issued it.
+/// An authority renewed with its key also issued the certificates of the anchor
+/// it replaces: when none in force checks revocation, the replaced ones still do.
+fn revocation_checks<'a>(
     certificate: &ClientCertificate,
     anchors: &'a [TrustAnchor],
     at: DateTime<Utc>,
 ) -> Result<Vec<&'a TrustAnchor>, CertificateTrustError> {
     let mut reason = CertificateTrustError::UnknownIssuer;
     let mut issuers = Vec::new();
+    let mut expired = Vec::new();
 
     for anchor in anchors {
         match issued_by(certificate, anchor, at, None).map_err(refusal) {
             Ok(()) if in_force(anchor, at) => issuers.push(anchor),
-            Ok(()) => reason = CertificateTrustError::NotValidAtThisTime,
+            Ok(()) => {
+                reason = CertificateTrustError::NotValidAtThisTime;
+                if anchor.not_after <= at {
+                    expired.push(anchor);
+                }
+            }
             Err(CertificateTrustError::UnknownIssuer) => {}
             Err(other) => reason = other,
         }
     }
 
-    match issuers.is_empty() {
-        true => Err(reason),
-        false => Ok(issuers),
+    if issuers.is_empty() {
+        return Err(reason);
     }
+    for checking in [issuers, expired] {
+        let checking: Vec<&TrustAnchor> = checking
+            .into_iter()
+            .filter(|anchor| anchor.revocation.is_checked())
+            .collect();
+        if !checking.is_empty() {
+            return Ok(checking);
+        }
+    }
+    Ok(Vec::new())
 }
 
 impl<H: RevocationTransport> CertificateTrustValidator for WebpkiTrustValidator<H> {
@@ -208,8 +269,7 @@ impl<H: RevocationTransport> CertificateTrustValidator for WebpkiTrustValidator<
         at: DateTime<Utc>,
     ) -> Result<(), CertificateTrustError> {
         let clock = Clock::starting_at(at);
-        let mut checked = issuers(certificate, anchors, at)?;
-        checked.retain(|issuer| issuer.revocation.is_checked());
+        let checked = revocation_checks(certificate, anchors, at)?;
 
         for together in checked.chunks(ANCHORS_CHECKED_TOGETHER) {
             let mut verdicts = Vec::with_capacity(together.len());
@@ -222,7 +282,10 @@ impl<H: RevocationTransport> CertificateTrustValidator for WebpkiTrustValidator<
                 .collect::<Result<(), _>>()?;
         }
 
-        Ok(())
+        match checked.first() {
+            Some(issuer) => still_valid(certificate, issuer, clock.now()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -238,9 +301,10 @@ pub(crate) mod tests {
     use der::{Decode, Encode};
     use futures::{FutureExt, poll};
     use rcgen::{
-        BasicConstraints, CertificateParams, CertificateRevocationListParams, DnType,
-        ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose,
-        RevokedCertParams, SerialNumber, SigningKey,
+        BasicConstraints, CertificateParams, CertificateRevocationListParams, CrlDistributionPoint,
+        CrlIssuingDistributionPoint, CrlScope, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+        KeyIdMethod, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, RevokedCertParams,
+        SerialNumber, SigningKey,
     };
     use tokio::sync::Semaphore;
     use uuid::Uuid;
@@ -257,6 +321,9 @@ pub(crate) mod tests {
         RevocationSettings, parse_ca_certificate_pem, parse_client_certificate,
     };
     use crate::domain::realm::entities::RealmId;
+    use crate::infrastructure::certificate::revocation::crl::{
+        MAX_CACHED_BYTES, MAX_CRL_BYTES, bytes_in_memory,
+    };
     use crate::infrastructure::certificate::revocation::transport::TransportError;
 
     const CRL_URL: &str = "http://pki.example/ca.crl";
@@ -443,7 +510,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn new_authority(common_name: &str) -> Authority {
-        let key = KeyPair::generate().expect("generate key");
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("generate key");
         let params = authority_named(common_name);
         let certificate = params.self_signed(&key).expect("self sign");
         let parsed = parse_ca_certificate_pem(&certificate.pem()).expect("parse authority");
@@ -476,7 +543,7 @@ pub(crate) mod tests {
 
     impl Authority {
         pub(crate) fn issue(&self, params: &CertificateParams) -> ClientCertificate {
-            let key = KeyPair::generate().expect("generate key");
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("generate key");
             let certificate = params.signed_by(&key, &self.issuer).expect("issue");
 
             parse_client_certificate(certificate.der()).expect("parse leaf")
@@ -514,11 +581,30 @@ pub(crate) mod tests {
         }
 
         fn crl_of_december_days(&self, published: u8, expires: u8, revoked: &[u64]) -> Vec<u8> {
+            self.signed_crl(published, expires, None, revoked)
+        }
+
+        fn crl_covering_only(&self, scope: CrlScope, revoked: &[u64]) -> Vec<u8> {
+            self.signed_crl(1, 31, Some(scope), revoked)
+        }
+
+        fn signed_crl(
+            &self,
+            published: u8,
+            expires: u8,
+            scope: Option<CrlScope>,
+            revoked: &[u64],
+        ) -> Vec<u8> {
             CertificateRevocationListParams {
                 this_update: rcgen::date_time_ymd(2026, 12, published),
                 next_update: rcgen::date_time_ymd(2026, 12, expires),
                 crl_number: SerialNumber::from(u64::from(published)),
-                issuing_distribution_point: None,
+                issuing_distribution_point: scope.map(|scope| CrlIssuingDistributionPoint {
+                    distribution_point: CrlDistributionPoint {
+                        uris: vec![CRL_URL.to_string()],
+                    },
+                    scope: Some(scope),
+                }),
                 revoked_certs: revoked
                     .iter()
                     .map(|serial| RevokedCertParams {
@@ -562,7 +648,7 @@ pub(crate) mod tests {
         }
 
         fn delegate(&self, usage: ExtendedKeyUsagePurpose) -> (KeyPair, Vec<u8>) {
-            let key = KeyPair::generate().expect("generate key");
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("generate key");
             let mut params = named("OCSP responder");
             params.extended_key_usages = vec![usage];
             let certificate = params
@@ -584,7 +670,14 @@ pub(crate) mod tests {
         )
     }
 
+    enum Nonce {
+        Left,
+        Echoed,
+        OfAnotherRequest,
+    }
+
     struct Answer {
+        nonce: Nonce,
         status: CertStatus,
         this_update: DateTime<Utc>,
         next_update: Option<DateTime<Utc>>,
@@ -596,6 +689,7 @@ pub(crate) mod tests {
     impl Answer {
         fn of(status: CertStatus) -> Self {
             Self {
+                nonce: Nonce::Left,
                 status,
                 this_update: mid_december() - Span::hours(1),
                 next_update: Some(mid_december() + Span::hours(6)),
@@ -623,6 +717,16 @@ pub(crate) mod tests {
                 cert_id.issuer_key_hash = OctetString::new(vec![0; 20]).expect("hash");
             }
 
+            let mut nonce = request.tbs_request.request_extensions.expect("a nonce");
+            let response_extensions = match self.nonce {
+                Nonce::Left => None,
+                Nonce::Echoed => Some(nonce),
+                Nonce::OfAnotherRequest => {
+                    nonce[0].extn_value = OctetString::new(vec![4, 1, 0]).expect("nonce");
+                    Some(nonce)
+                }
+            };
+
             let data = ResponseData {
                 version: Version::V1,
                 responder_id: ResponderId::ByKey(OctetString::new(vec![7; 20]).expect("key hash")),
@@ -634,7 +738,7 @@ pub(crate) mod tests {
                     next_update: self.next_update.map(generalized),
                     single_extensions: None,
                 }],
-                response_extensions: None,
+                response_extensions,
             };
             let signature = signer
                 .sign(&data.to_der().expect("encode response data"))
@@ -959,7 +1063,7 @@ pub(crate) mod tests {
     async fn a_full_crl_cache_drops_the_list_due_for_refresh_first() {
         let authority = new_authority("Example CA");
         let sources = Sources::serving_crl(authority.crl_of_december(&[]));
-        let cache = CrlCache::holding(2);
+        let cache = CrlCache::holding(2, usize::MAX);
         let urls = [
             "http://pki.example/a.crl",
             "http://pki.example/b.crl",
@@ -970,7 +1074,13 @@ pub(crate) mod tests {
             let at = mid_december() + Span::minutes(minutes);
             assert!(
                 cache
-                    .current(&sources, "ca", url, Clock::starting_at(at), |_| true)
+                    .current(
+                        &sources,
+                        &authority.anchor,
+                        url,
+                        Clock::starting_at(at),
+                        |_| true
+                    )
                     .await
                     .is_some()
             );
@@ -980,24 +1090,361 @@ pub(crate) mod tests {
         let later = mid_december() + Span::minutes(10);
         assert!(
             cache
-                .current(&sources, "ca", urls[1], Clock::starting_at(later), |_| true)
+                .current(
+                    &sources,
+                    &authority.anchor,
+                    urls[1],
+                    Clock::starting_at(later),
+                    |_| true
+                )
                 .await
                 .is_some()
         );
         assert!(
             cache
-                .current(&sources, "ca", urls[2], Clock::starting_at(later), |_| true)
+                .current(
+                    &sources,
+                    &authority.anchor,
+                    urls[2],
+                    Clock::starting_at(later),
+                    |_| true
+                )
                 .await
                 .is_some()
         );
         assert_eq!(sources.gets(), 3);
         assert!(
             cache
-                .current(&sources, "ca", urls[0], Clock::starting_at(later), |_| true)
+                .current(
+                    &sources,
+                    &authority.anchor,
+                    urls[0],
+                    Clock::starting_at(later),
+                    |_| true
+                )
                 .await
                 .is_some()
         );
         assert_eq!(sources.gets(), 4);
+    }
+
+    fn in_another_realm(anchor: &TrustAnchor) -> TrustAnchor {
+        TrustAnchor {
+            realm_id: RealmId::from(Uuid::new_v4()),
+            ..anchor.clone()
+        }
+    }
+
+    async fn load(
+        cache: &CrlCache,
+        sources: &Arc<Sources>,
+        issuer: &TrustAnchor,
+        url: &str,
+        minutes: i64,
+    ) {
+        let clock = Clock::starting_at(mid_december() + Span::minutes(minutes));
+        assert!(
+            cache
+                .current(sources, issuer, url, clock, |_| true)
+                .await
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_heavy_realm_gives_up_its_own_lists_first() {
+        let light = new_authority("Light CA");
+        let heavy = new_authority("Heavy CA");
+        let small = light.crl_of_december(&[]);
+        let large = heavy.crl_revoking_others(200);
+        let small_bytes = bytes_in_memory(small.len(), 0);
+        let large_bytes = bytes_in_memory(large.len(), 200);
+        let cache = CrlCache::holding(256, small_bytes + 2 * large_bytes);
+        let sources = Sources::serving_crl(small);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 0).await;
+        sources.publish(Some(large));
+        for (minutes, url) in [(1, "a"), (2, "b"), (3, "c")] {
+            let url = format!("http://heavy.example/{url}.crl");
+            load(&cache, &sources, &heavy.anchor, &url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 4);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 4).await;
+        for url in ["b", "c"] {
+            let url = format!("http://heavy.example/{url}.crl");
+            load(&cache, &sources, &heavy.anchor, &url, 4).await;
+        }
+        assert_eq!(sources.gets(), 4, "a list that had room was given up");
+
+        load(
+            &cache,
+            &sources,
+            &heavy.anchor,
+            "http://heavy.example/a.crl",
+            4,
+        )
+        .await;
+        assert_eq!(sources.gets(), 5, "the byte budget was exceeded");
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_list_heavier_than_every_realm_is_served_but_not_kept() {
+        let first = new_authority("First CA");
+        let second = new_authority("Second CA");
+        let heavy = new_authority("Heavy CA");
+        let small = first.crl_of_december(&[]);
+        let large = heavy.crl_revoking_others(200);
+        let cache = CrlCache::holding(
+            256,
+            bytes_in_memory(small.len(), 0) + bytes_in_memory(large.len(), 200),
+        );
+        let sources = Sources::serving_crl(small);
+
+        load(&cache, &sources, &first.anchor, CRL_URL, 0).await;
+        load(&cache, &sources, &second.anchor, CRL_URL, 1).await;
+        sources.publish(Some(large));
+        load(&cache, &sources, &heavy.anchor, CRL_URL, 2).await;
+        assert_eq!(sources.gets(), 3);
+
+        load(&cache, &sources, &first.anchor, CRL_URL, 3).await;
+        load(&cache, &sources, &second.anchor, CRL_URL, 3).await;
+        assert_eq!(sources.gets(), 3, "a lighter realm lost its list");
+
+        load(&cache, &sources, &heavy.anchor, CRL_URL, 3).await;
+        assert_eq!(sources.gets(), 4);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_realm_keeps_the_list_of_an_authority_another_realm_also_trusts() {
+        let shared = new_authority("Shared CA");
+        let light = shared.anchor.clone();
+        let heavy = in_another_realm(&shared.anchor);
+        let sources = Sources::serving_crl(shared.crl_of_december(&[]));
+        let cache = CrlCache::holding(3, usize::MAX);
+
+        load(&cache, &sources, &heavy, CRL_URL, 0).await;
+        load(&cache, &sources, &light, CRL_URL, 1).await;
+        for minutes in 2..=6 {
+            let url = format!("http://heavy.example/{minutes}.crl");
+            load(&cache, &sources, &heavy, &url, minutes).await;
+        }
+        let gets = sources.gets();
+
+        load(&cache, &sources, &light, CRL_URL, 7).await;
+        assert_eq!(sources.gets(), gets);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_list_several_realms_use_is_counted_once() {
+        let shared = new_authority("Shared CA");
+        let other = new_authority("Other CA");
+        let largest = other.crl_revoking_others(300);
+        let used_by_five = shared.crl_revoking_others(100);
+        let cache = CrlCache::holding(
+            256,
+            bytes_in_memory(largest.len(), 300) + bytes_in_memory(used_by_five.len(), 100),
+        );
+        let sources = Sources::serving_crl(largest);
+
+        load(&cache, &sources, &other.anchor, CRL_URL, 0).await;
+        sources.publish(Some(used_by_five));
+        let realms = [(); 5].map(|()| in_another_realm(&shared.anchor));
+        for realm in realms.iter().chain(&realms) {
+            load(&cache, &sources, realm, CRL_URL, 1).await;
+        }
+        assert_eq!(sources.gets(), 2);
+
+        load(&cache, &sources, &other.anchor, CRL_URL, 2).await;
+        assert_eq!(sources.gets(), 2, "a list was counted once per realm");
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_list_that_left_after_a_failed_refresh_is_fetched_at_once() {
+        let first = new_authority("First CA");
+        let second = new_authority("Second CA");
+        let sources = Sources::serving_crl(first.crl_of_december(&[]));
+        let cache = CrlCache::holding(2, usize::MAX);
+
+        load(&cache, &sources, &first.anchor, CRL_URL, 0).await;
+        load(
+            &cache,
+            &sources,
+            &first.anchor,
+            "http://first.example/b.crl",
+            1,
+        )
+        .await;
+        sources.publish(None);
+        load(&cache, &sources, &first.anchor, CRL_URL, 61).await;
+        sources.publish(Some(second.crl_of_december(&[])));
+        load(&cache, &sources, &second.anchor, CRL_URL, 61).await;
+        assert_eq!(sources.gets(), 4);
+
+        sources.publish(Some(first.crl_of_december(&[])));
+        load(&cache, &sources, &first.anchor, CRL_URL, 61).await;
+        assert_eq!(sources.gets(), 5);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_an_expired_list_gives_its_place_first() {
+        let gone = new_authority("Gone CA");
+        let crowded = new_authority("Crowded CA");
+        let sources = Sources::serving_crl(gone.crl_of_december_days(1, 11, &[]));
+        let cache = CrlCache::holding(3, usize::MAX);
+        let expired = 24 * 60;
+
+        load(&cache, &sources, &gone.anchor, CRL_URL, 0).await;
+        sources.publish(Some(crowded.crl_of_december(&[])));
+        let urls = ["a", "b", "c"].map(|name| format!("http://crowded.example/{name}.crl"));
+        for (minutes, url) in (expired..).zip(&urls) {
+            load(&cache, &sources, &crowded.anchor, url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 4);
+
+        for url in &urls {
+            load(&cache, &sources, &crowded.anchor, url, expired + 3).await;
+        }
+        assert_eq!(sources.gets(), 4);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_realm_with_many_lists_gives_up_its_own_first() {
+        let light = new_authority("Light CA");
+        let crowded = new_authority("Crowded CA");
+        let sources = Sources::serving_crl(light.crl_of_december(&[]));
+        let cache = CrlCache::holding(3, usize::MAX);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 0).await;
+        for minutes in 1..=10 {
+            let url = format!("http://crowded.example/{minutes}.crl");
+            load(&cache, &sources, &crowded.anchor, &url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 11);
+
+        load(&cache, &sources, &light.anchor, CRL_URL, 11).await;
+        assert_eq!(sources.gets(), 11);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_many_small_lists_do_not_push_out_a_single_large_one() {
+        let large = new_authority("Large CA");
+        let crowded = new_authority("Crowded CA");
+        let sources = Sources::serving_crl(large.crl_revoking_others(200));
+        let cache = CrlCache::holding(3, usize::MAX);
+
+        load(&cache, &sources, &large.anchor, CRL_URL, 0).await;
+        sources.publish(Some(crowded.crl_of_december(&[])));
+        for minutes in 1..=5 {
+            let url = format!("http://crowded.example/{minutes}.crl");
+            load(&cache, &sources, &crowded.anchor, &url, minutes).await;
+        }
+        assert_eq!(sources.gets(), 6);
+
+        load(&cache, &sources, &large.anchor, CRL_URL, 6).await;
+        assert_eq!(sources.gets(), 6);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_requests_already_waiting_share_a_list_that_is_not_kept() {
+        let authority = new_authority("Example CA");
+        let sources = Sources::serving_crl(authority.crl_of_december(&[]));
+        let held = Held::holding(&sources);
+        let cache = CrlCache::holding(256, 0);
+        let ask = || {
+            let clock = Clock::starting_at(mid_december());
+            cache.current(&held, &authority.anchor, CRL_URL, clock, |_| true)
+        };
+
+        let mut first = pin!(ask());
+        let mut second = pin!(ask());
+        let mut third = pin!(ask());
+        let mut once_due = pin!(cache.current(
+            &held,
+            &authority.anchor,
+            CRL_URL,
+            Clock::starting_at(mid_december() + Span::minutes(61)),
+            |_| true,
+        ));
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
+        assert!(poll!(third.as_mut()).is_pending());
+        assert!(poll!(once_due.as_mut()).is_pending());
+        held.let_through(EVERY_FETCH);
+
+        assert!(first.await.is_some());
+        assert!(second.await.is_some());
+        assert!(third.await.is_some());
+        assert_eq!(sources.gets(), 1);
+
+        assert!(once_due.await.is_some());
+        assert_eq!(sources.gets(), 2, "a list due for refresh was handed over");
+
+        assert!(ask().await.is_some());
+        assert_eq!(sources.gets(), 3);
+    }
+
+    #[tokio::test]
+    async fn issue_2195_a_realm_does_not_go_back_to_a_list_older_than_another_realm_read() {
+        let authority = new_authority("Shared CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let older = authority.crl_published_on_december(1, &[]);
+        let sources =
+            Sources::serving_crl(authority.crl_published_on_december(9, &[BILLING_SERIAL]));
+        let validator = WebpkiTrustValidator::new(Arc::clone(&sources));
+        let elsewhere = [in_another_realm(&authority.anchor)];
+        let here = [authority.anchor];
+
+        assert_eq!(
+            validator
+                .validate(&certificate, &elsewhere, mid_december())
+                .await,
+            Err(CertificateTrustError::Revoked)
+        );
+        sources.publish(Some(older));
+
+        for minutes in [1, 61, 62] {
+            let at = mid_december() + Span::minutes(minutes);
+            assert_eq!(
+                validator.validate(&certificate, &here, at).await,
+                Err(CertificateTrustError::Revoked),
+                "after {minutes} minutes"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2195_realms_asking_together_share_one_fetch() {
+        let authority = new_authority("Shared CA").checking(Some(CRL_URL), None);
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let older = authority.crl_published_on_december(1, &[]);
+        let sources =
+            Sources::serving_crl(authority.crl_published_on_december(9, &[BILLING_SERIAL]));
+        let held = Held::holding(&sources);
+        let validator = WebpkiTrustValidator::new(Arc::clone(&held));
+        let elsewhere = [in_another_realm(&authority.anchor)];
+        let here = [authority.anchor];
+
+        let mut first = pin!(validator.validate(&certificate, &elsewhere, mid_december()));
+        let mut second = pin!(validator.validate(&certificate, &here, mid_december()));
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
+
+        held.let_through(1);
+        assert_eq!(first.await, Err(CertificateTrustError::Revoked));
+        sources.publish(Some(older));
+        held.let_through(1);
+
+        assert_eq!(second.await, Err(CertificateTrustError::Revoked));
+        assert_eq!(sources.gets(), 1);
+    }
+
+    #[test]
+    fn issue_2195_the_heaviest_list_read_fits_the_cache() {
+        let smallest_entry = 22;
+        let heaviest = bytes_in_memory(MAX_CRL_BYTES, MAX_CRL_BYTES / smallest_entry);
+
+        assert!(heaviest < MAX_CACHED_BYTES, "{heaviest}");
     }
 
     #[tokio::test]
@@ -1305,6 +1752,180 @@ pub(crate) mod tests {
                 .await,
             Ok(())
         );
+    }
+
+    #[tokio::test]
+    async fn issue_2196_an_expired_anchor_checks_revocation_until_its_renewal_does() {
+        let authority = new_authority("Example CA").checking(Some(CRL_URL), None);
+        let revoked = authority.numbered("billing", BILLING_SERIAL);
+        let valid = authority.numbered("payroll", PAYROLL_SERIAL);
+        let sources = Sources::serving_crl(authority.crl_of_december(&[BILLING_SERIAL]));
+        let mut renewed = authority.renewed();
+        renewed.revocation = RevocationSettings::default();
+        let mut expired = authority.anchor.clone();
+        expired.not_after = mid_december() - Span::days(1);
+        let anchors = [expired.clone(), renewed.clone()];
+
+        assert_eq!(
+            validator(&sources)
+                .validate(&revoked, &anchors, mid_december())
+                .await,
+            Err(CertificateTrustError::Revoked)
+        );
+        assert_eq!(
+            validator(&sources)
+                .validate(&valid, &anchors, mid_december())
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            validator(&sources)
+                .validate(&valid, &[expired.clone()], mid_december())
+                .await,
+            Err(CertificateTrustError::NotValidAtThisTime)
+        );
+
+        renewed.revocation.ocsp_url = Some(OCSP_URL.to_string());
+        let asked = Sources::answering(responder(authority.signing_key(), Answer::good));
+        assert_eq!(
+            validator(&asked)
+                .validate(&valid, &[expired, renewed], mid_december())
+                .await,
+            Ok(())
+        );
+        assert_eq!((asked.gets(), asked.posts()), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn issue_2196_an_anchor_not_valid_yet_checks_nothing() {
+        let authority = new_authority("Example CA");
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Sources::serving_crl(authority.crl_of_december(&[BILLING_SERIAL]));
+        let mut next = authority.renewed();
+        next.revocation.crl_url = Some(CRL_URL.to_string());
+        next.not_before = mid_december() + Span::days(1);
+        let anchors = [authority.anchor.clone(), next];
+
+        assert_eq!(
+            validator(&sources)
+                .validate(&certificate, &anchors, mid_december())
+                .await,
+            Ok(())
+        );
+        assert_eq!(sources.gets(), 0);
+    }
+
+    #[tokio::test]
+    async fn issue_2196_a_certificate_that_expires_during_the_check_is_refused() {
+        let authority = new_authority("Example CA").checking(Some(CRL_URL), Some(OCSP_URL));
+        let anchors = [authority.anchor.clone()];
+        let last_second = published_on(2026, 12, 11) + Span::milliseconds(700);
+
+        for (last_day, expected) in [
+            (11, Err(CertificateTrustError::NotValidAtThisTime)),
+            (12, Ok(())),
+        ] {
+            let mut params = named("billing");
+            params.not_after = rcgen::date_time_ymd(2026, 12, last_day);
+            let certificate = authority.issue(&params);
+            let sources = Sources::serving_crl(authority.crl_of_december(&[]));
+            let validator = validator(&sources);
+            let loaded = validator
+                .validate(&certificate, &anchors, last_second - Span::minutes(2))
+                .await;
+            assert_eq!(loaded, Ok(()));
+
+            sources.answer_with(Box::new(|_| {
+                std::thread::sleep(Duration::from_millis(600));
+                Err(TransportError("timed out"))
+            }));
+            assert_eq!(
+                validator
+                    .validate(&certificate, &anchors, last_second)
+                    .await,
+                expected
+            );
+            assert_eq!(sources.gets(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2196_a_list_that_expires_while_it_is_checked_is_not_used() {
+        let authority = new_authority("Example CA");
+        let slow = |_: &CertRevocationList<'static>| {
+            std::thread::sleep(Duration::from_millis(600));
+            true
+        };
+
+        for (left, usable) in [(300, false), (60_000, true)] {
+            let sources = Sources::serving_crl(authority.crl_of_december_days(1, 11, &[]));
+            let clock = Clock::starting_at(published_on(2026, 12, 11) - Span::milliseconds(left));
+            let served = CrlCache::default()
+                .current(&sources, &authority.anchor, CRL_URL, clock, slow)
+                .await;
+
+            assert_eq!(served.is_some(), usable, "{left} ms before it expires");
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2196_a_list_that_covers_other_certificates_proves_nothing() {
+        let authority = new_authority("Example CA").checking(Some(CRL_URL), None);
+        let revoked = authority.numbered("billing", BILLING_SERIAL);
+        let valid = authority.numbered("payroll", PAYROLL_SERIAL);
+        let anchors = [authority.anchor.clone()];
+
+        for (scope, about_revoked, about_valid) in [
+            (
+                CrlScope::UserCertsOnly,
+                Err(CertificateTrustError::Revoked),
+                Ok(()),
+            ),
+            (
+                CrlScope::CaCertsOnly,
+                Err(CertificateTrustError::RevocationStatusUnknown),
+                Err(CertificateTrustError::RevocationStatusUnknown),
+            ),
+        ] {
+            let sources =
+                Sources::serving_crl(authority.crl_covering_only(scope, &[BILLING_SERIAL]));
+            let validator = validator(&sources);
+
+            for _ in 0..2 {
+                assert_eq!(
+                    validator.validate(&valid, &anchors, mid_december()).await,
+                    about_valid
+                );
+                assert_eq!(
+                    validator.validate(&revoked, &anchors, mid_december()).await,
+                    about_revoked
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn issue_2196_only_a_list_about_every_certificate_is_read_without_its_signature() {
+        let authority = new_authority("Example CA");
+        let revoked = authority.numbered("billing", BILLING_SERIAL);
+        let valid = authority.numbered("payroll", PAYROLL_SERIAL);
+        let read = |der: Vec<u8>| -> CertRevocationList<'static> {
+            webpki::OwnedCertRevocationList::from_der(&der)
+                .expect("crl")
+                .into()
+        };
+        let complete = read(authority.crl_of_december(&[BILLING_SERIAL]));
+        let partial = read(authority.crl_covering_only(CrlScope::UserCertsOnly, &[BILLING_SERIAL]));
+
+        assert_eq!(
+            listed_status(&revoked, &complete),
+            Some(RevocationStatus::Revoked)
+        );
+        assert_eq!(
+            listed_status(&valid, &complete),
+            Some(RevocationStatus::Good)
+        );
+        assert_eq!(listed_status(&revoked, &partial), None);
     }
 
     #[tokio::test]
@@ -1666,6 +2287,135 @@ pub(crate) mod tests {
         assert_eq!(first.await, Err(CertificateTrustError::Revoked));
         assert_eq!(second.await, Err(CertificateTrustError::Revoked));
         assert_eq!(sources.posts(), 1);
+    }
+
+    #[tokio::test]
+    async fn issue_2196_an_answer_to_another_request_is_an_unknown_status() {
+        let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let anchors = [authority.anchor.clone()];
+        let echoing: fn() -> Answer = || Answer {
+            nonce: Nonce::Echoed,
+            ..Answer::good()
+        };
+        let replaying: fn() -> Answer = || Answer {
+            nonce: Nonce::OfAnotherRequest,
+            ..Answer::good()
+        };
+
+        for (answer, expected) in [
+            (echoing, Ok(())),
+            (
+                replaying,
+                Err(CertificateTrustError::RevocationStatusUnknown),
+            ),
+        ] {
+            let sources = Sources::answering(responder(authority.signing_key(), answer));
+            assert_eq!(
+                validator(&sources)
+                    .validate(&certificate, &anchors, mid_december())
+                    .await,
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2196_two_requests_never_carry_the_same_nonce() {
+        let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let sources = Sources::answering(Box::new({
+            let seen = Arc::clone(&seen);
+            let signer = authority.signing_key();
+            move |request| {
+                seen.lock().expect("lock").push(request.to_vec());
+                Ok(Answer::good().signed_by(&signer, request))
+            }
+        }));
+        let validator = validator(&sources);
+        let anchors = [authority.anchor];
+
+        for minutes in [0, 61] {
+            let at = mid_december() + Span::minutes(minutes);
+            assert_eq!(validator.validate(&certificate, &anchors, at).await, Ok(()));
+        }
+
+        let seen = seen.lock().expect("lock");
+        assert_eq!(seen.len(), 2);
+        assert_ne!(seen[0], seen[1]);
+    }
+
+    #[tokio::test]
+    async fn issue_2196_an_answer_ten_days_old_is_an_unknown_status() {
+        let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let anchors = [authority.anchor.clone()];
+        let sources = Sources::answering(responder(authority.signing_key(), || Answer {
+            this_update: mid_december() - Span::days(9),
+            next_update: Some(mid_december() + Span::days(20)),
+            ..Answer::good()
+        }));
+
+        for (days, expected) in [
+            (0, Ok(())),
+            (1, Err(CertificateTrustError::RevocationStatusUnknown)),
+        ] {
+            assert_eq!(
+                validator(&sources)
+                    .validate(&certificate, &anchors, mid_december() + Span::days(days))
+                    .await,
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2196_an_answer_is_never_kept_past_its_ten_days() {
+        let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Sources::answering(responder(authority.signing_key(), || Answer {
+            this_update: mid_december() + Span::seconds(30) - Span::days(10),
+            next_update: Some(mid_december() - Span::seconds(30)),
+            ..Answer::good()
+        }));
+        let validator = validator(&sources);
+        let anchors = [authority.anchor];
+
+        for (seconds, expected) in [
+            (0, Ok(())),
+            (31, Err(CertificateTrustError::RevocationStatusUnknown)),
+        ] {
+            let at = mid_december() + Span::seconds(seconds);
+            assert_eq!(
+                validator.validate(&certificate, &anchors, at).await,
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_2196_an_answer_accepted_past_its_next_update_is_kept_a_minute() {
+        let authority = new_authority("Example CA").checking(None, Some(OCSP_URL));
+        let certificate = authority.numbered("billing", BILLING_SERIAL);
+        let sources = Sources::answering(responder(authority.signing_key(), || Answer {
+            next_update: Some(mid_december() - Span::seconds(30)),
+            ..Answer::good()
+        }));
+        let validator = validator(&sources);
+        let anchors = [authority.anchor];
+
+        for (seconds, asked) in [(0, 1), (59, 1), (61, 2)] {
+            let at = mid_december() + Span::seconds(seconds);
+            assert_eq!(validator.validate(&certificate, &anchors, at).await, Ok(()));
+            assert_eq!(sources.posts(), asked, "after {seconds} seconds");
+        }
+        assert_eq!(
+            validator
+                .validate(&certificate, &anchors, mid_december() + Span::minutes(5))
+                .await,
+            Err(CertificateTrustError::RevocationStatusUnknown)
+        );
     }
 
     #[tokio::test]

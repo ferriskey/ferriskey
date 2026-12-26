@@ -85,14 +85,13 @@ export const trustAnchorIssues = (
 
 const optionalUrl = (value: string) => value.trim() || null
 
-export const updateTrustAnchorBody = (
-  draft: TrustAnchorDraft
-): Schemas.UpdateTrustAnchorValidator => ({
-  name: draft.name.trim(),
-  crl_url: optionalUrl(draft.crlUrl),
-  ocsp_url: optionalUrl(draft.ocspUrl),
-  accept_unknown_revocation_status: draft.acceptUnknownRevocationStatus,
-})
+export const updateTrustAnchorBody = (draft: TrustAnchorDraft) =>
+  ({
+    name: draft.name.trim(),
+    crl_url: optionalUrl(draft.crlUrl),
+    ocsp_url: optionalUrl(draft.ocspUrl),
+    accept_unknown_revocation_status: draft.acceptUnknownRevocationStatus,
+  }) satisfies Schemas.UpdateTrustAnchorValidator
 
 export const createTrustAnchorBody = (
   draft: TrustAnchorDraft

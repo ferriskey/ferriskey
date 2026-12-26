@@ -37,9 +37,7 @@ impl Clock {
     }
 }
 
-pub(crate) fn without_query(url: &str) -> &str {
-    url.split(['?', '#']).next().unwrap_or(url)
-}
+pub(crate) use crate::domain::certificate::without_query;
 
 #[cfg(test)]
 mod tests {

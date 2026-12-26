@@ -593,17 +593,12 @@ fn a_device_cookie_from_another_realm_resolves_to_nothing() {
         assert!(f.browser.device.is_some());
 
         let (other_realm, other_realm_id) = app.create_realm().await;
-        sqlx::query(
-            "INSERT INTO realm_settings (id, realm_id, account_chooser_enabled) VALUES ($1, $2, TRUE)",
-        )
-        .bind(Uuid::new_v4())
-        .bind(other_realm_id)
-        .execute(&app.pool)
-        .await
-        .expect("enable the chooser in the other realm");
-        let other_client = app
-            .client_in(other_realm_id, ClientSpec::public())
-            .await;
+        sqlx::query("UPDATE realm_settings SET account_chooser_enabled = TRUE WHERE realm_id = $1")
+            .bind(other_realm_id)
+            .execute(&app.pool)
+            .await
+            .expect("enable the chooser in the other realm");
+        let other_client = app.client_in(other_realm_id, ClientSpec::public()).await;
 
         let response = list(
             &f.server,

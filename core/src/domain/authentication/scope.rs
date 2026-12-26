@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
+use std::str::FromStr;
 
 use crate::domain::aegis::entities::ClientScopeSet;
 use crate::domain::common::entities::app_errors::CoreError;
@@ -70,10 +71,10 @@ impl fmt::Display for OidcScope {
     }
 }
 
-impl TryFrom<&str> for OidcScope {
-    type Error = ();
+impl FromStr for OidcScope {
+    type Err = ();
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             SCOPE_OPENID => Ok(OidcScope::OpenId),
             SCOPE_PROFILE => Ok(OidcScope::Profile),

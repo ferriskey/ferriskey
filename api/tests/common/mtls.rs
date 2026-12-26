@@ -202,8 +202,18 @@ pub struct TestAuthority {
 
 impl TestAuthority {
     pub fn new(common_name: &str) -> Self {
-        let key = new_key();
+        Self::signed_by_itself(named(common_name))
+    }
+
+    pub fn expired(common_name: &str) -> Self {
         let mut params = named(common_name);
+        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2021, 1, 1);
+        Self::signed_by_itself(params)
+    }
+
+    fn signed_by_itself(mut params: CertificateParams) -> Self {
+        let key = new_key();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         let certificate = params.self_signed(&key).expect("self sign");

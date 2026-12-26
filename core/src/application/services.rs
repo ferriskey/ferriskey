@@ -11,7 +11,7 @@ use sea_orm::DatabaseConnection;
 use crate::domain::authentication::client_authentication::{
     ClientCredential, ClientGrant, ClientPresentation, authenticate_client, token_binding,
 };
-use crate::domain::authentication::entities::AuthInput;
+use crate::domain::authentication::entities::{AuthInput, AuthenticationError};
 use crate::domain::authentication::pushed_authorization::entities::{
     AuthorizationParameters, PushAuthorizationRequestInput, PushedAuthorizationResponse,
 };
@@ -628,6 +628,7 @@ pub struct ApplicationService {
         ProtocolMapperRepo,
         ScopeMappingRepo,
         RedirectUriRepo,
+        SecurityEventRepo,
     >,
     pub(crate) resource_owner_service:
         ResourceOwnerServiceImpl<RealmRepo, ClientRepo, ResourceOwnerRepo, UserRepo, UserRoleRepo>,
@@ -1024,7 +1025,8 @@ impl ApplicationService {
             )
             .await
             .map_err(device_flow_client_error)?;
-        CertificateRules::from(&realm_scope)
+        CertificateRules::try_from(&realm_scope)
+            .map_err(|_| DeviceFlowError::Repository(AuthenticationError::InternalServerError))?
             .check(CertificateUse::from(&client))
             .map_err(|_| DeviceFlowError::UnauthorizedClient)?;
 
@@ -1083,7 +1085,8 @@ impl ApplicationService {
             )
             .await
             .map_err(device_flow_client_error)?;
-        CertificateRules::from(&realm_scope)
+        CertificateRules::try_from(&realm_scope)
+            .map_err(|_| DeviceFlowError::Repository(AuthenticationError::InternalServerError))?
             .check(CertificateUse::from(&client))
             .map_err(|_| DeviceFlowError::UnauthorizedClient)?;
 
@@ -1191,7 +1194,7 @@ impl ApplicationService {
                 ClientGrant::PushedAuthorization,
             )
             .await?;
-        CertificateRules::from(&scope)
+        CertificateRules::try_from(&scope)?
             .check(CertificateUse::from(&client))
             .map_err(|violation| CoreError::UnauthorizedClient(violation.to_string()))?;
 

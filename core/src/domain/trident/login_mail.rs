@@ -122,7 +122,7 @@ impl LoginMail {
     fn minutes_left(&self, now: DateTime<Utc>) -> Option<i64> {
         let seconds = (self.expires_at - now).num_seconds();
 
-        (seconds > 0).then(|| (seconds + 59) / 60)
+        (seconds > 0).then_some((seconds + 59) / 60)
     }
 
     fn template_variables(&self, minutes_left: i64) -> HashMap<String, String> {

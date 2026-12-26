@@ -625,7 +625,7 @@ mod tests {
     fn role_config(role_id: Uuid) -> IdpMapperConfig {
         IdpMapperConfig::ClaimToRole {
             conditions: Conditions::try_from(vec![ClaimCondition {
-                claim: ClaimPath::try_from("groups").expect("path"),
+                claim: "groups".parse::<ClaimPath>().expect("path"),
                 matches: ClaimMatch::Contains("a".to_string()),
             }])
             .expect("conditions"),
@@ -804,7 +804,7 @@ mod tests {
     fn group_config(organization_id: Uuid, group_id: Uuid) -> IdpMapperConfig {
         IdpMapperConfig::ClaimToGroup {
             conditions: Conditions::try_from(vec![ClaimCondition {
-                claim: ClaimPath::try_from("groups").expect("path"),
+                claim: "groups".parse::<ClaimPath>().expect("path"),
                 matches: ClaimMatch::Equals("a".to_string()),
             }])
             .expect("conditions"),
@@ -977,7 +977,7 @@ mod tests {
         let input = CreateIdentityProviderMapperInput {
             name: "m\0".to_string(),
             ..create_input(IdpMapperConfig::ClaimToAttribute {
-                claim: ClaimPath::try_from("a").expect("path"),
+                claim: "a".parse::<ClaimPath>().expect("path"),
                 attribute: "a".to_string(),
             })
         };
@@ -1000,7 +1000,7 @@ mod tests {
         mocks.mappers.expect_create().never();
         let service = service(&realm, manager(), mocks);
         let config = IdpMapperConfig::ClaimToAttribute {
-            claim: ClaimPath::try_from("a\0").expect("path"),
+            claim: "a\0".parse::<ClaimPath>().expect("path"),
             attribute: "a".to_string(),
         };
 
@@ -1027,7 +1027,7 @@ mod tests {
         mocks.mappers.expect_create().never();
         let service = service(&realm, manager(), mocks);
         let config = IdpMapperConfig::ClaimToAttribute {
-            claim: ClaimPath::try_from("a").expect("path"),
+            claim: "a".parse::<ClaimPath>().expect("path"),
             attribute: "a".to_string(),
         };
 
@@ -1045,7 +1045,7 @@ mod tests {
         };
         let service = service(&realm, manager(), mocks);
         let config = IdpMapperConfig::ClaimToAttribute {
-            claim: ClaimPath::try_from("a").expect("path"),
+            claim: "a".parse::<ClaimPath>().expect("path"),
             attribute: String::new(),
         };
 
@@ -1230,7 +1230,7 @@ mod tests {
         mocks.events = recording();
         let service = service(&realm, manager(), mocks);
         let config = IdpMapperConfig::ClaimToProperty {
-            claim: ClaimPath::try_from("given_name").expect("path"),
+            claim: "given_name".parse::<ClaimPath>().expect("path"),
             property: crate::domain::abyss::identity_provider::mapper::UserProperty::FirstName,
         };
 
@@ -1263,7 +1263,7 @@ mod tests {
             name: "m".to_string(),
             sync_mode,
             config: IdpMapperConfig::ClaimToAttribute {
-                claim: ClaimPath::try_from("office").expect("path"),
+                claim: "office".parse::<ClaimPath>().expect("path"),
                 attribute: "office".to_string(),
             },
         }

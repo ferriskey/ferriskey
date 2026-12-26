@@ -67,6 +67,9 @@ pub enum CoreError {
     #[error("Invalid certificate: {0}")]
     InvalidCertificate(String),
 
+    #[error("A realm holds at most {0} trust anchors")]
+    TrustAnchorLimitReached(u64),
+
     #[error("No SAML attribute mapper is registered under this identifier")]
     SamlAttributeMapperNotFound,
 
@@ -539,6 +542,7 @@ impl CoreError {
             CoreError::InvalidSamlConfig(_) => "invalid_saml_config",
             CoreError::InvalidClientAuthentication(_) => "invalid_client_authentication",
             CoreError::InvalidCertificate(_) => "invalid_certificate",
+            CoreError::TrustAnchorLimitReached(_) => "trust_anchor_limit_reached",
             CoreError::SamlAttributeMapperNotFound => "saml_attribute_mapper_not_found",
             CoreError::InvalidSamlAttributeMapper(_) => "invalid_saml_attribute_mapper",
             CoreError::InvalidClient => "invalid_client",
@@ -760,6 +764,10 @@ mod tests {
             (
                 CoreError::InvalidCertificate(payload.clone()),
                 "invalid_certificate",
+            ),
+            (
+                CoreError::TrustAnchorLimitReached(1),
+                "trust_anchor_limit_reached",
             ),
             (
                 CoreError::SamlAttributeMapperNotFound,
@@ -1146,7 +1154,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 155);
+        assert_eq!(every_variant_with_expected_reason().len(), 156);
     }
 
     #[test]

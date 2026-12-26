@@ -251,7 +251,7 @@ mod tests {
     }
 
     fn path(raw: &str) -> ClaimPath {
-        ClaimPath::try_from(raw).expect("valid path")
+        raw.parse::<ClaimPath>().expect("valid path")
     }
 
     fn contains(claim: &str, value: &str) -> Conditions {

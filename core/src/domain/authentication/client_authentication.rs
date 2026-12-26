@@ -184,9 +184,13 @@ pub fn bound_thumbprint(confirmation: Option<&Confirmation>) -> Option<String> {
 }
 
 pub fn refresh_binding(client: &Client, presented: Option<&Confirmation>) -> RefreshBinding {
-    match client.public_client {
-        true => RefreshBinding::Presented(bound_thumbprint(presented)),
-        false => RefreshBinding::Unchecked,
+    match (
+        client.public_client,
+        client.tls_client_certificate_bound_access_tokens,
+    ) {
+        (false, _) => RefreshBinding::Unchecked,
+        (true, false) => RefreshBinding::Presented(bound_thumbprint(presented)),
+        (true, true) => RefreshBinding::Required(bound_thumbprint(presented)),
     }
 }
 
@@ -194,12 +198,25 @@ pub fn ensure_refresh_binding(
     bound: Option<&str>,
     binding: &RefreshBinding,
 ) -> Result<(), CoreError> {
-    match binding.allows(bound) {
-        true => Ok(()),
-        false => Err(CoreError::InvalidGrant(
+    if binding.names_another_certificate(bound) {
+        return Err(CoreError::InvalidGrant(
             "This refresh token is bound to another certificate.".to_string(),
-        )),
+        ));
     }
+    Ok(())
+}
+
+pub fn ensure_refresh_token_bound(
+    bound: Option<&str>,
+    binding: &RefreshBinding,
+) -> Result<(), CoreError> {
+    if binding.misses_a_certificate(bound) {
+        return Err(CoreError::InvalidGrant(
+            "This refresh token was issued before its client bound its tokens to a certificate."
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn proof_fits(method: TokenEndpointAuthMethod, proof: ClientProof) -> bool {
@@ -231,8 +248,8 @@ pub(crate) mod tests {
 
     use super::{
         ClientAssertion, ClientCredential, ClientGrant, ClientPresentation, ClientProof,
-        Confirmation, authenticate_client, authorize_client, ensure_refresh_binding, prove_secret,
-        refresh_binding, token_binding,
+        Confirmation, authenticate_client, authorize_client, ensure_refresh_binding,
+        ensure_refresh_token_bound, prove_secret, refresh_binding, token_binding,
     };
     use crate::domain::authentication::client_assertion::ports::{
         ClientAssertionVerifier, ClientCertificateVerifier,
@@ -707,6 +724,26 @@ pub(crate) mod tests {
         assert!(
             ensure_refresh_binding(Some(bound), &refresh_binding(&client(false), None)).is_ok()
         );
+    }
+
+    #[test]
+    fn issue_2196_a_public_client_that_binds_its_tokens_needs_a_bound_refresh_token() {
+        let certificate = a_certificate();
+        let presented = Confirmation::of_certificate(&certificate);
+        let bound = certificate.thumbprint().as_str();
+        let binding = |public: bool, binds: bool| {
+            let mut client = client(public);
+            client.tls_client_certificate_bound_access_tokens = binds;
+            refresh_binding(&client, Some(&presented))
+        };
+
+        assert!(matches!(
+            ensure_refresh_token_bound(None, &binding(true, true)),
+            Err(CoreError::InvalidGrant(_))
+        ));
+        assert!(ensure_refresh_token_bound(Some(bound), &binding(true, true)).is_ok());
+        assert!(ensure_refresh_token_bound(None, &binding(true, false)).is_ok());
+        assert!(ensure_refresh_token_bound(None, &binding(false, true)).is_ok());
     }
 
     #[test]

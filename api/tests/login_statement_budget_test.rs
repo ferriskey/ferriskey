@@ -661,9 +661,8 @@ async fn the_account_chooser_cost_does_not_grow_with_the_logins_of_a_device() {
             let server = base.server();
             let (realm, realm_id) = base.create_realm().await;
             sqlx::query(
-                "INSERT INTO realm_settings (id, realm_id, account_chooser_enabled) VALUES ($1, $2, TRUE)",
+                "UPDATE realm_settings SET account_chooser_enabled = TRUE WHERE realm_id = $1",
             )
-            .bind(uuid::Uuid::new_v4())
             .bind(realm_id)
             .execute(&base.pool)
             .await

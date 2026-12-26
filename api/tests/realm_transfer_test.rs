@@ -48,8 +48,16 @@ async fn admin_token(instance: &TestApp, server: &TestServer) -> String {
 }
 
 async fn create_realm(instance: &TestApp, server: &TestServer) -> Realm {
+    create_realm_named(
+        instance,
+        server,
+        format!("acme-{}", Uuid::new_v4().simple()),
+    )
+    .await
+}
+
+async fn create_realm_named(instance: &TestApp, server: &TestServer, name: String) -> Realm {
     let token = admin_token(instance, server).await;
-    let name = format!("acme-{}", Uuid::new_v4().simple());
     let created = server
         .post("/realms")
         .authorization_bearer(&token)
@@ -625,5 +633,61 @@ fn a_realm_named_import_is_still_managed_at_its_own_path() {
             .authorization_bearer(&token)
             .await;
         assert_eq!(deleted.status_code(), 200, "{}", deleted.text());
+    });
+}
+
+async fn management_client(instance: &TestApp, realm: &Realm) -> (Uuid, Vec<Uuid>) {
+    let client_id: Uuid = sqlx::query_scalar(
+        "SELECT c.id FROM clients c JOIN realms r ON r.id = c.realm_id \
+         WHERE r.name = 'master' AND c.client_id = $1",
+    )
+    .bind(format!("{}-realm", realm.name))
+    .fetch_one(&instance.pool)
+    .await
+    .expect("management client");
+    let holders = sqlx::query_scalar(
+        "SELECT ur.user_id FROM user_role ur JOIN roles ro ON ro.id = ur.role_id \
+         WHERE ro.client_id = $1 ORDER BY ur.user_id",
+    )
+    .bind(client_id)
+    .fetch_all(&instance.pool)
+    .await
+    .expect("management role holders");
+    (client_id, holders)
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test realm_transfer_test -- --ignored"]
+fn an_import_whose_realm_name_is_taken_leaves_the_management_client_of_that_realm() {
+    rt().block_on(async {
+        let source = master_instance(SOURCE_RING).await;
+        let target = master_instance(TARGET_RING).await;
+        let source_server = source.server();
+        let target_server = target.server();
+        let name = format!("acme-{}", Uuid::new_v4().simple());
+        let exported = create_realm_named(&source, &source_server, name.clone()).await;
+        let existing = create_realm_named(&target, &target_server, name).await;
+        assert_ne!(exported.id, existing.id);
+        let before = management_client(&target, &existing).await;
+        assert!(!before.1.is_empty(), "the realm creator holds its role");
+
+        let bundle = export(
+            &source_server,
+            &admin_token(&source, &source_server).await,
+            &exported,
+            PASSPHRASE,
+        )
+        .await;
+        let refused = import(
+            &target_server,
+            &admin_token(&target, &target_server).await,
+            bundle,
+            PASSPHRASE,
+        )
+        .await;
+
+        assert_eq!(refused.status_code(), 409, "{}", refused.text());
+        assert_eq!(reason(&refused), "realm_bundle_conflict");
+        assert_eq!(management_client(&target, &existing).await, before);
     });
 }

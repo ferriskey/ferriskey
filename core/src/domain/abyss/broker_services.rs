@@ -2909,7 +2909,7 @@ mod tests {
         assert_eq!(
             merged
                 .claims
-                .get(&ClaimPath::try_from("custom_verified").unwrap()),
+                .get(&"custom_verified".parse::<ClaimPath>().unwrap()),
             None
         );
     }
@@ -3207,7 +3207,7 @@ mod mapper_step_tests {
 
     fn admin_mapper(n: u128, sync_mode: IdpMapperSyncMode) -> IdentityProviderMapper {
         let conditions = Conditions::try_from(vec![ClaimCondition {
-            claim: ClaimPath::try_from("groups").unwrap(),
+            claim: "groups".parse::<ClaimPath>().unwrap(),
             matches: ClaimMatch::Contains("data-admins".to_string()),
         }])
         .unwrap();
@@ -3527,7 +3527,7 @@ mod mapper_step_tests {
         let read = |raw: &str| {
             merged
                 .claims
-                .get(&ClaimPath::try_from(raw).unwrap())
+                .get(&raw.parse::<ClaimPath>().unwrap())
                 .cloned()
         };
         assert_eq!(read("department"), Some(json!("from-userinfo")));
@@ -3551,7 +3551,7 @@ mod mapper_step_tests {
         let merged = complete_email_from_userinfo(token, userinfo);
 
         assert_eq!(
-            merged.claims.get(&ClaimPath::try_from("groups").unwrap()),
+            merged.claims.get(&"groups".parse::<ClaimPath>().unwrap()),
             None
         );
     }
@@ -3565,11 +3565,11 @@ mod mapper_step_tests {
         .unwrap();
 
         assert_eq!(
-            info.claims.get(&ClaimPath::try_from("n.a").unwrap()),
+            info.claims.get(&"n.a".parse::<ClaimPath>().unwrap()),
             Some(&json!(1))
         );
         assert_eq!(
-            info.claims.get(&ClaimPath::try_from("groups").unwrap()),
+            info.claims.get(&"groups".parse::<ClaimPath>().unwrap()),
             Some(&json!(["g"]))
         );
     }
@@ -3974,7 +3974,7 @@ mod mapper_step_tests {
             extracted
                 .info
                 .claims
-                .get(&ClaimPath::try_from(raw).unwrap())
+                .get(&raw.parse::<ClaimPath>().unwrap())
                 .cloned()
         };
         assert_eq!(read("groups"), Some(json!(["data-admins"])));

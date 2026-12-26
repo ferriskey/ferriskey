@@ -14,9 +14,10 @@ const SHORT_NAMES: [(&str, &str); 15] = [
     ("GN", "2.5.4.42"),
     ("DC", "0.9.2342.19200300.100.1.25"),
     ("UID", "0.9.2342.19200300.100.1.1"),
-    ("EMAILADDRESS", "1.2.840.113549.1.9.1"),
-    ("E", "1.2.840.113549.1.9.1"),
+    ("EMAILADDRESS", EMAIL_ADDRESS),
+    ("E", EMAIL_ADDRESS),
 ];
+const EMAIL_ADDRESS: &str = "1.2.840.113549.1.9.1";
 
 const OID_PREFIX: &str = "OID.";
 const ESCAPED_ANYWHERE: [char; 8] = [',', '+', '"', '\\', '<', '>', ';', '='];
@@ -66,10 +67,7 @@ impl AttributeTypeAndValue {
 
     fn compared(&self) -> Option<(&str, String)> {
         match &self.value {
-            AttributeValue::Text(text) => {
-                let words: Vec<&str> = text.split_whitespace().collect();
-                Some((self.oid.as_str(), words.join(" ").to_lowercase()))
-            }
+            AttributeValue::Text(text) => Some((self.oid.as_str(), comparable(&self.oid, text))),
             AttributeValue::Encoded(_) => None,
         }
     }
@@ -146,14 +144,46 @@ impl DistinguishedName {
                 .iter()
                 .zip(&other.relative_names)
                 .all(|(ours, theirs)| {
-                    comparable(ours)
-                        .zip(comparable(theirs))
+                    comparable_attributes(ours)
+                        .zip(comparable_attributes(theirs))
                         .is_some_and(|(ours, theirs)| ours == theirs)
                 })
     }
 }
 
-fn comparable(relative_name: &[AttributeTypeAndValue]) -> Option<Vec<(&str, String)>> {
+/// The named attributes compare without case (RFC 4519), an address as a mailbox
+/// does, and a type this module does not know exactly.
+fn comparable(oid: &str, text: &str) -> String {
+    if oid == EMAIL_ADDRESS {
+        return match text.rsplit_once('@') {
+            Some((local, domain)) => format!("{local}@{}", domain.to_ascii_lowercase()),
+            None => text.to_string(),
+        };
+    }
+    if type_name(oid) == oid {
+        return text.to_string();
+    }
+
+    let words: Vec<&str> = text.split(' ').filter(|word| !word.is_empty()).collect();
+    lowercase(&words.join(" "))
+}
+
+/// A character outside ASCII never becomes an ASCII one: the Kelvin sign is not a
+/// `k`.
+fn lowercase(text: &str) -> String {
+    let mut written = String::with_capacity(text.len());
+    for character in text.chars() {
+        let lower = character.to_lowercase();
+        if !character.is_ascii() && lower.clone().any(|lower| lower.is_ascii()) {
+            written.push(character);
+        } else {
+            written.extend(lower);
+        }
+    }
+    written
+}
+
+fn comparable_attributes(relative_name: &[AttributeTypeAndValue]) -> Option<Vec<(&str, String)>> {
     let mut attributes = relative_name
         .iter()
         .map(AttributeTypeAndValue::compared)
@@ -354,6 +384,38 @@ mod tests {
 
         assert!(name("O=Example Corp").matches(&certified));
         assert!(!name("O=ExampleCorp").matches(&certified));
+    }
+
+    #[test]
+    fn issue_2196_letters_that_only_look_alike_do_not_match() {
+        for (registered, certified) in [
+            ("CN=k", "CN=\u{212a}"),
+            ("CN=i", "CN=\u{130}"),
+            ("CN=billing team", "CN=billing\u{a0}team"),
+            ("CN=billing team", "CN=billing\u{2003}team"),
+        ] {
+            assert!(!name(registered).matches(&name(certified)), "{certified}");
+        }
+        assert!(name("CN=FACTURATION ÉTÉ").matches(&name("CN=facturation été")));
+    }
+
+    #[test]
+    fn issue_2196_an_address_is_compared_as_a_mailbox() {
+        let registered = name("E=bob@example.com,O=Example");
+
+        assert!(registered.matches(&name("emailAddress=bob@EXAMPLE.com,O=example")));
+        assert!(!registered.matches(&name("E=Bob@example.com,O=Example")));
+        assert!(!registered.matches(&name("E=bob@example.org,O=Example")));
+    }
+
+    #[test]
+    fn issue_2196_an_attribute_of_another_type_is_compared_exactly() {
+        let registered = name("1.2.3.4=Serial 7,O=Example");
+
+        assert!(registered.matches(&name("1.2.3.4=Serial 7,O=EXAMPLE")));
+        for other in ["1.2.3.4=serial 7,O=Example", "1.2.3.4=Serial  7,O=Example"] {
+            assert!(!registered.matches(&name(other)), "{other}");
+        }
     }
 
     #[test]

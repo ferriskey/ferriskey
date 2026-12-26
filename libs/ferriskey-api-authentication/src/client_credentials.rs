@@ -55,13 +55,15 @@ pub fn assertion_audiences(issuer: &str, endpoint_path: &str) -> Vec<String> {
 /// HTTP Basic wins over a secret in the body, as before. An assertion cannot
 /// be combined with a secret (RFC 6749 §2.3). Without a `client_id`, an
 /// assertion names its client in `sub` (RFC 7523 §3); the claim is read here
-/// unverified, only to find the client whose keys will verify it.
+/// unverified, only to find the client whose keys will verify it. An empty
+/// `client_secret` counts as none (RFC 6749 §2.3.1).
 pub fn presented_client(
     headers: &HeaderMap,
     params: ClientAuthParams<'_>,
     audiences: impl FnOnce() -> Vec<String>,
 ) -> Result<PresentedClient, ApiError> {
     let basic = try_parse_basic_client_credentials(headers);
+    let secret = params.client_secret.filter(|secret| !secret.is_empty());
 
     let Some(assertion) = params.client_assertion else {
         if params.client_assertion_type.is_some() {
@@ -75,13 +77,13 @@ pub fn presented_client(
             },
             None => PresentedClient {
                 client_id: params.client_id.unwrap_or_default().to_string(),
-                credential: ClientCredential::from_secret(params.client_secret.map(str::to_string)),
+                credential: ClientCredential::from_secret(secret.map(str::to_string)),
                 certificate: None,
             },
         });
     };
 
-    if basic.is_some() || params.client_secret.is_some() {
+    if basic.is_some() || secret.is_some() {
         return Err(invalid_request(
             "Only one client authentication method may be used.",
         ));
@@ -228,6 +230,31 @@ mod tests {
             let error = presented_client(&headers, params, audiences).expect_err("refused");
             assert_eq!(oauth_error(error), "invalid_request");
         }
+    }
+
+    #[test]
+    fn issue_2196_an_empty_secret_counts_as_none() {
+        let jwt = assertion_for("orders-api");
+        let alone = ClientAuthParams {
+            client_id: Some("orders-api"),
+            client_secret: Some(""),
+            ..Default::default()
+        };
+        let with_assertion = ClientAuthParams {
+            client_assertion_type: Some(JWT_BEARER_ASSERTION_TYPE),
+            client_assertion: Some(&jwt),
+            ..alone
+        };
+
+        let presented = presented_client(&HeaderMap::new(), alone, audiences).expect("presented");
+        assert!(matches!(presented.credential, ClientCredential::None));
+
+        let presented =
+            presented_client(&HeaderMap::new(), with_assertion, audiences).expect("presented");
+        assert!(matches!(
+            presented.credential,
+            ClientCredential::Assertion(_)
+        ));
     }
 
     #[test]

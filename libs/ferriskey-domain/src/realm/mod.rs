@@ -265,6 +265,13 @@ pub struct ResourceOwner {
     pub client_id: Uuid,
 }
 
+/// The settings a write replaced and the ones it left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RealmSettingUpdate {
+    pub before: RealmSetting,
+    pub after: RealmSetting,
+}
+
 impl RealmSetting {
     pub fn new(realm_id: RealmId, default_signing_algorithm: Option<String>) -> Self {
         let (now, timestamp) = generate_timestamp();

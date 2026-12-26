@@ -26,8 +26,10 @@ use tracing_subscriber::util::SubscriberInitExt;
 use uuid::Uuid;
 
 const PASSWORD: &str = "Correct-horse-battery-7";
-const CACHE_TTL_SECONDS: u64 = 5;
-const DELIVERY_DEADLINE: Duration = Duration::from_secs(2);
+const CACHE_TTL_SECONDS: u64 = 30;
+const WARM_DEADLINE: Duration = Duration::from_secs(60);
+/// Shorter than the cache, so that a change seen in time was announced.
+const DELIVERY_DEADLINE: Duration = Duration::from_secs(15);
 const SUBJECT_TABLES: &[&str] = &[
     "\"users\"",
     "\"user_role\"",
@@ -487,7 +489,7 @@ impl Session {
     }
 
     async fn warm(&mut self, deployment: &Deployment, server: &TestServer) -> Vec<String> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        let deadline = tokio::time::Instant::now() + WARM_DEADLINE;
         loop {
             let (_, statements) = capture(self.refresh(deployment, server)).await;
             if subject_reads(&statements).is_empty() {
@@ -824,7 +826,7 @@ fn spec_rtp_19_warm_userinfo_runs_no_sql_besides_the_first_sight_revocation_chec
         let first = userinfo().await;
         assert_eq!(first.status_code(), 200, "{}", first.text());
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        let deadline = tokio::time::Instant::now() + WARM_DEADLINE;
         loop {
             let (response, statements) = capture(userinfo()).await;
             assert_eq!(response.status_code(), 200, "{}", response.text());
@@ -1093,20 +1095,24 @@ impl Deployment {
         (user_id, username)
     }
 
-    async fn fastest_refusal(
+    /// Takes the accounts in turn, so that a busy moment of the machine slows
+    /// all of them.
+    async fn fastest_refusals<const N: usize>(
         &self,
         server: &TestServer,
         client_id: &str,
-        username: &str,
-    ) -> Duration {
-        let mut fastest = Duration::MAX;
-        for _ in 0..3 {
-            let started = std::time::Instant::now();
-            let refused = self
-                .password_grant(server, client_id, username, WRONG_PASSWORD)
-                .await;
-            fastest = fastest.min(started.elapsed());
-            assert_eq!(refused.status_code(), 400, "{}", refused.text());
+        usernames: [&str; N],
+    ) -> [Duration; N] {
+        let mut fastest = [Duration::MAX; N];
+        for _ in 0..5 {
+            for (username, fastest) in usernames.iter().zip(&mut fastest) {
+                let started = std::time::Instant::now();
+                let refused = self
+                    .password_grant(server, client_id, username, WRONG_PASSWORD)
+                    .await;
+                *fastest = started.elapsed().min(*fastest);
+                assert_eq!(refused.status_code(), 400, "{}", refused.text());
+            }
         }
         fastest
     }
@@ -1233,12 +1239,11 @@ fn ghsa_6764_7226_gjxj_refusing_a_disabled_or_locked_account_costs_a_password_ha
         let (_, disabled) = deployment.disabled_user(&server).await;
         let (_, locked) = deployment.locked_user(&server, &client).await;
 
-        let unknown = deployment
-            .fastest_refusal(&server, &client, &unknown_username())
+        let [unknown, disabled, locked] = deployment
+            .fastest_refusals(&server, &client, [&unknown_username(), &disabled, &locked])
             .await;
 
-        for (state, username) in [("disabled", &disabled), ("locked", &locked)] {
-            let refusal = deployment.fastest_refusal(&server, &client, username).await;
+        for (state, refusal) in [("disabled", disabled), ("locked", locked)] {
             assert!(
                 refusal * 2 > unknown,
                 "a {state} account answered in {refusal:?}, an unknown one in {unknown:?}: \

@@ -33,14 +33,21 @@ pub struct RefreshTokenSuccessor {
 pub enum RefreshBinding {
     Unchecked,
     Presented(Option<String>),
+    Required(Option<String>),
 }
 
 impl RefreshBinding {
-    pub fn allows(&self, bound: Option<&str>) -> bool {
+    pub fn names_another_certificate(&self, bound: Option<&str>) -> bool {
         match (self, bound) {
-            (Self::Unchecked, _) | (_, None) => true,
-            (Self::Presented(presented), Some(bound)) => presented.as_deref() == Some(bound),
+            (Self::Unchecked, _) | (_, None) => false,
+            (Self::Presented(presented) | Self::Required(presented), Some(bound)) => {
+                presented.as_deref() != Some(bound)
+            }
         }
+    }
+
+    pub fn misses_a_certificate(&self, bound: Option<&str>) -> bool {
+        matches!(self, Self::Required(_)) && bound.is_none()
     }
 }
 
@@ -90,21 +97,6 @@ pub trait RefreshTokenRepository: Send + Sync {
         client_id: Option<String>,
         scope: Option<String>,
         certificate_thumbprint: Option<String>,
-    ) -> impl Future<Output = Result<RefreshToken, SecurityError>> + Send;
-
-    /// Create a new refresh token that belongs to an existing token family.
-    #[allow(clippy::too_many_arguments)]
-    fn create_in_family(
-        &self,
-        jti: Uuid,
-        user_id: Uuid,
-        family_id: Uuid,
-        expires_at: Option<DateTime<Utc>>,
-        session_id: Option<Uuid>,
-        resource: Option<String>,
-        token_hash: Option<RefreshTokenHash>,
-        client_id: Option<String>,
-        scope: Option<String>,
     ) -> impl Future<Output = Result<RefreshToken, SecurityError>> + Send;
 
     fn get_by_jti(

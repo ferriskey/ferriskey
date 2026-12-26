@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use chrono::{DateTime, Duration, Utc};
 use der::asn1::{Any, AnyRef, BitStringRef, ObjectIdentifier, OctetString};
 use der::{Decode, Encode, Sequence, Tag};
+use rand::RngExt;
 use rustls_pki_types::{CertificateDer, SubjectPublicKeyInfoDer, UnixTime};
 use sha1::{Digest, Sha1};
 use tracing::warn;
@@ -11,6 +12,7 @@ use webpki::{
     ALL_VERIFICATION_ALGS, EndEntityCert, KeyUsage, RawPublicKeyEntity, anchor_from_trusted_cert,
 };
 use x509_cert::Certificate;
+use x509_cert::ext::Extension;
 use x509_cert::spki::AlgorithmIdentifierOwned;
 use x509_ocsp::{
     CertId, CertStatus, OcspGeneralizedTime, OcspRequest, OcspResponse, OcspResponseStatus,
@@ -25,10 +27,15 @@ pub(crate) const MAX_OCSP_BYTES: usize = 64 * 1024;
 
 const SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
 const BASIC_RESPONSE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1.1");
+const NONCE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1.2");
+const NONCE_BYTES: usize = 32;
 const EKU_OCSP_SIGNING: &[u8] = &[43, 6, 1, 5, 5, 7, 3, 9];
 const CACHED_FOR_AT_MOST_MINUTES: i64 = 60;
 const CACHED_WITHOUT_NEXT_UPDATE_MINUTES: i64 = 5;
 const ACCEPTED_AGE_WITHOUT_NEXT_UPDATE_MINUTES: i64 = 60;
+const CACHED_PAST_NEXT_UPDATE_MINUTES: i64 = 1;
+/// The longest an answer lives under the baseline requirements of the CA/Browser Forum.
+const ACCEPTED_AGE_DAYS: i64 = 10;
 const MAX_CACHED_VERDICTS: usize = 10_000;
 
 #[derive(Sequence)]
@@ -49,12 +56,14 @@ pub(crate) struct Verdict {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Asked {
     responder: String,
-    request: Vec<u8>,
+    certificate: Vec<u8>,
 }
 
 pub(crate) struct OcspQuery {
     cert_id: CertId,
+    certificate: Vec<u8>,
     request: Vec<u8>,
+    nonce: OctetString,
     issuer_key: Vec<u8>,
 }
 
@@ -77,6 +86,8 @@ impl OcspQuery {
             issuer_key_hash: OctetString::new(Sha1::digest(issuer_key).to_vec()).ok()?,
             serial_number: certificate.serial_number,
         };
+        let nonce = rand::rng().random::<[u8; NONCE_BYTES]>();
+        let nonce = OctetString::new(OctetString::new(nonce).ok()?.to_der().ok()?).ok()?;
         let request = OcspRequest {
             tbs_request: TbsRequest {
                 version: Version::V1,
@@ -85,7 +96,11 @@ impl OcspQuery {
                     req_cert: cert_id.clone(),
                     single_request_extensions: None,
                 }],
-                request_extensions: None,
+                request_extensions: Some(vec![Extension {
+                    extn_id: NONCE,
+                    critical: false,
+                    extn_value: nonce.clone(),
+                }]),
             },
             optional_signature: None,
         }
@@ -93,14 +108,25 @@ impl OcspQuery {
         .ok()?;
 
         Some(Self {
+            certificate: cert_id.to_der().ok()?,
             cert_id,
             request,
+            nonce,
             issuer_key: issuer.subject_public_key_info.to_der().ok()?,
         })
     }
 
     pub(crate) fn request(&self) -> &[u8] {
         &self.request
+    }
+
+    /// An answer signed in advance carries no nonce, and most responders sign in advance.
+    fn is_answered_by(&self, data: &ResponseData) -> bool {
+        data.response_extensions
+            .iter()
+            .flatten()
+            .filter(|extension| extension.extn_id == NONCE)
+            .all(|extension| extension.extn_value == self.nonce)
     }
 
     fn names(&self, answered: &CertId) -> bool {
@@ -190,7 +216,8 @@ fn signed_by_the_issuer_or_its_delegate(
 fn verdict(answer: &SingleResponse, at: DateTime<Utc>) -> Option<Verdict> {
     let skew = Duration::minutes(CLOCK_SKEW_MINUTES);
     let this_update = instant(&answer.this_update)?;
-    if this_update > at + skew {
+    let too_old_at = this_update + Duration::days(ACCEPTED_AGE_DAYS);
+    if this_update > at + skew || at >= too_old_at {
         return None;
     }
 
@@ -200,7 +227,12 @@ fn verdict(answer: &SingleResponse, at: DateTime<Utc>) -> Option<Verdict> {
             if at >= next_update + skew {
                 return None;
             }
-            next_update.min(at + Duration::minutes(CACHED_FOR_AT_MOST_MINUTES))
+            let kept_until = match at < next_update {
+                true => next_update.min(at + Duration::minutes(CACHED_FOR_AT_MOST_MINUTES)),
+                false => (next_update + skew)
+                    .min(at + Duration::minutes(CACHED_PAST_NEXT_UPDATE_MINUTES)),
+            };
+            kept_until.min(too_old_at)
         }
         None => {
             if this_update < at - Duration::minutes(ACCEPTED_AGE_WITHOUT_NEXT_UPDATE_MINUTES) {
@@ -246,6 +278,9 @@ pub(crate) fn read_response(
     }
 
     let data = ResponseData::from_der(&signed_data).ok()?;
+    if !query.is_answered_by(&data) {
+        return None;
+    }
     let answer = data
         .responses
         .iter()
@@ -330,7 +365,7 @@ impl OcspCache {
         };
         let asked = Asked {
             responder: url.to_string(),
-            request: query.request().to_vec(),
+            certificate: query.certificate.clone(),
         };
         if let Some(status) = self.known(&asked, clock.now()) {
             return status;

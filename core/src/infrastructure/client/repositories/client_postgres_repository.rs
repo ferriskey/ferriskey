@@ -530,9 +530,14 @@ impl ClientRepository for PostgresClientRepository {
             .map_err(|_| CoreError::InternalServerError)?
             .ok_or(CoreError::NotFound)?;
 
-        if data.touches_authentication() {
+        let touches_binding =
+            data.client_id.is_some() || data.tls_client_certificate_bound_access_tokens.is_some();
+        if data.touches_authentication() || touches_binding {
             let stored = Self::metadata_of(client.clone());
-            data.merged_auth(&stored).validate(stored.public_client)?;
+            if data.touches_authentication() {
+                data.merged_auth(&stored).validate(stored.public_client)?;
+            }
+            data.keeps_browser_client_unbound(&stored)?;
         }
 
         let mut client: ActiveModel = client.into();
@@ -1134,6 +1139,56 @@ mod sealed_secret_tests {
             auth: ClientAuthSettings::default_for(false),
             tls_client_certificate_bound_access_tokens: false,
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_client_bound_since_it_was_read_cannot_be_renamed_into_the_console() {
+        let schema = migrated_schema("client_browser_binding_test").await;
+        let realm_id = schema.realm.id();
+        let repository = PostgresClientRepository::new(schema.db);
+
+        let created = repository
+            .create_client(confidential(realm_id, "app", "client-secret"))
+            .await
+            .expect("create the client");
+        let read_unbound = repository
+            .get_by_id(realm_id, created.id)
+            .await
+            .expect("read the client")
+            .in_realm(&schema.realm)
+            .expect("the client is in the realm");
+
+        repository
+            .update_client(
+                &read_unbound,
+                UpdateClientRequest {
+                    tls_client_certificate_bound_access_tokens: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("bind the client");
+        let refused = repository
+            .update_client(
+                &read_unbound,
+                UpdateClientRequest {
+                    client_id: Some("security-admin-console".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(refused, Err(CoreError::InvalidClientAuthentication(_))),
+            "{refused:?}"
+        );
+        let stored = repository
+            .get_by_id(realm_id, created.id)
+            .await
+            .expect("read the client")
+            .across_realms();
+        assert_eq!(stored.client_id, "app");
     }
 
     #[tokio::test]

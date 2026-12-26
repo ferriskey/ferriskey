@@ -9,7 +9,9 @@ use super::state::TokenState;
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::locale::SupportedLocales;
 use crate::domain::common::pagination::{Page, PageRequest};
-use crate::domain::realm::entities::{Realm, RealmFilter, RealmId, RealmSetting, RealmSortField};
+use crate::domain::realm::entities::{
+    Realm, RealmFilter, RealmId, RealmSetting, RealmSettingUpdate, RealmSortField,
+};
 use crate::domain::realm::ports::RealmRepository;
 
 #[derive(Debug, Clone)]
@@ -124,7 +126,7 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
-    ) -> Result<RealmSetting, CoreError> {
+    ) -> Result<RealmSettingUpdate, CoreError> {
         let updated = self
             .inner
             .update_realm_setting(
@@ -266,7 +268,11 @@ mod tests {
              _,
              _| {
                 let settings = RealmSetting::new(realm_id, None);
-                Box::pin(async move { Ok(settings) })
+                let update = RealmSettingUpdate {
+                    before: settings.clone(),
+                    after: settings,
+                };
+                Box::pin(async move { Ok(update) })
             },
         );
         let repository = InvalidatingRealmRepository::new(inner, state.clone());

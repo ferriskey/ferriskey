@@ -78,12 +78,26 @@ fn refresh_grant(
     ])
 }
 
-async fn stop_binding(server: &TestServer, app: &TestApp, client: &CreatedClient) {
+async fn unbound_public_client(server: &TestServer, app: &TestApp) -> CreatedClient {
+    create_client(
+        server,
+        app,
+        json!({
+            "public_client": true,
+            "client_type": "public",
+            "service_account_enabled": false,
+            "direct_access_grants_enabled": true,
+        }),
+    )
+    .await
+}
+
+async fn set_binding(server: &TestServer, app: &TestApp, client: &CreatedClient, bound: bool) {
     let token = app.admin_token(server).await;
     let response = server
         .patch(&app.path(&format!("/clients/{}", client.id)))
         .add_header("Authorization", format!("Bearer {token}"))
-        .json(&json!({ BOUND: false }))
+        .json(&json!({ BOUND: bound }))
         .await;
 
     assert_eq!(response.status_code(), 200, "{}", response.text());
@@ -594,51 +608,71 @@ fn spec_2132_5_a_public_client_refreshes_only_with_the_certificate_of_its_refres
 
 #[test]
 #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_bound_tokens_test -- --ignored"]
-fn replaying_a_refresh_token_issued_before_binding_revokes_its_family() {
+fn issue_2196_a_refresh_token_issued_before_binding_is_refused_once_tokens_are_bound() {
     rt().block_on(async {
         for app in [mtls_app(), mtls_opaque_app()] {
             let server = through_the_proxy(app);
             let user = app.user(&server, PASSWORD).await;
-            let client = create_client(
-                &server,
-                app,
-                json!({
-                    "public_client": true,
-                    "client_type": "public",
-                    "service_account_enabled": false,
-                    "direct_access_grants_enabled": true,
-                }),
-            )
-            .await;
+            let client = unbound_public_client(&server, app).await;
             let issued = tokens(password_grant(&server, app, &client, &user).await);
-            let issued_unbound = issued["refresh_token"].as_str().expect("refresh token");
-            let admin = app.admin_token(&server).await;
-            let bound = server
-                .patch(&app.path(&format!("/clients/{}", client.id)))
-                .add_header("Authorization", format!("Bearer {admin}"))
-                .json(&json!({ BOUND: true }))
-                .await;
-            assert_eq!(bound.status_code(), 200, "{}", bound.text());
-            let taken_with = TestCertificate::self_signed();
-            let owner = TestCertificate::self_signed();
+            let unbound = issued["refresh_token"].as_str().expect("refresh token");
+            set_binding(&server, app, &client, true).await;
+            let certificate = TestCertificate::self_signed();
 
-            let taken = tokens(
+            let refused =
+                presenting(refresh_grant(&server, app, &client, unbound), &certificate).await;
+
+            assert_eq!(refused.status_code(), 400, "{}", refused.text());
+            assert_eq!(error_of(&refused), "invalid_grant", "{}", refused.text());
+            let signed_in_again = tokens(
+                presenting(password_grant(&server, app, &client, &user), &certificate).await,
+            );
+            let refreshed = tokens(
                 presenting(
-                    refresh_grant(&server, app, &client, issued_unbound),
-                    &taken_with,
+                    refresh_grant(
+                        &server,
+                        app,
+                        &client,
+                        signed_in_again["refresh_token"]
+                            .as_str()
+                            .expect("refresh token"),
+                    ),
+                    &certificate,
                 )
                 .await,
             );
-            let replayed =
-                presenting(refresh_grant(&server, app, &client, issued_unbound), &owner).await;
-            let successor = presenting(
-                refresh_grant(
-                    &server,
-                    app,
-                    &client,
-                    taken["refresh_token"].as_str().expect("refresh token"),
-                ),
-                &taken_with,
+            assert_eq!(
+                bound_thumbprint(refreshed["access_token"].as_str().expect("token")),
+                certificate.thumbprint()
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_bound_tokens_test -- --ignored"]
+fn replaying_a_refresh_token_used_before_binding_revokes_its_family() {
+    rt().block_on(async {
+        for app in [mtls_app(), mtls_opaque_app()] {
+            let server = through_the_proxy(app);
+            let user = app.user(&server, PASSWORD).await;
+            let client = unbound_public_client(&server, app).await;
+            let issued = tokens(password_grant(&server, app, &client, &user).await);
+            let used = issued["refresh_token"].as_str().expect("refresh token");
+            let successor = tokens(refresh_grant(&server, app, &client, used).await);
+            set_binding(&server, app, &client, true).await;
+
+            let replayed = presenting(
+                refresh_grant(&server, app, &client, used),
+                &TestCertificate::self_signed(),
+            )
+            .await;
+            set_binding(&server, app, &client, false).await;
+            let after = refresh_grant(
+                &server,
+                app,
+                &client,
+                successor["refresh_token"].as_str().expect("refresh token"),
             )
             .await;
 
@@ -649,10 +683,10 @@ fn replaying_a_refresh_token_issued_before_binding_revokes_its_family() {
                 replayed.text()
             );
             assert!(
-                successor.status_code().is_client_error(),
+                after.status_code().is_client_error(),
                 "the family is revoked: {} {}",
-                successor.status_code(),
-                successor.text()
+                after.status_code(),
+                after.text()
             );
         }
     });
@@ -672,7 +706,7 @@ fn a_refresh_token_stays_bound_once_its_client_stops_binding_tokens() {
                 presenting(password_grant(&server, app, &client, &user), &certificate).await,
             );
             let refresh_token = issued["refresh_token"].as_str().expect("refresh token");
-            stop_binding(&server, app, &client).await;
+            set_binding(&server, app, &client, false).await;
 
             let without = refresh_grant(&server, app, &client, refresh_token).await;
             let with_another =
@@ -731,5 +765,79 @@ fn spec_2132_6_metadata_and_the_client_api_follow_certificate_handling() {
             "{}",
             refused.text()
         );
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test mtls_bound_tokens_test -- --ignored"]
+fn the_browser_system_clients_refuse_bound_tokens() {
+    rt().block_on(async {
+        let app = mtls_app();
+        let server = through_the_proxy(app);
+        let token = app.admin_token(&server).await;
+
+        for client_id in ["security-admin-console", "ferriskey-account"] {
+            let id = create_client(
+                &server,
+                app,
+                json!({
+                    "client_id": client_id,
+                    "public_client": true,
+                    "client_type": "public",
+                    "service_account_enabled": false,
+                    "oauth_device_code_grant_enabled": false,
+                }),
+            )
+            .await
+            .id;
+
+            let refused = server
+                .patch(&app.path(&format!("/clients/{id}")))
+                .add_header("Authorization", format!("Bearer {token}"))
+                .json(&json!({ BOUND: true }))
+                .await;
+            assert_eq!(
+                refused.status_code(),
+                400,
+                "{client_id}: {}",
+                refused.text()
+            );
+
+            let stored: bool = sqlx::query_scalar(
+                "SELECT tls_client_certificate_bound_access_tokens FROM clients WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&app.pool)
+            .await
+            .expect("read the client");
+            assert!(!stored, "{client_id} must stay unbound");
+
+            let renamed = server
+                .patch(&app.path(&format!("/clients/{id}")))
+                .add_header("Authorization", format!("Bearer {token}"))
+                .json(&json!({ "client_id": format!("{client_id}-old") }))
+                .await;
+            assert_eq!(renamed.status_code(), 200, "{}", renamed.text());
+
+            let (_, created_bound) = create_client_response(
+                &server,
+                app,
+                json!({
+                    "client_id": client_id,
+                    "public_client": true,
+                    "client_type": "public",
+                    "service_account_enabled": false,
+                    "oauth_device_code_grant_enabled": false,
+                    BOUND: true,
+                }),
+            )
+            .await;
+            assert_eq!(
+                created_bound.status_code(),
+                400,
+                "{client_id}: {}",
+                created_bound.text()
+            );
+        }
     });
 }

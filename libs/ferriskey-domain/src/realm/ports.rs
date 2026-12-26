@@ -6,8 +6,8 @@ use crate::common::app_errors::CoreError;
 use crate::common::locale::SupportedLocales;
 use crate::common::pagination::{Page, PageRequest};
 use crate::realm::{
-    LoginAliases, Realm, RealmFilter, RealmId, RealmSetting, RealmSortField, ResourceOwner,
-    SmtpConfig,
+    LoginAliases, Realm, RealmFilter, RealmId, RealmSetting, RealmSettingUpdate, RealmSortField,
+    ResourceOwner, SmtpConfig,
 };
 
 pub trait RealmPolicy: Send + Sync {
@@ -116,7 +116,7 @@ pub trait RealmRepository: Send + Sync {
         require_client_certificate_authentication: Option<bool>,
         require_certificate_bound_access_tokens: Option<bool>,
         acr_loa_map: Option<AcrLoaMap>,
-    ) -> impl Future<Output = Result<RealmSetting, CoreError>> + Send;
+    ) -> impl Future<Output = Result<RealmSettingUpdate, CoreError>> + Send;
 
     fn get_realm_settings(
         &self,

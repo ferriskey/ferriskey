@@ -2,8 +2,8 @@ pub use ferriskey_domain::realm::scope::{
     RealmOwned, RealmScope, Scoped, Unscoped, UnscopedOption,
 };
 pub use ferriskey_domain::realm::{
-    LoginAlias, LoginAliases, Realm, RealmFilter, RealmId, RealmSetting, RealmSortField,
-    ResourceOwner, SmtpConfig, SmtpEncryption,
+    LoginAlias, LoginAliases, Realm, RealmFilter, RealmId, RealmSetting, RealmSettingUpdate,
+    RealmSortField, ResourceOwner, SmtpConfig, SmtpEncryption,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;

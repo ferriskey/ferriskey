@@ -8,6 +8,9 @@ use crate::auth::Identity;
 use crate::common::app_errors::CoreError;
 use crate::realm::RealmId;
 
+pub const MAX_TRUST_ANCHORS_PER_REALM: u64 = 50;
+pub const MAX_REVOCATION_URL_LENGTH: usize = 2048;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustAnchor {
     pub id: Uuid,
@@ -43,14 +46,67 @@ pub enum InvalidRevocationSettings {
     CrlUrl,
     #[error("ocsp_url must be an http(s) url without credentials")]
     OcspUrl,
+    #[error("a revocation url must be at most {MAX_REVOCATION_URL_LENGTH} characters")]
+    UrlTooLong,
+}
+
+/// What an update says about the revocation settings: `None` keeps the current
+/// value, `Some(None)` removes the address.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RevocationChange {
+    pub crl_url: Option<Option<String>>,
+    pub ocsp_url: Option<Option<String>>,
+    pub unknown_status: Option<UnknownRevocationStatus>,
+}
+
+impl RevocationChange {
+    pub fn applied_to(self, current: RevocationSettings) -> RevocationSettings {
+        RevocationSettings {
+            crl_url: self.crl_url.unwrap_or(current.crl_url),
+            ocsp_url: self.ocsp_url.unwrap_or(current.ocsp_url),
+            unknown_status: self.unknown_status.unwrap_or(current.unknown_status),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustAnchorChange {
+    pub realm_id: RealmId,
+    pub id: Uuid,
+    pub name: String,
+    pub revocation: RevocationChange,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// An address without its query string, where a key or a token may be.
+pub fn without_query(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
 }
 
 impl RevocationSettings {
+    pub fn without_queries(&self) -> Self {
+        let without_query =
+            |url: &Option<String>| url.as_deref().map(|url| without_query(url).to_string());
+
+        Self {
+            crl_url: without_query(&self.crl_url),
+            ocsp_url: without_query(&self.ocsp_url),
+            unknown_status: self.unknown_status,
+        }
+    }
+
     pub fn is_checked(&self) -> bool {
         self.crl_url.is_some() || self.ocsp_url.is_some()
     }
 
     pub fn validate(&self) -> Result<(), InvalidRevocationSettings> {
+        if [&self.crl_url, &self.ocsp_url]
+            .into_iter()
+            .flatten()
+            .any(|url| url.chars().count() > MAX_REVOCATION_URL_LENGTH)
+        {
+            return Err(InvalidRevocationSettings::UrlTooLong);
+        }
         if self.crl_url.as_deref().is_some_and(|url| !is_http_url(url)) {
             return Err(InvalidRevocationSettings::CrlUrl);
         }
@@ -86,7 +142,7 @@ pub struct CreateTrustAnchorInput {
 pub struct UpdateTrustAnchorInput {
     pub reference: TrustAnchorReference,
     pub name: String,
-    pub revocation: RevocationSettings,
+    pub revocation: RevocationChange,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +153,13 @@ pub struct TrustAnchorReference {
 
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait TrustAnchorRepository: Send + Sync {
-    fn create(&self, anchor: &TrustAnchor) -> impl Future<Output = Result<(), CoreError>> + Send;
+    /// Fails with [`CoreError::TrustAnchorLimitReached`] when the realm already
+    /// holds `limit` anchors, however many are created at the same time.
+    fn create(
+        &self,
+        anchor: &TrustAnchor,
+        limit: u64,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
     fn list(
         &self,
@@ -116,7 +178,12 @@ pub trait TrustAnchorRepository: Send + Sync {
         id: Uuid,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
-    fn update(&self, anchor: &TrustAnchor) -> impl Future<Output = Result<(), CoreError>> + Send;
+    /// Writes what `change` names and nothing else, so that two updates at the
+    /// same time cannot undo each other. Gives the anchor as it is stored.
+    fn update(
+        &self,
+        change: TrustAnchorChange,
+    ) -> impl Future<Output = Result<TrustAnchor, CoreError>> + Send;
 }
 
 pub trait TrustAnchorService: Send + Sync {
@@ -198,6 +265,27 @@ mod tests {
             RevocationSettings::default().unknown_status,
             UnknownRevocationStatus::Refuse
         );
+    }
+
+    #[test]
+    fn a_source_has_a_bounded_length() {
+        let url_of = |length: usize| {
+            let start = "http://pki.example/";
+            format!("{start}{}", "a".repeat(length - start.len()))
+        };
+        let longest = url_of(MAX_REVOCATION_URL_LENGTH);
+        let too_long = url_of(MAX_REVOCATION_URL_LENGTH + 1);
+
+        assert_eq!(settings(Some(&longest), Some(&longest)).validate(), Ok(()));
+        for too_long in [
+            settings(Some(&too_long), None),
+            settings(None, Some(&too_long)),
+        ] {
+            assert_eq!(
+                too_long.validate(),
+                Err(InvalidRevocationSettings::UrlTooLong)
+            );
+        }
     }
 
     #[test]

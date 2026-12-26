@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::str::FromStr;
 use uuid::Uuid;
 
 use super::claims::{ClaimCondition, ClaimMatch, ClaimPath, Conditions};
@@ -22,10 +23,10 @@ impl IdpMapperSyncMode {
     }
 }
 
-impl TryFrom<&str> for IdpMapperSyncMode {
-    type Error = IdpMapperError;
+impl FromStr for IdpMapperSyncMode {
+    type Err = IdpMapperError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "import" => Ok(Self::Import),
             "force" => Ok(Self::Force),
@@ -51,10 +52,10 @@ impl UserProperty {
     }
 }
 
-impl TryFrom<&str> for UserProperty {
-    type Error = IdpMapperError;
+impl FromStr for UserProperty {
+    type Err = IdpMapperError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "firstname" => Ok(Self::FirstName),
             "lastname" => Ok(Self::LastName),
@@ -149,7 +150,7 @@ fn conditions(wire: Vec<ConditionWire>) -> Result<Conditions, IdpMapperError> {
     wire.into_iter()
         .map(|condition| {
             Ok(ClaimCondition {
-                claim: ClaimPath::try_from(condition.claim.as_str())?,
+                claim: condition.claim.parse::<ClaimPath>()?,
                 matches: ClaimMatch::from_parts(&condition.kind, &condition.value)?,
             })
         })
@@ -239,7 +240,7 @@ impl IdpMapperConfig {
                 let wire: ClaimToAttributeWire = parse(config)?;
                 validate_attribute_name(&wire.attribute)?;
                 Ok(Self::ClaimToAttribute {
-                    claim: ClaimPath::try_from(wire.claim.as_str())?,
+                    claim: wire.claim.parse::<ClaimPath>()?,
                     attribute: wire.attribute,
                 })
             }
@@ -254,8 +255,8 @@ impl IdpMapperConfig {
             "claim-to-property" => {
                 let wire: ClaimToPropertyWire = parse(config)?;
                 Ok(Self::ClaimToProperty {
-                    claim: ClaimPath::try_from(wire.claim.as_str())?,
-                    property: UserProperty::try_from(wire.property.as_str())?,
+                    claim: wire.claim.parse::<ClaimPath>()?,
+                    property: wire.property.parse::<UserProperty>()?,
                 })
             }
             _ => Err(IdpMapperError::UnknownType),
@@ -434,7 +435,7 @@ mod tests {
     }
 
     fn path(raw: &str) -> ClaimPath {
-        ClaimPath::try_from(raw).expect("path")
+        raw.parse::<ClaimPath>().expect("path")
     }
 
     fn one_condition(claim: &str, value: &str) -> Conditions {
@@ -499,14 +500,14 @@ mod tests {
     #[test]
     fn sync_mode_wire_values() {
         assert_eq!(
-            IdpMapperSyncMode::try_from("import"),
+            "import".parse::<IdpMapperSyncMode>(),
             Ok(IdpMapperSyncMode::Import)
         );
         assert_eq!(
-            IdpMapperSyncMode::try_from("force"),
+            "force".parse::<IdpMapperSyncMode>(),
             Ok(IdpMapperSyncMode::Force)
         );
-        assert!(IdpMapperSyncMode::try_from("x").is_err());
+        assert!("x".parse::<IdpMapperSyncMode>().is_err());
         assert_eq!(IdpMapperSyncMode::Force.as_str(), "force");
     }
 }
