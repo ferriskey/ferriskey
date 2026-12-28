@@ -8,7 +8,7 @@ import { useNavigate, useParams } from 'react-router'
 import type { IUser, OrganizationClaim } from '@/contracts/states.interface'
 import { translate } from '@/lib/i18n'
 import { realmFromIssuer } from '@/lib/session-realm'
-import { authRefreshController } from './auth-refresh-controller'
+import { authRefreshController, refreshEndsSession } from './auth-refresh-controller'
 
 type JwtPayload = {
   exp?: number
@@ -239,12 +239,9 @@ export function useAuth() {
         )
       })
       .catch((error: unknown) => {
-        const message =
-          error instanceof Error && error.message !== 'refresh temporarily blocked'
-            ? translate('common:session.expired')
-            : undefined
-
-        clearAuthState(Boolean(message), message)
+        if (refreshEndsSession(error)) {
+          clearAuthState(true, translate('common:session.expired'))
+        }
       })
   }, [
     clearAuthState,
