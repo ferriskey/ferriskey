@@ -1,4 +1,4 @@
-FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS chef
+FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS chef
 
 WORKDIR /usr/local/src/ferriskey
 
@@ -44,7 +44,7 @@ EXPOSE 80
 ENTRYPOINT ["ferriskey-api"]
 
 # ── Frontend build ────────────────────────────────────────────────────────────
-FROM node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392 AS webapp-build
+FROM node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f AS webapp-build
 
 WORKDIR /usr/local/src/ferriskey
 
