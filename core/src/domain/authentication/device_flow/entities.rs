@@ -124,7 +124,6 @@ impl Display for DeviceAuthStatus {
 /// endpoint and polled by the device until the user approves or denies it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceAuthSession {
-    pub id: Uuid,
     pub realm_id: RealmId,
     pub client_id: Uuid,
     /// Opaque code the device polls with (RFC 8628 `device_code`).
@@ -173,10 +172,17 @@ fn hash_device_code(device_code: &Uuid) -> String {
     hex::encode(Sha256::digest(device_code.as_bytes()))
 }
 
+fn session_reference(device_code: &Uuid) -> Uuid {
+    let digest = Sha256::digest(device_code.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
+}
+
 impl DeviceFlowEventPayload {
     pub fn new(session: &DeviceAuthSession) -> Self {
         Self {
-            session_id: session.id,
+            session_id: session_reference(&session.device_code),
             realm_id: session.realm_id.into(),
             client_id: session.client_id,
             status: session.status,
@@ -191,7 +197,6 @@ impl DeviceAuthSession {
         let now = Utc::now();
 
         Self {
-            id: generate_uuid_v7(),
             realm_id: config.realm_id,
             client_id: config.client_id,
             device_code: generate_uuid_v7(),
@@ -231,7 +236,15 @@ mod tests {
         let session = test_session();
         let payload = DeviceFlowEventPayload::new(&session);
 
-        assert_eq!(payload.session_id, session.id);
+        assert_ne!(payload.session_id, session.device_code);
+        assert_eq!(
+            payload.session_id,
+            DeviceFlowEventPayload::new(&session).session_id
+        );
+        assert_ne!(
+            payload.session_id,
+            DeviceFlowEventPayload::new(&test_session()).session_id
+        );
         assert_eq!(payload.realm_id, Uuid::from(session.realm_id));
         assert_eq!(payload.client_id, session.client_id);
         assert_eq!(payload.status, session.status);

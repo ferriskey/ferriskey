@@ -23,9 +23,6 @@ impl From<DasModel> for DeviceAuthSession {
         let last_polled_at: Option<DateTime<Utc>> = model.last_polled_at.map(Into::into);
 
         DeviceAuthSession {
-            // The schema uses `device_code` as the primary key; there is no
-            // separate `id` column, so the two coincide once persisted.
-            id: model.device_code,
             realm_id: model.realm_id.into(),
             client_id: model.client_id,
             device_code: model.device_code,
