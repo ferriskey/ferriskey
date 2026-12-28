@@ -1,12 +1,18 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use ferriskey_domain::common::app_errors::CoreError;
 use ferriskey_domain::realm::RealmId;
 
+use crate::identity_provider::entities::IdentityProvider;
+
 pub const DEFAULT_EMAIL_VERIFIED_CLAIM: &str = "email_verified";
 const EMAIL_VERIFIED_CLAIM_CONFIG_KEY: &str = "email_verified_claim";
 const MAX_EMAIL_VERIFIED_CLAIM_LEN: usize = 255;
+const CONFIG_KEYS_WITHOUT_TRUST: [&str; 4] =
+    ["client_secret", "scopes", "default_scopes", "use_pkce"];
 
 pub fn validate_email_verified_claim(claim: &str) -> Result<(), CoreError> {
     if claim.is_empty() {
@@ -218,6 +224,40 @@ impl UpdateIdentityProviderRequest {
             None => Ok(None),
         }
     }
+
+    pub fn changes_upstream_trust(&self, stored: &IdentityProvider) -> Result<bool, CoreError> {
+        if self.trust_email == Some(true) && !stored.trust_email {
+            return Ok(true);
+        }
+
+        let mut stored_config = match &stored.config.extra {
+            JsonValue::Object(extra) => extra.clone(),
+            _ => serde_json::Map::new(),
+        };
+        if let Some(client_id) = &stored.config.client_id {
+            stored_config.insert(
+                "client_id".to_string(),
+                JsonValue::String(client_id.clone()),
+            );
+        }
+        let stored_config = JsonValue::Object(stored_config);
+
+        Ok(self
+            .resolve_config(&stored_config)?
+            .is_some_and(|resolved| trust_settings(&resolved) != trust_settings(&stored_config)))
+    }
+}
+
+fn trust_settings(config: &JsonValue) -> BTreeMap<&str, &JsonValue> {
+    config
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, value)| {
+            !value.is_null() && !CONFIG_KEYS_WITHOUT_TRUST.contains(&key.as_str())
+        })
+        .map(|(key, value)| (key.as_str(), value))
+        .collect()
 }
 
 #[cfg(test)]

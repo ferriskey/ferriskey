@@ -12,6 +12,7 @@ import PageProviderDetail from '../ui/page-provider-detail'
 import ProviderMappersTabFeature from './provider-mappers-tab-feature'
 import { useCrumbLabel } from '@/components/shell/crumb-store'
 import { useIdentityProvidersBase } from '@/hooks/use-section-base'
+import { apiErrorMessage } from '@/lib/api-error'
 import {
   buildProviderUpdateBody,
   countProviderChanges,
@@ -94,7 +95,7 @@ export default function PageProviderDetailFeature() {
           setDraft({ ...values, clientSecret: '' })
           toast.success(t('detail.update_success'))
         },
-        onError: () => toast.error(t('detail.update_error')),
+        onError: (error) => toast.error(apiErrorMessage(error, t('detail.update_error'))),
       }
     )
   }

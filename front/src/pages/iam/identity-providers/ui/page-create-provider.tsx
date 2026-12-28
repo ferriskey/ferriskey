@@ -31,6 +31,7 @@ export interface CreateProviderValues {
   userinfoUrl: string
   scopes: string[]
   usePkce: boolean
+  trustEmail: boolean
 }
 
 export type CreateProviderErrors = Partial<Record<keyof CreateProviderValues, string>>
@@ -190,6 +191,12 @@ export default function PageCreateProvider({
     {
       key: 'create.pkce.label',
       value: values.usePkce ? t('create.pkce.enabled') : t('create.pkce.disabled'),
+    },
+    {
+      key: 'create.trust_email.label',
+      value: values.trustEmail
+        ? t('create.trust_email.enabled')
+        : t('create.trust_email.disabled'),
     },
   ]
 
@@ -461,6 +468,27 @@ export default function PageCreateProvider({
                     className='text-xs text-neutral-600 dark:text-neutral-400'
                   >
                     {values.usePkce ? t('create.pkce.enabled') : t('create.pkce.disabled')}
+                  </label>
+                </div>
+              </FieldRow>
+
+              <FieldRow
+                label={t('create.trust_email.label')}
+                description={t('create.trust_email.description')}
+              >
+                <div className='flex items-center gap-2.5'>
+                  <Switch
+                    id='create-provider-trust-email'
+                    checked={values.trustEmail}
+                    onCheckedChange={(trustEmail) => onChange({ trustEmail })}
+                  />
+                  <label
+                    htmlFor='create-provider-trust-email'
+                    className='text-xs text-neutral-600 dark:text-neutral-400'
+                  >
+                    {values.trustEmail
+                      ? t('create.trust_email.enabled')
+                      : t('create.trust_email.disabled')}
                   </label>
                 </div>
               </FieldRow>

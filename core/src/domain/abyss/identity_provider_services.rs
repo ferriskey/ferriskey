@@ -9,7 +9,7 @@ use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::pagination::{Page, PageRequest};
 use crate::domain::common::policies::ensure_policy;
 use crate::domain::realm::entities::{RealmScope, Scoped, Unscoped};
-use crate::domain::realm::ports::RealmRepository;
+use crate::domain::realm::ports::{RealmPolicy, RealmRepository};
 use crate::domain::seawatch::{
     EventStatus, SecurityEvent, SecurityEventRepository, SecurityEventType,
 };
@@ -41,7 +41,7 @@ use crate::domain::abyss::identity_provider::{
 pub struct IdentityProviderServiceImpl<R, P, RR, U, L, SE>
 where
     R: IdentityProviderRepository,
-    P: IdentityProviderPolicy + UserPolicy,
+    P: IdentityProviderPolicy + UserPolicy + RealmPolicy,
     RR: RealmRepository,
     U: UserRepository,
     L: IdentityProviderLinkRepository,
@@ -58,7 +58,7 @@ where
 impl<R, P, RR, U, L, SE> IdentityProviderServiceImpl<R, P, RR, U, L, SE>
 where
     R: IdentityProviderRepository,
-    P: IdentityProviderPolicy + UserPolicy,
+    P: IdentityProviderPolicy + UserPolicy + RealmPolicy,
     RR: RealmRepository,
     U: UserRepository,
     L: IdentityProviderLinkRepository,
@@ -112,6 +112,19 @@ where
         Ok((scope, user))
     }
 
+    async fn ensure_may_change_upstream_trust(
+        &self,
+        identity: &Identity,
+        scope: &RealmScope,
+    ) -> Result<(), CoreError> {
+        ensure_policy(
+            self.identity_provider_policy
+                .can_update_realm(identity, scope.realm())
+                .await,
+            "manage_realm is required to trust the emails of a provider or to change its endpoints",
+        )
+    }
+
     async fn load_links_in_realm(
         &self,
         scope: &RealmScope,
@@ -145,7 +158,7 @@ where
 impl<R, P, RR, U, L, SE> IdentityProviderService for IdentityProviderServiceImpl<R, P, RR, U, L, SE>
 where
     R: IdentityProviderRepository,
-    P: IdentityProviderPolicy + UserPolicy,
+    P: IdentityProviderPolicy + UserPolicy + RealmPolicy,
     RR: RealmRepository,
     U: UserRepository,
     L: IdentityProviderLinkRepository,
@@ -175,6 +188,11 @@ where
                 .await,
             "insufficient permissions to create identity provider",
         )?;
+
+        if input.trust_email {
+            self.ensure_may_change_upstream_trust(&identity, &scope)
+                .await?;
+        }
 
         normalize_provider_config(&mut input.config)?;
 
@@ -328,6 +346,11 @@ where
             config: input.config,
             patch: input.patch,
         };
+
+        if request.changes_upstream_trust(provider.get())? {
+            self.ensure_may_change_upstream_trust(&identity, &scope)
+                .await?;
+        }
 
         self.identity_provider_repository
             .update_identity_provider(&provider, request)
@@ -529,8 +552,10 @@ mod tests {
         user_role_repository
             .expect_get_user_roles()
             .with(mockall::predicate::eq(caller_id))
-            .times(1)
-            .return_once(move |_| Box::pin(async move { Ok(roles) }));
+            .returning(move |_| {
+                let roles = roles.clone();
+                Box::pin(async move { Ok(roles) })
+            });
         let user_repository = Arc::new(MockUserRepository::new());
         let policy = FerriskeyPolicy::new(
             user_repository.clone(),
@@ -744,7 +769,7 @@ mod tests {
             caller_id: Uuid,
             repository: MockIdentityProviderRepository,
         ) -> TestService {
-            let role = role_with(&realm, vec![Permissions::ManageIdentityProviders.name()]);
+            let role = role_with(&realm, vec![Permissions::ManageRealm.name()]);
             service(realm, caller_id, vec![role], repository)
         }
 
@@ -972,6 +997,289 @@ mod tests {
                 .await;
 
             assert!(updated.is_ok(), "got {updated:?}");
+        }
+    }
+
+    mod ghsa_9m22_3q7g_6m4r_upstream_trust {
+        use serde_json::{Value, json};
+
+        use super::*;
+        use crate::domain::abyss::identity_provider::{
+            IdentityProviderConfig, IdentityProviderConfigPatch, IdentityProviderCreationConfig,
+        };
+
+        fn stored(realm: &Realm, trust_email: bool) -> IdentityProvider {
+            IdentityProvider::new(IdentityProviderCreationConfig {
+                realm_id: realm.id,
+                alias: "corporate".to_string(),
+                provider_id: "oidc".to_string(),
+                enabled: true,
+                display_name: None,
+                first_broker_login_flow_alias: None,
+                post_broker_login_flow_alias: None,
+                store_token: false,
+                add_read_token_role_on_create: false,
+                trust_email,
+                link_only: false,
+                config: IdentityProviderConfig {
+                    client_id: Some("client".to_string()),
+                    client_secret: None,
+                    extra: json!({
+                        "authorization_url": "https://idp.example/authorize",
+                        "token_url": "https://idp.example/token",
+                        "userinfo_url": "https://idp.example/userinfo",
+                        "jwks_url": "https://idp.example/jwks",
+                        "issuer": "https://idp.example",
+                        "scopes": "openid email",
+                    }),
+                },
+            })
+        }
+
+        fn stored_config() -> Value {
+            json!({
+                "client_id": "client",
+                "client_secret": "secret",
+                "authorization_url": "https://idp.example/authorize",
+                "token_url": "https://idp.example/token",
+                "userinfo_url": "https://idp.example/userinfo",
+                "jwks_url": "https://idp.example/jwks",
+                "issuer": "https://idp.example",
+                "scopes": "openid email",
+            })
+        }
+
+        fn stored_config_with(key: &str, value: Value) -> Value {
+            let mut config = stored_config();
+            config[key] = value;
+            config
+        }
+
+        fn no_change() -> UpdateIdentityProviderInput {
+            UpdateIdentityProviderInput {
+                realm_name: "test-realm".to_string(),
+                alias: "corporate".to_string(),
+                enabled: None,
+                display_name: None,
+                first_broker_login_flow_alias: None,
+                post_broker_login_flow_alias: None,
+                store_token: None,
+                add_read_token_role_on_create: None,
+                trust_email: None,
+                link_only: None,
+                config: None,
+                patch: IdentityProviderConfigPatch::default(),
+            }
+        }
+
+        fn with_patch(patch: IdentityProviderConfigPatch) -> UpdateIdentityProviderInput {
+            UpdateIdentityProviderInput {
+                patch,
+                ..no_change()
+            }
+        }
+
+        fn with_config(config: Value) -> UpdateIdentityProviderInput {
+            UpdateIdentityProviderInput {
+                config: Some(config),
+                ..no_change()
+            }
+        }
+
+        async fn update(
+            permission: Permissions,
+            trusted: bool,
+            input: UpdateIdentityProviderInput,
+        ) -> Result<IdentityProvider, CoreError> {
+            let realm = create_test_realm_with_name("test-realm");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let existing = stored(&realm, trusted);
+            let returned = existing.clone();
+            let mut repository = MockIdentityProviderRepository::new();
+            repository
+                .expect_get_identity_provider_by_realm_and_alias()
+                .return_once(move |_, _| Box::pin(async move { Ok(Some(existing)) }));
+            repository
+                .expect_update_identity_provider()
+                .return_once(move |_, _| Box::pin(async move { Ok(returned) }));
+            let role = role_with(&realm, vec![permission.name()]);
+
+            service(realm, caller_id, vec![role], repository)
+                .update_identity_provider(identity, input)
+                .await
+        }
+
+        async fn create(
+            permission: Permissions,
+            trust_email: bool,
+        ) -> Result<IdentityProvider, CoreError> {
+            let realm = create_test_realm_with_name("test-realm");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let caller_id = caller_of(&identity);
+            let returned = stored(&realm, trust_email);
+            let mut repository = MockIdentityProviderRepository::new();
+            repository
+                .expect_exists_identity_provider_by_realm_and_alias()
+                .return_once(|_, _| Box::pin(async { Ok(false) }));
+            repository
+                .expect_create_identity_provider()
+                .return_once(move |_| Box::pin(async move { Ok(returned) }));
+            let role = role_with(&realm, vec![permission.name()]);
+
+            service(realm, caller_id, vec![role], repository)
+                .create_identity_provider(
+                    identity,
+                    CreateIdentityProviderInput {
+                        realm_name: "test-realm".to_string(),
+                        alias: "corporate".to_string(),
+                        provider_id: "oidc".to_string(),
+                        enabled: true,
+                        display_name: None,
+                        first_broker_login_flow_alias: None,
+                        post_broker_login_flow_alias: None,
+                        store_token: false,
+                        add_read_token_role_on_create: false,
+                        trust_email,
+                        link_only: false,
+                        config: stored_config(),
+                    },
+                )
+                .await
+        }
+
+        fn trust_changes() -> Vec<UpdateIdentityProviderInput> {
+            let evil = || Some("https://evil.example".to_string());
+            let mut without_issuer = stored_config();
+            without_issuer
+                .as_object_mut()
+                .expect("config is an object")
+                .remove("issuer");
+            vec![
+                UpdateIdentityProviderInput {
+                    trust_email: Some(true),
+                    ..no_change()
+                },
+                with_patch(IdentityProviderConfigPatch {
+                    authorization_url: evil(),
+                    ..Default::default()
+                }),
+                with_patch(IdentityProviderConfigPatch {
+                    token_url: evil(),
+                    ..Default::default()
+                }),
+                with_patch(IdentityProviderConfigPatch {
+                    userinfo_url: evil(),
+                    ..Default::default()
+                }),
+                with_patch(IdentityProviderConfigPatch {
+                    userinfo_url: Some(String::new()),
+                    ..Default::default()
+                }),
+                with_patch(IdentityProviderConfigPatch {
+                    client_id: Some("other".to_string()),
+                    ..Default::default()
+                }),
+                with_patch(IdentityProviderConfigPatch {
+                    email_verified_claim: Some(Some("sub".to_string())),
+                    ..Default::default()
+                }),
+                with_config(stored_config_with(
+                    "jwks_url",
+                    json!("https://evil.example"),
+                )),
+                with_config(stored_config_with("issuer", json!("https://evil.example"))),
+                with_config(stored_config_with(
+                    "token_url",
+                    json!("https://evil.example"),
+                )),
+                with_config(stored_config_with("unknown_key", json!("value"))),
+                with_config(without_issuer),
+                with_config(Value::Null),
+            ]
+        }
+
+        #[tokio::test]
+        async fn a_provider_manager_cannot_create_a_trusted_provider() {
+            let result = create(Permissions::ManageIdentityProviders, true).await;
+
+            assert!(
+                matches!(result, Err(CoreError::Forbidden(_))),
+                "got {result:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_provider_manager_creates_an_untrusted_provider() {
+            let result = create(Permissions::ManageIdentityProviders, false).await;
+
+            assert!(result.is_ok(), "got {result:?}");
+        }
+
+        #[tokio::test]
+        async fn a_realm_manager_creates_a_trusted_provider() {
+            let result = create(Permissions::ManageRealm, true).await;
+
+            assert!(result.is_ok(), "got {result:?}");
+        }
+
+        #[tokio::test]
+        async fn a_provider_manager_cannot_change_who_the_realm_trusts() {
+            for (case, input) in trust_changes().into_iter().enumerate() {
+                let result = update(Permissions::ManageIdentityProviders, false, input).await;
+
+                assert!(
+                    matches!(result, Err(CoreError::Forbidden(_))),
+                    "case {case} got {result:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_realm_manager_changes_who_the_realm_trusts() {
+            for (case, input) in trust_changes().into_iter().enumerate() {
+                let result = update(Permissions::ManageRealm, false, input).await;
+
+                assert!(result.is_ok(), "case {case} got {result:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_provider_manager_keeps_the_settings_that_move_no_trust() {
+            let cases = [
+                UpdateIdentityProviderInput {
+                    enabled: Some(false),
+                    display_name: Some("Corporate".to_string()),
+                    link_only: Some(true),
+                    ..no_change()
+                },
+                UpdateIdentityProviderInput {
+                    trust_email: Some(true),
+                    ..no_change()
+                },
+                UpdateIdentityProviderInput {
+                    trust_email: Some(false),
+                    ..no_change()
+                },
+                with_patch(IdentityProviderConfigPatch {
+                    client_secret: Some("rotated".to_string()),
+                    scopes: Some("openid".to_string()),
+                    use_pkce: Some(true),
+                    ..Default::default()
+                }),
+                with_patch(IdentityProviderConfigPatch {
+                    client_id: Some("client".to_string()),
+                    token_url: Some("https://idp.example/token".to_string()),
+                    email_verified_claim: Some(None),
+                    ..Default::default()
+                }),
+                with_config(stored_config_with("client_secret", json!("rotated"))),
+            ];
+            for (case, input) in cases.into_iter().enumerate() {
+                let result = update(Permissions::ManageIdentityProviders, true, input).await;
+
+                assert!(result.is_ok(), "case {case} got {result:?}");
+            }
         }
     }
 }

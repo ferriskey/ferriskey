@@ -189,6 +189,11 @@ create:
     description: Sends a code_challenge (S256) on the authorization request and the matching verifier at token exchange. Turn it off only for a provider that rejects the extra parameters.
     enabled: Enabled (S256)
     disabled: Disabled
+  trust_email:
+    label: Trust email
+    description: Signs a user in to the local account that has the same verified email address. Requires the manage_realm permission.
+    enabled: Trusted
+    disabled: Not trusted
   review:
     title: Review
     description: What will be created in the realm.

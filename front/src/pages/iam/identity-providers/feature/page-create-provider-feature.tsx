@@ -46,6 +46,7 @@ const EMPTY_VALUES: CreateProviderValues = {
   userinfoUrl: '',
   scopes: [],
   usePkce: true,
+  trustEmail: true,
 }
 
 interface Draft extends CreateProviderValues {
@@ -96,6 +97,7 @@ export default function PageCreateProviderFeature() {
         userinfoUrl: template.userinfo_url ?? '',
         scopes: [...template.default_scopes],
         usePkce: true,
+        trustEmail: true,
       }
     : EMPTY_DRAFT
 
@@ -175,7 +177,7 @@ export default function PageCreateProviderFeature() {
           enabled: true,
           store_token: false,
           add_read_token_role_on_create: false,
-          trust_email: true,
+          trust_email: values.trustEmail,
           link_only: false,
           config,
         },

@@ -376,6 +376,16 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         line: 98,
     },
     AuthzRow {
+        service_fn: "ensure_may_change_upstream_trust",
+        policy_fn: "can_update_realm",
+        action: actions::REALM_UPDATE,
+        resource: EntityType::REALM,
+        permissions: &[Permissions::ManageRealm],
+        self_bypass: false,
+        file: "core/src/domain/abyss/identity_provider_services.rs",
+        line: 120,
+    },
+    AuthzRow {
         service_fn: "create_identity_provider",
         policy_fn: "can_create_identity_provider",
         action: actions::IDENTITY_PROVIDER_CREATE,

@@ -198,6 +198,11 @@ create:
     description: Envoie un code_challenge (S256) dans la demande d'autorisation et le vérificateur correspondant lors de l'échange du jeton. Ne le désactivez que pour un fournisseur qui rejette les paramètres supplémentaires.
     enabled: Activé (S256)
     disabled: Désactivé
+  trust_email:
+    label: Confiance dans l'e-mail
+    description: Connecte l'utilisateur au compte local qui a la même adresse e-mail vérifiée. Nécessite la permission manage_realm.
+    enabled: Approuvé
+    disabled: Non approuvé
   review:
     title: Récapitulatif
     description: Ce qui sera créé dans le realm.
