@@ -338,6 +338,50 @@ mod tests {
         });
     }
 
+    // RFC 9700 §2.1.1: a code issued with a challenge needs its verifier.
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn a_code_issued_with_pkce_is_refused_without_its_verifier() {
+        rt().block_on(async {
+            let app = app();
+            let server = app.server();
+            let client = app.client(ClientSpec::confidential()).await;
+            let user = app.user(&server, PASSWORD).await;
+            let code = sign_in_for_code(
+                &server,
+                app,
+                &client.client_id,
+                &user.username,
+                PASSWORD,
+                &[
+                    (
+                        "code_challenge",
+                        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+                    ),
+                    ("code_challenge_method", "S256"),
+                ],
+            )
+            .await;
+
+            let refused = exchange_code(&server, app, &client, &code, &[]).await;
+            assert_eq!(refused.status_code(), 400, "{}", refused.text());
+            assert!(refused.json::<Value>().get("access_token").is_none());
+
+            let redeemed = exchange_code(
+                &server,
+                app,
+                &client,
+                &code,
+                &[(
+                    "code_verifier",
+                    "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+                )],
+            )
+            .await;
+            assert_eq!(redeemed.status_code(), 200, "{}", redeemed.text());
+        });
+    }
+
     #[test]
     #[ignore = "requires PostgreSQL"]
     fn a_code_cannot_be_redeemed_by_another_client() {
