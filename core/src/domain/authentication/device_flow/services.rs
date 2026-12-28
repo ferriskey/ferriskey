@@ -99,11 +99,10 @@ where
     /// propagated (mirrors the rest of the codebase).
     async fn fire_event(&self, session: &DeviceAuthSession, trigger: WebhookTrigger) {
         let realm_id = session.realm_id;
-        let reveal_device_code = matches!(trigger, WebhookTrigger::AuthDeviceFlowInitiated);
         let payload = WebhookPayload::new(
             trigger,
             realm_id.into(),
-            Some(DeviceFlowEventPayload::new(session, reveal_device_code)),
+            Some(DeviceFlowEventPayload::new(session)),
         );
 
         if let Err(err) = self.webhook_repository.notify(realm_id, payload).await {
@@ -386,7 +385,10 @@ pub async fn purge_expired_device_sessions_task<S>(
 mod tests {
     use super::*;
 
+    use std::sync::Mutex;
+
     use chrono::{Duration, Utc};
+    use sha2::{Digest, Sha256};
     use uuid::Uuid;
 
     use crate::domain::authentication::device_flow::entities::{
@@ -438,6 +440,53 @@ mod tests {
             Arc::new(issuer),
             DeviceFlowConfig::default(),
         )
+    }
+
+    #[tokio::test]
+    async fn ghsa_67x3_q9vp_932h_the_initiated_webhook_never_carries_the_device_code() {
+        let mut device_repo = MockDeviceAuthRepository::new();
+        let mut webhook_repo = MockWebhookRepository::new();
+        let sent = Arc::new(Mutex::new(None));
+
+        device_repo
+            .expect_user_code_exists()
+            .returning(|_| Box::pin(async move { Ok(false) }));
+        device_repo.expect_create().returning(|session| {
+            let session = session.clone();
+            Box::pin(async move { Ok(session) })
+        });
+        let captured = Arc::clone(&sent);
+        webhook_repo
+            .expect_notify::<DeviceFlowEventPayload>()
+            .times(1)
+            .returning(move |_, payload: WebhookPayload<DeviceFlowEventPayload>| {
+                *captured.lock().expect("payload lock") =
+                    Some(serde_json::to_value(&payload).expect("payload serializes"));
+                Box::pin(async move { Ok(()) })
+            });
+
+        let out = build(device_repo, webhook_repo, MockDeviceTokenIssuer::new())
+            .initiate(InitiateDeviceFlowParams {
+                realm_id: RealmId::from(Uuid::new_v4()),
+                client_id: Uuid::new_v4(),
+                scope: None,
+                oauth_device_code_grant_enabled: true,
+                verification_uri: "https://auth.example.com/device".to_string(),
+            })
+            .await
+            .expect("initiate should succeed");
+
+        let payload = sent
+            .lock()
+            .expect("payload lock")
+            .take()
+            .expect("the event is sent");
+        let device_code = Uuid::parse_str(&out.device_code).expect("device code is a uuid");
+        assert!(!payload.to_string().contains(&out.device_code), "{payload}");
+        assert_eq!(
+            payload["data"]["device_code"],
+            hex::encode(Sha256::digest(device_code.as_bytes()))
+        );
     }
 
     #[tokio::test]

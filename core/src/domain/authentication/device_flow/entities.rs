@@ -163,8 +163,7 @@ pub struct DeviceFlowEventPayload {
     pub realm_id: Uuid,
     pub client_id: Uuid,
     pub status: DeviceAuthStatus,
-    /// Full device code on `Initiated` (already returned to the device in the
-    /// HTTP response); SHA-256 hex for all other events to avoid leaking it.
+    /// SHA-256 hex of the device code, never the code itself.
     pub device_code: String,
     pub user_id: Option<Uuid>,
 }
@@ -175,19 +174,13 @@ fn hash_device_code(device_code: &Uuid) -> String {
 }
 
 impl DeviceFlowEventPayload {
-    pub fn new(session: &DeviceAuthSession, reveal_device_code: bool) -> Self {
-        let device_code = if reveal_device_code {
-            session.device_code.to_string()
-        } else {
-            hash_device_code(&session.device_code)
-        };
-
+    pub fn new(session: &DeviceAuthSession) -> Self {
         Self {
             session_id: session.id,
             realm_id: session.realm_id.into(),
             client_id: session.client_id,
             status: session.status,
-            device_code,
+            device_code: hash_device_code(&session.device_code),
             user_id: session.user_id,
         }
     }
@@ -234,11 +227,10 @@ mod tests {
     }
 
     #[test]
-    fn payload_initiated_reveals_full_device_code() {
+    fn payload_describes_the_session() {
         let session = test_session();
-        let payload = DeviceFlowEventPayload::new(&session, true);
+        let payload = DeviceFlowEventPayload::new(&session);
 
-        assert_eq!(payload.device_code, session.device_code.to_string());
         assert_eq!(payload.session_id, session.id);
         assert_eq!(payload.realm_id, Uuid::from(session.realm_id));
         assert_eq!(payload.client_id, session.client_id);
@@ -247,19 +239,19 @@ mod tests {
     }
 
     #[test]
-    fn payload_initiated_carries_user_id_when_set() {
+    fn payload_carries_user_id_when_set() {
         let mut session = test_session();
         let user_id = Uuid::new_v4();
         session.user_id = Some(user_id);
 
-        let payload = DeviceFlowEventPayload::new(&session, true);
+        let payload = DeviceFlowEventPayload::new(&session);
         assert_eq!(payload.user_id, Some(user_id));
     }
 
     #[test]
-    fn payload_non_initiated_hashes_device_code() {
+    fn payload_hashes_device_code() {
         let session = test_session();
-        let payload = DeviceFlowEventPayload::new(&session, false);
+        let payload = DeviceFlowEventPayload::new(&session);
 
         let raw = session.device_code.to_string();
         assert_ne!(payload.device_code, raw);
@@ -285,7 +277,7 @@ mod tests {
         let user_id = Uuid::new_v4();
         session.user_id = Some(user_id);
 
-        let payload = DeviceFlowEventPayload::new(&session, false);
+        let payload = DeviceFlowEventPayload::new(&session);
 
         assert_eq!(payload.user_id, Some(user_id));
         assert_eq!(payload.status, DeviceAuthStatus::Denied);

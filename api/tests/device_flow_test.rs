@@ -1331,4 +1331,78 @@ mod tests {
             assert!(body.get("device_code").is_none(), "body: {body:?}");
         });
     }
+
+    #[test]
+    #[ignore]
+    fn ghsa_67x3_q9vp_932h_the_delivery_history_gives_no_usable_device_code() {
+        let server = make_server();
+        rt().block_on(async {
+            let admin_token = get_admin_token(&server).await;
+            let client_id = create_device_client(&server, &admin_token).await;
+            let created = server
+                .post(&format!("/realms/{}/webhooks", realm()))
+                .add_header("Authorization", auth_header(&admin_token))
+                .json(&json!({
+                    "endpoint": "https://example.com/hook",
+                    "subscribers": ["auth.device_flow.initiated"],
+                    "headers": {},
+                }))
+                .await;
+            assert_eq!(created.status_code(), 200, "{}", created.text());
+            let webhook_id = created.json::<Value>()["data"]["id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .expect("webhook id in response");
+
+            let started = initiate(&server, &client_id, None).await;
+            let device_code = started["device_code"].as_str().expect("device_code");
+
+            let delivery_id: Uuid =
+                sqlx::query_scalar("SELECT id FROM webhook_deliveries WHERE webhook_id = $1")
+                    .bind(webhook_id)
+                    .fetch_one(&shared_ctx().pool)
+                    .await
+                    .expect("the event is queued");
+            let delivery = server
+                .get(&format!(
+                    "/realms/{}/webhooks/{webhook_id}/deliveries/{delivery_id}",
+                    realm()
+                ))
+                .add_header("Authorization", auth_header(&admin_token))
+                .await;
+            assert_eq!(delivery.status_code(), 200, "{}", delivery.text());
+            assert!(
+                !delivery.text().contains(device_code),
+                "{}",
+                delivery.text()
+            );
+
+            let payload: Value =
+                sqlx::query_scalar("SELECT payload FROM webhook_deliveries WHERE id = $1")
+                    .bind(delivery_id)
+                    .fetch_one(&shared_ctx().pool)
+                    .await
+                    .expect("stored payload");
+            let leaked = payload["data"]["device_code"]
+                .as_str()
+                .expect("the event identifies the code");
+            assert_ne!(leaked, device_code);
+
+            let stolen = poll(&server, &client_id, leaked).await;
+            assert_eq!(stolen.status_code(), 400, "{}", stolen.text());
+            assert_ne!(
+                stolen.json::<Value>()["error"],
+                "authorization_pending",
+                "{}",
+                stolen.text()
+            );
+            let own = poll(&server, &client_id, device_code).await;
+            assert_eq!(
+                own.json::<Value>()["error"],
+                "authorization_pending",
+                "{}",
+                own.text()
+            );
+        });
+    }
 }
