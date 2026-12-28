@@ -1196,6 +1196,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_disabled_audience_is_refused() {
+        let (realm, requester, user) = standard();
+        let mut target = client(&realm, AUDIENCE);
+        target.enabled = false;
+        let subject = subject_claims(&user, REQUESTER, "openid", 3600);
+        let harness = Harness::new(&realm, requester.clone(), subject)
+            .with_client(target)
+            .with_policy(policy(&realm, &requester, None));
+
+        let err = harness
+            .build()
+            .exchange(params(&realm, input(None, Some(AUDIENCE))))
+            .await
+            .expect_err("a disabled target must be refused even with a policy");
+
+        assert_eq!(err, TokenExchangeError::InvalidTarget);
+        assert!(harness.nothing_issued());
+    }
+
+    #[tokio::test]
     async fn an_audience_without_a_policy_is_refused() {
         let (realm, requester, user) = standard();
         let subject = subject_claims(&user, REQUESTER, "openid", 3600);
@@ -1444,6 +1464,23 @@ mod tests {
             .expect_err("the grant must be enabled on the client");
 
         assert_eq!(err, TokenExchangeError::UnauthorizedClient);
+    }
+
+    #[tokio::test]
+    async fn a_disabled_client_is_refused() {
+        let (realm, mut requester, user) = standard();
+        requester.enabled = false;
+        let subject = subject_claims(&user, REQUESTER, "openid", 3600);
+        let harness = Harness::new(&realm, requester, subject);
+
+        let err = harness
+            .build()
+            .exchange(params(&realm, input(None, None)))
+            .await
+            .expect_err("a disabled client must be refused");
+
+        assert_eq!(err, TokenExchangeError::UnauthorizedClient);
+        assert!(harness.nothing_issued());
     }
 
     #[tokio::test]
@@ -1888,6 +1925,29 @@ mod tests {
             .expect_err("an invalid actor token must be refused");
 
         assert_eq!(err, TokenExchangeError::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn only_an_access_token_is_a_valid_actor() {
+        for typ in [ClaimsTyp::Refresh, ClaimsTyp::Id] {
+            let (realm, requester, user) = standard();
+            let subject = subject_claims(&user, REQUESTER, "openid", 3600);
+            let mut actor = actor_claims(&realm, REQUESTER);
+            actor.typ = typ;
+            let harness = Harness::new(&realm, requester.clone(), subject)
+                .with_client(client(&realm, AUDIENCE))
+                .with_policy(delegating_policy(&realm, &requester))
+                .with_actor(actor);
+
+            let err = harness
+                .build()
+                .exchange(params(&realm, delegated(Some(AUDIENCE))))
+                .await
+                .expect_err("only an access token proves the actor");
+
+            assert_eq!(err, TokenExchangeError::InvalidRequest);
+            assert!(harness.nothing_issued());
+        }
     }
 
     #[tokio::test]
