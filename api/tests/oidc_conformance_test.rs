@@ -2,6 +2,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
+    use axum_test::TestServer;
     use base64::{
         Engine,
         engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -485,6 +486,116 @@ mod tests {
                 introspect(&server, app, &client, access_token).await["active"],
                 false
             );
+        });
+    }
+
+    async fn userinfo_status(server: &TestServer, app: &TestApp, bearer: &str) -> u16 {
+        server
+            .get(&app.oidc("userinfo"))
+            .authorization_bearer(bearer)
+            .await
+            .status_code()
+            .as_u16()
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn an_expired_access_token_is_refused_without_leeway() {
+        rt().block_on(async {
+            let app = app();
+            let server = app.server();
+            let client = app.client(ClientSpec::confidential()).await;
+            app.set_access_token_lifetime(&client, 5).await;
+            let body = tokens(app, &client, &[]).await;
+            let access_token = body["access_token"].as_str().expect("access_token");
+            assert_eq!(userinfo_status(&server, app, access_token).await, 200);
+
+            tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+
+            assert_eq!(userinfo_status(&server, app, access_token).await, 401);
+            assert_eq!(
+                introspect(&server, app, &client, access_token).await["active"],
+                false
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn an_access_token_with_a_tampered_payload_is_refused() {
+        rt().block_on(async {
+            let app = app();
+            let server = app.server();
+            let client = app.client(ClientSpec::confidential()).await;
+            let body = tokens(app, &client, &[]).await;
+            let access_token = body["access_token"].as_str().expect("access_token");
+            assert_eq!(userinfo_status(&server, app, access_token).await, 200);
+
+            let parts: Vec<&str> = access_token.split('.').collect();
+            let payload = URL_SAFE_NO_PAD.decode(parts[1]).expect("payload");
+            let mut claims: Value = serde_json::from_slice(&payload).expect("claims");
+            claims["exp"] = json!(claims["exp"].as_i64().expect("exp") + 86_400);
+            let tampered = format!(
+                "{}.{}.{}",
+                parts[0],
+                URL_SAFE_NO_PAD.encode(claims.to_string()),
+                parts[2]
+            );
+
+            assert_eq!(userinfo_status(&server, app, &tampered).await, 401);
+            assert_eq!(
+                introspect(&server, app, &client, &tampered).await["active"],
+                false
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn a_refresh_token_is_not_a_bearer_token() {
+        rt().block_on(async {
+            let app = app();
+            let server = app.server();
+            let client = app.client(ClientSpec::confidential()).await;
+            let body = tokens(app, &client, &[]).await;
+            let access_token = body["access_token"].as_str().expect("access_token");
+            let refresh_token = body["refresh_token"].as_str().expect("refresh_token");
+
+            assert_eq!(userinfo_status(&server, app, access_token).await, 200);
+            assert_eq!(userinfo_status(&server, app, refresh_token).await, 401);
+        });
+    }
+
+    // RFC 7009 §2.1: a token is revoked only by the client it was issued to.
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn a_client_cannot_revoke_a_token_of_another_client() {
+        rt().block_on(async {
+            let app = app();
+            let server = app.server();
+            let owner = app.client(ClientSpec::confidential()).await;
+            let other = app.client(ClientSpec::confidential()).await;
+            let body = tokens(app, &owner, &[]).await;
+            let access_token = body["access_token"].as_str().expect("access_token");
+
+            for (client, still_active) in [(&other, true), (&owner, false)] {
+                let answered = server
+                    .post(&app.oidc("revoke"))
+                    .form(&[
+                        ("client_id", client.client_id.as_str()),
+                        (
+                            "client_secret",
+                            client.secret.as_deref().unwrap_or_default(),
+                        ),
+                        ("token", access_token),
+                    ])
+                    .await;
+                assert_eq!(answered.status_code(), 200, "{}", answered.text());
+                assert_eq!(
+                    introspect(&server, app, &owner, access_token).await["active"],
+                    still_active
+                );
+            }
         });
     }
 

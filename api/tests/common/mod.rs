@@ -618,6 +618,15 @@ impl TestApp {
         .expect("insert post logout redirect uri");
     }
 
+    pub async fn set_access_token_lifetime(&self, client: &SeededClient, seconds: i32) {
+        sqlx::query("UPDATE clients SET access_token_lifetime_secs = $1 WHERE id = $2")
+            .bind(seconds)
+            .bind(client.id)
+            .execute(&self.pool)
+            .await
+            .expect("set access token lifetime");
+    }
+
     pub async fn set_id_token_lifetime(&self, client: &SeededClient, seconds: i32) {
         sqlx::query("UPDATE clients SET id_token_lifetime_secs = $1 WHERE id = $2")
             .bind(seconds)
