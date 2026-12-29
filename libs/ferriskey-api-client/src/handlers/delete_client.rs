@@ -33,6 +33,7 @@ pub struct DeleteClientResponse {
         (status = 200, body = DeleteClientResponse, description = "Client deleted successfully"),
         (status = 401, description = "Realm not found", body = ApiErrorResponse),
         (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
+        (status = 409, description = "Client owns the password login break-glass exempt role while password login is disabled", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     ),
 )]

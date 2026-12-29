@@ -12,8 +12,11 @@ pub const BUNDLE_FORMAT: &str = "ferriskey.realm-bundle";
 pub const BUNDLE_VERSION: BundleVersion = BundleVersion { major: 1, minor: 0 };
 pub const BUNDLE_MEDIA_TYPE: &str = "application/vnd.ferriskey.realm-bundle";
 pub const BUNDLE_EXTENSION: &str = "fkrb";
+const PASSWORD_LOGIN_SETTINGS_SCHEMA: i64 = 20261222120000;
 
-pub const BUNDLE_TABLES: &[&str] = &[
+/// Table order used by bundles exported before migration `20261222120000`
+/// introduced `realm_settings.password_login_exempt_role_id` referencing `roles`.
+const LEGACY_BUNDLE_TABLES: &[&str] = &[
     "realms",
     "jwt_keys",
     "jwt_keys_superseded",
@@ -34,6 +37,71 @@ pub const BUNDLE_TABLES: &[&str] = &[
     "client_saml_configs",
     "client_saml_attribute_mappers",
     "roles",
+    "client_scopes",
+    "client_scope_attributes",
+    "client_scope_protocol_mappers",
+    "client_scope_mappings",
+    "token_exchange_policies",
+    "realm_resource_owners",
+    "users",
+    "credentials",
+    "user_required_actions",
+    "user_attributes",
+    "user_role",
+    "user_federation_mappings",
+    "identity_provider_links",
+    "identity_provider_mapper_grants",
+    "user_token_revocations",
+    "realm_maintenance_whitelist",
+    "client_maintenance_whitelist",
+    "organizations",
+    "organization_attributes",
+    "organization_groups",
+    "organization_group_attributes",
+    "organization_group_members",
+    "organization_group_roles",
+    "organization_members",
+    "organization_member_roles",
+    "webhooks",
+    "webhook_subscribers",
+    "authz_realm_states",
+    "authz_schemas",
+    "authz_policy_templates",
+    "authz_policies",
+    "authz_relation_tuples",
+    "consent_sessions",
+    "consent_session_scopes",
+    "device_sessions",
+    "user_sessions",
+    "session_participants",
+    "session_token_revocations",
+    "refresh_tokens",
+    "access_tokens",
+    "security_events",
+    "security_event_chain_heads",
+];
+
+pub const BUNDLE_TABLES: &[&str] = &[
+    "realms",
+    "jwt_keys",
+    "jwt_keys_superseded",
+    "email_templates",
+    "portal_layouts",
+    "portal_themes",
+    "password_policy",
+    "smtp_configs",
+    "realm_trust_anchors",
+    "user_federation_providers",
+    "identity_providers",
+    "identity_provider_mappers",
+    "clients",
+    "redirect_uris",
+    "post_logout_redirect_uris",
+    "client_web_origins",
+    "client_saml_configs",
+    "client_saml_attribute_mappers",
+    "roles",
+    "realm_settings",
     "client_scopes",
     "client_scope_attributes",
     "client_scope_protocol_mappers",
@@ -189,6 +257,14 @@ pub fn table_position(table: &str) -> Option<usize> {
     BUNDLE_TABLES.iter().position(|known| *known == table)
 }
 
+fn bundle_tables_for_schema(schema: i64) -> &'static [&'static str] {
+    if schema < PASSWORD_LOGIN_SETTINGS_SCHEMA {
+        LEGACY_BUNDLE_TABLES
+    } else {
+        BUNDLE_TABLES
+    }
+}
+
 fn invalid(message: String) -> CoreError {
     CoreError::InvalidRealmBundle(message)
 }
@@ -196,6 +272,7 @@ fn invalid(message: String) -> CoreError {
 #[derive(Debug)]
 pub struct BundleCheck {
     realm: BundleRealm,
+    schema: i64,
     position: Option<usize>,
     counts: BTreeMap<&'static str, u64>,
     active_key: bool,
@@ -205,6 +282,7 @@ impl BundleCheck {
     pub fn new(header: &BundleHeader) -> Self {
         Self {
             realm: header.realm.clone(),
+            schema: header.schema,
             position: None,
             counts: BTreeMap::new(),
             active_key: false,
@@ -216,9 +294,12 @@ impl BundleCheck {
     }
 
     pub fn row(&mut self, row: &BundleRow) -> Result<(), CoreError> {
-        let position = table_position(&row.table)
+        let tables = bundle_tables_for_schema(self.schema);
+        let position = tables
+            .iter()
+            .position(|known| *known == row.table)
             .ok_or_else(|| invalid(format!("table {:?} is not part of a bundle", row.table)))?;
-        let table = BUNDLE_TABLES[position];
+        let table = tables[position];
 
         match self.position {
             None if table != REALM_TABLE => {
@@ -524,12 +605,59 @@ mod tests {
 
     #[test]
     fn every_table_appears_once() {
-        let mut tables = BUNDLE_TABLES.to_vec();
-        tables.sort_unstable();
-        tables.dedup();
+        for table_list in [BUNDLE_TABLES, LEGACY_BUNDLE_TABLES] {
+            let mut tables = table_list.to_vec();
+            tables.sort_unstable();
+            tables.dedup();
 
-        assert_eq!(tables.len(), BUNDLE_TABLES.len());
-        assert_eq!(BUNDLE_TABLES[0], "realms");
-        assert_eq!(BUNDLE_TABLES[1], "jwt_keys");
+            assert_eq!(tables.len(), table_list.len());
+            assert_eq!(table_list[0], "realms");
+            assert_eq!(table_list[1], "jwt_keys");
+        }
+        assert_eq!(BUNDLE_TABLES.len(), LEGACY_BUNDLE_TABLES.len());
+    }
+
+    #[test]
+    fn legacy_bundles_with_realm_settings_before_roles_remain_readable() {
+        let legacy_rows = [
+            realm_row(),
+            key_row(Value::Null),
+            row("realm_settings", json!({ "id": "s", "realm_id": REALM_ID })),
+            row(
+                "password_policy",
+                json!({ "id": "p", "realm_id": REALM_ID }),
+            ),
+            row("roles", json!({ "id": "r", "realm_id": REALM_ID })),
+        ];
+        // header() uses schema 20261031181100 (pre-20261222120000).
+        assert!(checked(&legacy_rows).is_ok());
+
+        let mut modern_header = header();
+        modern_header.schema = PASSWORD_LOGIN_SETTINGS_SCHEMA;
+        let mut modern_legacy_order = BundleCheck::new(&modern_header);
+        assert!(
+            legacy_rows
+                .iter()
+                .try_for_each(|r| modern_legacy_order.row(r))
+                .is_err()
+        );
+
+        let modern_rows = [
+            realm_row(),
+            key_row(Value::Null),
+            row(
+                "password_policy",
+                json!({ "id": "p", "realm_id": REALM_ID }),
+            ),
+            row("roles", json!({ "id": "r", "realm_id": REALM_ID })),
+            row("realm_settings", json!({ "id": "s", "realm_id": REALM_ID })),
+        ];
+        let mut modern_check = BundleCheck::new(&modern_header);
+        assert!(
+            modern_rows
+                .iter()
+                .try_for_each(|r| modern_check.row(r))
+                .is_ok()
+        );
     }
 }

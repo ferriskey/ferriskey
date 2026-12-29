@@ -62,6 +62,39 @@ export interface AuthenticatePayload {
   clientId: string
 }
 
+export interface IdentifyPayload {
+  data: Schemas.IdentifyRequest
+  realm: string
+}
+
+const handleAuthFetchError = async (response: Response): Promise<never> => {
+  let errorBody: Record<string, unknown> | undefined
+  try {
+    errorBody = await response.json()
+  } catch {
+    errorBody = undefined
+  }
+
+  const error: ApiRequestError = new Error(
+    errorMessageFromBody(errorBody) ?? `HTTP ${response.status}: ${response.statusText}`
+  )
+  error.status = response.status
+  error.data = errorBody
+
+  if (apiErrorReason(error) === SESSION_EXPIRED_REASON) {
+    toast.error(translate('common:session.login_expired'), {
+      action: {
+        label: translate('common:action.reload'),
+        onClick: () => {
+          window.location.reload()
+        },
+      },
+    })
+  }
+
+  throw error
+}
+
 export interface AuthQuery {
   query: string
   realm: string
@@ -108,34 +141,33 @@ export const useAuthenticateMutation = () => {
       })
 
       if (!response.ok) {
-        let errorBody: Record<string, unknown> | undefined
-        try {
-          errorBody = await response.json()
-        } catch {
-          errorBody = undefined
-        }
-
-        const error: ApiRequestError = new Error(
-          errorMessageFromBody(errorBody) ?? `HTTP ${response.status}: ${response.statusText}`
-        )
-        error.status = response.status
-        error.data = errorBody
-
-        if (apiErrorReason(error) === SESSION_EXPIRED_REASON) {
-          toast.error(translate('common:session.login_expired'), {
-            action: {
-              label: translate('common:action.reload'),
-              onClick: () => {
-                window.location.reload()
-              },
-            },
-          })
-        }
-
-        throw error
+        await handleAuthFetchError(response)
       }
 
       return (await response.json()) as Schemas.AuthenticateResponse
+    },
+  })
+}
+
+export const useIdentifyMutation = () => {
+  return useMutation({
+    mutationFn: async (params: IdentifyPayload): Promise<Schemas.IdentifyResponse> => {
+      const url = new URL(`${window.apiUrl}/realms/${params.realm}/login-actions/identify`)
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        credentials: 'include',
+        body: JSON.stringify(params.data),
+      })
+
+      if (!response.ok) {
+        await handleAuthFetchError(response)
+      }
+
+      return (await response.json()) as Schemas.IdentifyResponse
     },
   })
 }

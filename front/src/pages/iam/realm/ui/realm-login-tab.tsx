@@ -1,9 +1,16 @@
-import { Mail, User } from 'lucide-react'
+import { AlertTriangle, Mail, User } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Input } from '@/components/ui/input'
-import { FieldRow, OrderedChoiceCards, Section, SwitchField } from '@/components/kit'
+import {
+  FieldRow,
+  OrderedChoiceCards,
+  RelationSelect,
+  Section,
+  SwitchField,
+} from '@/components/kit'
 import type { Choice } from '@/components/kit'
 import type { Schemas } from '@/api/api.client'
+import { roleRelationSource } from '@/api/role.relation'
 import { REALM_NAMESPACE } from '../realm-namespace'
 
 type LoginAlias = Schemas.LoginAlias
@@ -18,12 +25,16 @@ export interface LoginDraft {
   magicLinkTtl: number
   accountChooser: boolean
   accountChooserShowEmail: boolean
+  passwordLoginEnabled: boolean
+  passwordLoginExemptRoleId: string | null
   loginAliases: LoginAlias[]
 }
 
 export interface RealmLoginTabProps {
   value: LoginDraft
   aliasesError?: string
+  hasEnabledIdentityProvider: boolean
+  exemptRoleHasNoUsers: boolean
   onChange: (patch: Partial<LoginDraft>) => void
 }
 
@@ -79,6 +90,8 @@ const CAPABILITIES: {
 export default function RealmLoginTab({
   value,
   aliasesError,
+  hasEnabledIdentityProvider,
+  exemptRoleHasNoUsers,
   onChange,
 }: RealmLoginTabProps) {
   const { t } = useTranslation(REALM_NAMESPACE)
@@ -92,6 +105,52 @@ export default function RealmLoginTab({
 
   return (
     <>
+      <Section
+        title={t('login.password_login.title')}
+        description={t('login.password_login.description')}
+      >
+        <FieldRow
+          label={t('login.password_login.enabled.label')}
+          description={t('login.password_login.enabled.description')}
+        >
+          <SwitchField
+            checked={value.passwordLoginEnabled}
+            onCheckedChange={(v) => onChange({ passwordLoginEnabled: v })}
+          />
+          {!value.passwordLoginEnabled && !hasEnabledIdentityProvider && (
+            <div className='mt-2 flex items-start gap-2 rounded-sm border border-fk-amber-border bg-fk-amber-soft/50 px-3 py-2'>
+              <AlertTriangle className='mt-0.5 size-4 shrink-0 text-fk-amber' strokeWidth={2} />
+              <p className='text-xs text-neutral-700 dark:text-neutral-300'>
+                {t('login.password_login.no_idp_warning')}
+              </p>
+            </div>
+          )}
+        </FieldRow>
+
+        <FieldRow
+          label={t('login.password_login.exempt_role.label')}
+          description={t('login.password_login.exempt_role.description')}
+        >
+          <div className='max-w-sm'>
+            <RelationSelect
+              source={roleRelationSource}
+              value={value.passwordLoginExemptRoleId ?? undefined}
+              onChange={(id) => onChange({ passwordLoginExemptRoleId: id ?? null })}
+              label={t('login.password_login.exempt_role.select_label')}
+              noneLabel={t('login.password_login.exempt_role.none')}
+            />
+            {exemptRoleHasNoUsers && (
+              <div className='mt-2 flex items-start gap-2 rounded-sm border border-fk-amber-border bg-fk-amber-soft/50 px-3 py-2'>
+                <AlertTriangle className='mt-0.5 size-4 shrink-0 text-fk-amber' strokeWidth={2} />
+                <p className='text-xs text-neutral-700 dark:text-neutral-300'>
+                  {t('login.password_login.exempt_role.empty_warning')}
+                </p>
+              </div>
+            )}
+          </div>
+        </FieldRow>
+      </Section>
+
       <Section
         title={t('login.identifiers.title')}
         description={t('login.identifiers.description')}

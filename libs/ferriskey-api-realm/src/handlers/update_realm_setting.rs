@@ -213,6 +213,8 @@ pub async fn update_realm_setting(
                 require_certificate_bound_access_tokens: payload
                     .require_certificate_bound_access_tokens,
                 acr_loa_map: payload.acr_loa_map,
+                password_login_enabled: payload.password_login_enabled,
+                password_login_exempt_role_id: payload.password_login_exempt_role_id,
             },
         )
         .await

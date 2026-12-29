@@ -312,7 +312,7 @@ pub async fn create_service_with_secrets(
         );
     }
     let cached_realm = CachedRealmRepository::new(
-        PostgresRealmRepository::new(postgres.get_db()),
+        PostgresRealmRepository::with_cipher(postgres.get_db(), secret_cipher.clone()),
         config_cache_ttl,
     );
     let realm_caches = cached_realm.caches();
@@ -326,10 +326,10 @@ pub async fn create_service_with_secrets(
         config_cache_ttl,
     );
     let client_caches = cached_client.caches();
-    let client = Arc::new(InvalidatingClientRepository::new(
-        cached_client,
-        token_state.clone(),
-    ));
+    let client = Arc::new(
+        InvalidatingClientRepository::new(cached_client, token_state.clone())
+            .with_realm_caches(realm_caches.clone()),
+    );
     let user_store = Arc::new(PostgresUserRepository::new(postgres.get_db()));
     let user = Arc::new(CachedUserRepository::new(
         Arc::clone(&user_store),
@@ -356,10 +356,13 @@ pub async fn create_service_with_secrets(
         postgres.get_db(),
     ));
     let client_saml = Arc::new(PostgresClientSamlRepository::new(postgres.get_db()));
-    let role = Arc::new(InvalidatingRoleRepository::new(
-        Arc::new(PostgresRoleRepository::new(postgres.get_db())),
-        token_state.clone(),
-    ));
+    let role = Arc::new(
+        InvalidatingRoleRepository::new(
+            Arc::new(PostgresRoleRepository::new(postgres.get_db())),
+            token_state.clone(),
+        )
+        .with_realm_caches(realm_caches.clone()),
+    );
     let keystore = Arc::new(
         PostgresKeyStoreRepository::with_cipher(postgres.get_db(), secret_cipher.clone())
             .announcing_changes(token_state.clone()),

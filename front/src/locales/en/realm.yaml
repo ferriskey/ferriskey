@@ -21,6 +21,7 @@ settings:
     action: Save changes
   toast:
     updated: Realm updated successfully.
+    settings_failed: Failed to update realm settings
     deleted: 'Realm "{{name}}" has been deleted.'
     policy_updated: Password policy updated successfully
     policy_failed: Failed to update password policy
@@ -59,6 +60,23 @@ general:
     confirm_description: 'This will permanently delete the realm "{{name}}" and all its data including users, clients, and roles.'
 
 login:
+  error:
+    title: Failed to load login settings
+    description: The console could not read the login settings of this realm.
+    retry: Retry
+  password_login:
+    title: Password login
+    description: Require single sign-on for regular accounts and optionally keep a break-glass role for password sign-in.
+    enabled:
+      label: Allow password login
+      description: When turned off, users must sign in with an identity provider or a passkey. Only holders of the break-glass role below can still enter a password.
+    no_idp_warning: At least one enabled identity provider is required before password login can be turned off.
+    exempt_role:
+      label: Break-glass exempt role
+      description: Holders of this realm or client role may still sign in with a password when password login is disabled.
+      select_label: Role
+      none: None
+      empty_warning: No user currently holds this role. Assign it to at least one break-glass account so administrators are not locked out.
   identifiers:
     title: Login identifiers
     description: What users type to authenticate.

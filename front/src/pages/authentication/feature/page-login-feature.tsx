@@ -11,6 +11,7 @@ import PageLogin, { LoginErrorPage } from '../ui/page-login'
 import { useAuth } from '@/hooks/use-auth'
 import { useNavigate } from 'react-router'
 import { AUTH_NAMESPACE } from '../constants'
+import { canOfferMagicLink } from '../utils/login-flow'
 import { resolveLoginSession } from './login-session'
 export type { AuthenticateSchema } from '../hooks/use-login-form'
 
@@ -35,13 +36,25 @@ export default function PageLoginFeature() {
   }, [sessionAction, clearAuthState, navigate, realm_name])
 
   const { data: loginSettings } = useGetLoginSettings({ realm: realm_name })
+  const passwordLoginEnabled = loginSettings?.password_login_enabled ?? true
 
-  const { form, onSubmit, errorMessage, isSessionError, isMaintenanceError } =
-    useLoginForm({
-      realm_name,
-      loginError,
-      getAuthParamsFromUrl,
-    })
+  const {
+    form,
+    loginStep,
+    identifiedUsername,
+    isIdentifying,
+    isAuthenticating,
+    onSubmit,
+    onBackToIdentifier,
+    errorMessage,
+    isSessionError,
+    isMaintenanceError,
+  } = useLoginForm({
+    realm_name,
+    loginError,
+    passwordLoginEnabled,
+    getAuthParamsFromUrl,
+  })
 
   const getRememberMe = useCallback(
     () => Boolean(loginSettings?.remember_me_enabled && form.getValues('remember_me')),
@@ -94,20 +107,30 @@ export default function PageLoginFeature() {
 
   if (!loginSettings) return null
 
+  const offerMagicLink = canOfferMagicLink(
+    Boolean(loginSettings.magic_link_enabled),
+    passwordLoginEnabled
+  )
+
   return (
     <>
       <PageLogin
         form={form}
         onSubmit={onSubmit}
+        loginStep={loginStep}
+        identifiedUsername={identifiedUsername}
+        isIdentifying={isIdentifying}
+        isAuthenticating={isAuthenticating}
+        onBackToIdentifier={onBackToIdentifier}
         isError={undefined}
         loginSettings={loginSettings}
         errorMessage={errorMessage}
         isMaintenanceError={isMaintenanceError}
         onPasskeyLogin={loginSettings?.passkey_enabled ? onPasskeyLogin : undefined}
         isPasskeyLoading={isPasskeyLoading}
-        onMagicLinkLogin={loginSettings?.magic_link_enabled ? onMagicLinkLogin : undefined}
+        onMagicLinkLogin={offerMagicLink ? onMagicLinkLogin : undefined}
         isMagicLinkLoading={isMagicLinkLoading}
-        magicLinkStep={loginSettings?.magic_link_enabled ? magicLinkStep : undefined}
+        magicLinkStep={offerMagicLink ? magicLinkStep : undefined}
         magicLinkForm={magicLinkForm}
         onMagicLinkSubmit={onMagicLinkSubmit}
         onMagicLinkBack={onMagicLinkBack}

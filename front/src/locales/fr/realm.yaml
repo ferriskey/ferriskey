@@ -26,6 +26,7 @@ settings:
     action: Enregistrer les modifications
   toast:
     updated: Realm mis à jour avec succès.
+    settings_failed: Échec de la mise à jour des paramètres du realm
     deleted: 'Le realm « {{name}} » a été supprimé.'
     policy_updated: Politique de mot de passe mise à jour avec succès
     policy_failed: Échec de la mise à jour de la politique de mot de passe
@@ -64,6 +65,23 @@ general:
     confirm_description: 'Cela supprimera définitivement le realm « {{name}} » et toutes ses données, y compris les utilisateurs, les clients et les rôles.'
 
 login:
+  error:
+    title: Échec du chargement des paramètres de connexion
+    description: La console n'a pas pu lire les paramètres de connexion de ce realm.
+    retry: Réessayer
+  password_login:
+    title: Connexion par mot de passe
+    description: Imposer l'authentification unique aux comptes ordinaires et conserver si besoin un rôle d'urgence autorisé à utiliser un mot de passe.
+    enabled:
+      label: Autoriser la connexion par mot de passe
+      description: Lorsque cette option est désactivée, les utilisateurs doivent se connecter avec un fournisseur d'identité ou une clé d'accès. Seuls les titulaires du rôle d'urgence ci-dessous peuvent encore saisir un mot de passe.
+    no_idp_warning: Au moins un fournisseur d'identité activé est requis avant de pouvoir désactiver la connexion par mot de passe.
+    exempt_role:
+      label: Rôle d'exception d'urgence
+      description: Les titulaires de ce rôle de realm ou de client peuvent encore se connecter par mot de passe lorsque la connexion par mot de passe est désactivée.
+      select_label: Rôle
+      none: Aucun
+      empty_warning: Aucun utilisateur ne détient actuellement ce rôle. Attribuez-le à au moins un compte d'urgence afin d'éviter tout verrouillage des administrateurs.
   identifiers:
     title: Identifiants de connexion
     description: Ce que les utilisateurs saisissent pour s'authentifier.

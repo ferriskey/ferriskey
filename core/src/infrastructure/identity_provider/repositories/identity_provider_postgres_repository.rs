@@ -4,7 +4,7 @@ use sea_orm::{
     ActiveModelTrait,
     ActiveValue::Set,
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QueryTrait, Select,
+    QueryOrder, QuerySelect, QueryTrait, Select, TransactionTrait,
     sea_query::{Expr, SimpleExpr},
 };
 use tracing::instrument;
@@ -27,6 +27,23 @@ use crate::infrastructure::sealed_json::{open_field, seal_field};
 
 pub const IDENTITY_PROVIDER_SECRET_PURPOSE: &str = "identity_providers.config.client_secret";
 const CLIENT_SECRET_POINTER: &str = "/client_secret";
+
+pub(crate) fn open_identity_provider_config(
+    cipher: &SecretCipher,
+    id: Uuid,
+    mut config: serde_json::Value,
+) -> Result<serde_json::Value, CoreError> {
+    open_field(
+        cipher,
+        IDENTITY_PROVIDER_SECRET_PURPOSE,
+        id,
+        &mut config,
+        CLIENT_SECRET_POINTER,
+    )
+    .map_err(|error| CoreError::Configuration(error.to_string()))?;
+
+    Ok(config)
+}
 
 impl SortColumn<IdentityProviderEntity> for IdentityProviderSortField {
     fn column(&self) -> Column {
@@ -136,18 +153,9 @@ impl PostgresIdentityProviderRepository {
     fn opened_config(
         &self,
         id: Uuid,
-        mut config: serde_json::Value,
+        config: serde_json::Value,
     ) -> Result<serde_json::Value, CoreError> {
-        open_field(
-            &self.cipher,
-            IDENTITY_PROVIDER_SECRET_PURPOSE,
-            id,
-            &mut config,
-            CLIENT_SECRET_POINTER,
-        )
-        .map_err(|error| CoreError::Configuration(error.to_string()))?;
-
-        Ok(config)
+        open_identity_provider_config(&self.cipher, id, config)
     }
 
     fn provider_of(&self, mut model: Model) -> Result<IdentityProvider, CoreError> {
@@ -290,9 +298,36 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
         provider: &Scoped<IdentityProvider>,
         request: UpdateIdentityProviderRequest,
     ) -> Result<IdentityProvider, CoreError> {
+        let txn = self.db.begin().await.map_err(|e| {
+            tracing::error!(
+                "Failed to begin transaction for identity provider update: {}",
+                e
+            );
+            CoreError::InternalServerError
+        })?;
+
+        let provider_id: Uuid = provider.get().id.into();
+        let realm_id: Uuid = provider.get().realm_id.into();
+
+        // Lock realm_settings before reading identity_providers to enforce the
+        // same lock order (realm_settings -> identity_providers) as delete and
+        // update_realm_setting, preventing stale reads under concurrency.
+        let settings = crate::entity::realm_settings::Entity::find()
+            .filter(crate::entity::realm_settings::Column::RealmId.eq(realm_id))
+            .lock_exclusive()
+            .one(&txn)
+            .await
+            .map_err(|e| {
+                tracing::error!(
+                    "Failed to lock realm settings for identity provider update: {}",
+                    e
+                );
+                CoreError::InternalServerError
+            })?;
+
         let existing = IdentityProviderEntity::find()
-            .filter(Column::Id.eq::<Uuid>(provider.get().id.into()))
-            .one(&self.db)
+            .filter(Column::Id.eq(provider_id))
+            .one(&txn)
             .await
             .map_err(|e| {
                 tracing::error!("Failed to find identity provider for update: {}", e);
@@ -301,8 +336,56 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
             .ok_or(CoreError::ProviderNotFound)?;
 
         let stored_config = self.opened_config(existing.id, existing.config.clone())?;
-        let resolved_config = request
-            .resolve_config(&stored_config)?
+        let was_usable = existing.enabled
+            && !existing.link_only
+            && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                &stored_config,
+            );
+        let next_config_plain = request.resolve_config(&stored_config)?;
+        let effective_config = next_config_plain.as_ref().unwrap_or(&stored_config);
+        let next_enabled = request.enabled.unwrap_or(existing.enabled);
+        let next_link_only = request.link_only.unwrap_or(existing.link_only);
+        let next_usable = next_enabled
+            && !next_link_only
+            && crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                effective_config,
+            );
+
+        if was_usable
+            && !next_usable
+            && settings.as_ref().is_some_and(|s| !s.password_login_enabled)
+        {
+            let other_enabled = IdentityProviderEntity::find()
+                .filter(Column::RealmId.eq(realm_id))
+                .filter(Column::Enabled.eq(true))
+                .filter(Column::LinkOnly.eq(false))
+                .filter(Column::Id.ne(provider_id))
+                .all(&txn)
+                .await
+                .map_err(|e| {
+                    tracing::error!(
+                        "Failed to query remaining enabled identity providers: {}",
+                        e
+                    );
+                    CoreError::InternalServerError
+                })?;
+
+            let mut another_usable = false;
+            for other in other_enabled {
+                let opened = self.opened_config(other.id, other.config)?;
+                if crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                    &opened,
+                ) {
+                    another_usable = true;
+                    break;
+                }
+            }
+            if !another_usable {
+                return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
+            }
+        }
+
+        let resolved_config = next_config_plain
             .map(|config| self.sealed_config(existing.id, config))
             .transpose()?;
 
@@ -340,8 +423,13 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
 
         identity_provider.updated_at = Set(chrono::Utc::now().fixed_offset());
 
-        let updated = identity_provider.update(&self.db).await.map_err(|e| {
+        let updated = identity_provider.update(&txn).await.map_err(|e| {
             tracing::error!("Failed to update identity provider: {}", e);
+            CoreError::InternalServerError
+        })?;
+
+        txn.commit().await.map_err(|e| {
+            tracing::error!("Failed to commit identity provider update: {}", e);
             CoreError::InternalServerError
         })?;
 
@@ -353,9 +441,74 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
         &self,
         provider: &Scoped<IdentityProvider>,
     ) -> Result<(), CoreError> {
+        let txn = self.db.begin().await.map_err(|e| {
+            tracing::error!(
+                "Failed to begin transaction for identity provider delete: {}",
+                e
+            );
+            CoreError::InternalServerError
+        })?;
+
+        let provider_id: Uuid = provider.get().id.into();
+        let realm_id: Uuid = provider.get().realm_id.into();
+
+        let settings = crate::entity::realm_settings::Entity::find()
+            .filter(crate::entity::realm_settings::Column::RealmId.eq(realm_id))
+            .lock_exclusive()
+            .one(&txn)
+            .await
+            .map_err(|e| {
+                tracing::error!(
+                    "Failed to lock realm settings for identity provider delete: {}",
+                    e
+                );
+                CoreError::InternalServerError
+            })?;
+
+        let existing = IdentityProviderEntity::find()
+            .filter(Column::Id.eq(provider_id))
+            .one(&txn)
+            .await
+            .map_err(|e| {
+                tracing::error!("Failed to find identity provider for delete: {}", e);
+                CoreError::InternalServerError
+            })?
+            .ok_or(CoreError::ProviderNotFound)?;
+
+        if existing.enabled && settings.as_ref().is_some_and(|s| !s.password_login_enabled) {
+            let other_enabled = IdentityProviderEntity::find()
+                .filter(Column::RealmId.eq(realm_id))
+                .filter(Column::Enabled.eq(true))
+                .filter(Column::LinkOnly.eq(false))
+                .filter(Column::Id.ne(provider_id))
+                .all(&txn)
+                .await
+                .map_err(|e| {
+                    tracing::error!(
+                        "Failed to query remaining enabled identity providers: {}",
+                        e
+                    );
+                    CoreError::InternalServerError
+                })?;
+
+            let mut another_usable = false;
+            for other in other_enabled {
+                let opened = self.opened_config(other.id, other.config)?;
+                if crate::domain::abyss::identity_provider::broker::OAuthProviderConfig::is_raw_config_usable(
+                    &opened,
+                ) {
+                    another_usable = true;
+                    break;
+                }
+            }
+            if !another_usable {
+                return Err(CoreError::LastIdentityProviderRequiredForPasswordLogin);
+            }
+        }
+
         let result = IdentityProviderEntity::delete_many()
-            .filter(Column::Id.eq::<Uuid>(provider.get().id.into()))
-            .exec(&self.db)
+            .filter(Column::Id.eq(provider_id))
+            .exec(&txn)
             .await
             .map_err(|e| {
                 tracing::error!("Failed to delete identity provider: {}", e);
@@ -365,6 +518,11 @@ impl IdentityProviderRepository for PostgresIdentityProviderRepository {
         if result.rows_affected == 0 {
             return Err(CoreError::ProviderNotFound);
         }
+
+        txn.commit().await.map_err(|e| {
+            tracing::error!("Failed to commit identity provider delete: {}", e);
+            CoreError::InternalServerError
+        })?;
 
         Ok(())
     }

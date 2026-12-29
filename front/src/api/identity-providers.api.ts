@@ -81,11 +81,11 @@ export const useIdentityProviderCount = ({
   realm,
   filter,
 }: BaseQuery & { filter?: IdentityProvidersFilter }) => {
-  const { data, isLoading } = useGetIdentityProviders({
+  const { data, isLoading, isError } = useGetIdentityProviders({
     realm,
     query: { ...filter, limit: 1 },
   })
-  return { count: data?.metadata.total ?? 0, isLoading }
+  return { count: data?.metadata.total ?? 0, isLoading, isError }
 }
 
 export const useCreateIdentityProvider = () => {

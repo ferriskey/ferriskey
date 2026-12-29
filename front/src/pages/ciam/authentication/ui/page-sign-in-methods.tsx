@@ -3,8 +3,16 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { Input } from '@/components/ui/input'
 import SaveBar from '@/components/kit/save-bar'
-import { FieldRow, OrderedChoiceCards, PageShell, Section, SwitchField } from '@/components/kit'
+import {
+  FieldRow,
+  OrderedChoiceCards,
+  PageShell,
+  RelationSelect,
+  Section,
+  SwitchField,
+} from '@/components/kit'
 import type { Choice } from '@/components/kit'
+import { roleRelationSource } from '@/api/role.relation'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import type { Schemas } from '@/api/api.client'
@@ -23,6 +31,8 @@ export interface SignInDraft {
   rememberMe: boolean
   accountChooser: boolean
   accountChooserShowEmail: boolean
+  passwordLoginEnabled: boolean
+  passwordLoginExemptRoleId: string | null
   lockoutThreshold: number
   lockoutDuration: number
 }
@@ -35,6 +45,8 @@ export interface PageSignInMethodsProps {
   isLoading: boolean
   notFound: boolean
   smtpConfigured: boolean
+  hasEnabledIdentityProvider: boolean
+  exemptRoleHasNoUsers: boolean
   dirtyCount: number
   canSave: boolean
   isSaving: boolean
@@ -183,6 +195,8 @@ export default function PageSignInMethods({
   isLoading,
   notFound,
   smtpConfigured,
+  hasEnabledIdentityProvider,
+  exemptRoleHasNoUsers,
   dirtyCount,
   canSave,
   isSaving,
@@ -239,6 +253,52 @@ export default function PageSignInMethods({
             </p>
           </div>
         )}
+
+        <Section
+          title={t('authentication.sign_in.password_login.title')}
+          description={t('authentication.sign_in.password_login.description')}
+        >
+          <FieldRow
+            label={t('authentication.sign_in.password_login.enabled_label')}
+            description={t('authentication.sign_in.password_login.enabled_description')}
+          >
+            <SwitchField
+              checked={value.passwordLoginEnabled}
+              onCheckedChange={(v) => onChange({ passwordLoginEnabled: v })}
+            />
+            {!value.passwordLoginEnabled && !hasEnabledIdentityProvider && (
+              <div className='mt-2 flex items-start gap-2 rounded-sm border border-fk-amber-border bg-fk-amber-soft/50 px-3 py-2'>
+                <AlertTriangle className='mt-0.5 size-4 shrink-0 text-fk-amber' strokeWidth={2} />
+                <p className='text-xs text-neutral-700 dark:text-neutral-300'>
+                  {t('authentication.sign_in.password_login.no_idp_warning')}
+                </p>
+              </div>
+            )}
+          </FieldRow>
+
+          <FieldRow
+            label={t('authentication.sign_in.password_login.exempt_role_label')}
+            description={t('authentication.sign_in.password_login.exempt_role_description')}
+          >
+            <div className='max-w-sm'>
+              <RelationSelect
+                source={roleRelationSource}
+                value={value.passwordLoginExemptRoleId ?? undefined}
+                onChange={(id) => onChange({ passwordLoginExemptRoleId: id ?? null })}
+                label={t('authentication.sign_in.password_login.exempt_role_select_label')}
+                noneLabel={t('authentication.sign_in.password_login.exempt_role_none')}
+              />
+              {exemptRoleHasNoUsers && (
+                <div className='mt-2 flex items-start gap-2 rounded-sm border border-fk-amber-border bg-fk-amber-soft/50 px-3 py-2'>
+                  <AlertTriangle className='mt-0.5 size-4 shrink-0 text-fk-amber' strokeWidth={2} />
+                  <p className='text-xs text-neutral-700 dark:text-neutral-300'>
+                    {t('authentication.sign_in.password_login.exempt_role_empty_warning')}
+                  </p>
+                </div>
+              )}
+            </div>
+          </FieldRow>
+        </Section>
 
         <Section
           title={t('authentication.sign_in.identifiers.title')}

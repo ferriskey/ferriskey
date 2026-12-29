@@ -496,6 +496,17 @@ authentication:
       title: Méthodes de connexion indisponibles
       description: Ce realm ne comporte aucun paramètre que la console puisse lire.
     smtp_warning: 'Le lien magique, la vérification de l''e-mail et la récupération du mot de passe envoient tous un message, et ce realm n''a aucune configuration SMTP enregistrée. Chacun d''eux échoue silencieusement pour la personne qui se connecte tant qu''un serveur n''est pas configuré dans Image de marque, onglet SMTP des modèles d''e-mail.'
+    password_login:
+      title: Connexion par mot de passe
+      description: Désactivez les mots de passe une fois l'authentification unique en place, avec un rôle d'urgence facultatif qui conserve l'accès par mot de passe.
+      enabled_label: Autoriser la connexion par mot de passe
+      enabled_description: Lorsque cette option est désactivée, les comptes ordinaires se connectent via un fournisseur d'identité ou une clé d'accès. Seuls les titulaires du rôle d'urgence ci-dessous peuvent encore saisir un mot de passe.
+      no_idp_warning: Activez au moins un fournisseur d'identité avant de désactiver la connexion par mot de passe.
+      exempt_role_label: Rôle d'exception d'urgence
+      exempt_role_description: Les titulaires de ce rôle de realm ou de client peuvent encore se connecter par mot de passe lorsque la connexion par mot de passe est désactivée.
+      exempt_role_select_label: Rôle
+      exempt_role_none: Aucun
+      exempt_role_empty_warning: Aucun utilisateur ne détient actuellement ce rôle. Attribuez-le à au moins un compte d'urgence afin d'éviter tout verrouillage des administrateurs.
     identifiers:
       title: Identifiants
       description: Ce que la personne saisit sur la page de connexion pour désigner son compte.

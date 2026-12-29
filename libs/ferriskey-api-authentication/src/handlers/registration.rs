@@ -8,6 +8,7 @@ use ferriskey_core::domain::{
         services::{normalize_login_email, resolve_registration_username},
         value_objects::{RegisterUserInput, RegisterUserOutput, RegisterUserUrlContext},
     },
+    common::entities::app_errors::CoreError,
     realm::ports::RealmService,
 };
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,21 @@ fn registration_url_context(
     }
 }
 
+fn ensure_registration_settings_allow_signup(
+    user_registration_enabled: bool,
+    password_login_enabled: bool,
+) -> Result<(), ApiError> {
+    if !user_registration_enabled {
+        return Err(ApiError::Forbidden("registration disabled".into()));
+    }
+
+    if !password_login_enabled {
+        return Err(CoreError::PasswordLoginDisabled.into());
+    }
+
+    Ok(())
+}
+
 #[utoipa::path(
     post,
     path = "/protocol/openid-connect/registrations",
@@ -90,7 +106,7 @@ fn registration_url_context(
         (status = 201, body = RegistrationResponse),
         (status = 400, description = "Email already exists", body = ApiErrorResponse),
         (status = 401, description = "Realm not found", body = ApiErrorResponse),
-        (status = 403, description = "User registration is disabled for this realm", body = ApiErrorResponse),
+        (status = 403, description = "User registration or password login is disabled for this realm", body = ApiErrorResponse),
         (status = 500, description = "Internal Server Error", body = ApiErrorResponse),
     ),
     params(
@@ -108,9 +124,10 @@ pub async fn registration_handler(
 ) -> Result<(HeaderMap, Response<RegistrationResponse>), ApiError> {
     let settings = state.service.get_login_settings(realm_name.clone()).await?;
 
-    if !settings.user_registration_enabled {
-        return Err(ApiError::Forbidden("registration disabled".into()));
-    }
+    ensure_registration_settings_allow_signup(
+        settings.user_registration_enabled,
+        settings.password_login_enabled,
+    )?;
 
     let session_code = cookie
         .get("FERRISKEY_SESSION")
@@ -364,5 +381,26 @@ mod tests {
             context.verification_base_url,
             "https://account.longcipher.com"
         );
+    }
+
+    #[tokio::test]
+    async fn registration_is_forbidden_when_password_login_is_disabled() {
+        use axum::body::to_bytes;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        assert!(ensure_registration_settings_allow_signup(true, true).is_ok());
+
+        let disabled_reg = ensure_registration_settings_allow_signup(false, true)
+            .expect_err("disabled registration must fail");
+        assert!(matches!(disabled_reg, ApiError::Forbidden(_)));
+
+        let disabled_pw = ensure_registration_settings_allow_signup(true, false)
+            .expect_err("disabled password login must reject registration");
+        let response = disabled_pw.into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["reason"], serde_json::json!("password_login_disabled"));
     }
 }

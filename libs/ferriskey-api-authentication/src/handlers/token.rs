@@ -195,7 +195,10 @@ fn token_endpoint_error(error: CoreError) -> ApiError {
         | CoreError::InvalidCredentials
         | CoreError::InvalidUser
         | CoreError::UserNotFound
-        | CoreError::AccountLocked => invalid_grant("Invalid user credentials.".to_string()),
+        | CoreError::AccountLocked
+        | CoreError::PasswordLoginDisabled => {
+            invalid_grant("Invalid user credentials.".to_string())
+        }
         CoreError::Forbidden(description) => invalid_grant(description),
         CoreError::UserDisabled
         | CoreError::InvalidRefreshToken
@@ -540,6 +543,18 @@ mod tests {
             description(CoreError::AccountLocked),
             description(CoreError::InvalidPassword)
         );
+    }
+
+    #[test]
+    fn disabled_password_login_returns_non_enumerating_invalid_grant() {
+        let response = token_endpoint_error(CoreError::PasswordLoginDisabled);
+        let reference = token_endpoint_error(CoreError::UserNotFound);
+
+        assert_eq!(
+            oauth_code(response.clone()),
+            (400, "invalid_grant".to_string())
+        );
+        assert_eq!(response, reference);
     }
 
     #[tokio::test]
