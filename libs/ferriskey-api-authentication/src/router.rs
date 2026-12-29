@@ -13,7 +13,7 @@ use super::handlers::{
         __path_list_accounts, __path_remove_account, __path_select_account, list_accounts,
         remove_account, select_account,
     },
-    auth::{__path_auth_handler, auth_handler},
+    auth::{__path_auth_handler, __path_auth_post_handler, auth_handler, auth_post_handler},
     authentificate::{__path_authenticate, authenticate},
     authorization_server_metadata::{
         __path_get_authorization_server_metadata, get_authorization_server_metadata,
@@ -57,6 +57,7 @@ use ferriskey_api_core::{app_state::AppState, auth::auth_any_client};
         get_certs,
         get_jwks_json,
         auth_handler,
+        auth_post_handler,
         list_accounts,
         select_account,
         remove_account,
@@ -133,7 +134,7 @@ pub fn authentication_routes(state: AppState, root_path: &str) -> Router<AppStat
         )
         .route(
             &format!("{root_path}/realms/{{realm_name}}/protocol/openid-connect/auth"),
-            get(auth_handler),
+            get(auth_handler).post(auth_post_handler),
         )
         .route(
             &format!("{root_path}/realms/{{realm_name}}{PUSHED_AUTHORIZATION_REQUEST_PATH}"),

@@ -12,8 +12,8 @@ mod tests {
 
     use crate::common::{
         ADMIN_CLIENT_ID, CALLBACK, ClientSpec, SeededClient, TestApp, app, authorize,
-        client_credentials, exchange_code, introspect, password_grant, query_param, refresh, rt,
-        sign_in_for_code,
+        client_credentials, decode_unverified, exchange_code, introspect, password_grant,
+        query_param, refresh, rt, sign_in_for_code,
     };
 
     const PASSWORD: &str = "Conformance-Passw0rd!";
@@ -714,6 +714,84 @@ mod tests {
                 Some("invalid_request")
             );
             assert_eq!(query_param(location, "state").as_deref(), Some("s1"));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn an_authorization_request_can_be_posted_as_a_form() {
+        rt().block_on(async {
+            let app = app();
+            let client = app.client(ClientSpec::public()).await;
+            let server = app.server();
+            let user = app.user(&server, PASSWORD).await;
+            let form = [
+                ("response_type", "code"),
+                ("client_id", client.client_id.as_str()),
+                ("redirect_uri", CALLBACK),
+                ("scope", "openid"),
+                ("state", "a b&c"),
+                ("nonce", "n1"),
+            ];
+            let posted = server.post(&app.oidc("auth")).form(&form).await;
+            assert_eq!(posted.status_code(), 302, "{}", posted.text());
+
+            let authenticated = server
+                .post(&app.path("/login-actions/authenticate"))
+                .add_cookie(posted.cookie("FERRISKEY_SESSION"))
+                .add_query_param("client_id", &client.client_id)
+                .json(&json!({ "username": user.username, "password": PASSWORD }))
+                .await;
+            assert_eq!(authenticated.status_code(), 200, "{}", authenticated.text());
+            let body: Value = authenticated.json();
+            let url = body["url"].as_str().expect("redirect url");
+            assert!(url.starts_with(CALLBACK), "{url}");
+            assert_eq!(query_param(url, "state").as_deref(), Some("a b&c"));
+
+            let code = query_param(url, "code").expect("authorization code");
+            let exchanged = exchange_code(&server, app, &client, &code, &[]).await;
+            assert_eq!(exchanged.status_code(), 200, "{}", exchanged.text());
+            let tokens: Value = exchanged.json();
+            let id_token = decode_unverified(tokens["id_token"].as_str().expect("id token"));
+            assert_eq!(id_token["nonce"], json!("n1"));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn a_posted_authorization_request_is_checked_like_a_get() {
+        rt().block_on(async {
+            let app = app();
+            let client = app.client(ClientSpec::public()).await;
+            let server = app.server();
+            let post = |redirect_uri: &'static str, prompt: &'static str| {
+                server.post(&app.oidc("auth")).form(&[
+                    ("response_type", "code"),
+                    ("client_id", client.client_id.as_str()),
+                    ("redirect_uri", redirect_uri),
+                    ("prompt", prompt),
+                ])
+            };
+
+            let refused = post(CALLBACK, "none").await;
+            let location = refused.header("location");
+            let location = location.to_str().expect("location header");
+            assert!(location.starts_with(CALLBACK), "{location}");
+            assert_eq!(
+                query_param(location, "error").as_deref(),
+                Some("login_required")
+            );
+
+            let unregistered = post("https://unregistered.test/callback", "login").await;
+            let location = unregistered.header("location");
+            let location = location.to_str().expect("location header");
+            assert!(location.contains("login_error="), "{location}");
+
+            let json_body = server
+                .post(&app.oidc("auth"))
+                .json(&json!({ "client_id": client.client_id }))
+                .await;
+            assert_eq!(json_body.status_code(), 415, "{}", json_body.text());
         });
     }
 

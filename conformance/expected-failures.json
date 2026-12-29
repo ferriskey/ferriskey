@@ -153,15 +153,6 @@
     "comment": "https://github.com/ferriskey/ferriskey/issues/2302"
   },
   {
-    "test-name": "oidcc-ensure-post-request-succeeds",
-    "variant": "*",
-    "configuration-filename": "*",
-    "current-block": "",
-    "condition": "ExpectRedirectUriHasBeenCalled",
-    "expected-result": "warning",
-    "comment": "https://github.com/ferriskey/ferriskey/issues/2301"
-  },
-  {
     "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
     "variant": "*",
     "configuration-filename": "*",

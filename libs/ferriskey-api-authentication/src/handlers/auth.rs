@@ -1,8 +1,8 @@
 use axum::extract::Path;
 use axum::http::header::LOCATION;
 use axum::{
-    extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header::SET_COOKIE},
+    extract::{RawForm, RawQuery, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header::SET_COOKIE},
     response::IntoResponse,
 };
 use axum_cookie::CookieManager;
@@ -19,7 +19,7 @@ use ferriskey_core::domain::authentication::pushed_authorization::entities::Auth
 use ferriskey_core::domain::authentication::value_objects::CodeChallengeMethod;
 use ferriskey_core::domain::common::entities::app_errors::CoreError;
 use ferriskey_core::domain::device_session::entities::AccountEntry;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::warn;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -457,7 +457,86 @@ pub async fn auth_handler(
     WebappUrl(webapp_url): WebappUrl,
     context: RequestContext,
     cookie: CookieManager,
-    uri: Uri,
+    RawQuery(query): RawQuery,
+) -> Result<axum::response::Response, ApiError> {
+    let parameters = query.unwrap_or_default();
+
+    authorize(
+        realm_name,
+        state,
+        base_url,
+        webapp_url,
+        context,
+        cookie,
+        parameters.as_bytes(),
+    )
+    .await
+}
+
+#[utoipa::path(
+    post,
+    path = "/protocol/openid-connect/auth",
+    tag = "auth",
+    summary = "Authenticate a user with a form-encoded request",
+    description = "Same as the GET, with the parameters in a form body (OpenID Connect Core 3.1.2.1). Parameters in the query string are ignored.",
+    params(
+        ("realm_name" = String, Path, description = "Realm name")
+    ),
+    request_body(
+        content = AuthRequest,
+        content_type = "application/x-www-form-urlencoded"
+    ),
+    responses(
+        (status = 302, description = "Redirects to the login page with session cookie set", body = AuthResponse),
+        (status = 400, description = "Bad Request"),
+        (status = 401, description = "Unauthorized"),
+        (status = 415, description = "The body is not form-encoded"),
+        (status = 500, description = "Internal Server Error")
+    )
+)]
+pub async fn auth_post_handler(
+    Path(realm_name): Path<String>,
+    State(state): State<AppState>,
+    FullUrl(_, base_url): FullUrl,
+    WebappUrl(webapp_url): WebappUrl,
+    context: RequestContext,
+    cookie: CookieManager,
+    RawForm(parameters): RawForm,
+) -> Result<axum::response::Response, ApiError> {
+    authorize(
+        realm_name,
+        state,
+        base_url,
+        webapp_url,
+        context,
+        cookie,
+        &parameters,
+    )
+    .await
+}
+
+fn parse_parameters<T: DeserializeOwned>(
+    parameters: &[u8],
+) -> Result<T, Box<axum::response::Response>> {
+    serde_urlencoded::from_bytes(parameters).map_err(|error| {
+        Box::new(
+            (
+                StatusCode::BAD_REQUEST,
+                format!("Failed to deserialize the authorization request: {error}"),
+            )
+                .into_response(),
+        )
+    })
+}
+
+async fn authorize(
+    realm_name: String,
+    state: AppState,
+    base_url: String,
+    webapp_url: String,
+    context: RequestContext,
+    cookie: CookieManager,
+    parameters: &[u8],
 ) -> Result<axum::response::Response, ApiError> {
     let login_error = |error: &CoreError| {
         let error_url = format!(
@@ -469,15 +548,15 @@ pub async fn auth_handler(
         (StatusCode::FOUND, [(LOCATION, error_url)]).into_response()
     };
 
-    let reference = match Query::<PushedReference>::try_from_uri(&uri) {
-        Ok(Query(reference)) => reference,
-        Err(rejection) => return Ok(rejection.into_response()),
+    let reference = match parse_parameters::<PushedReference>(parameters) {
+        Ok(reference) => reference,
+        Err(rejection) => return Ok(*rejection),
     };
     let pushed = reference.request_uri.is_some();
     let params = match reference.request_uri.as_deref() {
-        None => match Query::<AuthRequest>::try_from_uri(&uri) {
-            Ok(Query(params)) => params,
-            Err(rejection) => return Ok(rejection.into_response()),
+        None => match parse_parameters::<AuthRequest>(parameters) {
+            Ok(params) => params,
+            Err(rejection) => return Ok(*rejection),
         },
         Some(request_uri) => match state
             .service
