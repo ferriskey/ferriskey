@@ -10,7 +10,7 @@ use crate::domain::{
     common::{
         entities::app_errors::CoreError,
         pagination::{Page, PageRequest},
-        policies::{FerriskeyPolicy, Policy, ensure_policy},
+        policies::{FerriskeyPolicy, Policy, ensure_can_change_client_role, ensure_policy},
     },
     credential::ports::CredentialRepository,
     crypto::{HashResult, HasherRepository},
@@ -583,6 +583,8 @@ where
             .await?
             .in_realm(&scope)?;
         let role = self.load_role_in_realm(input.role_id, &scope).await?;
+        ensure_can_change_client_role(self.policy.as_ref(), &identity, &realm, role.client_id)
+            .await?;
 
         // Holding a role is holding its permissions: assigning one is granting
         // them, so the same bound applies as when editing a role.
@@ -903,6 +905,8 @@ where
         self.ensure_can_manage_user(&identity, &realm, target.get())
             .await?;
         let role = self.load_role_in_realm(input.role_id, &scope).await?;
+        ensure_can_change_client_role(self.policy.as_ref(), &identity, &realm, role.client_id)
+            .await?;
 
         self.user_role_repository
             .revoke_role(input.user_id, input.role_id)

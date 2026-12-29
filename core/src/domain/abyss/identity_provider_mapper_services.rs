@@ -17,7 +17,7 @@ use crate::domain::abyss::identity_provider::{
 use crate::domain::authentication::value_objects::Identity;
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::common::generate_uuid_v7;
-use crate::domain::common::policies::ensure_policy;
+use crate::domain::common::policies::{ensure_can_change_client_role, ensure_policy};
 use crate::domain::organization::ports::{
     GroupId, GroupRepository, GroupRoleRepository, OrganizationId, OrganizationPolicy,
     OrganizationRepository,
@@ -173,6 +173,13 @@ where
             .in_realm(scope)
             .map_err(|_| IdpMapperError::TargetNotInRealm)?
             .into_inner();
+        ensure_can_change_client_role(
+            self.policy.as_ref(),
+            identity,
+            scope.realm(),
+            role.client_id,
+        )
+        .await?;
         if !self
             .policy
             .can_grant_permissions(identity, scope.realm(), &role.permissions)

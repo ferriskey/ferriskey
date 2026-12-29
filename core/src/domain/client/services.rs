@@ -42,7 +42,7 @@ use crate::domain::{
         entities::app_errors::CoreError,
         generate_random_string,
         pagination::{Page, PageRequest},
-        policies::{FerriskeyPolicy, ensure_policy},
+        policies::{FerriskeyPolicy, ensure_can_change_client_role, ensure_policy},
     },
     realm::{
         entities::{Realm, RealmScope, Scoped},
@@ -66,6 +66,7 @@ use crate::domain::{
 use ferriskey_aegis::ports::{ClientScopeMappingRepository, ClientScopeRepository};
 use ferriskey_domain::client::certificate_rules::{CertificateRules, CertificateUse};
 use ferriskey_domain::client::commands::{validate_supplied_client_secret, validate_supplied_uuid};
+use ferriskey_domain::client::entities::names_a_realm_management_client;
 use ferriskey_domain::client::value_objects::refuse_bound_browser_client;
 use tracing::warn;
 
@@ -218,19 +219,6 @@ where
 }
 
 const MASTER_REALM: &str = "master";
-const REALM_MANAGEMENT_SUFFIX: &str = "-realm";
-
-// The authorization engine finds who administers a realm through the master
-// client named `{realm}-realm`, so these names carry authority over a realm.
-fn names_a_realm_management_client(value: &str) -> bool {
-    value.ends_with(REALM_MANAGEMENT_SUFFIX)
-}
-
-fn is_realm_management_client(client: &Client) -> bool {
-    client.client_type == ClientType::System
-        || names_a_realm_management_client(&client.client_id)
-        || names_a_realm_management_client(&client.name)
-}
 
 fn creates_realm_management_client(input: &CreateClientInput) -> bool {
     input.client_type == ClientType::System
@@ -246,7 +234,7 @@ fn changes_realm_management_client(client: &Client, payload: &UpdateClientReques
     let new_name = payload.name.as_deref().filter(|name| *name != client.name);
     let renamed = new_client_id.is_some() || new_name.is_some();
 
-    (renamed && is_realm_management_client(client))
+    (renamed && client.is_realm_management_client())
         || new_client_id.is_some_and(names_a_realm_management_client)
         || new_name.is_some_and(names_a_realm_management_client)
 }
@@ -885,6 +873,13 @@ where
             .await
             .map_err(|_| CoreError::NotFound)?
             .in_realm(&scope)?;
+        ensure_can_change_client_role(
+            self.policy.as_ref(),
+            &identity,
+            &realm,
+            Some(input.client_id),
+        )
+        .await?;
 
         let role = self
             .role_repository
@@ -943,7 +938,7 @@ where
             .map_err(|_| CoreError::NotFound)?
             .in_realm(&scope)?;
 
-        if realm.name == MASTER_REALM && is_realm_management_client(client.get()) {
+        if realm.name == MASTER_REALM && client.get().is_realm_management_client() {
             self.ensure_manages_master(&identity, &realm).await?;
         }
 

@@ -9,7 +9,7 @@ use crate::domain::{
     common::{
         entities::app_errors::CoreError,
         pagination::{Page, PageRequest},
-        policies::{FerriskeyPolicy, ensure_policy},
+        policies::{FerriskeyPolicy, ensure_can_change_client_role, ensure_policy},
     },
     realm::{
         entities::{RealmScope, Scoped},
@@ -173,6 +173,13 @@ where
         )?;
 
         let role = self.load_role_in_realm(role_id, &scope).await?;
+        ensure_can_change_client_role(
+            self.policy.as_ref(),
+            &identity,
+            &realm,
+            role.get().client_id,
+        )
+        .await?;
         self.role_repository.delete_by_id(&role).await?;
 
         self.security_event_repository
@@ -248,6 +255,13 @@ where
         )?;
 
         let scoped = self.load_role_in_realm(input.role_id, &scope).await?;
+        ensure_can_change_client_role(
+            self.policy.as_ref(),
+            &identity,
+            &realm,
+            scoped.get().client_id,
+        )
+        .await?;
 
         let role = self
             .role_repository
@@ -313,6 +327,13 @@ where
         }
 
         let scoped = self.load_role_in_realm(role_id, &scope).await?;
+        ensure_can_change_client_role(
+            self.policy.as_ref(),
+            &identity,
+            &realm,
+            scoped.get().client_id,
+        )
+        .await?;
 
         let role = self
             .role_repository

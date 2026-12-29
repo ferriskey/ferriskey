@@ -82,6 +82,17 @@ pub trait RolePolicy: Send + Sync {
         target_realm: &Realm,
         permissions: &[String],
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+    /// Whether the subject may change or hand out a role of `client_id`.
+    ///
+    /// A role on the management client of a realm grants its permissions over
+    /// that realm, while `can_grant_permissions` only knows what the subject
+    /// holds on `target_realm`.
+    fn can_change_client_role(
+        &self,
+        identity: &Identity,
+        target_realm: &Realm,
+        client_id: Option<Uuid>,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 }
 
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]

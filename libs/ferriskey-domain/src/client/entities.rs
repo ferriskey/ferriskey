@@ -221,7 +221,21 @@ pub struct ClientConfig {
     pub temporary_token_lifetime: Option<i64>,
 }
 
+const REALM_MANAGEMENT_SUFFIX: &str = "-realm";
+
+// The authorization engine finds who administers a realm through the master
+// client named `{realm}-realm`, so these names carry authority over a realm.
+pub fn names_a_realm_management_client(value: &str) -> bool {
+    value.ends_with(REALM_MANAGEMENT_SUFFIX)
+}
+
 impl Client {
+    pub fn is_realm_management_client(&self) -> bool {
+        self.client_type == ClientType::System
+            || names_a_realm_management_client(&self.client_id)
+            || names_a_realm_management_client(&self.name)
+    }
+
     pub fn ensure_speaks_saml(&self) -> Result<(), InvalidSamlConfig> {
         match self.protocol {
             AuthProtocol::Saml => Ok(()),

@@ -12,6 +12,7 @@ use ferriskey_domain::role::permission::Permissions;
 use ferriskey_domain::role::ports::RolePolicy;
 use ferriskey_domain::user::entities::User;
 use ferriskey_domain::user::ports::{UserPolicy, UserRepository, UserRoleRepository};
+use uuid::Uuid;
 
 /// The RBAC engine FerrisKey ships today.
 ///
@@ -494,6 +495,34 @@ where
 
         Ok(Permissions::can_grant(&held, permissions))
     }
+
+    async fn can_change_client_role(
+        &self,
+        identity: &Identity,
+        target_realm: &Realm,
+        client_id: Option<Uuid>,
+    ) -> Result<bool, CoreError> {
+        let Some(client_id) = client_id else {
+            return Ok(true);
+        };
+        if target_realm.name != "master" {
+            return Ok(true);
+        }
+
+        let scope = RealmScope::from_realm(target_realm.clone());
+        let client = self
+            .client_repository
+            .get_by_id(target_realm.id, client_id)
+            .await?
+            .in_realm(&scope)?;
+        let manages_another_realm = client.get().is_realm_management_client()
+            && client.get().client_id != format!("{}-realm", target_realm.name);
+        if !manages_another_realm {
+            return Ok(true);
+        }
+
+        self.can_update_realm(identity, target_realm).await
+    }
 }
 
 impl<U, C, UR> ClientPolicy for FerriskeyPolicy<U, C, UR>
@@ -587,7 +616,7 @@ where
 mod tests {
     use super::*;
     use chrono::Utc;
-    use ferriskey_domain::client::entities::Client;
+    use ferriskey_domain::client::entities::{Client, ClientType};
     use ferriskey_domain::client::ports::MockClientRepository;
     use ferriskey_domain::realm::RealmId;
     use ferriskey_domain::realm::scope::Unscoped;
@@ -764,6 +793,45 @@ mod tests {
             permissions.contains(&Permissions::ManageRealm),
             "a master user holding the tenant-a mirror role must manage tenant-a, got {permissions:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_master_administrator_changes_roles_of_another_realms_management_client() {
+        for (realm_name, client_id, held, allowed) in [
+            ("master", "tenant-a-realm", Permissions::ManageRoles, false),
+            ("master", "tenant-a-realm", Permissions::ManageRealm, true),
+            ("master", "master-realm", Permissions::ManageRoles, true),
+            ("master", "billing", Permissions::ManageRoles, true),
+            ("tenant-a", "billing-realm", Permissions::ManageRoles, true),
+        ] {
+            let realm = make_realm(realm_name);
+            let user = make_user(&realm);
+            let mut client = Client::from_realm_and_client_id(realm.id, client_id.to_string());
+            client.client_type = ClientType::Confidential;
+            let target = client.id;
+            let caller_role = make_role(realm.id, None, vec![held.name()]);
+            let mut user_role_repo = MockUserRoleRepository::new();
+            user_role_repo.expect_get_user_roles().returning(move |_| {
+                let role = caller_role.clone();
+                Box::pin(async move { Ok(vec![role]) })
+            });
+            let mut client_repo = MockClientRepository::new();
+            client_repo
+                .expect_get_by_client_id()
+                .returning(|_, _| Box::pin(async { Err(CoreError::NotFound) }));
+            client_repo.expect_get_by_id().returning(move |_, _| {
+                let client = client.clone();
+                Box::pin(async move { Ok(Unscoped::new(client)) })
+            });
+            let policy = build_policy(user_role_repo, client_repo);
+
+            let decision = policy
+                .can_change_client_role(&Identity::User(user), &realm, Some(target))
+                .await
+                .expect("a decision");
+
+            assert_eq!(decision, allowed, "{client_id} in {realm_name}, {held:?}");
+        }
     }
 
     #[tokio::test]
