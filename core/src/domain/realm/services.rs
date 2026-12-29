@@ -2256,10 +2256,6 @@ mod tests {
             .with_realm_by_name(realm.clone())
             .with_user_permissions(user_id, roles);
         let realm_repo = Arc::get_mut(&mut builder.realm_repo).unwrap();
-        realm_repo
-            .expect_get_realm_settings()
-            .times(1)
-            .return_once(move |id| Box::pin(async move { Ok(Some(RealmSetting::new(id, None))) }));
         realm_repo.expect_update_realm_setting().never();
         let service = builder.build();
 
@@ -2287,10 +2283,6 @@ mod tests {
             .with_realm_by_name(realm.clone())
             .with_user_permissions(user_id, roles);
         let realm_repo = Arc::get_mut(&mut builder.realm_repo).unwrap();
-        realm_repo
-            .expect_get_realm_settings()
-            .times(1)
-            .return_once(move |id| Box::pin(async move { Ok(Some(RealmSetting::new(id, None))) }));
         realm_repo.expect_update_realm_setting().never();
         let service = builder.build();
 
