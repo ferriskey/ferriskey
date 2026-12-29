@@ -180,6 +180,30 @@ mod tests {
 
     #[test]
     #[ignore = "requires PostgreSQL"]
+    fn an_authorization_code_holds_at_least_128_bits() {
+        rt().block_on(async {
+            let app = app();
+            let client = app.client(ClientSpec::public()).await;
+            let server = app.server();
+            let user = app.user(&server, PASSWORD).await;
+            let code = sign_in_for_code(
+                &server,
+                app,
+                &client.client_id,
+                &user.username,
+                PASSWORD,
+                &[],
+            )
+            .await;
+
+            assert!(code.chars().all(|c| c.is_ascii_alphanumeric()), "{code}");
+            let bits = code.len() as f64 * 62_f64.log2();
+            assert!(bits >= 128.0, "{bits:.0} bits in {code}");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
     fn a_redeemed_code_cannot_be_redeemed_again() {
         rt().block_on(async {
             let app = app();
