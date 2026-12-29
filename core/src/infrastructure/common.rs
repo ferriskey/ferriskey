@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use moka::future::Cache;
 
+use crate::domain::common::entities::app_errors::CoreError;
+
 /// Tells a unique-constraint violation apart from a genuine server fault.
 ///
 /// A schema-level uniqueness conflict is a caller asking for a value that is
@@ -17,6 +19,14 @@ pub fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
         error.sql_err(),
         Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
     )
+}
+
+/// The value a lifetime in seconds is stored as, `None` for one that is unset.
+pub fn stored_lifetime(seconds: Option<i64>) -> Result<Option<i32>, CoreError> {
+    seconds
+        .map(i32::try_from)
+        .transpose()
+        .map_err(|_| CoreError::Invalid)
 }
 
 pub const DEFAULT_CACHE_CAPACITY: u64 = 10_000;

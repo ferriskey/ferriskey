@@ -25,6 +25,9 @@ pub struct OwnSessionDto {
     pub user_agent: Option<String>,
     pub ip_address: Option<String>,
     pub persistent: bool,
+    /// Whether the session backs an `offline_access` grant rather than a
+    /// browser login.
+    pub offline: bool,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub last_seen_at: Option<DateTime<Utc>>,
@@ -40,6 +43,7 @@ impl OwnSessionDto {
             user_agent: session.user_agent,
             ip_address: session.ip_address,
             persistent: session.persistent,
+            offline: session.offline,
             created_at: session.created_at,
             expires_at: session.expires_at,
             last_seen_at: session.last_seen_at,

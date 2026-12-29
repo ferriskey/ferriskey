@@ -26,6 +26,7 @@ pub struct Model {
     pub authenticated_at: DateTimeWithTimeZone,
     pub device_session_id: Option<Uuid>,
     pub authentication_factors: Json,
+    pub offline: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -43,6 +44,7 @@ pub enum Column {
     AuthenticatedAt,
     DeviceSessionId,
     AuthenticationFactors,
+    Offline,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -86,6 +88,7 @@ impl ColumnTrait for Column {
             Self::AuthenticatedAt => ColumnType::TimestampWithTimeZone.def(),
             Self::DeviceSessionId => ColumnType::Uuid.def().null(),
             Self::AuthenticationFactors => ColumnType::JsonBinary.def(),
+            Self::Offline => ColumnType::Boolean.def(),
         }
     }
 }

@@ -128,6 +128,21 @@ tokens:
   temporary:
     label: Temporary Token Lifetime
     description: How long temporary tokens remain valid — password reset, for example.
+  sessions:
+    title: Session lifetimes
+    description: How long users stay signed in, apart from the lifetime of each token. Inherited by every client that does not override them. Leave empty to set no limit of that kind.
+    sso_idle:
+      label: SSO session idle timeout
+      description: A session ends after going unused for this long. Each token refresh and each single sign-on restarts the count. With no SSO limit at all, a session lasts one refresh token lifetime.
+    sso_max:
+      label: SSO session maximum lifespan
+      description: A session ends this long after the user signed in, however much it is used.
+    offline_idle:
+      label: Offline session idle timeout
+      description: An application granted offline_access stays signed in until it goes unused for this long. 30 days when no offline limit is set.
+    offline_max:
+      label: Offline session maximum lifespan
+      description: An offline session ends this long after it was granted, however much it is used.
 
 mcp:
   title: MCP / Client registration

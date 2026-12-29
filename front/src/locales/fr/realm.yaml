@@ -134,6 +134,21 @@ tokens:
   temporary:
     label: Durée de vie du jeton temporaire
     description: Pendant combien de temps les jetons temporaires restent valides — réinitialisation de mot de passe, par exemple.
+  sessions:
+    title: Durées de vie des sessions
+    description: Pendant combien de temps les utilisateurs restent connectés, indépendamment de la durée de vie de chaque jeton. Héritées par chaque client qui ne les remplace pas. Laissez vide pour ne fixer aucune limite de ce type.
+    sso_idle:
+      label: Délai d'inactivité de la session SSO
+      description: Une session prend fin après être restée inutilisée pendant cette durée. Chaque actualisation de jeton et chaque connexion SSO relance le décompte. Sans aucune limite SSO, une session dure le temps d'un jeton d'actualisation.
+    sso_max:
+      label: Durée maximale de la session SSO
+      description: Une session prend fin au bout de cette durée après la connexion, même si elle est utilisée.
+    offline_idle:
+      label: Délai d'inactivité de la session hors ligne
+      description: Une application ayant obtenu offline_access reste connectée tant qu'elle n'est pas inutilisée pendant cette durée. 30 jours si aucune limite hors ligne n'est fixée.
+    offline_max:
+      label: Durée maximale de la session hors ligne
+      description: Une session hors ligne prend fin au bout de cette durée après avoir été accordée, même si elle est utilisée.
 
 mcp:
   title: MCP / Enregistrement des clients

@@ -38,6 +38,7 @@ use crate::domain::{
     },
 };
 use crate::entity::{clients, redirect_uris};
+use crate::infrastructure::common::stored_lifetime;
 use crate::infrastructure::pagination::{SortColumn, contains, paginate, within_naive};
 use crate::infrastructure::user::repository::insert_user;
 use ferriskey_domain::client::commands::SecretRotation;
@@ -266,6 +267,10 @@ impl PostgresClientRepository {
             refresh_token_lifetime_secs: Set(None),
             id_token_lifetime_secs: Set(None),
             temporary_token_lifetime_secs: Set(None),
+            sso_session_idle_timeout_secs: Set(None),
+            sso_session_max_lifespan_secs: Set(None),
+            offline_session_idle_timeout_secs: Set(None),
+            offline_session_max_lifespan_secs: Set(None),
             maintenance_enabled: Set(Some(false)),
             maintenance_reason: Set(None),
             maintenance_session_strategy: Set(None),
@@ -618,10 +623,37 @@ impl ClientRepository for PostgresClientRepository {
             client.tls_client_certificate_bound_access_tokens = Set(bound);
         }
 
-        client.access_token_lifetime_secs = Set(data.access_token_lifetime.map(|v| v as i32));
-        client.refresh_token_lifetime_secs = Set(data.refresh_token_lifetime.map(|v| v as i32));
-        client.id_token_lifetime_secs = Set(data.id_token_lifetime.map(|v| v as i32));
-        client.temporary_token_lifetime_secs = Set(data.temporary_token_lifetime.map(|v| v as i32));
+        if let Some(lifetime) = data.access_token_lifetime {
+            client.access_token_lifetime_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = data.refresh_token_lifetime {
+            client.refresh_token_lifetime_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = data.id_token_lifetime {
+            client.id_token_lifetime_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = data.temporary_token_lifetime {
+            client.temporary_token_lifetime_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = data.session_lifetimes.sso_session_idle_timeout {
+            client.sso_session_idle_timeout_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = data.session_lifetimes.sso_session_max_lifespan {
+            client.sso_session_max_lifespan_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = data.session_lifetimes.offline_session_idle_timeout {
+            client.offline_session_idle_timeout_secs = Set(stored_lifetime(lifetime)?);
+        }
+
+        if let Some(lifetime) = data.session_lifetimes.offline_session_max_lifespan {
+            client.offline_session_max_lifespan_secs = Set(stored_lifetime(lifetime)?);
+        }
 
         client.maintenance_enabled = match data.maintenance_enabled {
             Some(enabled) => Set(Some(enabled)),
@@ -1341,6 +1373,7 @@ mod sealed_secret_tests {
                     refresh_token_lifetime: None,
                     id_token_lifetime: None,
                     temporary_token_lifetime: None,
+                    session_lifetimes: Default::default(),
                     maintenance_enabled: None,
                     maintenance_reason: None,
                     maintenance_session_strategy: None,
@@ -1435,6 +1468,7 @@ mod secret_rotation_tests {
             refresh_token_lifetime: None,
             id_token_lifetime: None,
             temporary_token_lifetime: None,
+            session_lifetimes: Default::default(),
             maintenance_enabled: None,
             maintenance_reason: None,
             maintenance_session_strategy: None,

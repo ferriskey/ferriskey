@@ -49,6 +49,10 @@ impl From<Model> for RealmSetting {
             refresh_token_lifetime: value.refresh_token_lifetime_secs as i64,
             id_token_lifetime: value.id_token_lifetime_secs as i64,
             temporary_token_lifetime: value.temporary_token_lifetime_secs as i64,
+            sso_session_idle_timeout: value.sso_session_idle_timeout_secs.map(i64::from),
+            sso_session_max_lifespan: value.sso_session_max_lifespan_secs.map(i64::from),
+            offline_session_idle_timeout: value.offline_session_idle_timeout_secs.map(i64::from),
+            offline_session_max_lifespan: value.offline_session_max_lifespan_secs.map(i64::from),
             reset_password_template_id: value.reset_password_template_id,
             magic_link_template_id: value.magic_link_template_id,
             email_verification_template_id: value.email_verification_template_id,
@@ -144,6 +148,10 @@ mod tests {
             require_client_certificate_authentication: false,
             require_certificate_bound_access_tokens: false,
             acr_loa_map: serde_json::json!({}),
+            sso_session_idle_timeout_secs: None,
+            sso_session_max_lifespan_secs: None,
+            offline_session_idle_timeout_secs: None,
+            offline_session_max_lifespan_secs: None,
         }
     }
 

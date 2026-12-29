@@ -28,6 +28,7 @@ pub mod role;
 pub mod saml;
 pub mod seawatch;
 pub mod session;
+pub mod token_lifetime;
 pub mod trident;
 pub mod user;
 pub mod webhook;

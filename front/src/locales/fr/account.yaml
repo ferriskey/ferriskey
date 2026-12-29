@@ -54,6 +54,7 @@ sessions:
   unknown_ip: IP inconnue
   never: jamais
   current: actuelle
+  offline: accès hors ligne
   columns:
     device: Appareil
     ip_address: Adresse IP
@@ -64,6 +65,7 @@ sessions:
   persistent_state:
     remembered: mémorisée
     browser: session de navigateur
+    offline: application
   revoke: Révoquer
   revoke_label: Révoquer la session sur {{device}}
   revoke_others: Déconnecter les autres sessions

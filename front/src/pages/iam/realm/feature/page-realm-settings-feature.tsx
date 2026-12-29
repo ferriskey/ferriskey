@@ -104,6 +104,10 @@ const DEFAULT_TOKENS: TokensDraft = {
   refreshTokenLifetime: 86400,
   idTokenLifetime: 300,
   temporaryTokenLifetime: 300,
+  ssoSessionIdleTimeout: null,
+  ssoSessionMaxLifespan: null,
+  offlineSessionIdleTimeout: null,
+  offlineSessionMaxLifespan: null,
 }
 
 const OWNER_CLIENTS_LIMIT = 100
@@ -222,6 +226,10 @@ export default function PageRealmSettingsFeature() {
         refreshTokenLifetime: settings.refresh_token_lifetime,
         idTokenLifetime: settings.id_token_lifetime,
         temporaryTokenLifetime: settings.temporary_token_lifetime,
+        ssoSessionIdleTimeout: settings.sso_session_idle_timeout ?? null,
+        ssoSessionMaxLifespan: settings.sso_session_max_lifespan ?? null,
+        offlineSessionIdleTimeout: settings.offline_session_idle_timeout ?? null,
+        offlineSessionMaxLifespan: settings.offline_session_max_lifespan ?? null,
       }
     : DEFAULT_TOKENS
   const tokensDraft = useDraft(
@@ -331,7 +339,11 @@ export default function PageRealmSettingsFeature() {
     tokensDraft.value.accessTokenLifetime !== pristineTokens.accessTokenLifetime ||
     tokensDraft.value.refreshTokenLifetime !== pristineTokens.refreshTokenLifetime ||
     tokensDraft.value.idTokenLifetime !== pristineTokens.idTokenLifetime ||
-    tokensDraft.value.temporaryTokenLifetime !== pristineTokens.temporaryTokenLifetime
+    tokensDraft.value.temporaryTokenLifetime !== pristineTokens.temporaryTokenLifetime ||
+    tokensDraft.value.ssoSessionIdleTimeout !== pristineTokens.ssoSessionIdleTimeout ||
+    tokensDraft.value.ssoSessionMaxLifespan !== pristineTokens.ssoSessionMaxLifespan ||
+    tokensDraft.value.offlineSessionIdleTimeout !== pristineTokens.offlineSessionIdleTimeout ||
+    tokensDraft.value.offlineSessionMaxLifespan !== pristineTokens.offlineSessionMaxLifespan
   const rulesDirty =
     rules.value.requireCertificateAuthentication !== pristineRules.requireCertificateAuthentication ||
     rules.value.requireBoundAccessTokens !== pristineRules.requireBoundAccessTokens
@@ -423,6 +435,10 @@ export default function PageRealmSettingsFeature() {
                 refresh_token_lifetime: tokensDraft.value.refreshTokenLifetime,
                 id_token_lifetime: tokensDraft.value.idTokenLifetime,
                 temporary_token_lifetime: tokensDraft.value.temporaryTokenLifetime,
+                sso_session_idle_timeout: tokensDraft.value.ssoSessionIdleTimeout,
+                sso_session_max_lifespan: tokensDraft.value.ssoSessionMaxLifespan,
+                offline_session_idle_timeout: tokensDraft.value.offlineSessionIdleTimeout,
+                offline_session_max_lifespan: tokensDraft.value.offlineSessionMaxLifespan,
               }
             : {}),
           ...certificateRulesBody(rules.value, pristineRules),

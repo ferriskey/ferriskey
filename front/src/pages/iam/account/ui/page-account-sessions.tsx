@@ -56,6 +56,11 @@ export default function PageAccountSessions({
 
   const deviceName = (session: OwnSessionDto) => session.user_agent ?? t('sessions.this_device')
 
+  const persistence = (session: OwnSessionDto) => {
+    if (session.offline) return 'offline'
+    return session.persistent ? 'remembered' : 'browser'
+  }
+
   const askRevoke = (session: OwnSessionDto) =>
     ask({
       title: t('sessions.confirm.title'),
@@ -95,6 +100,11 @@ export default function PageAccountSessions({
                 {t('sessions.current')}
               </Pill>
             )}
+            {session.offline && (
+              <Pill tone='amber' mono>
+                {t('sessions.offline')}
+              </Pill>
+            )}
           </p>
         </div>
       ),
@@ -113,7 +123,7 @@ export default function PageAccountSessions({
       header: t('sessions.columns.persistent'),
       render: (session) => (
         <Pill tone={session.persistent ? 'info' : 'neutral'} mono>
-          {session.persistent ? t('sessions.persistent_state.remembered') : t('sessions.persistent_state.browser')}
+          {t(`sessions.persistent_state.${persistence(session)}`)}
         </Pill>
       ),
     },

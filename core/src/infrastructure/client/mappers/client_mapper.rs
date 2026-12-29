@@ -89,6 +89,10 @@ impl From<Model> for Client {
             refresh_token_lifetime: model.refresh_token_lifetime_secs.map(|v| v as i64),
             id_token_lifetime: model.id_token_lifetime_secs.map(|v| v as i64),
             temporary_token_lifetime: model.temporary_token_lifetime_secs.map(|v| v as i64),
+            sso_session_idle_timeout: model.sso_session_idle_timeout_secs.map(i64::from),
+            sso_session_max_lifespan: model.sso_session_max_lifespan_secs.map(i64::from),
+            offline_session_idle_timeout: model.offline_session_idle_timeout_secs.map(i64::from),
+            offline_session_max_lifespan: model.offline_session_max_lifespan_secs.map(i64::from),
             maintenance_enabled: model.maintenance_enabled.unwrap_or(false),
             maintenance_reason: model.maintenance_reason,
             maintenance_session_strategy: model

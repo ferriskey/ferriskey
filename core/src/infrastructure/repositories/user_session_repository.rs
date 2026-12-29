@@ -1,4 +1,5 @@
 use chrono::{TimeZone, Utc};
+use sea_orm::sea_query::{CaseStatement, Func, SimpleExpr};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, EntityTrait,
     QueryFilter, QueryTrait, Select, prelude::Expr,
@@ -15,6 +16,7 @@ use crate::domain::session::{
 use crate::domain::user::entities::User;
 use crate::entity::user_sessions;
 use crate::infrastructure::pagination::{SortColumn, contains, paginate, within_naive};
+use ferriskey_domain::token_lifetime::SessionSlide;
 
 impl SortColumn<user_sessions::Entity> for SessionSortField {
     fn column(&self) -> user_sessions::Column {
@@ -83,6 +85,7 @@ impl From<crate::entity::user_sessions::Model> for UserSession {
             soft_expiry_duration: None,
             sso_token_hash: model.sso_token_hash,
             persistent: model.persistent,
+            offline: model.offline,
             authenticated_at: model.authenticated_at.with_timezone(&Utc),
             device_session_id: model.device_session_id,
             authentication_factors: serde_json::from_value(model.authentication_factors)
@@ -118,6 +121,7 @@ impl UserSessionRepository for PostgresUserSessionRepository {
             last_seen_at: Set(session.last_seen_at.map(|dt| dt.naive_utc())),
             sso_token_hash: Set(session.sso_token_hash.clone()),
             persistent: Set(session.persistent),
+            offline: Set(session.offline),
             authenticated_at: Set(session.authenticated_at.fixed_offset()),
             device_session_id: Set(session.device_session_id),
             authentication_factors: Set(factors_json(session)?),
@@ -266,20 +270,52 @@ impl UserSessionRepository for PostgresUserSessionRepository {
         Ok(result.rows_affected)
     }
 
-    async fn update_last_seen(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
-        crate::entity::user_sessions::Entity::update_many()
-            .col_expr(
-                crate::entity::user_sessions::Column::LastSeenAt,
-                Expr::value(Utc::now().naive_utc()),
-            )
-            .filter(crate::entity::user_sessions::Column::Id.eq(session.get().id))
-            .filter(crate::entity::user_sessions::Column::RealmId.eq(session.get().realm_id))
-            .exec(&self.db)
-            .await
-            .map_err(|e| {
-                error!("Error updating last_seen_at for user session: {:?}", e);
-                SessionError::DeleteError
-            })?;
+    async fn update_last_seen(
+        &self,
+        session: &Scoped<UserSession>,
+        slide: Option<SessionSlide>,
+    ) -> Result<(), SessionError> {
+        use crate::entity::user_sessions::{Column, Entity};
+
+        let session = session.get();
+        let now = Utc::now().naive_utc();
+        let mut update = Entity::update_many()
+            .col_expr(Column::LastSeenAt, Expr::value(now))
+            .filter(Column::Id.eq(session.id))
+            .filter(Column::RealmId.eq(session.realm_id));
+
+        if let Some(slide) = slide {
+            // The clients sharing the session slide it by their own lifetimes,
+            // maybe at the same time: the latest expiry stands.
+            let latest = Func::greatest([
+                Expr::col(Column::ExpiresAt),
+                Expr::value(slide.expires_at.naive_utc()),
+            ]);
+            let capped: SimpleExpr = match slide.no_later_than {
+                Some(end) => Func::least([latest.into(), Expr::value(end.naive_utc())]).into(),
+                None => latest.into(),
+            };
+            // `slide` was worked out from the login this session was read with.
+            // A login recorded since then set its own expiry: keep it.
+            let expiry = CaseStatement::new()
+                .case(
+                    Column::AuthenticatedAt.gt(session.authenticated_at.fixed_offset()),
+                    Expr::col(Column::ExpiresAt),
+                )
+                .finally(capped);
+            update = update
+                .col_expr(Column::ExpiresAt, expiry.into())
+                .filter(Column::ExpiresAt.gt(now));
+        }
+
+        let result = update.exec(&self.db).await.map_err(|e| {
+            error!("Error recording a use of a user session: {:?}", e);
+            SessionError::UpdateError
+        })?;
+
+        if slide.is_some() && result.rows_affected == 0 {
+            return Err(SessionError::NotFound);
+        }
 
         Ok(())
     }
@@ -306,8 +342,21 @@ impl UserSessionRepository for PostgresUserSessionRepository {
         Ok(())
     }
 
-    async fn reauthenticate(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
+    async fn reauthenticate(
+        &self,
+        session: &Scoped<UserSession>,
+        keeps_later_expiry: bool,
+    ) -> Result<(), SessionError> {
         let session = session.get();
+        let expires_at: SimpleExpr = if keeps_later_expiry {
+            Func::greatest([
+                Expr::col(crate::entity::user_sessions::Column::ExpiresAt),
+                Expr::value(session.expires_at.naive_utc()),
+            ])
+            .into()
+        } else {
+            Expr::value(session.expires_at.naive_utc())
+        };
         let result = crate::entity::user_sessions::Entity::update_many()
             .col_expr(
                 crate::entity::user_sessions::Column::SsoTokenHash,
@@ -317,10 +366,7 @@ impl UserSessionRepository for PostgresUserSessionRepository {
                 crate::entity::user_sessions::Column::AuthenticatedAt,
                 Expr::value(session.authenticated_at.fixed_offset()),
             )
-            .col_expr(
-                crate::entity::user_sessions::Column::ExpiresAt,
-                Expr::value(session.expires_at.naive_utc()),
-            )
+            .col_expr(crate::entity::user_sessions::Column::ExpiresAt, expires_at)
             .col_expr(
                 crate::entity::user_sessions::Column::Persistent,
                 Expr::value(session.persistent),
@@ -515,11 +561,15 @@ mod tests {
     use sea_orm::{DbBackend, QueryTrait};
     use uuid::Uuid;
 
-    use chrono::{TimeZone, Utc};
+    use chrono::{Duration, TimeZone, Utc};
+    use ferriskey_domain::token_lifetime::SessionSlide;
 
-    use super::listing_select;
+    use super::{PostgresUserSessionRepository, listing_select};
     use crate::domain::common::pagination::DateRange;
-    use crate::domain::session::entities::SessionFilter;
+    use crate::domain::realm::entities::Scoped;
+    use crate::domain::session::entities::{SessionError, SessionFilter, UserSession};
+    use crate::domain::session::ports::UserSessionRepository;
+    use crate::infrastructure::sealed_secrets_testing::migrated_schema;
 
     fn sql(filter: &SessionFilter) -> String {
         listing_select(Uuid::nil(), Uuid::max(), filter)
@@ -630,5 +680,138 @@ mod tests {
             str::contains(&sql, r#""user_sessions"."persistent" = TRUE"#),
             "{sql}"
         );
+    }
+
+    struct Stored {
+        sessions: PostgresUserSessionRepository,
+        session: Scoped<UserSession>,
+        pool: sqlx::PgPool,
+    }
+
+    impl Stored {
+        /// A session stored by its repository, ending in `lifetime`.
+        async fn ending_in(lifetime: Duration) -> Self {
+            let schema = migrated_schema("user_session_repository_test").await;
+            let user_id = Uuid::new_v4();
+            let realm_id = Uuid::from(schema.realm.id());
+            sqlx::query("INSERT INTO users (id, realm_id, username) VALUES ($1, $2, 'alice')")
+                .bind(user_id)
+                .bind(realm_id)
+                .execute(&schema.pool)
+                .await
+                .expect("insert user");
+            let sessions = PostgresUserSessionRepository::new(schema.db);
+            let session = UserSession::new(user_id, realm_id, None, None, lifetime, None);
+            sessions.create(&session).await.expect("create session");
+            // Read back so `authenticated_at` has Postgres microsecond precision.
+            let session = sessions
+                .find_by_id(session.id)
+                .await
+                .expect("read created session")
+                .expect("the created session exists");
+
+            Self {
+                sessions,
+                session: session.in_realm(&schema.realm).expect("same realm"),
+                pool: schema.pool,
+            }
+        }
+
+        async fn slide(&self, slide: SessionSlide) -> Result<(), SessionError> {
+            self.sessions
+                .update_last_seen(&self.session, Some(slide))
+                .await
+        }
+
+        /// Seconds between the login and the stored expiry.
+        async fn lasts(&self) -> i64 {
+            let stored = self
+                .sessions
+                .find_by_id(self.session.get().id)
+                .await
+                .expect("read session")
+                .expect("the session exists")
+                .across_realms();
+            (stored.expires_at - self.session.get().authenticated_at).num_seconds()
+        }
+
+        fn after(&self, seconds: i64) -> chrono::DateTime<Utc> {
+            self.session.get().authenticated_at + Duration::seconds(seconds)
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn overlapping_slides_never_bring_the_expiry_forward() {
+        let stored = Stored::ending_in(Duration::seconds(600)).await;
+
+        let slides = [900, 300, 3_600, 60, 1_800, 3_599, 1_200, 2_400].map(|seconds| {
+            stored.slide(SessionSlide {
+                expires_at: stored.after(seconds),
+                no_later_than: None,
+            })
+        });
+        for slid in futures::future::join_all(slides).await {
+            slid.expect("slide");
+        }
+        assert_eq!(stored.lasts().await, 3_600);
+
+        stored
+            .slide(SessionSlide {
+                expires_at: stored.after(700),
+                no_later_than: Some(stored.after(7_200)),
+            })
+            .await
+            .expect("a late write");
+        assert_eq!(stored.lasts().await, 3_600);
+        stored.pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_slide_stops_at_the_maximum_and_leaves_a_later_login_alone() {
+        let stored = Stored::ending_in(Duration::seconds(6_000)).await;
+
+        stored
+            .slide(SessionSlide {
+                expires_at: stored.after(9_000),
+                no_later_than: Some(stored.after(3_000)),
+            })
+            .await
+            .expect("slide");
+        assert_eq!(stored.lasts().await, 3_000);
+
+        sqlx::query(
+            "UPDATE user_sessions SET authenticated_at = authenticated_at + INTERVAL '1 second'",
+        )
+        .execute(&stored.pool)
+        .await
+        .expect("record a login");
+        stored
+            .slide(SessionSlide {
+                expires_at: stored.after(9_000),
+                no_later_than: None,
+            })
+            .await
+            .expect("slide");
+        assert_eq!(stored.lasts().await, 3_000, "the login set the expiry");
+        stored.pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_slide_never_revives_an_expired_session() {
+        let stored = Stored::ending_in(Duration::seconds(-60)).await;
+
+        let slid = stored
+            .slide(SessionSlide {
+                expires_at: stored.after(3_600),
+                no_later_than: None,
+            })
+            .await;
+
+        assert!(matches!(slid, Err(SessionError::NotFound)), "{slid:?}");
+        assert_eq!(stored.lasts().await, -60);
+        stored.pool.close().await;
     }
 }

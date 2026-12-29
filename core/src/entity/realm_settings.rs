@@ -58,6 +58,10 @@ pub struct Model {
     pub require_client_certificate_authentication: bool,
     pub require_certificate_bound_access_tokens: bool,
     pub acr_loa_map: Json,
+    pub sso_session_idle_timeout_secs: Option<i32>,
+    pub sso_session_max_lifespan_secs: Option<i32>,
+    pub offline_session_idle_timeout_secs: Option<i32>,
+    pub offline_session_max_lifespan_secs: Option<i32>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -107,6 +111,10 @@ pub enum Column {
     RequireClientCertificateAuthentication,
     RequireCertificateBoundAccessTokens,
     AcrLoaMap,
+    SsoSessionIdleTimeoutSecs,
+    SsoSessionMaxLifespanSecs,
+    OfflineSessionIdleTimeoutSecs,
+    OfflineSessionMaxLifespanSecs,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -179,6 +187,10 @@ impl ColumnTrait for Column {
             Self::RequireClientCertificateAuthentication => ColumnType::Boolean.def(),
             Self::RequireCertificateBoundAccessTokens => ColumnType::Boolean.def(),
             Self::AcrLoaMap => ColumnType::JsonBinary.def(),
+            Self::SsoSessionIdleTimeoutSecs => ColumnType::Integer.def().null(),
+            Self::SsoSessionMaxLifespanSecs => ColumnType::Integer.def().null(),
+            Self::OfflineSessionIdleTimeoutSecs => ColumnType::Integer.def().null(),
+            Self::OfflineSessionMaxLifespanSecs => ColumnType::Integer.def().null(),
         }
     }
 }

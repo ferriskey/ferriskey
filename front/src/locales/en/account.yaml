@@ -50,6 +50,7 @@ sessions:
   unknown_ip: Unknown IP
   never: never
   current: current
+  offline: offline access
   columns:
     device: Device
     ip_address: IP address
@@ -60,6 +61,7 @@ sessions:
   persistent_state:
     remembered: remembered
     browser: browser session
+    offline: application
   revoke: Revoke
   revoke_label: Revoke the session on {{device}}
   revoke_others: Sign out other sessions

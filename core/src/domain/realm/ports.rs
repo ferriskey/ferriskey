@@ -18,6 +18,7 @@ use crate::domain::{
 };
 use ferriskey_domain::authentication::assurance::AcrLoaMap;
 use ferriskey_domain::realm::LoginAliases;
+use ferriskey_domain::token_lifetime::SessionLifetimesUpdate;
 use ferriskey_security::jwt::signing_keys::SigningKey;
 
 pub trait RealmService: Send + Sync {
@@ -196,6 +197,7 @@ pub struct UpdateRealmSettingInput {
     pub refresh_token_lifetime: Option<i64>,
     pub id_token_lifetime: Option<i64>,
     pub temporary_token_lifetime: Option<i64>,
+    pub session_lifetimes: SessionLifetimesUpdate,
 
     pub reset_password_template_id: Option<Option<Uuid>>,
     pub magic_link_template_id: Option<Option<Uuid>>,

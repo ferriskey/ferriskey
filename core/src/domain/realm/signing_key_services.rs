@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use chrono::Duration;
+use ferriskey_domain::token_lifetime::SessionLifetimes;
 use ferriskey_security::jwt::ports::SigningKeyRepository;
 use ferriskey_security::jwt::signing_keys::{SigningKey, retirement_grace};
 use serde_json::json;
@@ -26,7 +27,8 @@ use crate::domain::user::ports::{UserRepository, UserRoleRepository};
 const SIGNING_KEY_TARGET: &str = "signing_key";
 
 /// Every lifetime a token signed by the realm key can have: the realm defaults
-/// and the overrides its clients set.
+/// and the overrides its clients set. A refresh token of an offline session
+/// lasts as long as that session, whatever the refresh token lifetime.
 pub(crate) fn signed_token_lifetimes(
     settings: Option<&RealmSetting>,
     clients: &[Client],
@@ -57,7 +59,11 @@ pub(crate) fn signed_token_lifetimes(
         .flatten()
     });
 
-    realm.into_iter().chain(overrides).collect()
+    let offline = std::iter::once(None)
+        .chain(clients.iter().map(Some))
+        .map(|client| SessionLifetimes::layered(settings, client).offline_lifetime());
+
+    realm.into_iter().chain(overrides).chain(offline).collect()
 }
 
 #[derive(Clone, Debug)]
@@ -231,6 +237,7 @@ mod tests {
     use crate::domain::authentication::entities::AuthProtocol;
     use crate::domain::client::entities::{ClientConfig, ClientType};
     use crate::domain::realm::entities::RealmId;
+    use ferriskey_domain::token_lifetime::DEFAULT_OFFLINE_SESSION_IDLE_TIMEOUT;
 
     fn client(access_token_lifetime: Option<i64>, refresh_token_lifetime: Option<i64>) -> Client {
         Client::new(ClientConfig {
@@ -257,18 +264,33 @@ mod tests {
     fn a_realm_without_settings_uses_the_default_lifetimes() {
         let lifetimes = signed_token_lifetimes(None, &[]);
 
+        assert!(lifetimes.contains(&DEFAULT_REFRESH_TOKEN_LIFETIME));
         assert_eq!(
             lifetimes.into_iter().max(),
-            Some(DEFAULT_REFRESH_TOKEN_LIFETIME)
+            Some(DEFAULT_OFFLINE_SESSION_IDLE_TIMEOUT)
         );
     }
 
     #[test]
     fn a_client_override_longer_than_the_realm_extends_the_grace() {
-        let clients = [client(Some(600), None), client(None, Some(7 * 86_400))];
+        let clients = [client(Some(600), None), client(None, Some(90 * 86_400))];
 
         let grace = retirement_grace(signed_token_lifetimes(None, &clients));
 
-        assert_eq!(grace, Duration::seconds(7 * 86_400 + 60));
+        assert_eq!(grace, Duration::seconds(90 * 86_400 + 60));
+    }
+
+    #[test]
+    fn the_grace_covers_the_refresh_tokens_of_offline_sessions() {
+        let mut settings = RealmSetting::new(RealmId::default(), None);
+        settings.offline_session_idle_timeout = Some(3_600);
+        let mut long_lived = client(None, None);
+        long_lived.offline_session_idle_timeout = Some(60 * 86_400);
+
+        let realm_only = retirement_grace(signed_token_lifetimes(Some(&settings), &[]));
+        let with_client = retirement_grace(signed_token_lifetimes(Some(&settings), &[long_lived]));
+
+        assert_eq!(realm_only, Duration::seconds(86_400 + 60));
+        assert_eq!(with_client, Duration::seconds(60 * 86_400 + 60));
     }
 }

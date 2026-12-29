@@ -284,6 +284,21 @@ settings:
     temporary_token:
       label: Temporary token lifetime
       description: How long temporary tokens (password reset, for instance) remain valid.
+  session_lifetimes:
+    title: Session lifetimes
+    description: Leave empty to inherit the realm default value.
+    sso_idle:
+      label: SSO session idle timeout
+      description: How long a session may go unused before the user must sign in again.
+    sso_max:
+      label: SSO session maximum lifespan
+      description: How long a session may last after the user signed in, however much it is used.
+    offline_idle:
+      label: Offline session idle timeout
+      description: How long a session granted offline_access may go unused.
+    offline_max:
+      label: Offline session maximum lifespan
+      description: How long a session granted offline_access may last, however much it is used.
   danger:
     label: Delete this client
     description: Once deleted, all associated tokens, roles, and configurations will be permanently removed.
@@ -625,6 +640,7 @@ validation:
   client_id_required: The client ID is required
   name_required: The name is required
   backchannel_logout_uri_invalid: The URL must start with http:// or https://
+  session_lifetime_invalid: The lifetime must be a whole number of seconds between 1 and 2147483647
   sp_entity_id_required: Entity ID is required
   acs_url_required: Assertion Consumer Service URL is required
   name_id_format_required: Name ID format is required

@@ -8,6 +8,10 @@ export interface TokensDraft {
   refreshTokenLifetime: number
   idTokenLifetime: number
   temporaryTokenLifetime: number
+  ssoSessionIdleTimeout: number | null
+  ssoSessionMaxLifespan: number | null
+  offlineSessionIdleTimeout: number | null
+  offlineSessionMaxLifespan: number | null
 }
 
 export interface RealmTokensTabProps {
@@ -47,26 +51,54 @@ const LIFETIMES: {
   },
 ]
 
+const SESSION_LIFETIMES = [
+  { key: 'ssoSessionIdleTimeout', labelKey: 'tokens.sessions.sso_idle' },
+  { key: 'ssoSessionMaxLifespan', labelKey: 'tokens.sessions.sso_max' },
+  { key: 'offlineSessionIdleTimeout', labelKey: 'tokens.sessions.offline_idle' },
+  { key: 'offlineSessionMaxLifespan', labelKey: 'tokens.sessions.offline_max' },
+] as const
+
 export default function RealmTokensTab({ value, onChange }: RealmTokensTabProps) {
   const { t } = useTranslation(REALM_NAMESPACE)
 
   return (
-    <Section title={t('tokens.title')} description={t('tokens.description')}>
-      {LIFETIMES.map((lifetime) => (
-        <FieldRow
-          key={lifetime.key}
-          label={t(`${lifetime.labelKey}.label`)}
-          description={t(`${lifetime.labelKey}.description`)}
-        >
-          <div className='max-w-sm'>
-            <DurationInput
-              label={t(`${lifetime.labelKey}.label`)}
-              value={lifetime.read(value)}
-              onChange={(seconds) => onChange(lifetime.patch(seconds ?? 0))}
-            />
-          </div>
-        </FieldRow>
-      ))}
-    </Section>
+    <>
+      <Section title={t('tokens.title')} description={t('tokens.description')}>
+        {LIFETIMES.map((lifetime) => (
+          <FieldRow
+            key={lifetime.key}
+            label={t(`${lifetime.labelKey}.label`)}
+            description={t(`${lifetime.labelKey}.description`)}
+          >
+            <div className='max-w-sm'>
+              <DurationInput
+                label={t(`${lifetime.labelKey}.label`)}
+                value={lifetime.read(value)}
+                onChange={(seconds) => onChange(lifetime.patch(seconds ?? 0))}
+              />
+            </div>
+          </FieldRow>
+        ))}
+      </Section>
+
+      <Section title={t('tokens.sessions.title')} description={t('tokens.sessions.description')}>
+        {SESSION_LIFETIMES.map(({ key, labelKey }) => (
+          <FieldRow
+            key={key}
+            label={t(`${labelKey}.label`)}
+            description={t(`${labelKey}.description`)}
+          >
+            <div className='max-w-sm'>
+              <DurationInput
+                label={t(`${labelKey}.label`)}
+                value={value[key]}
+                onChange={(seconds) => onChange({ [key]: seconds })}
+                nullable
+              />
+            </div>
+          </FieldRow>
+        ))}
+      </Section>
+    </>
   )
 }

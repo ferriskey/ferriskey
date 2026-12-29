@@ -30,7 +30,12 @@ pub struct UserSession {
     pub sso_token_hash: Option<String>,
     /// Whether the SSO cookie outlives the browser ("remember me").
     pub persistent: bool,
-    /// When the user last authenticated interactively in this session.
+    /// Whether this session only backs the refresh tokens of an
+    /// `offline_access` grant. It has no SSO cookie, so it outlives the browser
+    /// session the grant came from.
+    pub offline: bool,
+    /// When the user last authenticated interactively in this session, or when
+    /// the grant was made for an offline session.
     pub authenticated_at: DateTime<Utc>,
     pub device_session_id: Option<Uuid>,
     /// The factors that interactive authentication answered.
@@ -59,6 +64,7 @@ impl UserSession {
             soft_expiry_duration,
             sso_token_hash: None,
             persistent: false,
+            offline: false,
             authenticated_at: now,
             device_session_id: None,
             authentication_factors: Vec::new(),

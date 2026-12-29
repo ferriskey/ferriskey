@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use ferriskey_domain::authentication::assurance::AcrLoaMap;
 use ferriskey_domain::realm::LoginAliases;
+use ferriskey_domain::token_lifetime::SessionLifetimesUpdate;
 use uuid::Uuid;
 
 use super::change::Change;
@@ -99,6 +100,7 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
         refresh_token_lifetime: Option<i64>,
         id_token_lifetime: Option<i64>,
         temporary_token_lifetime: Option<i64>,
+        session_lifetimes: SessionLifetimesUpdate,
         reset_password_template_id: Option<Option<Uuid>>,
         magic_link_template_id: Option<Option<Uuid>>,
         email_verification_template_id: Option<Option<Uuid>>,
@@ -143,6 +145,7 @@ impl<R: RealmRepository> RealmRepository for InvalidatingRealmRepository<R> {
                 refresh_token_lifetime,
                 id_token_lifetime,
                 temporary_token_lifetime,
+                session_lifetimes,
                 reset_password_template_id,
                 magic_link_template_id,
                 email_verification_template_id,
@@ -266,6 +269,7 @@ mod tests {
              _,
              _,
              _,
+             _,
              _| {
                 let settings = RealmSetting::new(realm_id, None);
                 let update = RealmSettingUpdate {
@@ -292,6 +296,7 @@ mod tests {
                 None,
                 None,
                 None,
+                SessionLifetimesUpdate::default(),
                 None,
                 None,
                 None,

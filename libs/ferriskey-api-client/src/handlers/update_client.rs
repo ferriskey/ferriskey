@@ -14,6 +14,7 @@ use ferriskey_api_core::client_certificate::{
 use ferriskey_core::domain::client::entities::Client;
 use ferriskey_core::domain::client::ports::ClientService;
 use ferriskey_core::domain::client::value_objects::UpdateClientRequest;
+use ferriskey_core::domain::token_lifetime::SessionLifetimesUpdate;
 use ferriskey_core::domain::webhook::endpoint::{PrivateEndpoints, validate_endpoint};
 use ferriskey_core::domain::{
     authentication::value_objects::Identity, client::entities::UpdateClientInput,
@@ -90,6 +91,12 @@ pub async fn update_client(
                     refresh_token_lifetime: payload.refresh_token_lifetime,
                     id_token_lifetime: payload.id_token_lifetime,
                     temporary_token_lifetime: payload.temporary_token_lifetime,
+                    session_lifetimes: SessionLifetimesUpdate {
+                        sso_session_idle_timeout: payload.sso_session_idle_timeout,
+                        sso_session_max_lifespan: payload.sso_session_max_lifespan,
+                        offline_session_idle_timeout: payload.offline_session_idle_timeout,
+                        offline_session_max_lifespan: payload.offline_session_max_lifespan,
+                    },
                     backchannel_logout_uri: payload.backchannel_logout_uri,
                     backchannel_logout_session_required: payload
                         .backchannel_logout_session_required,

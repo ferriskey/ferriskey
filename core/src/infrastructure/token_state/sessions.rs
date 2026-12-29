@@ -7,6 +7,7 @@ use ferriskey_domain::session::entities::{
     SessionError, SessionFilter, SessionSortField, UserSession,
 };
 use ferriskey_domain::session::ports::UserSessionRepository;
+use ferriskey_domain::token_lifetime::SessionSlide;
 use ferriskey_domain::user::entities::User;
 use uuid::Uuid;
 
@@ -106,8 +107,16 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
         self.inner.delete_expired(before, limit).await
     }
 
-    async fn update_last_seen(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
-        self.inner.update_last_seen(session).await
+    async fn update_last_seen(
+        &self,
+        session: &Scoped<UserSession>,
+        slide: Option<SessionSlide>,
+    ) -> Result<(), SessionError> {
+        let updated = self.inner.update_last_seen(session, slide).await;
+        if updated.is_ok() || matches!(updated, Err(SessionError::NotFound)) {
+            self.state.changed(Change::Session(session.get().id)).await;
+        }
+        updated
     }
 
     async fn set_sso_token_hash(
@@ -118,8 +127,12 @@ impl<R: UserSessionRepository> UserSessionRepository for CachedUserSessionReposi
         self.inner.set_sso_token_hash(session, sso_token_hash).await
     }
 
-    async fn reauthenticate(&self, session: &Scoped<UserSession>) -> Result<(), SessionError> {
-        let reauthenticated = self.inner.reauthenticate(session).await;
+    async fn reauthenticate(
+        &self,
+        session: &Scoped<UserSession>,
+        keeps_later_expiry: bool,
+    ) -> Result<(), SessionError> {
+        let reauthenticated = self.inner.reauthenticate(session, keeps_later_expiry).await;
         self.state.changed(Change::Session(session.get().id)).await;
         reauthenticated
     }
@@ -233,6 +246,7 @@ mod tests {
             soft_expiry_duration: None,
             sso_token_hash: None,
             persistent: false,
+            offline: false,
             authenticated_at: Utc::now(),
             device_session_id: None,
             authentication_factors: Vec::new(),
@@ -518,14 +532,36 @@ mod tests {
         inner
             .expect_reauthenticate()
             .times(1)
-            .returning(|_| Box::pin(async { Ok(()) }));
+            .returning(|_, _| Box::pin(async { Ok(()) }));
         let repository = cached(inner);
         repository.find_by_id(live.id).await.expect("warm");
 
         repository
-            .reauthenticate(&scoped(live.clone()))
+            .reauthenticate(&scoped(live.clone()), false)
             .await
             .expect("reauthenticate");
+
+        repository.find_by_id(live.id).await.expect("read again");
+    }
+
+    #[tokio::test]
+    async fn updating_last_seen_without_a_slide_invalidates_the_cached_session() {
+        let live = session(Uuid::new_v4());
+        let mut inner = finding(Some(live.clone()), 2);
+        inner
+            .expect_update_last_seen()
+            .times(1)
+            .returning(|_, slide| {
+                assert!(slide.is_none());
+                Box::pin(async { Ok(()) })
+            });
+        let repository = cached(inner);
+        repository.find_by_id(live.id).await.expect("warm");
+
+        repository
+            .update_last_seen(&scoped(live.clone()), None)
+            .await
+            .expect("update_last_seen");
 
         repository.find_by_id(live.id).await.expect("read again");
     }
