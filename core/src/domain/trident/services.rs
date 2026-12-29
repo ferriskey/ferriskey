@@ -2347,7 +2347,10 @@ where
         let token_id = generate_uuid_v7();
 
         let requested_at = Utc::now();
-        let expires_at = requested_at + Duration::minutes(30);
+        let ttl_seconds = settings
+            .password_reset_ttl
+            .min(settings.action_token_max_lifespan_seconds) as i64;
+        let expires_at = requested_at + Duration::seconds(ttl_seconds);
 
         let auth_session_code = input
             .session_code
@@ -3574,6 +3577,79 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(CoreError::Forbidden(_))));
+    }
+
+    #[tokio::test]
+    async fn request_password_reset_follows_configured_password_reset_ttl_bounded_by_max() {
+        let probe = FlowProbe::new();
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let mut settings = create_test_realm_setting(realm.id, true);
+        settings.password_reset_ttl = 600; // 10 minutes
+        settings.action_token_max_lifespan_seconds = 900;
+
+        let mut builder = TridentTestBuilder::new();
+        let r = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = r.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let s = settings.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(move |_| {
+                let s = s.clone();
+                Box::pin(async move { Ok(Some(s)) })
+            });
+        let u = user.clone();
+        Arc::get_mut(&mut builder.user_repo)
+            .unwrap()
+            .expect_get_by_email()
+            .returning(move |_, _| {
+                let u = u.clone();
+                Box::pin(async move { Ok(Some(u)) })
+            });
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_count_active_by_user_id()
+            .returning(|_| Box::pin(async { Ok(0) }));
+        Arc::get_mut(&mut builder.prt_repo)
+            .unwrap()
+            .expect_create()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let outbox = Arc::get_mut(&mut builder.login_mail_outbox).unwrap();
+        let mails = Arc::clone(&probe.mails);
+        outbox.expect_enqueue().returning(move |mail| {
+            mails.lock().unwrap().push(mail.clone());
+            Box::pin(async { Ok(()) })
+        });
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let result = builder
+            .build()
+            .request_password_reset(RequestPasswordResetInput {
+                realm_name: "test-realm".to_string(),
+                email: "user@example.com".to_string(),
+                base_url: "http://localhost:5555".to_string(),
+                session_code: None,
+                user_agent: None,
+            })
+            .await;
+
+        assert!(result.is_ok());
+        let mails = probe.mails();
+        assert_eq!(mails.len(), 1);
+        assert_eq!(
+            (mails[0].expires_at - mails[0].requested_at).num_seconds(),
+            600
+        );
     }
 
     #[tokio::test]

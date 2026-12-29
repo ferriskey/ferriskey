@@ -38,6 +38,10 @@ export default function TemplatesTabFeature() {
     realm,
     filter: { email_type: 'email_verification' },
   })
+  const requiredActions = useEmailTemplateCount({
+    realm,
+    filter: { email_type: 'required_actions' },
+  })
   const { data: realmResponse } = useGetRealm({ realm })
   const { mutate: deleteTemplate } = useDeleteEmailTemplate()
   const { mutate: updateSettings } = useUpdateRealmSettings()
@@ -50,6 +54,7 @@ export default function TemplatesTabFeature() {
       reset_password_template_id: settings?.reset_password_template_id ?? null,
       magic_link_template_id: settings?.magic_link_template_id ?? null,
       email_verification_template_id: settings?.email_verification_template_id ?? null,
+      required_actions_template_id: settings?.required_actions_template_id ?? null,
     }),
     [settings]
   )
@@ -65,11 +70,13 @@ export default function TemplatesTabFeature() {
           reset_password: resetPassword.count,
           magic_link: magicLink.count,
           email_verification: emailVerification.count,
+          required_actions: requiredActions.count,
         },
         loadingByType: {
           reset_password: resetPassword.isLoading,
           magic_link: magicLink.isLoading,
           email_verification: emailVerification.isLoading,
+          required_actions: requiredActions.isLoading,
         },
       }}
       isLoading={isLoading}

@@ -105,4 +105,76 @@ where
             cookie,
         })
     }
+
+    async fn open_for_action_link(
+        &self,
+        scope: &RealmScope,
+        user_id: Uuid,
+        client_id: Option<Uuid>,
+        factors: Vec<FactorUse>,
+    ) -> Result<OpenedSsoSession, CoreError> {
+        let realm_settings = self
+            .realm_repository
+            .get_realm_settings(scope.id())
+            .await?
+            .ok_or(CoreError::InvalidRealm)?;
+
+        let lifetimes = match client_id {
+            Some(client_id) => {
+                let client = self
+                    .client_repository
+                    .get_by_id(scope.id(), client_id)
+                    .await
+                    .map_err(|_| CoreError::InvalidClient)?
+                    .in_realm(scope)
+                    .map_err(|_| CoreError::InvalidClient)?
+                    .into_inner();
+                TokenLifetimes::resolve(&realm_settings, &client)
+            }
+            None => TokenLifetimes::from_realm(&realm_settings),
+        };
+
+        let (session, cookie) = open_or_reauthenticate_session(
+            self.session_repository.as_ref(),
+            self.security_event_repository.as_ref(),
+            None,
+            user_id,
+            scope,
+            NewSession {
+                lifetime_seconds: lifetimes.refresh_token,
+                persistent: false,
+                origin: &SessionOrigin::default(),
+            },
+            &factors,
+        )
+        .await?;
+
+        Ok(OpenedSsoSession {
+            session_id: session.id,
+            max_age_secs: session.cookie_max_age(),
+            cookie,
+        })
+    }
+
+    async fn revoke_opened_session(
+        &self,
+        scope: &RealmScope,
+        session_id: Uuid,
+    ) -> Result<(), CoreError> {
+        let Some(unscoped) = self
+            .session_repository
+            .find_by_id(session_id)
+            .await
+            .map_err(|_| CoreError::InternalServerError)?
+        else {
+            return Ok(());
+        };
+        let scoped = unscoped
+            .in_realm(scope)
+            .map_err(|_| CoreError::InternalServerError)?;
+        self.session_repository
+            .delete(&scoped)
+            .await
+            .map_err(|_| CoreError::InternalServerError)
+    }
 }

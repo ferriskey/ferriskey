@@ -58,6 +58,10 @@ pub struct Model {
     pub require_client_certificate_authentication: bool,
     pub require_certificate_bound_access_tokens: bool,
     pub acr_loa_map: Json,
+    pub action_token_max_lifespan_seconds: i32,
+    pub action_token_default_lifespan_seconds: i32,
+    pub password_reset_ttl: i32,
+    pub required_actions_template_id: Option<Uuid>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -107,6 +111,10 @@ pub enum Column {
     RequireClientCertificateAuthentication,
     RequireCertificateBoundAccessTokens,
     AcrLoaMap,
+    ActionTokenMaxLifespanSeconds,
+    ActionTokenDefaultLifespanSeconds,
+    PasswordResetTtl,
+    RequiredActionsTemplateId,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -123,6 +131,7 @@ impl PrimaryKeyTrait for PrimaryKey {
 
 #[derive(Copy, Clone, Debug, EnumIter)]
 pub enum Relation {
+    EmailTemplates4,
     EmailTemplates3,
     EmailTemplates2,
     EmailTemplates1,
@@ -179,6 +188,10 @@ impl ColumnTrait for Column {
             Self::RequireClientCertificateAuthentication => ColumnType::Boolean.def(),
             Self::RequireCertificateBoundAccessTokens => ColumnType::Boolean.def(),
             Self::AcrLoaMap => ColumnType::JsonBinary.def(),
+            Self::ActionTokenMaxLifespanSeconds => ColumnType::Integer.def(),
+            Self::ActionTokenDefaultLifespanSeconds => ColumnType::Integer.def(),
+            Self::PasswordResetTtl => ColumnType::Integer.def(),
+            Self::RequiredActionsTemplateId => ColumnType::Uuid.def().null(),
         }
     }
 }
@@ -186,6 +199,10 @@ impl ColumnTrait for Column {
 impl RelationTrait for Relation {
     fn def(&self) -> RelationDef {
         match self {
+            Self::EmailTemplates4 => Entity::belongs_to(super::email_templates::Entity)
+                .from(Column::RequiredActionsTemplateId)
+                .to(super::email_templates::Column::Id)
+                .into(),
             Self::EmailTemplates3 => Entity::belongs_to(super::email_templates::Entity)
                 .from(Column::EmailVerificationTemplateId)
                 .to(super::email_templates::Column::Id)

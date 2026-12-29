@@ -11,6 +11,7 @@ ferriskey-core = { path = "../../core" }
 axum = { workspace = true }
 axum-cookie = { workspace = true }
 axum-extra = { workspace = true }
+chrono = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }

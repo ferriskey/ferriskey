@@ -155,3 +155,78 @@ impl TridentService for ApplicationService {
         self.trident_service.verify_reset_token(input).await
     }
 }
+
+impl crate::domain::trident::execute_actions::ExecuteActionsService for ApplicationService {
+    async fn send_execute_actions_email(
+        &self,
+        identity: Identity,
+        input: crate::domain::trident::execute_actions::SendExecuteActionsEmailInput,
+    ) -> Result<(), CoreError> {
+        self.execute_actions_service
+            .send_execute_actions_email(identity, input)
+            .await
+    }
+
+    async fn start_execute_actions(
+        &self,
+        input: crate::domain::trident::execute_actions::StartExecuteActionsInput,
+    ) -> Result<crate::domain::trident::execute_actions::ExecuteActionsProgress, CoreError> {
+        self.execute_actions_service
+            .start_execute_actions(input)
+            .await
+    }
+
+    async fn get_execute_actions_status(
+        &self,
+        input: crate::domain::trident::execute_actions::ExecuteActionsStatusInput,
+    ) -> Result<crate::domain::trident::execute_actions::ExecuteActionsStatus, CoreError> {
+        self.execute_actions_service
+            .get_execute_actions_status(input)
+            .await
+    }
+
+    async fn execute_action_update_password(
+        &self,
+        input: crate::domain::trident::execute_actions::ExecuteActionUpdatePasswordInput,
+    ) -> Result<crate::domain::trident::execute_actions::ExecuteActionsProgress, CoreError> {
+        self.execute_actions_service
+            .execute_action_update_password(input)
+            .await
+    }
+
+    async fn execute_action_setup_otp(
+        &self,
+        input: crate::domain::trident::execute_actions::ExecuteActionSetupOtpInput,
+    ) -> Result<SetupOtpOutput, CoreError> {
+        self.execute_actions_service
+            .execute_action_setup_otp(input)
+            .await
+    }
+
+    async fn execute_action_verify_otp(
+        &self,
+        input: crate::domain::trident::execute_actions::ExecuteActionVerifyOtpInput,
+    ) -> Result<crate::domain::trident::execute_actions::ExecuteActionsProgress, CoreError> {
+        self.execute_actions_service
+            .execute_action_verify_otp(input)
+            .await
+    }
+
+    async fn execute_action_webauthn_create_options(
+        &self,
+        input: crate::domain::trident::execute_actions::ExecuteActionWebAuthnOptionsInput,
+    ) -> Result<WebAuthnPublicKeyCreateOptionsOutput, CoreError> {
+        self.execute_actions_service
+            .execute_action_webauthn_create_options(input)
+            .await
+    }
+
+    async fn execute_action_webauthn_create(
+        &self,
+        input: crate::domain::trident::execute_actions::ExecuteActionWebAuthnCreateInput,
+    ) -> Result<crate::domain::trident::execute_actions::ExecuteActionsProgress, CoreError> {
+        self.execute_actions_service
+            .execute_action_webauthn_create(input)
+            .await
+    }
+}

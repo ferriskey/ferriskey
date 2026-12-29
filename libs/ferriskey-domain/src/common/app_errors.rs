@@ -504,6 +504,21 @@ pub enum CoreError {
 
     #[error("The master realm cannot be exported or imported")]
     MasterRealmNotTransferable,
+
+    #[error("Cannot send actions email: user account is disabled")]
+    UserDisabledForActionEmail,
+
+    #[error("Cannot send actions email: user has no email address")]
+    UserHasNoEmail,
+
+    #[error("Invalid execute-actions email request: {0}")]
+    InvalidActionEmailRequest(String),
+
+    #[error("Action token has expired or has already been used")]
+    ActionTokenExpired,
+
+    #[error("Invalid action token")]
+    InvalidActionToken,
 }
 
 /// One problem a policy engine found in a realm's authorization rules.
@@ -687,6 +702,11 @@ impl CoreError {
             CoreError::RealmBundleWithoutKeys => "realm_bundle_without_keys",
             CoreError::InvalidBundlePassphrase => "invalid_bundle_passphrase",
             CoreError::MasterRealmNotTransferable => "master_realm_not_transferable",
+            CoreError::UserDisabledForActionEmail => "user_disabled_for_action_email",
+            CoreError::UserHasNoEmail => "user_has_no_email",
+            CoreError::InvalidActionEmailRequest(_) => "invalid_action_email_request",
+            CoreError::ActionTokenExpired => "action_token_expired",
+            CoreError::InvalidActionToken => "invalid_action_token",
         }
     }
 }
@@ -1123,6 +1143,17 @@ mod tests {
                 CoreError::MasterRealmNotTransferable,
                 "master_realm_not_transferable",
             ),
+            (
+                CoreError::UserDisabledForActionEmail,
+                "user_disabled_for_action_email",
+            ),
+            (CoreError::UserHasNoEmail, "user_has_no_email"),
+            (
+                CoreError::InvalidActionEmailRequest(String::new()),
+                "invalid_action_email_request",
+            ),
+            (CoreError::ActionTokenExpired, "action_token_expired"),
+            (CoreError::InvalidActionToken, "invalid_action_token"),
         ]
     }
 
@@ -1154,7 +1185,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 156);
+        assert_eq!(every_variant_with_expected_reason().len(), 161);
     }
 
     #[test]

@@ -276,6 +276,15 @@ export const useResetUserPassword = () => {
   })
 }
 
+export const useSendExecuteActionsEmail = () => {
+  return useMutation({
+    ...window.tanstackApi.mutation(
+      'put',
+      '/realms/{realm_name}/users/{user_id}/execute-actions-email'
+    ).mutationOptions,
+  })
+}
+
 export const useGetUserRoles = ({ realm, userId }: BaseQuery & { userId: string }) => {
   return useQuery({
     ...window.tanstackApi.get('/realms/{realm_name}/users/{user_id}/roles', {

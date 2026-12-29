@@ -128,7 +128,12 @@ mod tests {
                 "{value}"
             );
         }
-        for value in ["reset_password", "magic_link", "email_verification"] {
+        for value in [
+            "reset_password",
+            "magic_link",
+            "email_verification",
+            "required_actions",
+        ] {
             assert!(
                 parse_list_query::<EmailTemplateListParams, EmailTemplateSortField>(&format!(
                     "email_type={value}"

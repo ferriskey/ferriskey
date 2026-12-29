@@ -57,6 +57,21 @@ pub struct UpdateRealmSettingValidator {
     #[serde(default, deserialize_with = "deserialize_optional_field")]
     #[schema(value_type = Option<Uuid>)]
     pub email_verification_template_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    #[schema(value_type = Option<Uuid>)]
+    pub required_actions_template_id: Option<Option<Uuid>>,
+    #[validate(range(
+        min = 60,
+        message = "action_token_max_lifespan_seconds must be at least 60 seconds"
+    ))]
+    pub action_token_max_lifespan_seconds: Option<u32>,
+    #[validate(range(
+        min = 60,
+        message = "action_token_default_lifespan_seconds must be at least 60 seconds"
+    ))]
+    pub action_token_default_lifespan_seconds: Option<u32>,
+    #[validate(range(min = 60, message = "password_reset_ttl must be at least 60 seconds"))]
+    pub password_reset_ttl: Option<u32>,
     pub email_verification_enabled: Option<bool>,
     #[validate(range(
         min = 1,

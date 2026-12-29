@@ -19,6 +19,8 @@ pub enum AuthenticationFactor {
     /// A WebAuthn credential its authenticator may sync to other devices.
     SyncedKey,
     MagicLink,
+    /// An account-setup / execute-actions email link.
+    EmailLink,
     IdentityProvider,
 }
 
@@ -38,6 +40,7 @@ impl AuthenticationFactor {
             Self::Otp | Self::RecoveryCode => Some("otp"),
             Self::HardwareKey => Some("hwk"),
             Self::SyncedKey => Some("swk"),
+            Self::EmailLink => Some("email_link"),
             Self::MagicLink | Self::IdentityProvider => None,
         }
     }
@@ -51,6 +54,13 @@ impl AuthenticationFactor {
     /// An OTP or a recovery code only adds to a factor answered before it.
     fn is_second_factor(self) -> bool {
         matches!(self, Self::Otp | Self::RecoveryCode)
+    }
+
+    /// Factors that establish at least a single-factor login on their own.
+    /// `EmailLink` is deliberately excluded so an action link alone stays at
+    /// low assurance (`LevelOfAssurance::EmailLink`).
+    fn is_primary_factor(self) -> bool {
+        !matches!(self, Self::Otp | Self::RecoveryCode | Self::EmailLink)
     }
 }
 
@@ -101,6 +111,10 @@ pub fn factors_of(verified: &[VerifiedFactor], user_id: Uuid) -> Vec<FactorUse> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub enum LevelOfAssurance {
+    /// Low assurance for sessions opened via an execute-actions email link.
+    /// Strictly below `SingleFactor` so clients requesting any assurance level
+    /// trigger a step-up instead of a silent login.
+    EmailLink = 0,
     SingleFactor = 1,
     MultiFactor = 2,
 }
@@ -117,18 +131,21 @@ impl LevelOfAssurance {
             .iter()
             .any(|used| used.factor.is_multi_factor_alone());
         let second = factors.iter().any(|used| used.factor.is_second_factor());
-        let first = factors.iter().any(|used| !used.factor.is_second_factor());
+        let first = factors.iter().any(|used| used.factor.is_primary_factor());
 
         if alone || (second && first) {
             Some(Self::MultiFactor)
-        } else {
+        } else if first || second {
             Some(Self::SingleFactor)
+        } else {
+            Some(Self::EmailLink)
         }
     }
 
     /// The built-in `acr` value naming this level.
     pub fn acr(self) -> &'static str {
         match self {
+            Self::EmailLink => "0",
             Self::SingleFactor => "1",
             Self::MultiFactor => "2",
         }
@@ -140,6 +157,13 @@ impl LevelOfAssurance {
             "2" => Some(Self::MultiFactor),
             _ => None,
         }
+    }
+
+    /// Every built-in `acr` value emitted by FerrisKey, including `"0"`
+    /// (`LevelOfAssurance::EmailLink`), which cannot be requested via
+    /// `acr_values` and must not be remapped by a realm.
+    fn is_builtin_acr(value: &str) -> bool {
+        matches!(value, "0" | "1" | "2")
     }
 }
 
@@ -187,6 +211,29 @@ pub enum AcrLoaMapError {
 pub struct AcrLoaMap(BTreeMap<String, LevelOfAssurance>);
 
 impl AcrLoaMap {
+    /// Reconstructs an [`AcrLoaMap`] from persisted realm settings.
+    ///
+    /// Unlike [`TryFrom`], this accepts legacy `"0"` mappings written before
+    /// `"0"` was reserved for email-link sessions so existing realms keep
+    /// enforcing their stored ACR policy until reconfigured.
+    pub fn from_stored(value: BTreeMap<String, LevelOfAssurance>) -> Result<Self, AcrLoaMapError> {
+        if let Some(acr) = value
+            .keys()
+            .find(|acr| acr.is_empty() || acr.chars().any(char::is_whitespace))
+        {
+            return Err(AcrLoaMapError::InvalidAcr(acr.clone()));
+        }
+
+        if let Some(acr) = value
+            .keys()
+            .find(|acr| LevelOfAssurance::from_builtin_acr(acr).is_some())
+        {
+            return Err(AcrLoaMapError::BuiltinAcr(acr.clone()));
+        }
+
+        Ok(Self(value))
+    }
+
     pub fn level_of(&self, acr: &str) -> Option<LevelOfAssurance> {
         self.0
             .get(acr)
@@ -231,7 +278,7 @@ impl TryFrom<BTreeMap<String, LevelOfAssurance>> for AcrLoaMap {
 
         if let Some(acr) = value
             .keys()
-            .find(|acr| LevelOfAssurance::from_builtin_acr(acr).is_some())
+            .find(|acr| LevelOfAssurance::is_builtin_acr(acr))
         {
             return Err(AcrLoaMapError::BuiltinAcr(acr.clone()));
         }
@@ -576,6 +623,86 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<VerifiedFactor>(json).unwrap(),
             verified
+        );
+    }
+
+    #[test]
+    fn an_email_link_session_has_low_acr_and_email_link_amr() {
+        let context = AuthenticationContext::resolve(
+            &used(&[AuthenticationFactor::EmailLink]),
+            &AcrLoaMap::default(),
+            &AcrRequest::default(),
+        )
+        .unwrap();
+
+        assert_eq!(context.acr, "0");
+        assert_eq!(context.amr, vec!["email_link"]);
+    }
+
+    #[test]
+    fn an_email_link_session_does_not_satisfy_single_or_multi_factor_acr_requests() {
+        let map = map(&[("silver", LevelOfAssurance::SingleFactor)]);
+        let achieved = LevelOfAssurance::of(&used(&[AuthenticationFactor::EmailLink]));
+        assert_eq!(achieved, Some(LevelOfAssurance::EmailLink));
+
+        assert!(AcrRequest::default().is_satisfied_by(&map, achieved));
+        assert!(!AcrRequest::parse(Some("1")).is_satisfied_by(&map, achieved));
+        assert!(!AcrRequest::parse(Some("2")).is_satisfied_by(&map, achieved));
+        assert!(!AcrRequest::parse(Some("silver")).is_satisfied_by(&map, achieved));
+    }
+
+    #[test]
+    fn an_email_link_plus_otp_does_not_reach_multi_factor() {
+        let context = AuthenticationContext::resolve(
+            &used(&[AuthenticationFactor::EmailLink, AuthenticationFactor::Otp]),
+            &AcrLoaMap::default(),
+            &AcrRequest::default(),
+        )
+        .unwrap();
+
+        assert_eq!(context.acr, "1");
+        assert_eq!(context.amr, vec!["email_link", "otp"]);
+    }
+
+    #[test]
+    fn builtin_zero_acr_is_reserved_and_not_requestable() {
+        let mut entries = BTreeMap::new();
+        entries.insert("0".to_string(), LevelOfAssurance::SingleFactor);
+
+        assert_eq!(
+            AcrLoaMap::try_from(entries),
+            Err(AcrLoaMapError::BuiltinAcr("0".to_string()))
+        );
+        assert_eq!(AcrLoaMap::default().level_of("0"), None);
+        assert_eq!(AcrLoaMap::default().supported_values(), vec!["1", "2"]);
+    }
+
+    #[test]
+    fn from_stored_preserves_legacy_zero_mapping_without_weakening_writes() {
+        let mut entries = BTreeMap::new();
+        entries.insert("0".to_string(), LevelOfAssurance::MultiFactor);
+        entries.insert("silver".to_string(), LevelOfAssurance::SingleFactor);
+
+        let stored = AcrLoaMap::from_stored(entries).expect("legacy stored 0 is preserved");
+        assert_eq!(stored.level_of("0"), Some(LevelOfAssurance::MultiFactor));
+        assert_eq!(
+            stored.level_of("silver"),
+            Some(LevelOfAssurance::SingleFactor)
+        );
+        assert!(
+            !AcrRequest::parse(Some("0"))
+                .is_satisfied_by(&stored, Some(LevelOfAssurance::EmailLink))
+        );
+        assert!(
+            AcrRequest::parse(Some("0"))
+                .is_satisfied_by(&stored, Some(LevelOfAssurance::MultiFactor))
+        );
+
+        let mut invalid = BTreeMap::new();
+        invalid.insert("1".to_string(), LevelOfAssurance::MultiFactor);
+        assert_eq!(
+            AcrLoaMap::from_stored(invalid),
+            Err(AcrLoaMapError::BuiltinAcr("1".to_string()))
         );
     }
 }

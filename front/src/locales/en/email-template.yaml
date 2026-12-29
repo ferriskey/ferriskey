@@ -27,6 +27,10 @@ type:
     label: Email Verification
     short: Verification
     trigger: Sent when an account is created, or on a verification request.
+  required_actions:
+    label: Required Actions
+    short: Actions
+    trigger: Sent when an administrator triggers an execute-actions account setup email.
 
 # Relative "last updated" of a template row. The abbreviated forms never inflect, so they take
 # {{total}} rather than {{count}}.

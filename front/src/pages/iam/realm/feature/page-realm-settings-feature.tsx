@@ -44,7 +44,7 @@ import type { Schemas } from '@/api/api.client'
 import { REALM_SETTINGS_URL } from '@/routes/router'
 import PageRealmSettings from '../ui/page-realm-settings'
 import type { LoginDraft } from '../ui/realm-login-tab'
-import type { TokensDraft } from '../ui/realm-tokens-tab'
+import type { TokensDraft, TokensErrors } from '../ui/realm-tokens-tab'
 import type { McpDraft } from '../ui/realm-mcp-tab'
 import type { PolicyDraft } from '../ui/realm-password-policy-tab'
 import {
@@ -104,6 +104,9 @@ const DEFAULT_TOKENS: TokensDraft = {
   refreshTokenLifetime: 86400,
   idTokenLifetime: 300,
   temporaryTokenLifetime: 300,
+  actionTokenMaxLifespanSeconds: 43200,
+  actionTokenDefaultLifespanSeconds: 43200,
+  passwordResetTtl: 1800,
 }
 
 const OWNER_CLIENTS_LIMIT = 100
@@ -222,6 +225,9 @@ export default function PageRealmSettingsFeature() {
         refreshTokenLifetime: settings.refresh_token_lifetime,
         idTokenLifetime: settings.id_token_lifetime,
         temporaryTokenLifetime: settings.temporary_token_lifetime,
+        actionTokenMaxLifespanSeconds: settings.action_token_max_lifespan_seconds,
+        actionTokenDefaultLifespanSeconds: settings.action_token_default_lifespan_seconds,
+        passwordResetTtl: settings.password_reset_ttl,
       }
     : DEFAULT_TOKENS
   const tokensDraft = useDraft(
@@ -315,6 +321,43 @@ export default function PageRealmSettingsFeature() {
     invalidEntries(mcp.value.cimdAllowedHosts, isValidCimdHost).length === 0 &&
     invalidEntries(mcp.value.allowedResources, isValidResource).length === 0
 
+  const normalizeWholeSeconds = (value: number) =>
+    Math.abs(value - Math.round(value)) < 1e-9 ? Math.round(value) : value
+
+  const normalizedMaxLifespan = normalizeWholeSeconds(
+    tokensDraft.value.actionTokenMaxLifespanSeconds
+  )
+  const normalizedDefaultLifespan = normalizeWholeSeconds(
+    tokensDraft.value.actionTokenDefaultLifespanSeconds
+  )
+  const normalizedPasswordResetTtl = normalizeWholeSeconds(
+    tokensDraft.value.passwordResetTtl
+  )
+
+  const tokensErrors: TokensErrors = {}
+  if (!Number.isInteger(normalizedMaxLifespan)) {
+    tokensErrors.actionTokenMaxLifespanSeconds = t('tokens.action_links.validation.whole_seconds')
+  } else if (normalizedMaxLifespan < 60) {
+    tokensErrors.actionTokenMaxLifespanSeconds = t('tokens.action_links.validation.min_seconds')
+  }
+  if (!Number.isInteger(normalizedDefaultLifespan)) {
+    tokensErrors.actionTokenDefaultLifespanSeconds = t(
+      'tokens.action_links.validation.whole_seconds'
+    )
+  } else if (normalizedDefaultLifespan < 60) {
+    tokensErrors.actionTokenDefaultLifespanSeconds = t('tokens.action_links.validation.min_seconds')
+  } else if (normalizedDefaultLifespan > normalizedMaxLifespan) {
+    tokensErrors.actionTokenDefaultLifespanSeconds = t('tokens.action_links.validation.exceeds_max')
+  }
+  if (!Number.isInteger(normalizedPasswordResetTtl)) {
+    tokensErrors.passwordResetTtl = t('tokens.action_links.validation.whole_seconds')
+  } else if (normalizedPasswordResetTtl < 60) {
+    tokensErrors.passwordResetTtl = t('tokens.action_links.validation.min_seconds')
+  } else if (normalizedPasswordResetTtl > normalizedMaxLifespan) {
+    tokensErrors.passwordResetTtl = t('tokens.action_links.validation.exceeds_max')
+  }
+  const tokensValid = Object.keys(tokensErrors).length === 0
+
   const generalDirty = general.value.displayName !== pristineGeneral.displayName
   const loginDirty =
     login.value.userRegistration !== pristineLogin.userRegistration ||
@@ -331,7 +374,10 @@ export default function PageRealmSettingsFeature() {
     tokensDraft.value.accessTokenLifetime !== pristineTokens.accessTokenLifetime ||
     tokensDraft.value.refreshTokenLifetime !== pristineTokens.refreshTokenLifetime ||
     tokensDraft.value.idTokenLifetime !== pristineTokens.idTokenLifetime ||
-    tokensDraft.value.temporaryTokenLifetime !== pristineTokens.temporaryTokenLifetime
+    tokensDraft.value.temporaryTokenLifetime !== pristineTokens.temporaryTokenLifetime ||
+    normalizedMaxLifespan !== pristineTokens.actionTokenMaxLifespanSeconds ||
+    normalizedDefaultLifespan !== pristineTokens.actionTokenDefaultLifespanSeconds ||
+    normalizedPasswordResetTtl !== pristineTokens.passwordResetTtl
   const rulesDirty =
     rules.value.requireCertificateAuthentication !== pristineRules.requireCertificateAuthentication ||
     rules.value.requireBoundAccessTokens !== pristineRules.requireBoundAccessTokens
@@ -360,7 +406,8 @@ export default function PageRealmSettingsFeature() {
     (mcpDirty ? 1 : 0) +
     (policyDirty ? 1 : 0)
 
-  const canSave = !displayNameError && !loginAliasesError && mcpValid && policyParsed.success
+  const canSave =
+    !displayNameError && !loginAliasesError && tokensValid && mcpValid && policyParsed.success
 
   const discard = () => {
     general.reset()
@@ -423,6 +470,9 @@ export default function PageRealmSettingsFeature() {
                 refresh_token_lifetime: tokensDraft.value.refreshTokenLifetime,
                 id_token_lifetime: tokensDraft.value.idTokenLifetime,
                 temporary_token_lifetime: tokensDraft.value.temporaryTokenLifetime,
+                action_token_max_lifespan_seconds: normalizedMaxLifespan,
+                action_token_default_lifespan_seconds: normalizedDefaultLifespan,
+                password_reset_ttl: normalizedPasswordResetTtl,
               }
             : {}),
           ...certificateRulesBody(rules.value, pristineRules),
@@ -560,6 +610,7 @@ export default function PageRealmSettingsFeature() {
       login={login.value}
       loginAliasesError={loginAliasesError}
       tokensValue={tokensDraft.value}
+      tokensErrors={tokensErrors}
       mcp={mcp.value}
       mcpOwnerClients={ownerClientOptions(ownerClientsData?.data ?? [])}
       policy={policy.value}

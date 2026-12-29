@@ -8,6 +8,7 @@ use sea_orm::{
     ActiveModelTrait,
     ActiveValue::Set,
     ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, ModelTrait, QueryFilter,
+    TransactionTrait,
     sea_query::{Expr, OnConflict},
 };
 use serde_json::Value;
@@ -383,6 +384,68 @@ impl CredentialRepository for PostgresCredentialRepository {
 
         let model = payload
             .insert(&self.db)
+            .await
+            .map_err(|_| CredentialError::CreateCredentialError)?;
+
+        Ok(self.opened(model.into()))
+    }
+
+    async fn replace_otp_credential(
+        &self,
+        user_id: uuid::Uuid,
+        secret_data: String,
+        label: Option<String>,
+        credential_data: serde_json::Value,
+    ) -> Result<Credential, CredentialError> {
+        let (now, _) = generate_timestamp();
+        let id = generate_uuid_v7();
+        let stored_secret = self
+            .cipher
+            .seal(OTP_SECRET_PURPOSE, &id.to_string(), &secret_data)
+            .map_err(|error| {
+                tracing::error!(%error, "an OTP secret could not be sealed");
+                CredentialError::CreateCredentialError
+            })?;
+
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|_| CredentialError::CreateCredentialError)?;
+
+        CredentialEntity::delete_many()
+            .filter(crate::entity::credentials::Column::UserId.eq(user_id))
+            .filter(
+                crate::entity::credentials::Column::CredentialType.eq(CredentialType::Otp.as_str()),
+            )
+            .exec(&txn)
+            .await
+            .map_err(|error| {
+                error!(%user_id, ?error, "Failed to delete existing OTP credential before replacement");
+                CredentialError::CreateCredentialError
+            })?;
+
+        let payload = ActiveModel {
+            id: Set(id),
+            salt: Set(None),
+            credential_type: Set(CredentialType::Otp.as_str().to_string()),
+            user_id: Set(user_id),
+            user_label: Set(label),
+            secret_data: Set(stored_secret),
+            credential_data: Set(credential_data),
+            created_at: Set(now.naive_utc()),
+            updated_at: Set(now.naive_utc()),
+            temporary: Set(Some(false)),
+            webauthn_credential_id: Set(None),
+            last_used_at: Set(None),
+        };
+
+        let model = payload
+            .insert(&txn)
+            .await
+            .map_err(|_| CredentialError::CreateCredentialError)?;
+
+        txn.commit()
             .await
             .map_err(|_| CredentialError::CreateCredentialError)?;
 

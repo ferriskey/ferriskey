@@ -3,12 +3,14 @@ use ferriskey_trident::entities::{MagicLink, PasswordResetToken};
 use uuid::Uuid;
 
 use crate::domain::{
-    authentication::{ports::OpenedSsoSession, value_objects::Identity},
+    authentication::{
+        entities::WebAuthnChallenge, ports::OpenedSsoSession, value_objects::Identity,
+    },
     common::entities::app_errors::CoreError,
     crypto::HashResult,
     realm::entities::RealmId,
     trident::{
-        entities::{MfaRecoveryCode, TotpSecret},
+        entities::{ActionToken, MfaRecoveryCode, TotpSecret},
         login_mail::QueuedLoginMail,
     },
     user::entities::RequiredAction,
@@ -26,6 +28,7 @@ pub trait TotpService: Send + Sync + Clone + 'static {
 }
 
 /// Required relying party information for the good use of Webauthn
+#[derive(Debug, Clone)]
 pub struct WebAuthnRpInfo {
     /// https://www.w3.org/TR/2021/REC-webauthn-2-20210408/#relying-party-identifier
     /// tldr; a hostname which determines the scope of origin for the public key.
@@ -285,6 +288,21 @@ pub trait OtpEnrollmentRepository: Send + Sync {
         expires_at: DateTime<Utc>,
     ) -> impl Future<Output = Result<OtpEnrollment, CoreError>> + Send;
 
+    /// Load the latest live (unconsumed, unexpired) enrolment without consuming it.
+    fn get_live_enrollment(
+        &self,
+        user_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Option<OtpEnrollment>, CoreError>> + Send;
+
+    /// Atomically claim a specific live enrolment by id, returning `false` if it
+    /// has already been consumed, expired, or removed concurrently.
+    fn consume_enrollment_by_id(
+        &self,
+        enrollment_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
     /// Atomically claim the live enrolment for this user, or return `None` when there
     /// is none, it has expired, or it has already been claimed.
     ///
@@ -499,9 +517,90 @@ pub trait PasswordResetTokenRepository: Send + Sync {
 }
 
 #[cfg_attr(test, mockall::automock)]
+pub trait ActionTokenRepository: Send + Sync {
+    fn create(&self, token: &ActionToken) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn get_by_token_id(
+        &self,
+        token_id: Uuid,
+    ) -> impl Future<Output = Result<Option<ActionToken>, CoreError>> + Send;
+
+    fn delete_by_token_id(
+        &self,
+        token_id: Uuid,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn delete_all_by_user_id(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    /// Atomically claim an unconsumed, unexpired action link for execution,
+    /// recording `consumed_at`, the remaining actions to run, and the hashed
+    /// execution token (when actions remain). Returns `false` if the token was
+    /// already consumed, expired, or removed concurrently.
+    fn consume_link(
+        &self,
+        token_id: Uuid,
+        consumed_at: DateTime<Utc>,
+        remaining_actions: &[RequiredAction],
+        execution_token_hash: Option<String>,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
+    /// Atomically advance `remaining_actions` only when the token is still active
+    /// (`completed_at IS NULL`) and its current `remaining_actions` still matches
+    /// `expected_remaining`. Returns `false` if another step raced ahead or the
+    /// token was completed concurrently.
+    fn update_remaining_actions(
+        &self,
+        token_id: Uuid,
+        expected_remaining: &[RequiredAction],
+        remaining_actions: &[RequiredAction],
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
+    fn set_webauthn_challenge(
+        &self,
+        token_id: Uuid,
+        challenge: Option<WebAuthnChallenge>,
+        issued_at: Option<DateTime<Utc>>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    /// Atomically take and clear the pending WebAuthn challenge on an active
+    /// (uncompleted) action token so concurrent registration submissions cannot
+    /// both verify against the same challenge.
+    fn consume_webauthn_challenge(
+        &self,
+        token_id: Uuid,
+    ) -> impl Future<Output = Result<Option<(WebAuthnChallenge, DateTime<Utc>)>, CoreError>> + Send;
+
+    /// Atomically finalize an action token execution so the execution cookie
+    /// cannot be replayed. Returns `false` if already completed.
+    fn complete_execution(
+        &self,
+        token_id: Uuid,
+        completed_at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
+    fn delete_expired(
+        &self,
+        before: DateTime<Utc>,
+        limit: u64,
+    ) -> impl Future<Output = Result<u64, CoreError>> + Send;
+}
+
+#[cfg_attr(test, mockall::automock)]
 pub trait LoginMailOutbox: Send + Sync {
     fn enqueue(&self, mail: &QueuedLoginMail)
     -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    /// Atomically replace any prior execute-actions tokens for `token.user_id`,
+    /// insert the replacement `ActionToken`, and enqueue `mail` in one transaction
+    /// so an enqueue or insert failure never invalidates the recipient's previous link.
+    fn enqueue_action_email(
+        &self,
+        token: &ActionToken,
+        mail: &QueuedLoginMail,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
     fn claim_next(
         &self,

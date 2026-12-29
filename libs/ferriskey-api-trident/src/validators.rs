@@ -10,6 +10,7 @@ use validator::Validate;
 #[derive(Debug, Serialize, Deserialize, Validate, ToSchema)]
 pub struct OtpVerifyRequest {
     pub code: String,
+    #[validate(length(max = 255, message = "label must be at most 255 characters"))]
     pub label: String,
 }
 
@@ -26,5 +27,25 @@ pub fn webauthn_rp_info_from_webapp_url(webapp_url: &str) -> WebAuthnRpInfo {
     WebAuthnRpInfo {
         rp_id,
         allowed_origin: webapp_url.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn otp_verify_request_rejects_label_longer_than_255_chars() {
+        let valid = OtpVerifyRequest {
+            code: "123456".to_string(),
+            label: "a".repeat(255),
+        };
+        assert!(valid.validate().is_ok());
+
+        let too_long = OtpVerifyRequest {
+            code: "123456".to_string(),
+            label: "a".repeat(256),
+        };
+        assert!(too_long.validate().is_err());
     }
 }

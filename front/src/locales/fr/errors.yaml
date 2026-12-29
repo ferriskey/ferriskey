@@ -6,6 +6,7 @@
 # STATUS: traduit, en attente de relecture native.
 access_denied: La demande d'autorisation a été refusée.
 account_locked: Votre compte est temporairement verrouillé après trop de tentatives de connexion échouées. Réessayez plus tard.
+action_token_expired: Ce lien de configuration de compte a expiré ou a déjà été utilisé.
 already_exists: Cette ressource existe déjà.
 authorization_code_storage_failed: La connexion n'a pas pu aboutir. Veuillez recommencer.
 authorization_conflict: Les règles d'autorisation de ce realm ont changé entre-temps. Rechargez la page et réessayez.
@@ -43,6 +44,8 @@ idp_user_info_failed: Le fournisseur d'identité n'a pas renvoyé le profil de l
 insufficient_entropy: Ce mot de passe n'est pas assez robuste. Allongez-le, ou mélangez majuscules, minuscules, chiffres et symboles.
 internal_server_error: Un problème est survenu de notre côté. Veuillez réessayer.
 invalid: Cette ressource n'est pas valide.
+invalid_action_email_request: Cette demande d'e-mail d'actions n'est pas valide.
+invalid_action_token: Ce lien de configuration de compte n'est pas valide.
 invalid_authorization_policy: Les règles d'autorisation ne sont pas valides.
 invalid_broker_state: L'état de l'authentification unique n'est pas valide. Veuillez recommencer.
 invalid_client: Ce client n'est pas valide.
@@ -108,6 +111,8 @@ unexpected_credential_data: Cet identifiant est stocké dans un format inattendu
 update_credential_error: L'identifiant n'a pas pu être mis à jour.
 user_code_generation_exhausted: Aucun code d'appareil n'a pu être généré. Veuillez réessayer.
 user_disabled: Ce compte est désactivé.
+user_disabled_for_action_email: Ce compte est désactivé et ne peut pas recevoir d'e-mail d'actions.
+user_has_no_email: Ce compte n'a pas d'adresse e-mail.
 user_linking_failed: Cette identité n'a pas pu être liée à un compte.
 user_not_found: Cet utilisateur est introuvable.
 username_already_exists: Ce nom d'utilisateur est déjà utilisé dans ce realm.

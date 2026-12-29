@@ -153,6 +153,9 @@ where
         let now = Utc::now();
         match delivery {
             Delivery::Discarded => self.outbox.discard(queued).await,
+            Delivery::Dropped if queued.kind == LoginMailKind::RequiredActions => {
+                self.outbox.discard(queued).await
+            }
             Delivery::Failed if !queued.is_expired(now) => {
                 self.outbox
                     .retry_at(queued, now + queued.retry_delay())
@@ -190,6 +193,64 @@ where
             );
             return Ok(Attempted::discarded());
         }
+        if queued.kind == LoginMailKind::RequiredActions && !user.enabled {
+            warn!(
+                mail_id = %queued.id,
+                "The account was disabled since the execute-actions mail was requested, it is discarded"
+            );
+            return Ok(Attempted::discarded());
+        }
+
+        if queued.kind == LoginMailKind::RequiredActions {
+            if queued.is_expired(Utc::now()) {
+                return Ok(self
+                    .mailer
+                    .deliver_with_smtp(
+                        LoginMail {
+                            kind: queued.kind,
+                            scope,
+                            user,
+                            link: String::new(),
+                            requested_at: queued.requested_at,
+                            expires_at: queued.expires_at,
+                            user_agent: queued.user_agent.clone(),
+                            actions: queued.actions.clone(),
+                        },
+                        Ok(None),
+                    )
+                    .await);
+            }
+
+            // Look up SMTP before minting an action token so that an unconfigured
+            // realm never activates a live action token (and never logs its link).
+            let smtp = self.mailer.lookup_smtp_config(scope.id()).await;
+            let link = match &smtp {
+                Ok(Some(_)) => {
+                    let Some(link) = self.mint_link(queued, &scope).await? else {
+                        return Ok(Attempted::dropped());
+                    };
+                    link
+                }
+                Ok(None) | Err(_) => String::new(),
+            };
+
+            return Ok(self
+                .mailer
+                .deliver_with_smtp(
+                    LoginMail {
+                        kind: queued.kind,
+                        scope,
+                        user,
+                        link,
+                        requested_at: queued.requested_at,
+                        expires_at: queued.expires_at,
+                        user_agent: queued.user_agent.clone(),
+                        actions: queued.actions.clone(),
+                    },
+                    smtp,
+                )
+                .await);
+        }
 
         let link = if queued.is_expired(Utc::now()) {
             String::new()
@@ -210,6 +271,7 @@ where
                 requested_at: queued.requested_at,
                 expires_at: queued.expires_at,
                 user_agent: queued.user_agent.clone(),
+                actions: queued.actions.clone(),
             })
             .await)
     }
@@ -274,6 +336,13 @@ fn link_to(queued: &QueuedLoginMail, scope: &RealmScope, token_id: Uuid, token: 
             token_id,
             token
         ),
+        LoginMailKind::RequiredActions => format!(
+            "{}/realms/{}/authentication/execute-actions?token_id={}&token={}",
+            queued.base_url,
+            scope.name(),
+            token_id,
+            token
+        ),
     }
 }
 
@@ -329,6 +398,7 @@ mod tests {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum UserLookup {
         Found,
+        Disabled,
         Missing,
         Failing,
         Stuck,
@@ -452,6 +522,7 @@ mod tests {
         let mut settings = RealmSetting::new(realm.id, Some("RS256".to_string()));
         settings.magic_link_template_id = template;
         settings.reset_password_template_id = template;
+        settings.required_actions_template_id = template;
         settings
     }
 
@@ -579,10 +650,14 @@ mod tests {
         let mut users = MockUserRepository::new();
         let lookup = scenario.user;
         users.expect_get_by_id().returning(move |_| {
-            let user = user.clone();
+            let mut user = user.clone();
             Box::pin(async move {
                 match lookup {
                     UserLookup::Found => Ok(Unscoped::new(user)),
+                    UserLookup::Disabled => {
+                        user.enabled = false;
+                        Ok(Unscoped::new(user))
+                    }
                     UserLookup::Missing => Err(CoreError::NotFound),
                     UserLookup::Failing => Err(CoreError::InternalServerError),
                     UserLookup::Stuck => {
@@ -705,7 +780,11 @@ mod tests {
         link[start..].split('&').next().unwrap_or_default()
     }
 
-    const KINDS: [LoginMailKind; 2] = [LoginMailKind::MagicLink, LoginMailKind::PasswordReset];
+    const KINDS: [LoginMailKind; 3] = [
+        LoginMailKind::MagicLink,
+        LoginMailKind::PasswordReset,
+        LoginMailKind::RequiredActions,
+    ];
 
     #[tokio::test]
     async fn a_due_mail_issues_the_token_it_sends_under_a_new_id_then_completes() {
@@ -724,6 +803,7 @@ mod tests {
             let (path, token_name) = match kind {
                 LoginMailKind::MagicLink => ("magic-link", "magic_token"),
                 LoginMailKind::PasswordReset => ("reset-password", "token"),
+                LoginMailKind::RequiredActions => ("execute-actions", "token"),
             };
             assert!(
                 link.starts_with(&format!(
@@ -816,7 +896,12 @@ mod tests {
             deliver_due(&delivery).await;
 
             assert!(probe.sent().is_empty());
-            assert_eq!(probe.completed(), vec![mail.id]);
+            if kind == LoginMailKind::RequiredActions {
+                assert_eq!(probe.discarded(), vec![mail.id]);
+                assert!(probe.completed().is_empty());
+            } else {
+                assert_eq!(probe.completed(), vec![mail.id]);
+            }
             assert!(probe.retried().is_empty());
         }
     }
@@ -837,7 +922,12 @@ mod tests {
                 probe.events()[0].event_type,
                 SecurityEventType::EmailNotSent
             ));
-            assert_eq!(probe.completed(), vec![mail.id]);
+            if kind == LoginMailKind::RequiredActions {
+                assert_eq!(probe.discarded(), vec![mail.id]);
+                assert!(probe.completed().is_empty());
+            } else {
+                assert_eq!(probe.completed(), vec![mail.id]);
+            }
             assert!(probe.retried().is_empty());
         }
     }
@@ -933,12 +1023,63 @@ mod tests {
 
                 deliver_due(&delivery).await;
 
-                assert!(probe.sent().is_empty());
-                assert_eq!(probe.error_codes(), vec![code.to_string()]);
-                assert_eq!(probe.completed(), vec![mail.id]);
-                assert!(probe.retried().is_empty());
+                if template.is_none() && smtp && kind.has_builtin_default_template() {
+                    assert_eq!(probe.sent().len(), 1);
+                    assert_eq!(probe.completed(), vec![mail.id]);
+                    assert!(probe.retried().is_empty());
+                } else {
+                    assert!(probe.sent().is_empty());
+                    assert_eq!(probe.error_codes(), vec![code.to_string()]);
+                    if kind == LoginMailKind::RequiredActions {
+                        assert!(probe.issued().is_empty());
+                        assert_eq!(probe.discarded(), vec![mail.id]);
+                        assert!(probe.completed().is_empty());
+                    } else {
+                        assert_eq!(probe.completed(), vec![mail.id]);
+                    }
+                    assert!(probe.retried().is_empty());
+                }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_required_actions_mail_without_smtp_mints_no_token_and_discards_it() {
+        let (realm, user) = fixtures();
+        let mail = queued(&realm, &user, LoginMailKind::RequiredActions, 1, 15);
+        let scenario = Scenario {
+            smtp: false,
+            ..Scenario::sendable()
+        };
+        let (delivery, probe) = build(&scenario, vec![mail.clone()]);
+
+        deliver_due(&delivery).await;
+
+        assert!(probe.issued().is_empty());
+        assert!(probe.sent().is_empty());
+        assert_eq!(probe.error_codes(), vec!["SMTP_NOT_CONFIGURED".to_string()]);
+        assert_eq!(probe.discarded(), vec![mail.id]);
+        assert!(probe.completed().is_empty());
+        assert!(probe.retried().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_required_actions_mail_for_a_disabled_account_is_discarded() {
+        let (realm, user) = fixtures();
+        let mail = queued(&realm, &user, LoginMailKind::RequiredActions, 1, 15);
+        let scenario = Scenario {
+            user: UserLookup::Disabled,
+            ..Scenario::sendable()
+        };
+        let (delivery, probe) = build(&scenario, vec![mail.clone()]);
+
+        deliver_due(&delivery).await;
+
+        assert!(probe.issued().is_empty());
+        assert!(probe.sent().is_empty());
+        assert_eq!(probe.discarded(), vec![mail.id]);
+        assert!(probe.completed().is_empty());
+        assert!(probe.retried().is_empty());
     }
 
     #[tokio::test]
