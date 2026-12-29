@@ -2,7 +2,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{TestApp, app, rt};
+use common::{ClientSpec, TestApp, app, authorize, rt};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -139,4 +139,55 @@ async fn a_mail_left_by_another_instance_is_picked_up_and_given_a_fresh_token() 
     })
     .await
     .expect("outbox scenario");
+}
+
+async fn links_of(app: &TestApp, user_id: Uuid) -> Vec<Option<Uuid>> {
+    sqlx::query_scalar("SELECT auth_session_code FROM magic_links WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_all(&app.pool)
+        .await
+        .expect("read magic links")
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test login_mail_outbox_test -- --ignored"]
+async fn links_requested_by_a_stranger_do_not_keep_a_browser_from_getting_one() {
+    tokio::task::spawn_blocking(|| {
+        rt().block_on(async {
+            let app = app();
+            enable_magic_link(app).await;
+            let server = app.server();
+            let user = app.user(&server, PASSWORD).await;
+            let user_id = Uuid::parse_str(&user.id).expect("user id");
+            let client = app.client(ClientSpec::public()).await;
+            let body = json!({ "email": format!("{}@ferriskey.test", user.username) });
+            let send = app.path("/login-actions/send-magic-link");
+
+            for _ in 0..5 {
+                let response = server.post(&send).json(&body).await;
+                assert_eq!(response.status_code(), 200, "{}", response.text());
+            }
+            for _ in 0..2 {
+                let response = server
+                    .post(&send)
+                    .add_header("cookie", format!("FERRISKEY_SESSION={}", Uuid::new_v4()))
+                    .json(&body)
+                    .await;
+                assert_eq!(response.status_code(), 200, "{}", response.text());
+            }
+            assert_eq!(links_of(app, user_id).await, vec![None; 3]);
+
+            let authorized = authorize(&server, app, &client.client_id, &[]).await;
+            let session = authorized.cookie("FERRISKEY_SESSION");
+            let session_code = Uuid::parse_str(session.value()).expect("session code");
+            let response = server.post(&send).add_cookie(session).json(&body).await;
+            assert_eq!(response.status_code(), 200, "{}", response.text());
+
+            let links = links_of(app, user_id).await;
+            assert_eq!(links.len(), 4, "{links:?}");
+            assert!(links.contains(&Some(session_code)), "{links:?}");
+        });
+    })
+    .await
+    .expect("magic link scenario");
 }

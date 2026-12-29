@@ -73,6 +73,12 @@ pub struct MagicLink {
     pub auth_session_code: Option<Uuid>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ActiveMagicLinks {
+    pub for_user: usize,
+    pub for_auth_session: usize,
+}
+
 impl RealmOwned for MagicLink {
     fn realm_id(&self) -> RealmId {
         RealmId::new(self.realm_id)

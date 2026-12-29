@@ -1,7 +1,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter,
+    QuerySelect,
 };
 use tracing::error;
 use uuid::Uuid;
@@ -9,7 +9,10 @@ use uuid::Uuid;
 use crate::{
     domain::{
         common::{entities::app_errors::CoreError, generate_uuid_v7},
-        trident::{entities::MagicLink, ports::MagicLinkRepository},
+        trident::{
+            entities::{ActiveMagicLinks, MagicLink},
+            ports::MagicLinkRepository,
+        },
     },
     entity::magic_links::{
         ActiveModel as MagicLinkActiveModel, Column as MagicLinkColumn, Entity as MagicLinkEntity,
@@ -113,18 +116,31 @@ impl MagicLinkRepository for PostgresMagicLinkRepository {
         Ok(())
     }
 
-    async fn count_active_by_user_id(&self, user_id: Uuid) -> Result<i64, CoreError> {
-        let count = MagicLinkEntity::find()
+    async fn count_active(
+        &self,
+        user_id: Uuid,
+        auth_session_code: Option<Uuid>,
+    ) -> Result<ActiveMagicLinks, CoreError> {
+        let requested_from = MagicLinkEntity::find()
+            .select_only()
+            .column(MagicLinkColumn::AuthSessionCode)
             .filter(MagicLinkColumn::UserId.eq(user_id))
             .filter(MagicLinkColumn::ExpiresAt.gt(Utc::now().naive_utc()))
-            .count(&self.db)
+            .into_tuple::<Option<Uuid>>()
+            .all(&self.db)
             .await
             .map_err(|e| {
                 error!("Failed to count active magic links: {}", e);
                 CoreError::InternalServerError
             })?;
 
-        i64::try_from(count).map_err(|_| CoreError::InternalServerError)
+        Ok(ActiveMagicLinks {
+            for_user: requested_from.len(),
+            for_auth_session: requested_from
+                .iter()
+                .filter(|code| **code == auth_session_code)
+                .count(),
+        })
     }
 
     async fn delete_expired(&self, before: DateTime<Utc>, limit: u64) -> Result<u64, CoreError> {
@@ -262,29 +278,55 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn count_active_counts_the_unexpired_links_of_that_user_only() {
+    async fn count_active_separates_the_links_of_the_requesting_session() {
         let (db, pool) = setup().await;
         let (realm_id, user_id) = insert_user(&pool).await;
         let (other_realm, other_user) = insert_user(&pool).await;
         let repository = PostgresMagicLinkRepository::new(db);
-        let now = Utc::now();
-        store(&repository, realm_id, user_id, now + Duration::minutes(5)).await;
-        store(&repository, realm_id, user_id, now + Duration::minutes(10)).await;
-        store(&repository, realm_id, user_id, now - Duration::minutes(1)).await;
-        store(
-            &repository,
-            other_realm,
-            other_user,
-            now + Duration::minutes(5),
-        )
-        .await;
+        let session = Uuid::new_v4();
+        let live = Utc::now() + Duration::minutes(5);
+        let expired = Utc::now() - Duration::minutes(1);
+        for (realm_id, user_id, expires_at, code) in [
+            (realm_id, user_id, live, Some(session)),
+            (realm_id, user_id, live, Some(session)),
+            (realm_id, user_id, expired, Some(session)),
+            (realm_id, user_id, live, Some(Uuid::new_v4())),
+            (realm_id, user_id, live, None),
+            (other_realm, other_user, live, Some(session)),
+        ] {
+            repository
+                .create_magic_link(
+                    user_id,
+                    realm_id,
+                    Uuid::new_v4(),
+                    &Uuid::new_v4().to_string(),
+                    expires_at,
+                    code,
+                )
+                .await
+                .expect("create magic link");
+        }
 
-        let active = repository
-            .count_active_by_user_id(user_id)
+        let from_session = repository
+            .count_active(user_id, Some(session))
             .await
             .expect("count");
+        let without_session = repository.count_active(user_id, None).await.expect("count");
 
-        assert_eq!(active, 2);
+        assert_eq!(
+            from_session,
+            ActiveMagicLinks {
+                for_user: 4,
+                for_auth_session: 2,
+            }
+        );
+        assert_eq!(
+            without_session,
+            ActiveMagicLinks {
+                for_user: 4,
+                for_auth_session: 1,
+            }
+        );
     }
 
     #[tokio::test]

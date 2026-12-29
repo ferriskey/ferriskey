@@ -1,5 +1,5 @@
 use chrono::{DateTime, Duration, Utc};
-use ferriskey_trident::entities::{MagicLink, PasswordResetToken};
+use ferriskey_trident::entities::{ActiveMagicLinks, MagicLink, PasswordResetToken};
 use uuid::Uuid;
 
 use crate::domain::{
@@ -452,10 +452,11 @@ pub trait MagicLinkRepository: Send + Sync {
         magic_token_id: Uuid,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
-    fn count_active_by_user_id(
+    fn count_active(
         &self,
         user_id: Uuid,
-    ) -> impl Future<Output = Result<i64, CoreError>> + Send;
+        auth_session_code: Option<Uuid>,
+    ) -> impl Future<Output = Result<ActiveMagicLinks, CoreError>> + Send;
 
     fn delete_expired(
         &self,
