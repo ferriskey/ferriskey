@@ -2459,7 +2459,8 @@ mod tests {
         let exempt_role = manage_realm_role(realm.id);
         let exempt_role_id = exempt_role.id;
         let idp = enabled_idp_for(realm.id);
-        let mut returned_setting = RealmSetting::new(realm.id, Some("RS256".to_string()));
+        let before = RealmSetting::new(realm.id, Some("RS256".to_string()));
+        let mut returned_setting = before.clone();
         returned_setting.password_login_enabled = false;
         returned_setting.password_login_exempt_role_id = Some(exempt_role_id);
 
@@ -2530,7 +2531,12 @@ mod tests {
                       password_login_exempt_role_id| {
                     assert_eq!(password_login_enabled, Some(false));
                     assert_eq!(password_login_exempt_role_id, Some(Some(exempt_role_id)));
-                    Box::pin(async move { Ok(returned_setting) })
+                    Box::pin(async move {
+                        Ok(RealmSettingUpdate {
+                            before,
+                            after: returned_setting,
+                        })
+                    })
                 },
             );
         Arc::get_mut(&mut builder.webhook_repo)
