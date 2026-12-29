@@ -453,6 +453,16 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         line: 352,
     },
     AuthzRow {
+        service_fn: "ensure_manages_accounts",
+        policy_fn: "can_update_user",
+        action: actions::USER_UPDATE,
+        resource: EntityType::REALM,
+        permissions: &[Permissions::ManageRealm, Permissions::ManageUsers],
+        self_bypass: false,
+        file: "core/src/domain/abyss/identity_provider_mapper_services.rs",
+        line: 167,
+    },
+    AuthzRow {
         service_fn: "create_mapper",
         policy_fn: "can_update_identity_provider",
         action: actions::IDENTITY_PROVIDER_UPDATE,

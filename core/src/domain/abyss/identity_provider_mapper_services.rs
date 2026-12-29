@@ -28,6 +28,7 @@ use crate::domain::role::ports::{RolePolicy, RoleRepository};
 use crate::domain::seawatch::{
     EventStatus, SecurityEvent, SecurityEventRepository, SecurityEventType,
 };
+use crate::domain::user::ports::UserPolicy;
 
 const MAX_NAME_LEN: usize = 255;
 const MAPPER_TARGET: &str = "identity_provider_mapper";
@@ -76,7 +77,7 @@ pub struct IdentityProviderMapperServiceImpl<M, IP, P, RR, RO, O, G, GR, SE>
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
-    P: IdentityProviderPolicy + RolePolicy + OrganizationPolicy,
+    P: IdentityProviderPolicy + RolePolicy + OrganizationPolicy + UserPolicy,
     RR: RealmRepository,
     RO: RoleRepository,
     O: OrganizationRepository,
@@ -100,7 +101,7 @@ impl<M, IP, P, RR, RO, O, G, GR, SE>
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
-    P: IdentityProviderPolicy + RolePolicy + OrganizationPolicy,
+    P: IdentityProviderPolicy + RolePolicy + OrganizationPolicy + UserPolicy,
     RR: RealmRepository,
     RO: RoleRepository,
     O: OrganizationRepository,
@@ -156,6 +157,17 @@ where
             .ok_or(CoreError::ProviderNotFound)?
             .in_realm(scope)
             .map(|provider| provider.into_inner())
+    }
+
+    async fn ensure_manages_accounts(
+        &self,
+        identity: &Identity,
+        scope: &RealmScope,
+    ) -> Result<(), CoreError> {
+        ensure_policy(
+            self.policy.can_update_user(identity, scope.realm()).await,
+            "cannot create or change a mapper that writes to accounts you do not manage",
+        )
     }
 
     async fn ensure_role_grantable(
@@ -266,6 +278,7 @@ where
         match config {
             IdpMapperConfig::ClaimToRole { role_id, .. }
             | IdpMapperConfig::HardcodedRole { role_id } => {
+                self.ensure_manages_accounts(identity, scope).await?;
                 self.ensure_role_grantable(identity, scope, *role_id)
                     .await?
             }
@@ -288,7 +301,9 @@ where
                 self.ensure_group_grantable(identity, scope, *group_id)
                     .await?
             }
-            IdpMapperConfig::ClaimToAttribute { .. } | IdpMapperConfig::ClaimToProperty { .. } => {}
+            IdpMapperConfig::ClaimToAttribute { .. } | IdpMapperConfig::ClaimToProperty { .. } => {
+                self.ensure_manages_accounts(identity, scope).await?
+            }
         }
         Ok(())
     }
@@ -310,7 +325,7 @@ impl<M, IP, P, RR, RO, O, G, GR, SE> IdentityProviderMapperService
 where
     M: IdentityProviderMapperRepository,
     IP: IdentityProviderRepository,
-    P: IdentityProviderPolicy + RolePolicy + OrganizationPolicy,
+    P: IdentityProviderPolicy + RolePolicy + OrganizationPolicy + UserPolicy,
     RR: RealmRepository,
     RO: RoleRepository,
     O: OrganizationRepository,
@@ -504,6 +519,7 @@ mod tests {
     use crate::domain::abyss::identity_provider::mapper::ports::MockIdentityProviderMapperRepository;
     use crate::domain::abyss::identity_provider::mapper::{
         ClaimCondition, ClaimMatch, ClaimPath, Conditions, IdpMapperSyncMode, MapperTarget,
+        UserProperty,
     };
     use crate::domain::abyss::identity_provider::ports::MockIdentityProviderRepository;
     use crate::domain::abyss::identity_provider::{
@@ -657,8 +673,15 @@ mod tests {
         )
     }
 
-    fn manager() -> Vec<String> {
+    fn provider_manager() -> Vec<String> {
         vec![Permissions::ManageIdentityProviders.name()]
+    }
+
+    fn manager() -> Vec<String> {
+        vec![
+            Permissions::ManageIdentityProviders.name(),
+            Permissions::ManageUsers.name(),
+        ]
     }
 
     fn viewer() -> Vec<String> {
@@ -835,6 +858,83 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(CoreError::Forbidden(_))));
+    }
+
+    fn account_configs() -> Vec<IdpMapperConfig> {
+        let role_id = Uuid::new_v4();
+        vec![
+            role_config(role_id),
+            IdpMapperConfig::HardcodedRole { role_id },
+            IdpMapperConfig::ClaimToAttribute {
+                claim: "a".parse::<ClaimPath>().expect("path"),
+                attribute: "a".to_string(),
+            },
+            IdpMapperConfig::ClaimToProperty {
+                claim: "a".parse::<ClaimPath>().expect("path"),
+                property: UserProperty::FirstName,
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_mapper_that_changes_accounts_the_caller_does_not_manage() {
+        for config in account_configs() {
+            let (realm, identity) = fixture();
+            let mut mocks = Mocks {
+                providers: provider_found(&realm),
+                ..Mocks::default()
+            };
+            mocks.roles.expect_get_by_id().never();
+            mocks.mappers.expect_create().never();
+            let service = service(&realm, provider_manager(), mocks);
+
+            let result = service
+                .create_mapper(identity, create_input(config.clone()))
+                .await;
+
+            assert!(
+                matches!(result, Err(CoreError::Forbidden(_))),
+                "{config:?}: got {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn update_refuses_a_mapper_that_changes_accounts_the_caller_does_not_manage() {
+        for config in account_configs() {
+            let (realm, identity) = fixture();
+            let existing = stored(&realm, "m");
+            let mapper_id = existing.id;
+            let mut mocks = Mocks {
+                providers: provider_found(&realm),
+                ..Mocks::default()
+            };
+            mocks.mappers.expect_get().returning(move |_, _| {
+                let found = existing.clone();
+                Box::pin(async move { Ok(Some(found)) })
+            });
+            mocks.mappers.expect_update().never();
+            let service = service(&realm, provider_manager(), mocks);
+
+            let result = service
+                .update_mapper(
+                    identity,
+                    UpdateIdentityProviderMapperInput {
+                        realm_name: "test-realm".to_string(),
+                        alias: "idp".to_string(),
+                        mapper_id,
+                        name: "m".to_string(),
+                        sync_mode: IdpMapperSyncMode::Force,
+                        config: config.clone(),
+                    },
+                )
+                .await;
+
+            assert!(
+                matches!(result, Err(CoreError::Forbidden(_))),
+                "{config:?}: got {result:?}"
+            );
+        }
     }
 
     fn group_manager() -> Vec<String> {
@@ -1310,7 +1410,7 @@ mod tests {
         let service = service(&realm, manager(), mocks);
         let config = IdpMapperConfig::ClaimToProperty {
             claim: "given_name".parse::<ClaimPath>().expect("path"),
-            property: crate::domain::abyss::identity_provider::mapper::UserProperty::FirstName,
+            property: UserProperty::FirstName,
         };
 
         let updated = service

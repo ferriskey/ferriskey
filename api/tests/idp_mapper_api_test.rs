@@ -551,7 +551,42 @@ fn view_right_reads_manage_right_writes() {
             assert_eq!(response.status_code(), 403, "{}", response.text());
         }
 
-        let manager = user_with(app, &server, &admin, &["manage_identity_providers"]).await;
+        let provider_manager =
+            user_with(app, &server, &admin, &["manage_identity_providers"]).await;
+        for mapper_type in [
+            "claim-to-role",
+            "hardcoded-role",
+            "claim-to-attribute",
+            "claim-to-property",
+        ] {
+            let body = mapper_body("refused", mapper_type, config_for(mapper_type, &targets));
+            let created = post_mapper(app, &server, &provider_manager, &alias, &body).await;
+            assert_eq!(
+                created.status_code(),
+                403,
+                "{mapper_type}: {}",
+                created.text()
+            );
+            let updated = server
+                .put(&url(app, &alias, &format!("/mappers/{id}")))
+                .authorization_bearer(&provider_manager)
+                .json(&body)
+                .await;
+            assert_eq!(
+                updated.status_code(),
+                403,
+                "{mapper_type}: {}",
+                updated.text()
+            );
+        }
+
+        let manager = user_with(
+            app,
+            &server,
+            &admin,
+            &["manage_identity_providers", "manage_users"],
+        )
+        .await;
         let created = post_mapper(
             app,
             &server,
