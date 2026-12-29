@@ -354,6 +354,10 @@ impl From<CoreError> for ApiError {
                 error: "invalid_request".into(),
                 error_description: "This client must use pushed authorization requests.".into(),
             },
+            CoreError::RequestObjectNotSupported => Self::OAuthError {
+                error: "request_not_supported".into(),
+                error_description: "Request objects are not supported.".into(),
+            },
             CoreError::UnmetAuthenticationRequirements => Self::OAuthError {
                 error: "unmet_authentication_requirements".into(),
                 error_description: "No requested acr value is known to this realm.".into(),

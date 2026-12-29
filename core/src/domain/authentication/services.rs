@@ -1904,6 +1904,10 @@ where
             }
         }
 
+        if input.request_object {
+            return Err(CoreError::RequestObjectNotSupported);
+        }
+
         Ok(client)
     }
 

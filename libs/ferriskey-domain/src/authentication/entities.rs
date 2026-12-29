@@ -452,6 +452,9 @@ pub struct AuthInput {
     /// Whether the parameters come from a pushed authorization request
     /// (RFC 9126) rather than from the query string.
     pub pushed: bool,
+    /// Whether the client sent a request object (OIDC `request`), which is
+    /// not supported.
+    pub request_object: bool,
     /// The `acr` values the client asked for, space-separated in its order
     /// of preference.
     pub acr_values: Option<String>,

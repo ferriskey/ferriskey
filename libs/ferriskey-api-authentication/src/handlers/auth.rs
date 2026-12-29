@@ -539,6 +539,7 @@ pub async fn auth_handler(
             resource: params.resource.clone(),
             max_age: stored_max_age,
             pushed,
+            request_object: params.request.is_some(),
             acr_values,
             acr_essential,
         })
@@ -569,6 +570,14 @@ pub async fn auth_handler(
                 &issuer,
             ));
         }
+        Err(CoreError::RequestObjectNotSupported) => {
+            return Ok(authorization_error_response(
+                &params.redirect_uri,
+                "request_not_supported",
+                params.state.as_deref(),
+                &issuer,
+            ));
+        }
         Err(CoreError::InvalidTarget) => {
             return Ok(authorization_error_response(
                 &params.redirect_uri,
@@ -587,15 +596,6 @@ pub async fn auth_handler(
         }
         Err(e) => return Err(ApiError::from(e)),
     };
-
-    if params.request.is_some() {
-        return Ok(authorization_error_response(
-            &params.redirect_uri,
-            "request_not_supported",
-            params.state.as_deref(),
-            &issuer,
-        ));
-    }
 
     let (Some(prompt), Some(_)) = (prompt, acr) else {
         return Ok(authorization_error_response(
