@@ -7900,7 +7900,8 @@ mod tests {
 
     #[tokio::test]
     async fn verify_magic_link_fails_closed_when_realm_settings_missing() {
-        let realm = create_test_realm_with_name("test-realm");
+        let mut realm = create_test_realm_with_name("test-realm");
+        realm.settings = None;
         let user = create_test_user_with_email(&realm, "user@example.com");
 
         let MagicLinkFixture {
@@ -7934,7 +7935,8 @@ mod tests {
 
     #[tokio::test]
     async fn complete_password_reset_fails_closed_when_realm_settings_missing() {
-        let realm = create_test_realm_with_name("test-realm");
+        let mut realm = create_test_realm_with_name("test-realm");
+        realm.settings = None;
         let user = create_test_user_with_email(&realm, "user@example.com");
 
         let mut builder = TridentTestBuilder::new();
