@@ -26,7 +26,7 @@ use crate::{
     domain::{
         authentication::{
             assurance::{AcrLoaMap, AuthenticationFactor, VerifiedFactor},
-            entities::{AuthCompletion, AuthSession, AuthenticationError, WebAuthnChallenge},
+            entities::{AuthCompletion, AuthSession, WebAuthnChallenge},
             ports::{
                 AdmitLoginInput, AuthSessionRepository, LoginAdmission, LoginAdmissionPort,
                 OpenedSsoSession, SsoSessionPort,
@@ -95,7 +95,8 @@ type HmacSha1 = Hmac<Sha1>;
 /// `verify_otp`. Short enough that an abandoned enrolment is not left standing as a
 /// second, silently-valid factor.
 const OTP_ENROLLMENT_TTL_MINUTES: i64 = 5;
-const MAX_ACTIVE_MAGIC_LINKS: i64 = 3;
+const MAX_ACTIVE_MAGIC_LINKS_PER_AUTH_SESSION: usize = 3;
+const MAX_ACTIVE_MAGIC_LINKS_PER_USER: usize = 20;
 
 /// How long a WebAuthn registration challenge stays usable. The challenge was already
 /// stamped with `webauthn_challenge_issued_at` but nothing ever read it back.
@@ -2099,41 +2100,43 @@ where
             }
         };
 
-        let active_links = self
-            .magic_link_repository
-            .count_active_by_user_id(user.id)
-            .await?;
-
-        if active_links >= MAX_ACTIVE_MAGIC_LINKS {
-            warn!("Too many active magic links for user {}", user.id);
-            return Ok(());
-        }
-
         let magic_token_id = generate_uuid_v7();
         let ttl_minutes = settings.magic_link_ttl;
         let requested_at = Utc::now();
         let expires_at = requested_at + Duration::minutes(ttl_minutes as i64);
-        let auth_session_code = input
+        // A vanished auth session cannot be completed by a link, so it counts
+        // as none: made-up session codes share a single limit.
+        let auth_session_code = match input
             .session_code
             .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok());
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            Some(code) => self.login_of(code, &scope).await.ok().map(|s| s.id),
+            None => None,
+        };
+
+        let active = self
+            .magic_link_repository
+            .count_active(user.id, auth_session_code)
+            .await?;
+        if active.for_auth_session >= MAX_ACTIVE_MAGIC_LINKS_PER_AUTH_SESSION
+            || active.for_user >= MAX_ACTIVE_MAGIC_LINKS_PER_USER
+        {
+            warn!("Too many active magic links for user {}", user.id);
+            return Ok(());
+        }
 
         // Recorded before the link exists: a failed write could otherwise leave
         // an earlier `true` in place, and the link would open a persistent
-        // session the user just declined. A vanished auth session holds no
-        // stale choice, and the link cannot complete it anyway.
+        // session the user just declined.
         if let Some(session_code) = auth_session_code {
-            match self
-                .auth_session_repository
+            self.auth_session_repository
                 .set_remember_me(session_code, input.remember_me)
                 .await
-            {
-                Ok(()) | Err(AuthenticationError::NotFound) => {}
-                Err(e) => {
+                .map_err(|e| {
                     error!(error = ?e, "Failed to record the remember-me choice for a magic link");
-                    return Err(CoreError::InternalServerError);
-                }
-            }
+                    CoreError::InternalServerError
+                })?;
         }
 
         self.magic_link_repository
@@ -2656,7 +2659,7 @@ mod tests {
         seawatch::ports::MockSecurityEventRepository,
         session::ports::MockTokenRevocationPort,
         trident::{
-            entities::MagicLink,
+            entities::{ActiveMagicLinks, MagicLink},
             ports::{
                 MockLoginMailOutbox, MockMagicLinkRepository, MockOtpEnrollmentRepository,
                 MockPasswordResetTokenRepository, MockRecoveryCodeRepository, OtpEnrollment,
@@ -2871,6 +2874,7 @@ mod tests {
         let mut settings = create_test_realm_setting(realm.id, false);
         settings.magic_link_enabled = true;
         let user = create_test_user_with_email(&realm, "user@example.com");
+        builder.login_realm = Some(realm.clone());
 
         Arc::get_mut(&mut builder.realm_repo)
             .unwrap()
@@ -2895,8 +2899,8 @@ mod tests {
             });
         Arc::get_mut(&mut builder.magic_link_repo)
             .unwrap()
-            .expect_count_active_by_user_id()
-            .returning(|_| Box::pin(async { Ok(0) }));
+            .expect_count_active()
+            .returning(|_, _| Box::pin(async { Ok(ActiveMagicLinks::default()) }));
         Arc::get_mut(&mut builder.hasher_repo)
             .unwrap()
             .expect_hash_magic_token()
@@ -2956,10 +2960,10 @@ mod tests {
         let mut builder = magic_link_send_builder();
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
-            .expect_set_remember_me()
-            .withf(move |code, remember| *code == session_code && !*remember)
+            .expect_get_by_session_code()
+            .withf(move |code| *code == session_code)
             .times(1)
-            .returning(|_, _| Box::pin(async { Err(AuthenticationError::NotFound) }));
+            .returning(|_| Box::pin(async { Err(AuthenticationError::NotFound) }));
         // Stop right after the link is stored: the email path is not under test.
         Arc::get_mut(&mut builder.magic_link_repo)
             .unwrap()
@@ -3112,20 +3116,20 @@ mod tests {
         accept: bool,
         user: Option<User>,
     ) -> TridentTestBuilder {
-        magic_flow_builder_with_active_links(probe, accept, user, 0)
+        magic_flow_builder_with_active_links(probe, accept, user, ActiveMagicLinks::default())
     }
 
     fn magic_flow_builder_with_active_links(
         probe: &FlowProbe,
         accept: bool,
         user: Option<User>,
-        active_links: i64,
+        active_links: ActiveMagicLinks,
     ) -> TridentTestBuilder {
         let mut builder = TridentTestBuilder::new();
         Arc::get_mut(&mut builder.magic_link_repo)
             .unwrap()
-            .expect_count_active_by_user_id()
-            .returning(move |_| Box::pin(async move { Ok(active_links) }));
+            .expect_count_active()
+            .returning(move |_, _| Box::pin(async move { Ok(active_links) }));
         with_realm_and_email_lookup(
             &mut builder,
             |realm_id| {
@@ -3279,24 +3283,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generate_magic_link_past_the_active_link_limit_stores_and_enqueues_nothing() {
-        let probe = FlowProbe::new();
-        let builder = magic_flow_builder_with_active_links(&probe, true, Some(known_user()), 3);
+    async fn generate_magic_link_at_a_limit_stores_and_enqueues_nothing() {
+        for active in [
+            ActiveMagicLinks {
+                for_user: 3,
+                for_auth_session: 3,
+            },
+            ActiveMagicLinks {
+                for_user: 20,
+                for_auth_session: 0,
+            },
+        ] {
+            let probe = FlowProbe::new();
+            let builder =
+                magic_flow_builder_with_active_links(&probe, true, Some(known_user()), active);
 
-        let result = builder
-            .build()
-            .generate_magic_link(plain_magic_link_input())
-            .await;
+            let result = builder
+                .build()
+                .generate_magic_link(plain_magic_link_input())
+                .await;
 
-        assert!(result.is_ok());
-        assert!(probe.mails().is_empty());
-        assert!(probe.calls().is_empty(), "{:?}", probe.calls());
+            assert!(result.is_ok());
+            assert!(probe.mails().is_empty(), "{active:?}");
+            assert!(probe.calls().is_empty(), "{active:?}: {:?}", probe.calls());
+        }
     }
 
     #[tokio::test]
-    async fn generate_magic_link_under_the_active_link_limit_still_sends() {
+    async fn links_requested_from_other_browsers_do_not_block_a_magic_link() {
         let probe = FlowProbe::new();
-        let builder = magic_flow_builder_with_active_links(&probe, true, Some(known_user()), 2);
+        let active = ActiveMagicLinks {
+            for_user: 19,
+            for_auth_session: 2,
+        };
+        let builder =
+            magic_flow_builder_with_active_links(&probe, true, Some(known_user()), active);
 
         let result = builder
             .build()
@@ -3305,6 +3326,72 @@ mod tests {
 
         assert!(result.is_ok());
         assert_eq!(probe.mails().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_magic_link_request_keeps_the_earlier_remember_me_choice() {
+        let session_code = Uuid::new_v4();
+        let mut builder = magic_link_send_builder();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_set_remember_me()
+            .never();
+        let links = Arc::get_mut(&mut builder.magic_link_repo).unwrap();
+        links.checkpoint();
+        links
+            .expect_count_active()
+            .withf(move |_, code| *code == Some(session_code))
+            .times(1)
+            .returning(|_, _| {
+                Box::pin(async {
+                    Ok(ActiveMagicLinks {
+                        for_user: 3,
+                        for_auth_session: 3,
+                    })
+                })
+            });
+        links.expect_create_magic_link().never();
+
+        let result = builder
+            .build()
+            .generate_magic_link(MagicLinkInput {
+                remember_me: true,
+                ..magic_link_input(session_code)
+            })
+            .await;
+
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_auth_session_shares_the_limit_of_requests_without_one() {
+        let mut builder = magic_link_send_builder();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(|_| Box::pin(async { Err(AuthenticationError::NotFound) }));
+        let links = Arc::get_mut(&mut builder.magic_link_repo).unwrap();
+        links.checkpoint();
+        links
+            .expect_count_active()
+            .withf(|_, auth_session_code| auth_session_code.is_none())
+            .times(1)
+            .returning(|_, _| {
+                Box::pin(async {
+                    Ok(ActiveMagicLinks {
+                        for_user: 3,
+                        for_auth_session: 3,
+                    })
+                })
+            });
+        links.expect_create_magic_link().never();
+
+        let result = builder
+            .build()
+            .generate_magic_link(magic_link_input(Uuid::new_v4()))
+            .await;
+
+        assert!(result.is_ok());
     }
 
     #[tokio::test]
