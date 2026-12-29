@@ -13,6 +13,8 @@ overrides:
   'minimatch@>=10 <11.0.8': ^11.0.8
   'cross-spawn@>=7 <7.1.2': ^7.1.2
   'terser@>=5 <5.51.4': ^5.51.4
+  'es-toolkit@>=1 <1.53.1': ^1.53.1
+  'parse5@>=8 <8.1.1': ^8.1.1
 
 packageExtensions:
   mjml-browser:
