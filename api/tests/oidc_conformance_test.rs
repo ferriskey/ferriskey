@@ -651,6 +651,14 @@ mod tests {
                 );
                 assert_eq!(query_param(location, "state").as_deref(), Some("s1"));
             }
+
+            let sessions: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM auth_sessions WHERE client_id = $1")
+                    .bind(client.id)
+                    .fetch_one(&app.pool)
+                    .await
+                    .expect("count auth sessions");
+            assert_eq!(sessions, 0, "a refused request leaves no auth session");
         });
     }
 
