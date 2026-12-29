@@ -195,3 +195,112 @@ fn only_a_master_administrator_changes_the_roles_of_a_realm_management_client() 
         }
     });
 }
+
+#[test]
+#[ignore = "requires PostgreSQL - run: cargo test -p ferriskey-api --test realm_management_roles_test -- --ignored"]
+fn a_realm_admin_creates_a_client_role_and_is_told_when_its_name_is_taken() {
+    rt().block_on(async {
+        let master = master_instance("").await;
+        let server = master.server();
+        let tenant = format!("tenant-{}", Uuid::new_v4().simple());
+        let master_token = master.admin_token(&server).await;
+        let created = server
+            .post("/realms")
+            .authorization_bearer(&master_token)
+            .json(&json!({ "name": tenant }))
+            .await;
+        assert_eq!(created.status_code(), 201, "{}", created.text());
+        let tenant_id: Uuid = sqlx::query_scalar("SELECT id FROM realms WHERE name = $1")
+            .bind(&tenant)
+            .fetch_one(&master.pool)
+            .await
+            .expect("tenant realm");
+        let app = master.realm_view(&tenant, tenant_id);
+        let platform = Api {
+            app: &app,
+            server: &server,
+            token: master_token,
+        };
+
+        let (created, user) = platform
+            .call(
+                Method::POST,
+                "/users",
+                json!({
+                    "username": "tenant-admin",
+                    "firstname": "Tenant",
+                    "lastname": "Admin",
+                    "email": "tenant-admin@ferriskey.test",
+                    "email_verified": true,
+                }),
+            )
+            .await;
+        assert_eq!(created, 200, "{user}");
+        let user = user["data"]["id"].as_str().expect("user id");
+        let (reset, body) = platform
+            .call(
+                Method::PUT,
+                &format!("/users/{user}/reset-password"),
+                json!({ "value": PASSWORD, "temporary": false, "credential_type": "password" }),
+            )
+            .await;
+        assert_eq!(reset, 200, "{body}");
+        let (_, role) = platform
+            .create_role("/roles", &["manage_realm", "manage_roles", "view_realm"])
+            .await;
+        let role = role.expect("realm role");
+        let (assigned, body) = platform
+            .call(
+                Method::POST,
+                &format!("/users/{user}/roles/{role}"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(assigned, 200, "{body}");
+
+        let login = app
+            .client_in(tenant_id, ClientSpec::public().with_direct_access())
+            .await;
+        let granted = password_grant(
+            &server,
+            &app,
+            &login.client_id,
+            None,
+            "tenant-admin",
+            PASSWORD,
+        )
+        .await;
+        assert_eq!(granted.status_code(), 200, "{}", granted.text());
+        let tenant_admin = Api {
+            app: &app,
+            server: &server,
+            token: granted.json::<Value>()["access_token"]
+                .as_str()
+                .expect("access token")
+                .to_string(),
+        };
+
+        let client = app.client_in(tenant_id, ClientSpec::public()).await.id;
+        let other = app.client_in(tenant_id, ClientSpec::public()).await.id;
+        let peek = json!({ "name": "peek", "permissions": ["view_realm"] });
+
+        let first = tenant_admin
+            .call(
+                Method::POST,
+                &format!("/clients/{client}/roles"),
+                peek.clone(),
+            )
+            .await;
+        assert_eq!(first.0, 201, "{first:?}");
+
+        for (caller, path) in [
+            (&tenant_admin, format!("/clients/{client}/roles")),
+            (&tenant_admin, format!("/clients/{other}/roles")),
+            (&tenant_admin, "/roles".to_string()),
+            (&platform, format!("/clients/{client}/roles")),
+        ] {
+            let (status, body) = caller.call(Method::POST, &path, peek.clone()).await;
+            assert_eq!(status, 409, "{path}: {body}");
+        }
+    });
+}

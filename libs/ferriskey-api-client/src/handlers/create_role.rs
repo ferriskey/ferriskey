@@ -31,6 +31,7 @@ use uuid::Uuid;
         (status = 201, body = Role, description = "Role created successfully"),
         (status = 401, description = "Realm not found", body = ApiErrorResponse),
         (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
+        (status = 409, description = "A role with this name already exists in the realm", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]

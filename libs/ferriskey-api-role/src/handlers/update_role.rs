@@ -37,6 +37,7 @@ pub struct UpdateRoleResponse {
       (status = 400, description = "Invalid request data", body = ApiErrorResponse),
       (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
       (status = 404, description = "Role not found", body = ApiErrorResponse),
+      (status = 409, description = "A role with this name already exists in the realm", body = ApiErrorResponse),
       (status = 500, description = "Internal server error", body = ApiErrorResponse),
   ),
 )]

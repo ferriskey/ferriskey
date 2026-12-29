@@ -131,8 +131,7 @@ where
                 permissions: input.permissions,
                 realm_id,
             })
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
+            .await?;
 
         self.security_event_repository
             .store_event(SecurityEvent::new(
@@ -273,8 +272,7 @@ where
                     require_mfa: input.require_mfa,
                 },
             )
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
+            .await?;
 
         self.security_event_repository
             .store_event(SecurityEvent::new(

@@ -5,7 +5,8 @@ use chrono::Utc;
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::Set,
-    ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QueryTrait, Select,
+    ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryTrait,
+    Select,
     sea_query::{Expr, LikeExpr, Query, SimpleExpr, extension::postgres::PgExpr},
 };
 use tracing::error;
@@ -25,6 +26,7 @@ use crate::domain::{
     },
 };
 use crate::entity::{clients, roles};
+use crate::infrastructure::common::is_unique_violation;
 use crate::infrastructure::pagination::{
     SortColumn, contains, escape_like, paginate, within_naive,
 };
@@ -37,6 +39,16 @@ impl SortColumn<roles::Entity> for RoleSortField {
             RoleSortField::UpdatedAt => roles::Column::UpdatedAt,
         }
     }
+}
+
+/// A role name is unique in its realm, whatever client the role belongs to.
+fn role_write_error(error: DbErr, name: String) -> CoreError {
+    if is_unique_violation(&error) {
+        return CoreError::RoleAlreadyExists(name);
+    }
+
+    error!(error = ?error, "Failed to write a role");
+    CoreError::InternalServerError
 }
 
 fn client_identifier_contains(realm_id: Uuid, value: &str) -> SimpleExpr {
@@ -163,7 +175,7 @@ impl RoleRepository for PostgresRoleRepository {
 
         let model = crate::entity::roles::ActiveModel {
             id: Set(id),
-            name: Set(payload.name),
+            name: Set(payload.name.clone()),
             description: Set(payload.description),
             permissions: Set(bitfield as i64),
             realm_id: Set(payload.realm_id.into()),
@@ -176,7 +188,7 @@ impl RoleRepository for PostgresRoleRepository {
         let result = model
             .insert(&self.db)
             .await
-            .map_err(|_| CoreError::InternalServerError)?;
+            .map_err(|error| role_write_error(error, payload.name))?;
 
         Ok(result.into())
     }
@@ -304,6 +316,7 @@ impl RoleRepository for PostgresRoleRepository {
             .map_err(|_| CoreError::InternalServerError)?
             .ok_or(CoreError::NotFound)?;
 
+        let name = payload.name.clone().unwrap_or_else(|| role.name.clone());
         let mut role: crate::entity::roles::ActiveModel = role.into();
         if let Some(name) = payload.name {
             role.name = Set(name);
@@ -318,7 +331,7 @@ impl RoleRepository for PostgresRoleRepository {
         let updated_role: Role = role
             .update(&self.db)
             .await
-            .map_err(|_| CoreError::InternalServerError)?
+            .map_err(|error| role_write_error(error, name))?
             .into();
 
         Ok(updated_role)
