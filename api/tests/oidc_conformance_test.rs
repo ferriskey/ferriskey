@@ -785,7 +785,11 @@ mod tests {
             let unregistered = post("https://unregistered.test/callback", "login").await;
             let location = unregistered.header("location");
             let location = location.to_str().expect("location header");
-            assert!(location.contains("login_error="), "{location}");
+            let login_page = format!(
+                "http://localhost:5555/realms/{}/authentication/login?login_error=",
+                app.realm
+            );
+            assert!(location.starts_with(&login_page), "{location}");
 
             let json_body = server
                 .post(&app.oidc("auth"))
