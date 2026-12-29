@@ -41,3 +41,13 @@ test('values that are not uuids are left out of the lookup', () => {
     [C1]
   )
 })
+
+test('event client_id uuids are collected while non-uuid client_ids are ignored', () => {
+  assert.deepEqual(
+    eventClientIds([
+      { ...event([X1, 'user'], [null, null]), client_id: C1 },
+      { ...event([X1, 'user'], [null, null]), client_id: 'admin-cli' },
+    ]),
+    [C1]
+  )
+})

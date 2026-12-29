@@ -105,13 +105,27 @@ impl PostgresUserSessionRepository {
     }
 }
 
+const MAX_SESSION_USER_AGENT_CHARS: usize = 255;
+
+/// Truncate a user agent string to fit `user_sessions.user_agent` (`VARCHAR(255)`)
+/// without splitting a UTF-8 codepoint.
+fn truncate_session_user_agent(raw: &str) -> String {
+    match raw.char_indices().nth(MAX_SESSION_USER_AGENT_CHARS) {
+        Some((byte_idx, _)) => raw[..byte_idx].to_string(),
+        None => raw.to_string(),
+    }
+}
+
 impl UserSessionRepository for PostgresUserSessionRepository {
     async fn create(&self, session: &UserSession) -> Result<(), SessionError> {
         let model = crate::entity::user_sessions::ActiveModel {
             id: Set(session.id),
             user_id: Set(session.user_id),
             realm_id: Set(session.realm_id),
-            user_agent: Set(session.user_agent.clone()),
+            user_agent: Set(session
+                .user_agent
+                .as_deref()
+                .map(truncate_session_user_agent)),
             ip_address: Set(session.ip_address.clone()),
             created_at: Set(session.created_at.naive_utc()),
             expires_at: Set(session.expires_at.naive_utc()),
@@ -630,5 +644,29 @@ mod tests {
             str::contains(&sql, r#""user_sessions"."persistent" = TRUE"#),
             "{sql}"
         );
+    }
+
+    #[test]
+    fn session_user_agent_is_truncated_to_255_chars_on_utf8_boundaries() {
+        use super::{MAX_SESSION_USER_AGENT_CHARS, truncate_session_user_agent};
+
+        let short = "Mozilla/5.0 FerrisKey";
+        assert_eq!(truncate_session_user_agent(short), short);
+
+        let long_ascii = "a".repeat(400);
+        let truncated_ascii = truncate_session_user_agent(&long_ascii);
+        assert_eq!(
+            truncated_ascii.chars().count(),
+            MAX_SESSION_USER_AGENT_CHARS
+        );
+        assert_eq!(truncated_ascii, "a".repeat(MAX_SESSION_USER_AGENT_CHARS));
+
+        let long_multibyte = format!("{}{}", "a".repeat(254), "é🚀trailing");
+        let truncated_multibyte = truncate_session_user_agent(&long_multibyte);
+        assert_eq!(
+            truncated_multibyte.chars().count(),
+            MAX_SESSION_USER_AGENT_CHARS
+        );
+        assert_eq!(truncated_multibyte, format!("{}é", "a".repeat(254)));
     }
 }

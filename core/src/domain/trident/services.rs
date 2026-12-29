@@ -29,7 +29,7 @@ use crate::{
             entities::{AuthCompletion, AuthSession, AuthenticationError, WebAuthnChallenge},
             ports::{
                 AdmitLoginInput, AuthSessionRepository, LoginAdmission, LoginAdmissionPort,
-                OpenedSsoSession, SsoSessionPort,
+                OpenedSsoSession, SessionOrigin, SsoSessionPort,
             },
             services::{consent_error_redirect, format_auth_completion},
             value_objects::Identity,
@@ -49,7 +49,7 @@ use crate::{
             ports::RealmRepository,
         },
         seawatch::{
-            entities::{EventStatus, SecurityEvent, SecurityEventType},
+            entities::{ActorType, EventStatus, SecurityEvent, SecurityEventType},
             ports::SecurityEventRepository,
         },
         session::ports::TokenRevocationPort,
@@ -106,6 +106,7 @@ struct LoginStep<'a> {
     session_code: &'a str,
     webapp_base_url: &'a str,
     second_factor_verified: bool,
+    origin: &'a SessionOrigin,
 }
 
 #[derive(Debug)]
@@ -474,6 +475,7 @@ where
         scope: &RealmScope,
         actions_satisfied_by_path: &[RequiredAction],
         webapp_base_url: &str,
+        origin: &SessionOrigin,
     ) -> Result<LoginFinish, CoreError> {
         if let Some(step) = self
             .pending_auth_step_for(
@@ -495,7 +497,7 @@ where
             ));
         }
 
-        self.complete_login(auth_session, user_id, scope, webapp_base_url)
+        self.complete_login(auth_session, user_id, scope, webapp_base_url, origin)
             .await
     }
 
@@ -530,7 +532,13 @@ where
         }
 
         let (login_url, sso_session) = self
-            .complete_login(&auth_session, user_id, scope, step.webapp_base_url)
+            .complete_login(
+                &auth_session,
+                user_id,
+                scope,
+                step.webapp_base_url,
+                step.origin,
+            )
             .await?
             .into_parts();
 
@@ -599,6 +607,107 @@ where
         Ok(())
     }
 
+    async fn record_login_failure(
+        &self,
+        realm_id: RealmId,
+        user_id: Option<Uuid>,
+        client_id: Option<Uuid>,
+        origin: &SessionOrigin,
+        reason: &str,
+    ) {
+        let mut event = match user_id {
+            Some(user_id) => SecurityEvent::new(
+                realm_id,
+                SecurityEventType::LoginFailure,
+                EventStatus::Failure,
+                user_id,
+            )
+            .with_actor(user_id, ActorType::User),
+            None => SecurityEvent::without_actor(
+                realm_id,
+                SecurityEventType::LoginFailure,
+                EventStatus::Failure,
+            ),
+        }
+        .with_context(
+            origin.ip_address.clone(),
+            origin.user_agent.clone(),
+            origin.trace_id.clone(),
+        )
+        .with_details(serde_json::json!({ "reason": reason }));
+
+        if let Some(client_id) = client_id {
+            event = event.with_client(client_id);
+        }
+
+        let _ = self
+            .security_event_repository
+            .store_event(event)
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    reason,
+                    error = ?e,
+                    "Failed to record a login failure in the audit log"
+                )
+            });
+    }
+
+    async fn record_unknown_account_login_failure(
+        &self,
+        realm_id: RealmId,
+        client_id: Option<Uuid>,
+        origin: &SessionOrigin,
+        attempted_identifier: &str,
+    ) {
+        let details = match self
+            .security_event_repository
+            .hash_unknown_identifier(realm_id, attempted_identifier.to_string())
+            .await
+        {
+            Ok(identifier_hash) => serde_json::json!({
+                "reason": "user_not_found",
+                "identifier_hash": identifier_hash,
+            }),
+            Err(error) => {
+                warn!(
+                    realm_id = %Uuid::from(realm_id),
+                    ?error,
+                    "Failed to compute keyed identifier hash for unknown-account login failure"
+                );
+                serde_json::json!({ "reason": "user_not_found" })
+            }
+        };
+
+        let mut event = SecurityEvent::without_actor(
+            realm_id,
+            SecurityEventType::LoginFailure,
+            EventStatus::Failure,
+        )
+        .with_context(
+            origin.ip_address.clone(),
+            origin.user_agent.clone(),
+            origin.trace_id.clone(),
+        )
+        .with_details(details);
+
+        if let Some(client_id) = client_id {
+            event = event.with_client(client_id);
+        }
+
+        let _ = self
+            .security_event_repository
+            .store_event(event)
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    reason = "user_not_found",
+                    error = ?e,
+                    "Failed to record an unknown-account login failure in the audit log"
+                )
+            });
+    }
+
     /// End a login: open the SSO session it completes into, stamp the
     /// authorization code, and bind the two so the code exchange joins that
     /// session instead of opening another one.
@@ -608,6 +717,7 @@ where
         user_id: Uuid,
         scope: &RealmScope,
         webapp_base_url: &str,
+        origin: &SessionOrigin,
     ) -> Result<LoginFinish, CoreError> {
         let user = self
             .user_repository
@@ -618,11 +728,27 @@ where
 
         if !user.enabled {
             warn!(user_id = %user_id, "Refused to complete a login: the account is disabled");
+            self.record_login_failure(
+                scope.id(),
+                Some(user_id),
+                Some(auth_session.client_id),
+                origin,
+                "user_disabled",
+            )
+            .await;
             return Err(CoreError::UserDisabled);
         }
 
         if user.is_locked(Utc::now()) {
             warn!(user_id = %user_id, "Refused to complete a login: the account is locked");
+            self.record_login_failure(
+                scope.id(),
+                Some(user_id),
+                Some(auth_session.client_id),
+                origin,
+                "account_locked",
+            )
+            .await;
             return Err(CoreError::AccountLocked);
         }
 
@@ -649,6 +775,7 @@ where
                 auth_session.remember_me,
                 auth_session.reauth_session_id,
                 auth_session.factors_of(user_id),
+                origin.clone(),
             )
             .await?;
 
@@ -957,11 +1084,19 @@ where
         // It is highly unlikely but a user may have multiple identical recovery codes
         // or it could also be a duplicate storage bug.
         // Anyway, this is not the place to check such a bug
-        let burnt_code = burnt_code.ok_or_else(|| {
-            CoreError::RecoveryCodeBurnError(
-                "The provided code is invalid or has already been used".to_string(),
+        let Some(burnt_code) = burnt_code else {
+            self.record_login_failure(
+                scope.id(),
+                Some(user.get().id),
+                Some(auth_session.client_id),
+                &input.origin,
+                "invalid_recovery_code",
             )
-        })?;
+            .await;
+            return Err(CoreError::RecoveryCodeBurnError(
+                "The provided code is invalid or has already been used".to_string(),
+            ));
+        };
 
         self
             .credential_repository
@@ -985,6 +1120,7 @@ where
                     session_code: &input.session_code,
                     webapp_base_url: &input.webapp_base_url,
                     second_factor_verified: true,
+                    origin: &input.origin,
                 },
                 user.get().id,
                 &scope,
@@ -1170,6 +1306,7 @@ where
                     session_code: &input.session_code,
                     webapp_base_url: &input.webapp_base_url,
                     second_factor_verified: input.second_factor_verified,
+                    origin: &input.origin,
                 },
                 user.id,
                 &scope,
@@ -1278,14 +1415,25 @@ where
         let webauthn = build_webauthn_client(input.rp_info)?;
 
         let auth_result = match auth_session.webauthn_challenge {
-            Some(WebAuthnChallenge::Authentication(ref pa)) => webauthn
-                .finish_passkey_authentication(&input.credential, pa)
-                .map_err(|e| {
-                    error!("Error during webauthn verification: {e:?}");
-                    CoreError::WebAuthnChallengeFailed
-                }),
-            _ => Err(CoreError::WebAuthnMissingChallenge),
-        }?;
+            Some(WebAuthnChallenge::Authentication(ref pa)) => {
+                match webauthn.finish_passkey_authentication(&input.credential, pa) {
+                    Ok(auth_result) => auth_result,
+                    Err(e) => {
+                        error!("Error during webauthn verification: {e:?}");
+                        self.record_login_failure(
+                            scope.id(),
+                            Some(user.get().id),
+                            Some(auth_session.client_id),
+                            &input.origin,
+                            "webauthn_authentication_failed",
+                        )
+                        .await;
+                        return Err(CoreError::WebAuthnChallengeFailed);
+                    }
+                }
+            }
+            _ => return Err(CoreError::WebAuthnMissingChallenge),
+        };
 
         if auth_result.needs_update() {
             let _ = self
@@ -1299,6 +1447,14 @@ where
         }
 
         if !auth_result.user_verified() {
+            self.record_login_failure(
+                scope.id(),
+                Some(user.get().id),
+                Some(auth_session.client_id),
+                &input.origin,
+                "webauthn_authentication_failed",
+            )
+            .await;
             return Err(CoreError::WebAuthnChallengeFailed);
         }
 
@@ -1316,6 +1472,7 @@ where
                 &scope,
                 &[],
                 &input.webapp_base_url,
+                &input.origin,
             )
             .await?
             .into_parts();
@@ -1430,58 +1587,129 @@ where
         let webauthn_challenge = auth_session.webauthn_challenge.take();
         let (auth_result, user) = match webauthn_challenge {
             Some(WebAuthnChallenge::Authentication(ref pa)) => {
-                let auth_result = webauthn
-                    .finish_passkey_authentication(&input.credential, pa)
-                    .map_err(|e| {
-                        error!("Error during passkey authentication: {e:?}");
-                        CoreError::WebAuthnChallengeFailed
-                    })?;
+                let auth_result =
+                    match webauthn.finish_passkey_authentication(&input.credential, pa) {
+                        Ok(auth_result) => auth_result,
+                        Err(e) => {
+                            error!("Error during passkey authentication: {e:?}");
+                            self.record_login_failure(
+                                scope.id(),
+                                None,
+                                Some(auth_session.client_id),
+                                &input.origin,
+                                "webauthn_authentication_failed",
+                            )
+                            .await;
+                            return Err(CoreError::WebAuthnChallengeFailed);
+                        }
+                    };
 
-                let user_handle = input
-                    .credential
-                    .get_user_unique_id()
-                    .ok_or(CoreError::WebAuthnChallengeFailed)?;
+                let Some(user_handle) = input.credential.get_user_unique_id() else {
+                    self.record_login_failure(
+                        scope.id(),
+                        None,
+                        Some(auth_session.client_id),
+                        &input.origin,
+                        "webauthn_authentication_failed",
+                    )
+                    .await;
+                    return Err(CoreError::WebAuthnChallengeFailed);
+                };
 
-                let (user, _) = self
+                let (user, _) = match self
                     .resolve_webauthn_credential(
                         auth_result.cred_id().as_slice(),
                         user_handle,
                         &scope,
                     )
                     .await
-                    .inspect_err(|e| {
+                {
+                    Ok(resolved) => resolved,
+                    Err(e) => {
                         warn!(
                             "Refused passkey authentication: the signing credential does not belong to the claimed user handle: {e:?}"
+                        );
+                        self.record_login_failure(
+                            scope.id(),
+                            None,
+                            Some(auth_session.client_id),
+                            &input.origin,
+                            "webauthn_authentication_failed",
                         )
-                    })?;
+                        .await;
+                        return Err(e);
+                    }
+                };
 
                 (auth_result, user)
             }
             Some(WebAuthnChallenge::DiscoverableAuthentication(da)) => {
                 // Discoverable: resolve credential from the assertion response
-                let user_handle = input
-                    .credential
-                    .get_user_unique_id()
-                    .ok_or(CoreError::WebAuthnChallengeFailed)?;
+                let Some(user_handle) = input.credential.get_user_unique_id() else {
+                    self.record_login_failure(
+                        scope.id(),
+                        None,
+                        Some(auth_session.client_id),
+                        &input.origin,
+                        "webauthn_authentication_failed",
+                    )
+                    .await;
+                    return Err(CoreError::WebAuthnChallengeFailed);
+                };
 
                 let cred_id_bytes: &[u8] = input.credential.raw_id.as_ref();
 
-                let (user, credential) = self
+                let (user, credential) = match self
                     .resolve_webauthn_credential(cred_id_bytes, user_handle, &scope)
-                    .await?;
+                    .await
+                {
+                    Ok(resolved) => resolved,
+                    Err(e) => {
+                        self.record_login_failure(
+                            scope.id(),
+                            None,
+                            Some(auth_session.client_id),
+                            &input.origin,
+                            "webauthn_authentication_failed",
+                        )
+                        .await;
+                        return Err(e);
+                    }
+                };
 
                 let passkey = match credential.credential_data {
                     CredentialData::WebAuthn { credential } => Passkey::from(*credential),
-                    _ => return Err(CoreError::WebAuthnChallengeFailed),
+                    _ => {
+                        self.record_login_failure(
+                            scope.id(),
+                            Some(user.get().id),
+                            Some(auth_session.client_id),
+                            &input.origin,
+                            "webauthn_authentication_failed",
+                        )
+                        .await;
+                        return Err(CoreError::WebAuthnChallengeFailed);
+                    }
                 };
 
                 let dk: DiscoverableKey = passkey.into();
-                let auth_result = webauthn
-                    .finish_discoverable_authentication(&input.credential, da, &[dk])
-                    .map_err(|e| {
-                        error!("Error during discoverable authentication: {e:?}");
-                        CoreError::WebAuthnChallengeFailed
-                    })?;
+                let auth_result =
+                    match webauthn.finish_discoverable_authentication(&input.credential, da, &[dk])
+                    {
+                        Ok(auth_result) => auth_result,
+                        Err(e) => {
+                            error!("Error during discoverable authentication: {e:?}");
+                            self.record_login_failure(
+                                scope.id(),
+                                Some(user.get().id),
+                                Some(auth_session.client_id),
+                                &input.origin,
+                                "webauthn_authentication_failed",
+                            )
+                            .await;
+                            return Err(CoreError::WebAuthnChallengeFailed);
+                        }
+                    };
 
                 (auth_result, user)
             }
@@ -1500,6 +1728,14 @@ where
         }
 
         if !auth_result.user_verified() {
+            self.record_login_failure(
+                scope.id(),
+                Some(user.get().id),
+                Some(auth_session.client_id),
+                &input.origin,
+                "webauthn_authentication_failed",
+            )
+            .await;
             return Err(CoreError::WebAuthnChallengeFailed);
         }
 
@@ -1529,7 +1765,13 @@ where
         }
 
         let (login_url, sso_session) = self
-            .complete_login(&auth_session, user.get().id, &scope, &input.webapp_base_url)
+            .complete_login(
+                &auth_session,
+                user.get().id,
+                &scope,
+                &input.webapp_base_url,
+                &input.origin,
+            )
             .await?
             .into_parts();
 
@@ -1584,6 +1826,14 @@ where
         let now = Utc::now();
         if user.is_locked(now) {
             warn!(user_id = %user.id, "Refused an OTP challenge: the account is locked");
+            self.record_login_failure(
+                scope.id(),
+                Some(user.id),
+                Some(auth_session.client_id),
+                &input.origin,
+                "account_locked",
+            )
+            .await;
             return Err(CoreError::AccountLocked);
         }
 
@@ -1624,6 +1874,15 @@ where
                 error!(user_id = %user.id, error = %e, "Failed to count a wrong OTP code toward the lockout");
             }
 
+            self.record_login_failure(
+                scope.id(),
+                Some(user.id),
+                Some(auth_session.client_id),
+                &input.origin,
+                "invalid_otp_code",
+            )
+            .await;
+
             return Err(CoreError::TotpVerificationFailed(
                 "failed to verify OTP".to_string(),
             ));
@@ -1654,7 +1913,13 @@ where
         }
 
         let (login_url, sso_session) = self
-            .complete_login(&auth_session, user.id, &scope, &input.webapp_base_url)
+            .complete_login(
+                &auth_session,
+                user.id,
+                &scope,
+                &input.webapp_base_url,
+                &input.origin,
+            )
             .await?
             .into_parts();
 
@@ -1724,6 +1989,7 @@ where
             session_code: &input.session_code,
             webapp_base_url: &input.webapp_base_url,
             second_factor_verified: input.second_factor_verified,
+            origin: &input.origin,
         };
 
         if !self
@@ -2054,6 +2320,7 @@ where
                     session_code: &input.session_code,
                     webapp_base_url: &input.webapp_base_url,
                     second_factor_verified: input.second_factor_verified || !had_otp,
+                    origin: &input.origin,
                 },
                 user.get().id,
                 &scope,
@@ -2083,6 +2350,11 @@ where
             return Err(CoreError::MagicLinkNotEnabled);
         }
 
+        let auth_session_code = input
+            .session_code
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+
         let user = match self
             .user_repository
             .get_by_email(&input.email, realm.id)
@@ -2091,6 +2363,23 @@ where
             Ok(Some(user)) => user,
             Ok(None) => {
                 warn!("User not found for magic link generation");
+                let client_id = match auth_session_code {
+                    Some(code) => self
+                        .auth_session_repository
+                        .get_by_session_code(code)
+                        .await
+                        .ok()
+                        .and_then(|s| s.in_realm(&scope).ok())
+                        .map(|s| s.into_inner().client_id),
+                    None => None,
+                };
+                self.record_unknown_account_login_failure(
+                    realm.id,
+                    client_id,
+                    &input.origin,
+                    &input.email,
+                )
+                .await;
                 return Ok(());
             }
             Err(e) => {
@@ -2113,10 +2402,6 @@ where
         let ttl_minutes = settings.magic_link_ttl;
         let requested_at = Utc::now();
         let expires_at = requested_at + Duration::minutes(ttl_minutes as i64);
-        let auth_session_code = input
-            .session_code
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok());
 
         // Recorded before the link exists: a failed write could otherwise leave
         // an earlier `true` in place, and the link would open a persistent
@@ -2155,7 +2440,7 @@ where
                 user.email.clone().unwrap_or_default(),
                 magic_token_id,
                 input.base_url,
-                input.user_agent,
+                input.origin.user_agent,
                 requested_at,
                 expires_at,
             ))
@@ -2228,6 +2513,14 @@ where
 
         if magic_link.is_expired() {
             warn!("Magic link has expired");
+            self.record_login_failure(
+                scope.id(),
+                Some(magic_link.user_id),
+                Some(auth_session.client_id),
+                &input.origin,
+                "magic_link_expired",
+            )
+            .await;
             self.magic_link_repository
                 .delete_by_token_id(magic_link.magic_token_id)
                 .await
@@ -2237,6 +2530,14 @@ where
         }
         if is_pending_token_hash(&magic_link.magic_token_hash) {
             warn!("Magic link opened before its mail was sent");
+            self.record_login_failure(
+                scope.id(),
+                Some(magic_link.user_id),
+                Some(auth_session.client_id),
+                &input.origin,
+                "invalid_magic_link",
+            )
+            .await;
             return Err(CoreError::InvalidMagicLink);
         }
         let is_valid = self
@@ -2249,6 +2550,14 @@ where
             })?;
         if !is_valid {
             warn!("Magic token verification failed");
+            self.record_login_failure(
+                scope.id(),
+                Some(magic_link.user_id),
+                Some(auth_session.client_id),
+                &input.origin,
+                "invalid_magic_link",
+            )
+            .await;
             let _ = self
                 .magic_link_repository
                 .delete_by_token_id(magic_link.magic_token_id)
@@ -2277,6 +2586,7 @@ where
                 &scope,
                 &[RequiredAction::VerifyEmail],
                 &input.webapp_base_url,
+                &input.origin,
             )
             .await
             .inspect_err(|e| error!("Failed to generate login URL: {}", e))?
@@ -2570,6 +2880,7 @@ where
                                 &scope,
                                 &[],
                                 &input.webapp_base_url,
+                                &input.origin,
                             )
                             .await
                         {
@@ -2920,7 +3231,11 @@ mod tests {
             base_url: "https://auth.example".to_string(),
             session_code: Some(session_code.to_string()),
             remember_me: false,
-            user_agent: Some("Mozilla/5.0 (test)".to_string()),
+            origin: SessionOrigin {
+                ip_address: None,
+                user_agent: Some("Mozilla/5.0 (test)".to_string()),
+                trace_id: None,
+            },
         }
     }
 
@@ -3042,14 +3357,22 @@ mod tests {
             });
 
         let events = Arc::clone(&probe.events);
-        Arc::get_mut(&mut builder.security_event_repo)
-            .unwrap()
-            .expect_store_event()
-            .returning(move |event| {
-                if let Ok(mut guard) = events.lock() {
-                    guard.push(event);
-                }
-                Box::pin(async { Ok(()) })
+        let sec_repo = Arc::get_mut(&mut builder.security_event_repo).unwrap();
+        sec_repo.expect_store_event().returning(move |event| {
+            if let Ok(mut guard) = events.lock() {
+                guard.push(event);
+            }
+            Box::pin(async { Ok(()) })
+        });
+        sec_repo
+            .expect_hash_unknown_identifier()
+            .returning(|_, identifier| {
+                Box::pin(async move {
+                    Ok(crate::domain::seawatch::pii::hash_unknown_identifier(
+                        &identifier,
+                        "test-audit-key",
+                    ))
+                })
             });
 
         let calls = Arc::clone(&probe.calls);
@@ -3224,7 +3547,11 @@ mod tests {
             base_url: "https://auth.example".to_string(),
             session_code: None,
             remember_me: false,
-            user_agent: Some("Mozilla/5.0 (test)".to_string()),
+            origin: SessionOrigin {
+                ip_address: None,
+                user_agent: Some("Mozilla/5.0 (test)".to_string()),
+                trace_id: None,
+            },
         }
     }
 
@@ -3320,6 +3647,105 @@ mod tests {
         assert!(result.is_ok());
         assert!(probe.mails().is_empty());
         assert!(probe.calls().is_empty());
+
+        let events = probe.events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, SecurityEventType::LoginFailure);
+        assert_eq!(events[0].actor_id, None);
+        assert_eq!(events[0].user_agent.as_deref(), Some("Mozilla/5.0 (test)"));
+        assert_eq!(
+            events[0].details.as_ref().and_then(|d| d.get("reason")),
+            Some(&serde_json::json!("user_not_found"))
+        );
+        assert_eq!(
+            events[0]
+                .details
+                .as_ref()
+                .and_then(|d| d.get("identifier_hash")),
+            Some(&serde_json::json!(
+                crate::domain::seawatch::pii::hash_unknown_identifier(
+                    "user@example.com",
+                    "test-audit-key"
+                )
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn generate_magic_link_unknown_email_attaches_origin_and_session_client_id() {
+        let probe = FlowProbe::new();
+        let mut builder = magic_flow_builder(&probe, true, None);
+        let realm = create_test_realm_with_name("test-realm");
+        let client_id = Uuid::new_v4();
+        let session_code = Uuid::new_v4();
+        let mut session = auth_session_with_challenge_issued_at(&realm, session_code, None);
+        session.client_id = client_id;
+
+        Arc::get_mut(&mut builder.realm_repo).unwrap().checkpoint();
+        let realm_id = realm.id;
+        let realm_clone = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = realm_clone.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let mut settings = create_test_realm_setting(realm_id, false);
+        settings.magic_link_enabled = true;
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_realm_settings()
+            .returning(move |_| {
+                let s = settings.clone();
+                Box::pin(async move { Ok(Some(s)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .withf(move |code| *code == session_code)
+            .returning(move |_| {
+                let s = session.clone();
+                Box::pin(async move { Ok(Unscoped::new(s)) })
+            });
+
+        let result = builder
+            .build()
+            .generate_magic_link(MagicLinkInput {
+                realm_name: "test-realm".to_string(),
+                email: "Ghost.User@Example.COM".to_string(),
+                base_url: "https://auth.example".to_string(),
+                session_code: Some(session_code.to_string()),
+                remember_me: false,
+                origin: SessionOrigin {
+                    ip_address: Some("198.51.100.88".to_string()),
+                    user_agent: Some("MagicProbe/1.0".to_string()),
+                    trace_id: Some("trace-magic-unknown".to_string()),
+                },
+            })
+            .await;
+
+        assert!(result.is_ok(), "unknown email must still return Ok(())");
+        assert!(probe.mails().is_empty());
+
+        let events = probe.events();
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.event_type, SecurityEventType::LoginFailure);
+        assert_eq!(event.actor_id, None);
+        assert_eq!(event.client_id, Some(client_id));
+        assert_eq!(event.ip_address.as_deref(), Some("198.51.100.88"));
+        assert_eq!(event.user_agent.as_deref(), Some("MagicProbe/1.0"));
+        assert_eq!(event.trace_id.as_deref(), Some("trace-magic-unknown"));
+        let details = event.details.as_ref().expect("details");
+        assert_eq!(details["reason"], serde_json::json!("user_not_found"));
+        assert_eq!(
+            details["identifier_hash"],
+            serde_json::json!(crate::domain::seawatch::pii::hash_unknown_identifier(
+                "Ghost.User@Example.COM",
+                "test-audit-key"
+            ))
+        );
     }
 
     #[tokio::test]
@@ -3609,6 +4035,7 @@ mod tests {
                     webapp_base_url: "http://localhost:5555".to_string(),
                     second_factor_verified: true,
                     value: "Str0ng!P@ssword#2024".to_string(),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -3702,6 +4129,7 @@ mod tests {
                     webapp_base_url: "http://localhost:5555".to_string(),
                     second_factor_verified: true,
                     value: "An0ther!P@ssword#2025".to_string(),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await
@@ -3749,6 +4177,7 @@ mod tests {
                     webapp_base_url: "http://localhost:5555".to_string(),
                     second_factor_verified: true,
                     value: "Str0ng!P@ssword#2024".to_string(),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -3794,6 +4223,7 @@ mod tests {
                     webapp_base_url: "http://localhost:5555".to_string(),
                     second_factor_verified: true,
                     value: "Str0ng!P@ssword#2024".to_string(),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -3958,6 +4388,7 @@ mod tests {
                     webapp_base_url: "http://localhost:5555".to_string(),
                     second_factor_verified: true,
                     value: "Str0ng!P@ssword#2024".to_string(),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -4026,6 +4457,7 @@ mod tests {
                     webapp_base_url: "http://localhost:5555".to_string(),
                     second_factor_verified: false,
                     value: "Str0ng!P@ssword#2024".to_string(),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -4062,6 +4494,7 @@ mod tests {
                     webapp_base_url: "http://localhost:5555".to_string(),
                     second_factor_verified: true,
                     value: "Str0ng!P@ssword#2024".to_string(),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -4110,6 +4543,7 @@ mod tests {
                     second_factor_verified: true,
                     code: current_code_for(SERVER_SECRET),
                     label: None,
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -4215,6 +4649,7 @@ mod tests {
                     webapp_base_url: "http://localhost:5555".to_string(),
                     second_factor_verified: true,
                     value: "Str0ng!P@ssword#2024".to_string(),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -4327,6 +4762,7 @@ mod tests {
                     webapp_base_url: "http://localhost:5555".to_string(),
                     second_factor_verified: true,
                     value: "Str0ng!P@ssword#2024".to_string(),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -4386,6 +4822,7 @@ mod tests {
                     webapp_base_url: "http://localhost:5555".to_string(),
                     second_factor_verified: true,
                     value: "Str0ng!P@ssword#2024".to_string(),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -4522,6 +4959,7 @@ mod tests {
                 token_id,
                 token: "raw_token".to_string(),
                 new_password: "Str0ng!P@ssword#2024".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -4567,6 +5005,7 @@ mod tests {
                 token_id,
                 token: "raw_token".to_string(),
                 new_password: "newpassword123".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -4618,6 +5057,7 @@ mod tests {
                 token_id,
                 token: "wrong_token".to_string(),
                 new_password: "newpassword123".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -4655,6 +5095,7 @@ mod tests {
                 token_id,
                 token: "any_token".to_string(),
                 new_password: "newpassword123".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -4679,6 +5120,7 @@ mod tests {
                 token_id,
                 token: "raw_token".to_string(),
                 new_password: "newpassword123".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -4859,6 +5301,7 @@ mod tests {
                     second_factor_verified: true,
                     code: current_code_for(ATTACKER_SECRET),
                     label: Some("attacker device".to_string()),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -4910,6 +5353,7 @@ mod tests {
                     second_factor_verified: true,
                     code: current_code_for(SERVER_SECRET),
                     label: None,
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -4941,6 +5385,7 @@ mod tests {
             .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
 
         let session = auth_session_without_state(&realm, session_code);
+        let expected_client_id = session.client_id;
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
             .expect_get_by_session_code()
@@ -4970,6 +5415,24 @@ mod tests {
             .unwrap()
             .expect_increment_failed_login_attempts()
             .returning(|_, _, _| Box::pin(async { Err(CoreError::InternalServerError) }));
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .withf(move |event| {
+                event.event_type == SecurityEventType::LoginFailure
+                    && event.client_id == Some(expected_client_id)
+                    && event.ip_address.as_deref() == Some("203.0.113.10")
+                    && event.user_agent.as_deref() == Some("OtpBrowser/1.0")
+                    && event.trace_id.as_deref() == Some("trace-otp-1")
+                    && event
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.get("reason"))
+                        .and_then(|v| v.as_str())
+                        == Some("invalid_otp_code")
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
 
         let service = builder.build();
         let result = service
@@ -4979,6 +5442,11 @@ mod tests {
                     webapp_base_url: TEST_WEBAPP_URL.to_string(),
                     session_code: session_code.to_string(),
                     code: "000000".to_string(),
+                    origin: SessionOrigin {
+                        ip_address: Some("203.0.113.10".to_string()),
+                        user_agent: Some("OtpBrowser/1.0".to_string()),
+                        trace_id: Some("trace-otp-1".to_string()),
+                    },
                 },
             )
             .await;
@@ -5006,6 +5474,7 @@ mod tests {
             });
 
         let session = auth_session_without_state(&realm, session_code);
+        let expected_client_id = session.client_id;
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
             .expect_get_by_session_code()
@@ -5037,6 +5506,22 @@ mod tests {
             .unwrap()
             .expect_increment_failed_login_attempts()
             .never();
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .withf(move |event| {
+                event.event_type == SecurityEventType::LoginFailure
+                    && event.client_id == Some(expected_client_id)
+                    && event.ip_address.as_deref() == Some("203.0.113.11")
+                    && event
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.get("reason"))
+                        .and_then(|v| v.as_str())
+                        == Some("account_locked")
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
 
         assert!(
             !user.is_locked(Utc::now()),
@@ -5051,6 +5536,10 @@ mod tests {
                     webapp_base_url: TEST_WEBAPP_URL.to_string(),
                     session_code: session_code.to_string(),
                     code: current_code_for(SERVER_SECRET),
+                    origin: SessionOrigin {
+                        ip_address: Some("203.0.113.11".to_string()),
+                        ..SessionOrigin::default()
+                    },
                 },
             )
             .await;
@@ -5115,6 +5604,7 @@ mod tests {
                     second_factor_verified: true,
                     code: current_code_for(SERVER_SECRET),
                     label: None,
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -5195,6 +5685,7 @@ mod tests {
                     second_factor_verified: true,
                     code: current_code_for(SERVER_SECRET),
                     label: None,
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -5210,6 +5701,7 @@ mod tests {
                     second_factor_verified: true,
                     code: current_code_for(SERVER_SECRET),
                     label: None,
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -5276,6 +5768,7 @@ mod tests {
                     second_factor_verified: true,
                     code: current_code_for(SERVER_SECRET),
                     label: Some("attacker device".to_string()),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -5355,6 +5848,7 @@ mod tests {
                     second_factor_verified: true,
                     code: current_code_for(SERVER_SECRET),
                     label: Some("new phone".to_string()),
+                    origin: SessionOrigin::default(),
                 },
             )
             .await;
@@ -5435,6 +5929,7 @@ mod tests {
                     second_factor_verified: true,
                     code: current_code_for(SERVER_SECRET),
                     label: None,
+                    origin: SessionOrigin::default(),
                 },
             )
             .await
@@ -5535,6 +6030,7 @@ mod tests {
             webapp_base_url: "http://localhost:5555".to_string(),
             second_factor_verified: true,
             credential: dummy_register_credential(),
+            origin: SessionOrigin::default(),
         }
     }
 
@@ -5707,9 +6203,9 @@ mod tests {
         Arc::get_mut(&mut builder.sso_session)
             .unwrap()
             .expect_open_for_login()
-            .withf(move |_, _, client, _, _, _| *client == client_id)
+            .withf(move |_, _, client, _, _, _, _| *client == client_id)
             .times(1)
-            .returning(move |_, _, _, _, _, _| {
+            .returning(move |_, _, _, _, _, _, _| {
                 Box::pin(async move {
                     Ok(OpenedSsoSession {
                         session_id: sso_session_id,
@@ -5795,10 +6291,25 @@ mod tests {
         let realm = create_test_realm_with_name("test-realm");
         let user = create_test_user_with_email(&realm, "user@example.com");
         let MagicLinkFixture {
-            builder,
+            mut builder,
             token_id,
             session,
         } = magic_link_fixture_storing(&realm, &user, pending_token_hash);
+
+        let expected_client_id = session.client_id;
+        let expected_user_id = user.id;
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .times(1)
+            .withf(move |event| {
+                event.event_type == SecurityEventType::LoginFailure
+                    && event.actor_id == Some(expected_user_id)
+                    && event.client_id == Some(expected_client_id)
+                    && event.details.as_ref().and_then(|d| d["reason"].as_str())
+                        == Some("invalid_magic_link")
+            })
+            .returning(|_| Box::pin(async { Ok(()) }));
 
         let result = builder
             .build()
@@ -5807,6 +6318,7 @@ mod tests {
                 browser_session: Some(session.id),
                 magic_token_id: token_id,
                 magic_token: "raw_token".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -5814,6 +6326,132 @@ mod tests {
             matches!(result, Err(CoreError::InvalidMagicLink)),
             "{result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn verify_magic_link_records_login_failure_for_expired_and_invalid_tokens() {
+        let realm = create_test_realm_with_name("test-realm");
+        let user = create_test_user_with_email(&realm, "user@example.com");
+        let origin = SessionOrigin {
+            ip_address: Some("198.51.100.88".to_string()),
+            user_agent: Some("MagicBrowser/1.0".to_string()),
+            trace_id: Some("trace-magic-fail".to_string()),
+        };
+
+        // 1. Expired magic link
+        {
+            let mut builder = TridentTestBuilder::new();
+            let session_code = Uuid::new_v4();
+            let session = auth_session_with_challenge_issued_at(&realm, session_code, None);
+            let mut magic_link = magic_link_for(user.id, Uuid::from(realm.id), session_code);
+            magic_link.expires_at = Utc::now() - Duration::minutes(5);
+            let token_id = magic_link.magic_token_id;
+
+            let resolved = realm.clone();
+            Arc::get_mut(&mut builder.realm_repo)
+                .unwrap()
+                .expect_get_by_id()
+                .returning(move |_| {
+                    let r = resolved.clone();
+                    Box::pin(async move { Ok(Some(r)) })
+                });
+            Arc::get_mut(&mut builder.magic_link_repo)
+                .unwrap()
+                .expect_get_by_token_id()
+                .returning(move |_| {
+                    let ml = magic_link.clone();
+                    Box::pin(async move { Ok(Some(ml)) })
+                });
+            Arc::get_mut(&mut builder.magic_link_repo)
+                .unwrap()
+                .expect_delete_by_token_id()
+                .returning(|_| Box::pin(async { Ok(()) }));
+            let session_clone = session.clone();
+            Arc::get_mut(&mut builder.auth_session_repo)
+                .unwrap()
+                .expect_get_by_session_code()
+                .returning(move |_| {
+                    let s = session_clone.clone();
+                    Box::pin(async move { Ok(Unscoped::new(s)) })
+                });
+
+            let expected_client = session.client_id;
+            let expected_user = user.id;
+            Arc::get_mut(&mut builder.security_event_repo)
+                .unwrap()
+                .expect_store_event()
+                .times(1)
+                .withf(move |event| {
+                    event.event_type == SecurityEventType::LoginFailure
+                        && event.actor_id == Some(expected_user)
+                        && event.client_id == Some(expected_client)
+                        && event.ip_address.as_deref() == Some("198.51.100.88")
+                        && event.user_agent.as_deref() == Some("MagicBrowser/1.0")
+                        && event.trace_id.as_deref() == Some("trace-magic-fail")
+                        && event.details.as_ref().and_then(|d| d["reason"].as_str())
+                            == Some("magic_link_expired")
+                })
+                .returning(|_| Box::pin(async { Ok(()) }));
+
+            let result = builder
+                .build()
+                .verify_magic_link(VerifyMagicLinkInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    browser_session: Some(session.id),
+                    magic_token_id: token_id,
+                    magic_token: "raw_token".to_string(),
+                    origin: origin.clone(),
+                })
+                .await;
+            assert!(matches!(result, Err(CoreError::MagicLinkExpired)));
+        }
+
+        // 2. Invalid magic token
+        {
+            let MagicLinkFixture {
+                mut builder,
+                token_id,
+                session,
+            } = magic_link_fixture_storing(&realm, &user, |_| "hashed".to_string());
+            Arc::get_mut(&mut builder.hasher_repo)
+                .unwrap()
+                .expect_verify_magic_token()
+                .returning(|_, _| Box::pin(async { Ok(false) }));
+            Arc::get_mut(&mut builder.magic_link_repo)
+                .unwrap()
+                .expect_delete_by_token_id()
+                .returning(|_| Box::pin(async { Ok(()) }));
+
+            let expected_client = session.client_id;
+            let expected_user = user.id;
+            Arc::get_mut(&mut builder.security_event_repo)
+                .unwrap()
+                .expect_store_event()
+                .times(1)
+                .withf(move |event| {
+                    event.event_type == SecurityEventType::LoginFailure
+                        && event.actor_id == Some(expected_user)
+                        && event.client_id == Some(expected_client)
+                        && event.ip_address.as_deref() == Some("198.51.100.88")
+                        && event.user_agent.as_deref() == Some("MagicBrowser/1.0")
+                        && event.trace_id.as_deref() == Some("trace-magic-fail")
+                        && event.details.as_ref().and_then(|d| d["reason"].as_str())
+                            == Some("invalid_magic_link")
+                })
+                .returning(|_| Box::pin(async { Ok(()) }));
+
+            let result = builder
+                .build()
+                .verify_magic_link(VerifyMagicLinkInput {
+                    webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                    browser_session: Some(session.id),
+                    magic_token_id: token_id,
+                    magic_token: "wrong_token".to_string(),
+                    origin,
+                })
+                .await;
+            assert!(matches!(result, Err(CoreError::InvalidMagicLink)));
+        }
     }
 
     #[tokio::test]
@@ -5844,6 +6482,7 @@ mod tests {
                 browser_session,
                 magic_token_id: token_id,
                 magic_token: "raw_token".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -5881,6 +6520,7 @@ mod tests {
                 browser_session,
                 magic_token_id: token_id,
                 magic_token: "raw_token".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -5923,6 +6563,7 @@ mod tests {
                 browser_session,
                 magic_token_id: token_id,
                 magic_token: "raw_token".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -5974,6 +6615,7 @@ mod tests {
                 browser_session,
                 magic_token_id: token_id,
                 magic_token: "raw_token".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -6128,6 +6770,7 @@ mod tests {
                 token_id,
                 token: "raw_token".to_string(),
                 new_password: "Str0ng!P@ssword#2024".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await
             .expect("the password change itself must still go through");
@@ -6166,6 +6809,7 @@ mod tests {
                 token_id,
                 token: "raw_token".to_string(),
                 new_password: "Str0ng!P@ssword#2024".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await
             .expect("password reset must succeed");
@@ -6204,6 +6848,7 @@ mod tests {
                 &RealmScope::from_realm(realm.clone()),
                 &[],
                 TEST_WEBAPP_URL,
+                &SessionOrigin::default(),
             )
             .await;
 
@@ -6238,6 +6883,7 @@ mod tests {
                 &RealmScope::from_realm(realm.clone()),
                 &[],
                 TEST_WEBAPP_URL,
+                &SessionOrigin::default(),
             )
             .await;
 
@@ -6265,7 +6911,9 @@ mod tests {
             .unwrap()
             .expect_open_for_login()
             .times(1)
-            .returning(|_, _, _, _, _, _| Box::pin(async { Err(CoreError::SessionCreateError) }));
+            .returning(|_, _, _, _, _, _, _| {
+                Box::pin(async { Err(CoreError::SessionCreateError) })
+            });
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
             .expect_complete_login()
@@ -6279,6 +6927,7 @@ mod tests {
                 &RealmScope::from_realm(realm.clone()),
                 &[],
                 TEST_WEBAPP_URL,
+                &SessionOrigin::default(),
             )
             .await;
 
@@ -6297,6 +6946,7 @@ mod tests {
         let session = auth_session_without_state(&realm, Uuid::new_v4());
 
         let user_id = user.id;
+        let expected_client_id = session.client_id;
         expect_pending_step_lookups(
             &mut builder,
             user,
@@ -6304,6 +6954,22 @@ mod tests {
             create_test_realm_setting(realm.id, false),
         );
         expect_no_authorization_code(&mut builder);
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .withf(move |event| {
+                event.event_type == SecurityEventType::LoginFailure
+                    && event.client_id == Some(expected_client_id)
+                    && event.ip_address.as_deref() == Some("203.0.113.12")
+                    && event
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.get("reason"))
+                        .and_then(|v| v.as_str())
+                        == Some("user_disabled")
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
 
         let result = builder
             .build()
@@ -6313,6 +6979,10 @@ mod tests {
                 &RealmScope::from_realm(realm.clone()),
                 &[],
                 TEST_WEBAPP_URL,
+                &SessionOrigin {
+                    ip_address: Some("203.0.113.12".to_string()),
+                    ..SessionOrigin::default()
+                },
             )
             .await;
 
@@ -6331,6 +7001,7 @@ mod tests {
         let session = auth_session_without_state(&realm, Uuid::new_v4());
 
         let user_id = user.id;
+        let expected_client_id = session.client_id;
         expect_pending_step_lookups(
             &mut builder,
             user,
@@ -6338,6 +7009,22 @@ mod tests {
             create_test_realm_setting(realm.id, false),
         );
         expect_no_authorization_code(&mut builder);
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .withf(move |event| {
+                event.event_type == SecurityEventType::LoginFailure
+                    && event.client_id == Some(expected_client_id)
+                    && event.ip_address.as_deref() == Some("203.0.113.13")
+                    && event
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.get("reason"))
+                        .and_then(|v| v.as_str())
+                        == Some("account_locked")
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
 
         let result = builder
             .build()
@@ -6347,6 +7034,10 @@ mod tests {
                 &RealmScope::from_realm(realm.clone()),
                 &[],
                 TEST_WEBAPP_URL,
+                &SessionOrigin {
+                    ip_address: Some("203.0.113.13".to_string()),
+                    ..SessionOrigin::default()
+                },
             )
             .await;
 
@@ -6380,6 +7071,7 @@ mod tests {
                 &RealmScope::from_realm(realm.clone()),
                 &[],
                 TEST_WEBAPP_URL,
+                &SessionOrigin::default(),
             )
             .await
             .expect("an absent state must not block the authorization code")
@@ -6423,6 +7115,7 @@ mod tests {
                 &RealmScope::from_realm(realm.clone()),
                 &[],
                 TEST_WEBAPP_URL,
+                &SessionOrigin::default(),
             )
             .await
             .expect("a user owing nothing must get an authorization code")
@@ -6615,11 +7308,13 @@ mod tests {
         let PasskeyAssertionFixture {
             mut builder,
             session_code,
+            session,
             credential_id,
             assertion,
             ..
         } = passkey_assertion_fixture(&realm, victim.id);
 
+        let expected_client_id = session.client_id;
         let victim_id = victim.id;
         let expected_credential_id = credential_id.clone();
         Arc::get_mut(&mut builder.credential_repo)
@@ -6637,6 +7332,24 @@ mod tests {
             create_test_realm_setting(realm.id, false),
         );
         expect_no_authorization_code(&mut builder);
+        Arc::get_mut(&mut builder.security_event_repo)
+            .unwrap()
+            .expect_store_event()
+            .withf(move |event| {
+                event.event_type == SecurityEventType::LoginFailure
+                    && event.client_id == Some(expected_client_id)
+                    && event.ip_address.as_deref() == Some("203.0.113.14")
+                    && event.user_agent.as_deref() == Some("PasskeyBrowser/2.0")
+                    && event.trace_id.as_deref() == Some("trace-passkey-1")
+                    && event
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.get("reason"))
+                        .and_then(|v| v.as_str())
+                        == Some("webauthn_authentication_failed")
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
 
         let service = builder.build();
 
@@ -6648,6 +7361,11 @@ mod tests {
                 rp_info: passkey_rp_info(),
                 credential: assertion,
                 remember_me: false,
+                origin: SessionOrigin {
+                    ip_address: Some("203.0.113.14".to_string()),
+                    user_agent: Some("PasskeyBrowser/2.0".to_string()),
+                    trace_id: Some("trace-passkey-1".to_string()),
+                },
             })
             .await;
 
@@ -6732,6 +7450,7 @@ mod tests {
                 rp_info: passkey_rp_info(),
                 credential: assertion,
                 remember_me: false,
+                origin: SessionOrigin::default(),
             })
             .await;
 
@@ -6802,6 +7521,7 @@ mod tests {
                 rp_info: passkey_rp_info(),
                 credential: assertion,
                 remember_me: false,
+                origin: SessionOrigin::default(),
             })
             .await
     }
@@ -7161,6 +7881,7 @@ mod tests {
                 &RealmScope::from_realm(realm.clone()),
                 &[],
                 TEST_WEBAPP_URL,
+                &SessionOrigin::default(),
             )
             .await
             .expect("a login owing only consent is not an error");
@@ -7197,6 +7918,7 @@ mod tests {
                 &RealmScope::from_realm(realm.clone()),
                 &[],
                 TEST_WEBAPP_URL,
+                &SessionOrigin::default(),
             )
             .await;
 
@@ -7242,6 +7964,7 @@ mod tests {
                 &RealmScope::from_realm(realm.clone()),
                 &[],
                 TEST_WEBAPP_URL,
+                &SessionOrigin::default(),
             )
             .await
             .expect("an admitted login completes");
@@ -7280,6 +8003,7 @@ mod tests {
                 browser_session,
                 magic_token_id: token_id,
                 magic_token: "raw_token".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await
             .expect("the link itself is valid");
@@ -7319,6 +8043,7 @@ mod tests {
                 token_id,
                 token: "raw_token".to_string(),
                 new_password: "Str0ng!P@ssword#2024".to_string(),
+                origin: SessionOrigin::default(),
             })
             .await
             .expect("the password reset itself succeeds");
@@ -7354,6 +8079,7 @@ mod tests {
                     browser_session,
                     magic_token_id: token_id,
                     magic_token: "raw_token".to_string(),
+                    origin: SessionOrigin::default(),
                 })
                 .await;
 
@@ -7392,6 +8118,7 @@ mod tests {
                     token_id,
                     token: "raw_token".to_string(),
                     new_password: "Str0ng!P@ssword#2024".to_string(),
+                    origin: SessionOrigin::default(),
                 })
                 .await
                 .expect("the password itself is still reset");

@@ -15,5 +15,6 @@ export function eventClientIds(events: readonly EventParties[]): string[] {
   return events.flatMap((event) => [
     ...clientParty(event.actor_id, event.actor_type),
     ...clientParty(event.target_id, event.target_type),
+    ...clientParty(event.client_id, 'client'),
   ])
 }

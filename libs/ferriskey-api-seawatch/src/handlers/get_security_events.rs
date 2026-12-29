@@ -32,6 +32,8 @@ pub struct SecurityEventListParams {
     #[param(example = "10.0.")]
     pub search: Option<String>,
     pub actor_id: Option<Uuid>,
+    /// Matches events associated with this client UUID: login events via their
+    /// `client_id` column and client-management events via `target_id`.
     pub client_id: Option<Uuid>,
     #[param(example = "login_failure,session_revoked")]
     pub event_types: Option<String>,
@@ -84,7 +86,7 @@ impl TryFrom<SecurityEventListParams> for SecurityEventFilter {
 #[utoipa::path(
     get,
     summary = "Get Security Events",
-    description = "Returns one page of the realm's security events. search matches case-insensitively anywhere in the ip_address and never matches an event without an address. ip_address matches case-insensitively anywhere in the value and never matches an event without an address. event_types takes a comma-separated list of event types and keeps the events of any of them. status, target_type, actor_id and client_id (the event's target id) match exactly. from_timestamp and to_timestamp bound timestamp, both inclusive. Filters combine with AND.",
+    description = "Returns one page of the realm's security events. search matches case-insensitively anywhere in the ip_address and never matches an event without an address. ip_address matches case-insensitively anywhere in the value and never matches an event without an address. event_types takes a comma-separated list of event types and keeps the events of any of them. status, target_type, and actor_id match exactly. client_id matches either the event's client_id (login events) or target_id (client-management events). from_timestamp and to_timestamp bound timestamp, both inclusive. Filters combine with AND.",
     path = "/seawatch/v1/security-events",
     tag = "seawatch",
     params(

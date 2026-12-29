@@ -628,6 +628,7 @@ struct ResumedSession {
 pub(crate) struct NewSession<'a> {
     pub(crate) lifetime_seconds: i64,
     pub(crate) persistent: bool,
+    pub(crate) client_id: Option<Uuid>,
     pub(crate) origin: &'a SessionOrigin,
 }
 
@@ -648,6 +649,7 @@ where
     let NewSession {
         lifetime_seconds: session_lifetime_seconds,
         persistent,
+        client_id,
         origin,
     } = new_session;
 
@@ -660,6 +662,8 @@ where
             scope,
             session_lifetime_seconds,
             persistent,
+            client_id,
+            origin,
             factors,
         )
         .await?
@@ -674,6 +678,7 @@ where
         scope.id(),
         session_lifetime_seconds,
         persistent,
+        client_id,
         origin,
         factors,
     )
@@ -693,6 +698,8 @@ async fn reauthenticate_session<S, E>(
     scope: &RealmScope,
     session_lifetime_seconds: i64,
     persistent: bool,
+    client_id: Option<Uuid>,
+    origin: &SessionOrigin,
     factors: &[FactorUse],
 ) -> Result<Option<(UserSession, String)>, CoreError>
 where
@@ -733,20 +740,25 @@ where
         }
     }
 
-    if let Err(e) = events
-        .store_event(
-            SecurityEvent::new(
-                scope.id(),
-                SecurityEventType::LoginSuccess,
-                EventStatus::Success,
-                user_id,
-            )
-            .with_actor(user_id, ActorType::User)
-            .with_target("session".to_string(), session.id, None)
-            .with_details(serde_json::json!({ "method": "reauthentication" })),
-        )
-        .await
-    {
+    let mut login_event = SecurityEvent::new(
+        scope.id(),
+        SecurityEventType::LoginSuccess,
+        EventStatus::Success,
+        user_id,
+    )
+    .with_actor(user_id, ActorType::User)
+    .with_target("session".to_string(), session.id, None)
+    .with_context(
+        origin.ip_address.clone(),
+        origin.user_agent.clone(),
+        origin.trace_id.clone(),
+    )
+    .with_details(serde_json::json!({ "method": "reauthentication" }));
+    if let Some(client_id) = client_id {
+        login_event = login_event.with_client(client_id);
+    }
+
+    if let Err(e) = events.store_event(login_event).await {
         warn!(session_id = %session.id, error = %e, "Failed to record a login in the audit log");
     }
 
@@ -893,6 +905,7 @@ pub(crate) async fn open_user_session<S, E>(
     realm_id: RealmId,
     session_lifetime_seconds: i64,
     persistent: bool,
+    client_id: Option<Uuid>,
     origin: &SessionOrigin,
     factors: &[FactorUse],
 ) -> Result<(UserSession, String), CoreError>
@@ -933,27 +946,39 @@ where
         CoreError::SessionCreateError
     })?;
 
+    let mut login_event = SecurityEvent::new(
+        realm_id,
+        SecurityEventType::LoginSuccess,
+        EventStatus::Success,
+        user_id,
+    )
+    .with_actor(user_id, ActorType::User)
+    .with_target("session".to_string(), session.id, None)
+    .with_context(
+        origin.ip_address.clone(),
+        origin.user_agent.clone(),
+        origin.trace_id.clone(),
+    );
+    if let Some(client_id) = client_id {
+        login_event = login_event.with_client(client_id);
+    }
+
+    let session_event = SecurityEvent::new(
+        realm_id,
+        SecurityEventType::SessionCreated,
+        EventStatus::Success,
+        user_id,
+    )
+    .with_target("session".to_string(), session.id, None)
+    .with_context(
+        origin.ip_address.clone(),
+        origin.user_agent.clone(),
+        origin.trace_id.clone(),
+    );
+
     // The session exists at this point, so an audit outage must not turn a
     // completed login into a failure, as for the SSO resume path.
-    let recorded = events
-        .store_events(vec![
-            SecurityEvent::new(
-                realm_id,
-                SecurityEventType::LoginSuccess,
-                EventStatus::Success,
-                user_id,
-            )
-            .with_actor(user_id, ActorType::User)
-            .with_target("session".to_string(), session.id, None),
-            SecurityEvent::new(
-                realm_id,
-                SecurityEventType::SessionCreated,
-                EventStatus::Success,
-                user_id,
-            )
-            .with_target("session".to_string(), session.id, None),
-        ])
-        .await;
+    let recorded = events.store_events(vec![login_event, session_event]).await;
     if let Err(e) = recorded {
         warn!(
             session_id = %session.id,
@@ -2441,8 +2466,15 @@ where
         })
     }
 
-    async fn record_login_failure(&self, realm_id: RealmId, user_id: Option<Uuid>, reason: &str) {
-        let event = match user_id {
+    async fn record_login_failure(
+        &self,
+        realm_id: RealmId,
+        user_id: Option<Uuid>,
+        client_id: Option<Uuid>,
+        origin: &SessionOrigin,
+        reason: &str,
+    ) {
+        let mut event = match user_id {
             Some(user_id) => SecurityEvent::new(
                 realm_id,
                 SecurityEventType::LoginFailure,
@@ -2455,17 +2487,82 @@ where
                 SecurityEventType::LoginFailure,
                 EventStatus::Failure,
             ),
-        };
+        }
+        .with_context(
+            origin.ip_address.clone(),
+            origin.user_agent.clone(),
+            origin.trace_id.clone(),
+        )
+        .with_details(serde_json::json!({ "reason": reason }));
+
+        if let Some(client_id) = client_id {
+            event = event.with_client(client_id);
+        }
 
         let _ = self
             .security_event_repository
-            .store_event(event.with_details(serde_json::json!({ "reason": reason })))
+            .store_event(event)
             .await
             .inspect_err(|e| {
                 warn!(
                     reason,
                     error = ?e,
                     "Failed to record a login failure in the audit log"
+                )
+            });
+    }
+
+    async fn record_unknown_account_login_failure(
+        &self,
+        realm_id: RealmId,
+        client_id: Option<Uuid>,
+        origin: &SessionOrigin,
+        attempted_identifier: &str,
+    ) {
+        let details = match self
+            .security_event_repository
+            .hash_unknown_identifier(realm_id, attempted_identifier.to_string())
+            .await
+        {
+            Ok(identifier_hash) => serde_json::json!({
+                "reason": "user_not_found",
+                "identifier_hash": identifier_hash,
+            }),
+            Err(error) => {
+                warn!(
+                    realm_id = %Uuid::from(realm_id),
+                    ?error,
+                    "Failed to compute keyed identifier hash for unknown-account login failure"
+                );
+                serde_json::json!({ "reason": "user_not_found" })
+            }
+        };
+
+        let mut event = SecurityEvent::without_actor(
+            realm_id,
+            SecurityEventType::LoginFailure,
+            EventStatus::Failure,
+        )
+        .with_context(
+            origin.ip_address.clone(),
+            origin.user_agent.clone(),
+            origin.trace_id.clone(),
+        )
+        .with_details(details);
+
+        if let Some(client_id) = client_id {
+            event = event.with_client(client_id);
+        }
+
+        let _ = self
+            .security_event_repository
+            .store_event(event)
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    reason = "user_not_found",
+                    error = ?e,
+                    "Failed to record an unknown-account login failure in the audit log"
                 )
             });
     }
@@ -2609,12 +2706,15 @@ where
     }
 
     /// Open the SSO session a login is bound to. See [`open_user_session`].
+    #[allow(clippy::too_many_arguments)]
     async fn create_user_session(
         &self,
         user_id: Uuid,
         realm_id: RealmId,
         session_lifetime_seconds: i64,
         persistent: bool,
+        client_id: Option<Uuid>,
+        origin: &SessionOrigin,
         factors: &[FactorUse],
     ) -> Result<(UserSession, String), CoreError> {
         open_user_session(
@@ -2624,7 +2724,8 @@ where
             realm_id,
             session_lifetime_seconds,
             persistent,
-            &SessionOrigin::default(),
+            client_id,
+            origin,
             factors,
         )
         .await
@@ -3421,6 +3522,8 @@ where
                     params.realm.id(),
                     lifetimes.refresh_token,
                     false,
+                    Some(client.id),
+                    &params.origin,
                     &auth_session.factors_of(user.id),
                 )
                 .await?
@@ -3769,6 +3872,7 @@ where
         username: &str,
         password: &str,
         requested_level: Option<LevelOfAssurance>,
+        origin: &SessionOrigin,
     ) -> Result<VerifiedLogin<'c>, CoreError> {
         let realm_id = scope.id();
         let settings = self.realm_settings_of(scope).await.ok();
@@ -3786,7 +3890,7 @@ where
         .await?;
 
         let Some(user) = user else {
-            self.record_login_failure(realm_id, None, "user_not_found")
+            self.record_unknown_account_login_failure(realm_id, Some(client.id), origin, username)
                 .await;
             let _ = self.hasher_repository.hash_password(password).await;
             return Err(CoreError::InvalidPassword);
@@ -3794,8 +3898,14 @@ where
 
         let now = Utc::now();
         if user.is_locked(now) {
-            self.record_login_failure(realm_id, Some(user.id), "account_locked")
-                .await;
+            self.record_login_failure(
+                realm_id,
+                Some(user.id),
+                Some(client.id),
+                origin,
+                "account_locked",
+            )
+            .await;
             let _ = self.hasher_repository.hash_password(password).await;
             return Err(CoreError::InvalidPassword);
         }
@@ -3815,7 +3925,7 @@ where
 
         let (is_valid, failure) = match context.federated_by {
             Some(provider_id) => (
-                self.verify_federated_password(scope, &context, provider_id, password)
+                self.verify_federated_password(scope, &context, provider_id, password, origin)
                     .await?,
                 "ldap_authentication_failed",
             ),
@@ -3840,14 +3950,26 @@ where
                     now + Duration::seconds(lockout_duration_seconds as i64),
                 )
                 .await;
-            self.record_login_failure(realm_id, Some(context.user.id), failure)
-                .await;
+            self.record_login_failure(
+                realm_id,
+                Some(context.user.id),
+                Some(client.id),
+                origin,
+                failure,
+            )
+            .await;
             return Err(CoreError::InvalidPassword);
         }
 
         if !context.user.enabled {
-            self.record_login_failure(realm_id, Some(context.user.id), "user_disabled")
-                .await;
+            self.record_login_failure(
+                realm_id,
+                Some(context.user.id),
+                Some(client.id),
+                origin,
+                "user_disabled",
+            )
+            .await;
             return Err(CoreError::UserDisabled);
         }
 
@@ -3893,6 +4015,7 @@ where
         context: &LoginContext<'_>,
         provider_id: Uuid,
         password: &str,
+        origin: &SessionOrigin,
     ) -> Result<bool, CoreError> {
         let provider = self
             .federation_repository
@@ -3905,8 +4028,14 @@ where
 
         if !provider.enabled {
             error!(provider = %provider.name, "Refused a login through a disabled federation provider");
-            self.record_login_failure(scope.id(), Some(context.user.id), "provider_disabled")
-                .await;
+            self.record_login_failure(
+                scope.id(),
+                Some(context.user.id),
+                Some(context.client.id),
+                origin,
+                "provider_disabled",
+            )
+            .await;
             return Err(CoreError::InvalidPassword);
         }
 
@@ -3977,7 +4106,14 @@ where
             .await?;
 
         let login = self
-            .verify_login(&params.realm, &client, &username, &password, None)
+            .verify_login(
+                &params.realm,
+                &client,
+                &username,
+                &password,
+                None,
+                &params.origin,
+            )
             .instrument(info_span!("auth.password.verify_login"))
             .await
             .map_err(|error| match error {
@@ -4016,6 +4152,8 @@ where
                 params.realm.id(),
                 lifetimes.refresh_token,
                 false,
+                Some(client.id),
+                &params.origin,
                 &[FactorUse::now(AuthenticationFactor::Password)],
             )
             .await?;
@@ -4496,6 +4634,7 @@ where
                 &params.username,
                 &params.password,
                 &params.base_url,
+                origin,
             )
             .await
             .map_err(|e| {
@@ -4840,6 +4979,7 @@ where
         consent_token: &str,
         browser_session: Option<Uuid>,
         approved_scopes: Vec<String>,
+        origin: SessionOrigin,
     ) -> Result<ConsentRedirect, CoreError> {
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), realm_name).await?;
         let auth_session = self
@@ -4893,7 +5033,7 @@ where
             }),
             ConsentDecisionOutcome::Approved { .. } => {
                 let output = self
-                    .finalize_after_consent(auth_session.id, user_id, &scope)
+                    .finalize_after_consent(auth_session.id, user_id, &scope, origin)
                     .await?;
 
                 Ok(ConsentRedirect {
@@ -4910,6 +5050,7 @@ where
         session_code: Uuid,
         user_id: Uuid,
         scope: &RealmScope,
+        origin: SessionOrigin,
     ) -> Result<AuthenticateOutput, CoreError> {
         let auth_session = self
             .auth_session_repository
@@ -4946,7 +5087,7 @@ where
             user_id,
             session_code,
             auth_session,
-            binding.into(),
+            Finalization { binding, origin },
             scope,
             &client,
         )
@@ -4987,6 +5128,7 @@ where
                     NewSession {
                         lifetime_seconds: lifetimes.refresh_token,
                         persistent,
+                        client_id: Some(client.id),
                         origin: &origin,
                     },
                     &auth_session.factors_of(user_id),
@@ -5037,6 +5179,7 @@ where
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn using_session_code(
         &self,
         scope: &RealmScope,
@@ -5045,12 +5188,13 @@ where
         username: &str,
         password: &str,
         base_url: &str,
+        origin: &SessionOrigin,
     ) -> Result<AuthenticationResult, CoreError> {
         let requested_level = auth_session
             .acr_request()
             .required_level(&self.realm_settings_of(scope).await?.acr_loa_map);
         let login = self
-            .verify_login(scope, client, username, password, requested_level)
+            .verify_login(scope, client, username, password, requested_level, origin)
             .await?;
         let user_id = login.context.user.id;
 
@@ -5134,16 +5278,21 @@ where
         &self,
         cookie: &str,
         scope: &RealmScope,
+        client_id: Option<Uuid>,
+        origin: &SessionOrigin,
     ) -> Result<(Scoped<UserSession>, User), CoreError> {
         let session = self.find_sso_session(cookie, scope).await?;
 
-        self.live_session_user(session, scope).await
+        self.live_session_user(session, scope, client_id, origin)
+            .await
     }
 
     async fn live_session_user(
         &self,
         session: Scoped<UserSession>,
         scope: &RealmScope,
+        client_id: Option<Uuid>,
+        origin: &SessionOrigin,
     ) -> Result<(Scoped<UserSession>, User), CoreError> {
         if session.get().is_expired() {
             return Err(CoreError::SessionExpired);
@@ -5159,8 +5308,14 @@ where
             .into_inner();
 
         if !user.enabled {
-            self.record_login_failure(scope.id(), Some(user.id), "user_disabled")
-                .await;
+            self.record_login_failure(
+                scope.id(),
+                Some(user.id),
+                client_id,
+                origin,
+                "user_disabled",
+            )
+            .await;
             return Err(CoreError::UserDisabled);
         }
 
@@ -5174,10 +5329,13 @@ where
         max_age: Option<i64>,
         acr_request: &AcrRequest,
         client_id: Uuid,
+        origin: &SessionOrigin,
     ) -> Result<(Scoped<UserSession>, User, Client), CoreError> {
         let realm_id = scope.id();
 
-        let (session, user) = self.live_session_user(session, scope).await?;
+        let (session, user) = self
+            .live_session_user(session, scope, Some(client_id), origin)
+            .await?;
 
         if max_age_exceeded(session.get().authenticated_at, Utc::now(), max_age) {
             return Err(CoreError::ReauthenticationRequired);
@@ -5254,6 +5412,7 @@ where
         Ok((session, user, client))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn handle_sso_session(
         &self,
         cookie: String,
@@ -5262,6 +5421,7 @@ where
         auth_session: AuthSession,
         session_code: Uuid,
         webapp_base_url: &str,
+        origin: &SessionOrigin,
     ) -> Result<AuthenticateOutput, CoreError> {
         let realm_id = scope.id();
 
@@ -5273,6 +5433,7 @@ where
                 max_age,
                 &auth_session.acr_request(),
                 auth_session.client_id,
+                origin,
             )
             .await?;
         let user_session_id = session.get().id;
@@ -5295,6 +5456,12 @@ where
                 )
                 .with_actor(user.id, ActorType::User)
                 .with_target("session".to_string(), user_session_id, None)
+                .with_client(client.id)
+                .with_context(
+                    origin.ip_address.clone(),
+                    origin.user_agent.clone(),
+                    origin.trace_id.clone(),
+                )
                 .with_details(serde_json::json!({ "method": "sso_session" })),
             )
             .await
@@ -6089,6 +6256,8 @@ where
             .as_ref()
             .map(Confirmation::of_certificate);
 
+        let origin = input.origin();
+
         let result = match admitted {
             Ok(confirmation) => {
                 let params = GrantTypeParams {
@@ -6107,6 +6276,7 @@ where
                     resource: input.resource,
                     confirmation,
                     presented_certificate,
+                    origin,
                 };
 
                 self.authenticate_with_grant_type(grant_type, params)
@@ -6440,6 +6610,7 @@ where
                     auth_session,
                     input.session_code,
                     &input.webapp_base_url,
+                    &origin,
                 )
                 .await
             }
@@ -6549,7 +6720,7 @@ where
                     user.id,
                     input.realm_name,
                     verification_base_url,
-                    input.user_agent,
+                    input.origin.user_agent.clone(),
                 )
                 .await
             {
@@ -6674,7 +6845,10 @@ where
                         user.id,
                         session_code,
                         auth_session,
-                        SsoSessionBinding::Open.into(),
+                        Finalization {
+                            binding: SsoSessionBinding::Open,
+                            origin: input.origin.clone(),
+                        },
                         &scope,
                         &client,
                     )
@@ -6708,6 +6882,7 @@ where
                 scope: None,
                 confirmation: None,
                 browser_login_completed: false,
+                origin: input.origin,
             })
             .await?;
 
@@ -7148,9 +7323,13 @@ where
         &self,
         realm_name: String,
         cookie: String,
+        client_id: Option<Uuid>,
+        origin: SessionOrigin,
     ) -> Result<User, CoreError> {
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
-        let (session, user) = self.load_sso_session_user(&cookie, &scope).await?;
+        let (session, user) = self
+            .load_sso_session_user(&cookie, &scope, client_id, &origin)
+            .await?;
 
         let has_otp_credential = self
             .credential_repository
@@ -7258,6 +7437,8 @@ where
                 realm_scope.id(),
                 lifetimes.refresh_token,
                 false,
+                input.client_id,
+                &input.origin,
                 &[],
             )
             .await?;
@@ -9218,6 +9399,7 @@ mod bound_session_tests {
         revoke_tokens_unless_bound_session_survived,
     };
     use crate::domain::common::entities::app_errors::CoreError;
+    use crate::domain::seawatch::entities::SecurityEventType;
     use crate::domain::seawatch::ports::MockSecurityEventRepository;
     use chrono::{Duration, Utc};
     use ferriskey_domain::realm::scope::{RealmScope, Unscoped};
@@ -9385,6 +9567,7 @@ mod bound_session_tests {
             NewSession {
                 lifetime_seconds: 3600,
                 persistent: true,
+                client_id: None,
                 origin: &SessionOrigin::default(),
             },
             &[],
@@ -9430,6 +9613,7 @@ mod bound_session_tests {
             NewSession {
                 lifetime_seconds: 3600,
                 persistent: false,
+                client_id: None,
                 origin: &SessionOrigin::default(),
             },
             &[],
@@ -9468,6 +9652,7 @@ mod bound_session_tests {
             NewSession {
                 lifetime_seconds: 3600,
                 persistent: false,
+                client_id: None,
                 origin: &SessionOrigin::default(),
             },
             &[],
@@ -9490,23 +9675,94 @@ mod bound_session_tests {
             .times(1)
             .returning(|_| Box::pin(async { Ok(()) }));
 
+        let client_id = Uuid::new_v4();
         let origin = SessionOrigin {
             user_agent: Some("Mozilla/5.0".to_string()),
             ip_address: Some("203.0.113.9".to_string()),
+            trace_id: Some("4bf92f3577b34da6a3ce929d0e0e4736".to_string()),
         };
+
+        let mut events = MockSecurityEventRepository::new();
+        events
+            .expect_store_events()
+            .withf(move |batch| {
+                batch.len() == 2
+                    && batch[0].event_type == SecurityEventType::LoginSuccess
+                    && batch[0].client_id == Some(client_id)
+                    && batch[0].ip_address.as_deref() == Some("203.0.113.9")
+                    && batch[0].user_agent.as_deref() == Some("Mozilla/5.0")
+                    && batch[0].trace_id.as_deref() == Some("4bf92f3577b34da6a3ce929d0e0e4736")
+                    && batch[1].event_type == SecurityEventType::SessionCreated
+                    && batch[1].ip_address.as_deref() == Some("203.0.113.9")
+                    && batch[1].user_agent.as_deref() == Some("Mozilla/5.0")
+                    && batch[1].trace_id.as_deref() == Some("4bf92f3577b34da6a3ce929d0e0e4736")
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
 
         open_user_session(
             &sessions,
-            &quiet_events(),
+            &events,
             Uuid::new_v4(),
             RealmId::new(Uuid::new_v4()),
             3600,
             false,
+            Some(client_id),
             &origin,
             &[],
         )
         .await
         .expect("the session opens");
+    }
+
+    #[tokio::test]
+    async fn reauthenticating_a_session_attaches_request_context_and_client_id_to_login_success() {
+        let realm_id = Uuid::new_v4();
+        let client_id = Uuid::new_v4();
+        let session = live_session(realm_id);
+        let (session_id, user_id) = (session.id, session.user_id);
+
+        let mut sessions = sessions_holding(session);
+        sessions
+            .expect_reauthenticate()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let mut events = MockSecurityEventRepository::new();
+        events
+            .expect_store_event()
+            .withf(move |event| {
+                event.event_type == SecurityEventType::LoginSuccess
+                    && event.client_id == Some(client_id)
+                    && event.ip_address.as_deref() == Some("198.51.100.42")
+                    && event.user_agent.as_deref() == Some("FerrisBrowser/1.0")
+                    && event.trace_id.as_deref() == Some("req-reauth-1")
+            })
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let origin = SessionOrigin {
+            user_agent: Some("FerrisBrowser/1.0".to_string()),
+            ip_address: Some("198.51.100.42".to_string()),
+            trace_id: Some("req-reauth-1".to_string()),
+        };
+
+        open_or_reauthenticate_session(
+            &sessions,
+            &events,
+            Some(session_id),
+            user_id,
+            &scope(realm_id),
+            NewSession {
+                lifetime_seconds: 3600,
+                persistent: false,
+                client_id: Some(client_id),
+                origin: &origin,
+            },
+            &[],
+        )
+        .await
+        .expect("re-authentication succeeds");
     }
 
     #[tokio::test]
@@ -9532,6 +9788,7 @@ mod bound_session_tests {
             RealmId::new(realm_id),
             3600,
             false,
+            None,
             &SessionOrigin::default(),
             &[],
         )

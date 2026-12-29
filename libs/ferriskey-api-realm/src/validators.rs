@@ -80,6 +80,7 @@ pub struct UpdateRealmSettingValidator {
     #[serde(default, deserialize_with = "deserialize_optional_field")]
     #[schema(value_type = Option<Vec<String>>)]
     pub supported_locales: Option<Option<Vec<String>>>,
+    #[validate(custom(function = "validate_seawatch_pii_mode"))]
     pub seawatch_pii_mode: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_field")]
     #[schema(value_type = Option<String>)]
@@ -239,6 +240,17 @@ fn validate_cimd_allowed_hosts(values: &[String]) -> Result<(), validator::Valid
     }
 }
 
+fn validate_seawatch_pii_mode(value: &str) -> Result<(), validator::ValidationError> {
+    value
+        .parse::<ferriskey_core::domain::seawatch::pii::AuditPiiMode>()
+        .map(|_| ())
+        .map_err(|_| {
+            validator::ValidationError::new(
+                "seawatch_pii_mode must be one of: off, mask, pseudonymise",
+            )
+        })
+}
+
 fn validate_encryption(value: &str) -> Result<(), validator::ValidationError> {
     match value {
         "tls" | "starttls" | "none" => Ok(()),
@@ -296,6 +308,25 @@ mod update_realm_setting_validator_tests {
             "login_aliases should be None when omitted"
         );
         assert_eq!(v.user_registration_enabled, Some(true));
+    }
+    #[test]
+    fn seawatch_pii_mode_rejects_unknown_values_and_accepts_known_modes() {
+        use validator::Validate;
+
+        for valid in ["off", "mask", "pseudonymise"] {
+            let v: UpdateRealmSettingValidator =
+                serde_json::from_value(json!({ "seawatch_pii_mode": valid }))
+                    .expect("deserialization should succeed");
+            assert!(v.validate().is_ok(), "expected '{valid}' to be valid");
+        }
+
+        let invalid: UpdateRealmSettingValidator =
+            serde_json::from_value(json!({ "seawatch_pii_mode": "pseudonymize" }))
+                .expect("deserialization should succeed");
+        assert!(
+            invalid.validate().is_err(),
+            "expected unknown seawatch_pii_mode to fail validation"
+        );
     }
 }
 

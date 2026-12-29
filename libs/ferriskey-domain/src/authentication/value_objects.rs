@@ -63,6 +63,29 @@ pub struct CreateAuthSessionRequest {
     pub code_challenge_method: Option<CodeChallengeMethod>,
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionOrigin {
+    pub user_agent: Option<String>,
+    pub ip_address: Option<String>,
+    pub trace_id: Option<String>,
+}
+
+impl std::fmt::Debug for SessionOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionOrigin")
+            .field(
+                "user_agent",
+                &self.user_agent.as_ref().map(|_| "[redacted]"),
+            )
+            .field(
+                "ip_address",
+                &self.ip_address.as_ref().map(|_| "[redacted]"),
+            )
+            .field("trace_id", &self.trace_id.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
 pub struct GrantTypeParams {
     pub realm: RealmScope,
     pub client: Client,
@@ -79,6 +102,7 @@ pub struct GrantTypeParams {
     pub resource: Option<String>,
     pub confirmation: Option<Confirmation>,
     pub presented_certificate: Option<Confirmation>,
+    pub origin: SessionOrigin,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -99,7 +123,8 @@ pub struct RegisterUserInput {
     pub first_name: Option<String>,
     pub last_name: Option<String>,
     pub session_code: Option<Uuid>,
-    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub origin: SessionOrigin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +197,7 @@ pub struct GenerateTokensForUserInput {
     /// because a device is approved from a live SSO session that holds the
     /// second factor of its account.
     pub browser_login_completed: bool,
+    pub origin: SessionOrigin,
 }
 
 impl CreateAuthSessionRequest {

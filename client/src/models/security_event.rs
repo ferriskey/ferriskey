@@ -28,6 +28,13 @@ pub struct SecurityEvent {
     )]
     pub actor_type: Option<Option<models::ActorType>>,
     #[serde(
+        rename = "client_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_id: Option<Option<uuid::Uuid>>,
+    #[serde(
         rename = "details",
         default,
         with = "::serde_with::rust::double_option",
@@ -99,6 +106,7 @@ impl SecurityEvent {
         SecurityEvent {
             actor_id: None,
             actor_type: None,
+            client_id: None,
             details: None,
             event_type,
             id,

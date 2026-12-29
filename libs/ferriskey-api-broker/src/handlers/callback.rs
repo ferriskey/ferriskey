@@ -72,6 +72,7 @@ pub async fn broker_callback(
             webapp_base_url: webapp_url.clone(),
             ip_address: context.ip_address,
             user_agent: context.user_agent,
+            trace_id: context.trace_id,
             initiated_session_id: browser_binding::initiated_session(&cookie),
         })
         .await

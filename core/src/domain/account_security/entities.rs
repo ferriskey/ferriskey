@@ -3,6 +3,7 @@ use ferriskey_domain::credential::entities::CredentialType;
 use uuid::Uuid;
 use webauthn_rs::prelude::{CreationChallengeResponse, RegisterPublicKeyCredential};
 
+use crate::domain::authentication::ports::SessionOrigin;
 use crate::domain::trident::ports::WebAuthnRpInfo;
 
 pub enum ElevationProof {
@@ -14,6 +15,7 @@ pub struct RequestElevationInput {
     pub realm_name: String,
     pub session_id: Uuid,
     pub proof: ElevationProof,
+    pub origin: SessionOrigin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

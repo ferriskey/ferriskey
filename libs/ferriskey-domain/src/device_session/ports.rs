@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::authentication::value_objects::SessionOrigin;
 use crate::common::app_errors::CoreError;
 use crate::device_session::entities::{
     AccountEntry, DeviceAttachment, DeviceSession, DeviceSessionError, ResumeRequirements,
@@ -48,6 +49,7 @@ pub trait SessionResumptionPort: Send + Sync {
         session: Scoped<UserSession>,
         requirements: ResumeRequirements,
         client_id: Uuid,
+        origin: &SessionOrigin,
     ) -> impl Future<Output = Result<(Scoped<UserSession>, User), CoreError>> + Send;
 }
 
@@ -72,6 +74,7 @@ pub trait AccountChooserService: Send + Sync {
         active_sso_token: Option<&str>,
         requirements: ResumeRequirements,
         client_id: Uuid,
+        origin: &SessionOrigin,
     ) -> impl Future<Output = Result<Vec<AccountEntry>, CoreError>> + Send;
 
     fn select_entry(
@@ -81,6 +84,7 @@ pub trait AccountChooserService: Send + Sync {
         session_id: Uuid,
         requirements: ResumeRequirements,
         client_id: Uuid,
+        origin: &SessionOrigin,
     ) -> impl Future<Output = Result<SelectedAccount, CoreError>> + Send;
 
     fn detach_entry(

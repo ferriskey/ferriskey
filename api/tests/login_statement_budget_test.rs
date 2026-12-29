@@ -32,8 +32,11 @@ const MALFORMED_REFRESH_BUDGET: usize = 0;
 const FORGED_BEARER_BUDGET: usize = 0;
 const LIVENESS_BUDGET: usize = 0;
 const CHOOSER_LIST_BUDGET: usize = 22;
-const CHOOSER_AUTHENTICATE_BUDGET: usize = 18;
-const CHOOSER_SELECT_BUDGET: usize = 19;
+// `the_account_chooser_cost_does_not_grow_with_the_logins_of_a_device` runs
+// with `config_cache_ttl = 0`, so `store_event` reads `realm_settings` once
+// per event to resolve the realm's PII policy.
+const CHOOSER_AUTHENTICATE_BUDGET: usize = 19;
+const CHOOSER_SELECT_BUDGET: usize = 20;
 
 const BACKGROUND_WORK: &[&str] = &[
     "pg_notify",
@@ -395,6 +398,19 @@ fn a_login_stays_within_its_statement_budget() {
         .await;
         assert_ne!(refused.status_code(), 200);
         assert_within("wrong password", WRONG_PASSWORD_BUDGET, &statements);
+
+        // Warm the realm's lazy audit key row before measuring the steady-state
+        // unknown-user login statement budget.
+        let warm_unknown = password_grant(
+            &server,
+            app,
+            &client.client_id,
+            None,
+            "nobody-here",
+            "not-the-password",
+        )
+        .await;
+        assert_ne!(warm_unknown.status_code(), 200);
 
         let (refused, statements) = capture(password_grant(
             &server,
