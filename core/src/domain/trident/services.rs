@@ -26,7 +26,7 @@ use crate::{
     domain::{
         authentication::{
             assurance::{AcrLoaMap, AuthenticationFactor, VerifiedFactor},
-            entities::{AuthCompletion, AuthSession, AuthenticationError, WebAuthnChallenge},
+            entities::{AuthCompletion, AuthSession, WebAuthnChallenge},
             ports::{
                 AdmitLoginInput, AuthSessionRepository, LoginAdmission, LoginAdmissionPort,
                 OpenedSsoSession, SsoSessionPort,
@@ -2104,29 +2104,16 @@ where
         let ttl_minutes = settings.magic_link_ttl;
         let requested_at = Utc::now();
         let expires_at = requested_at + Duration::minutes(ttl_minutes as i64);
-        let mut auth_session_code = input
+        // A vanished auth session cannot be completed by a link, so it counts
+        // as none: made-up session codes share a single limit.
+        let auth_session_code = match input
             .session_code
             .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok());
-
-        // Recorded before the link exists: a failed write could otherwise leave
-        // an earlier `true` in place, and the link would open a persistent
-        // session the user just declined. A vanished auth session holds no
-        // stale choice, and the link cannot complete it anyway.
-        if let Some(session_code) = auth_session_code {
-            match self
-                .auth_session_repository
-                .set_remember_me(session_code, input.remember_me)
-                .await
-            {
-                Ok(()) => {}
-                Err(AuthenticationError::NotFound) => auth_session_code = None,
-                Err(e) => {
-                    error!(error = ?e, "Failed to record the remember-me choice for a magic link");
-                    return Err(CoreError::InternalServerError);
-                }
-            }
-        }
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            Some(code) => self.login_of(code, &scope).await.ok().map(|s| s.id),
+            None => None,
+        };
 
         let active = self
             .magic_link_repository
@@ -2137,6 +2124,19 @@ where
         {
             warn!("Too many active magic links for user {}", user.id);
             return Ok(());
+        }
+
+        // Recorded before the link exists: a failed write could otherwise leave
+        // an earlier `true` in place, and the link would open a persistent
+        // session the user just declined.
+        if let Some(session_code) = auth_session_code {
+            self.auth_session_repository
+                .set_remember_me(session_code, input.remember_me)
+                .await
+                .map_err(|e| {
+                    error!(error = ?e, "Failed to record the remember-me choice for a magic link");
+                    CoreError::InternalServerError
+                })?;
         }
 
         self.magic_link_repository
@@ -2874,6 +2874,7 @@ mod tests {
         let mut settings = create_test_realm_setting(realm.id, false);
         settings.magic_link_enabled = true;
         let user = create_test_user_with_email(&realm, "user@example.com");
+        builder.login_realm = Some(realm.clone());
 
         Arc::get_mut(&mut builder.realm_repo)
             .unwrap()
@@ -2959,10 +2960,10 @@ mod tests {
         let mut builder = magic_link_send_builder();
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
-            .expect_set_remember_me()
-            .withf(move |code, remember| *code == session_code && !*remember)
+            .expect_get_by_session_code()
+            .withf(move |code| *code == session_code)
             .times(1)
-            .returning(|_, _| Box::pin(async { Err(AuthenticationError::NotFound) }));
+            .returning(|_| Box::pin(async { Err(AuthenticationError::NotFound) }));
         // Stop right after the link is stored: the email path is not under test.
         Arc::get_mut(&mut builder.magic_link_repo)
             .unwrap()
@@ -3328,12 +3329,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unknown_auth_session_shares_the_limit_of_requests_without_one() {
+    async fn a_refused_magic_link_request_keeps_the_earlier_remember_me_choice() {
+        let session_code = Uuid::new_v4();
         let mut builder = magic_link_send_builder();
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
             .expect_set_remember_me()
-            .returning(|_, _| Box::pin(async { Err(AuthenticationError::NotFound) }));
+            .never();
+        let links = Arc::get_mut(&mut builder.magic_link_repo).unwrap();
+        links.checkpoint();
+        links
+            .expect_count_active()
+            .withf(move |_, code| *code == Some(session_code))
+            .times(1)
+            .returning(|_, _| {
+                Box::pin(async {
+                    Ok(ActiveMagicLinks {
+                        for_user: 3,
+                        for_auth_session: 3,
+                    })
+                })
+            });
+        links.expect_create_magic_link().never();
+
+        let result = builder
+            .build()
+            .generate_magic_link(MagicLinkInput {
+                remember_me: true,
+                ..magic_link_input(session_code)
+            })
+            .await;
+
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_auth_session_shares_the_limit_of_requests_without_one() {
+        let mut builder = magic_link_send_builder();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(|_| Box::pin(async { Err(AuthenticationError::NotFound) }));
         let links = Arc::get_mut(&mut builder.magic_link_repo).unwrap();
         links.checkpoint();
         links
