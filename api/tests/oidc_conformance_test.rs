@@ -561,6 +561,39 @@ mod tests {
 
     #[test]
     #[ignore = "requires PostgreSQL"]
+    fn a_request_object_is_refused_as_discovery_announces() {
+        rt().block_on(async {
+            let app = app();
+            let client = app.client(ClientSpec::public()).await;
+            let server = app.server();
+            let doc: Value = server
+                .get(&app.path("/.well-known/openid-configuration"))
+                .await
+                .json();
+            assert_eq!(doc["request_parameter_supported"], json!(false));
+
+            for state in [Some("s1"), None] {
+                let mut extra = vec![("request", "eyJhbGciOiJub25lIn0.eyJzdGF0ZSI6InMyIn0.")];
+                extra.extend(state.map(|state| ("state", state)));
+                let response = authorize(&server, app, &client.client_id, &extra).await;
+
+                assert_eq!(response.status_code(), 302, "{}", response.text());
+                assert!(response.maybe_cookie("FERRISKEY_SESSION").is_none());
+                let location = response.header("location");
+                let location = location.to_str().expect("location header");
+                assert!(location.starts_with(CALLBACK), "{location}");
+                assert_eq!(
+                    query_param(location, "error").as_deref(),
+                    Some("request_not_supported"),
+                    "{location}"
+                );
+                assert_eq!(query_param(location, "state").as_deref(), state);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
     fn prompt_none_without_a_session_returns_login_required_with_state() {
         rt().block_on(async {
             let app = app();

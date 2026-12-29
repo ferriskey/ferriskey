@@ -173,6 +173,10 @@ pub struct AuthRequest {
     /// every other parameter but `client_id` is read from the pushed request.
     #[serde(default)]
     pub request_uri: Option<String>,
+    /// OIDC `request`, a request object passed by value: not supported, and
+    /// refused with `request_not_supported`.
+    #[serde(default)]
+    pub request: Option<String>,
     /// OIDC `acr_values`: space-separated, in order of preference. A level the
     /// session has not reached makes the user authenticate again.
     #[serde(default)]
@@ -198,6 +202,7 @@ impl AuthRequest {
             max_age: pushed.max_age,
             resource: pushed.resource,
             request_uri: None,
+            request: None,
             login_hint: None,
             acr_values: pushed.acr_values,
             claims: pushed.claims,
@@ -582,6 +587,15 @@ pub async fn auth_handler(
         }
         Err(e) => return Err(ApiError::from(e)),
     };
+
+    if params.request.is_some() {
+        return Ok(authorization_error_response(
+            &params.redirect_uri,
+            "request_not_supported",
+            params.state.as_deref(),
+            &issuer,
+        ));
+    }
 
     let (Some(prompt), Some(_)) = (prompt, acr) else {
         return Ok(authorization_error_response(
