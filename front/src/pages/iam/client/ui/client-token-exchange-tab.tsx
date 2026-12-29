@@ -143,6 +143,7 @@ const EMPTY_FORM: TokenExchangePolicySchema = {
   allowedScopes: [],
   allowImpersonation: false,
   allowDelegation: false,
+  allowRefreshToken: false,
 }
 
 function CreatePolicyDialog({
@@ -176,7 +177,7 @@ function CreatePolicyDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-lg'>
         <form onSubmit={handleSubmit(onCreate)} className='space-y-1'>
           <DialogHeader>
             <DialogTitle>{t('token_exchange.create.title')}</DialogTitle>
@@ -247,6 +248,25 @@ function CreatePolicyDialog({
               name='allowDelegation'
               render={({ field }) => (
                 <SwitchField checked={field.value} onCheckedChange={field.onChange} />
+              )}
+            />
+          </FieldRow>
+
+          <FieldRow
+            layout='stacked'
+            htmlFor='allow-refresh-token'
+            label={t('token_exchange.create.refresh_token.label')}
+            description={t('token_exchange.create.refresh_token.description')}
+          >
+            <Controller
+              control={control}
+              name='allowRefreshToken'
+              render={({ field }) => (
+                <SwitchField
+                  id='allow-refresh-token'
+                  checked={field.value}
+                  onCheckedChange={field.onChange}
+                />
               )}
             />
           </FieldRow>
@@ -347,6 +367,9 @@ export default function ClientTokenExchangeTab({
                 </Pill>
                 <Pill tone={policy.allow_delegation ? 'success' : 'neutral'}>
                   {t('token_exchange.list.delegation')}
+                </Pill>
+                <Pill tone={policy.allow_refresh_token ? 'success' : 'neutral'}>
+                  {t('token_exchange.list.refresh_token')}
                 </Pill>
 
                 <Button

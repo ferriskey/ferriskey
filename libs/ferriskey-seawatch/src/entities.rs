@@ -107,6 +107,10 @@ pub enum SecurityEventType {
     #[serde(rename = "token_exchanged")]
     TokenExchanged,
 
+    /// A client refreshed a token obtained via RFC 8693 token exchange.
+    #[serde(rename = "exchanged_token_refreshed")]
+    ExchangedTokenRefreshed,
+
     #[serde(rename = "account_selected")]
     AccountSelected,
 
@@ -198,6 +202,7 @@ impl SecurityEventType {
             "identity_provider_link_removed" => Self::IdentityProviderLinkRemoved,
             "webhook_delivery_exhausted" => Self::WebhookDeliveryExhausted,
             "token_exchanged" => Self::TokenExchanged,
+            "exchanged_token_refreshed" => Self::ExchangedTokenRefreshed,
             "account_selected" => Self::AccountSelected,
             "account_selection_denied" => Self::AccountSelectionDenied,
             "device_session_created" => Self::DeviceSessionCreated,
@@ -260,6 +265,7 @@ impl Display for SecurityEventType {
                 write!(f, "webhook_delivery_exhausted")
             }
             SecurityEventType::TokenExchanged => write!(f, "token_exchanged"),
+            SecurityEventType::ExchangedTokenRefreshed => write!(f, "exchanged_token_refreshed"),
             SecurityEventType::AccountSelected => write!(f, "account_selected"),
             SecurityEventType::AccountSelectionDenied => write!(f, "account_selection_denied"),
             SecurityEventType::DeviceSessionCreated => write!(f, "device_session_created"),

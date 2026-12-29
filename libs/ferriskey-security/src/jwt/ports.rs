@@ -8,7 +8,9 @@ use crate::{
     SecurityError,
     jwt::{
         RefreshTokenHash,
-        entities::{AccessToken, Jwt, JwtClaim, JwtKeyPair, RefreshToken},
+        entities::{
+            AccessToken, Jwt, JwtClaim, JwtKeyPair, RefreshToken, RefreshTokenExchangeContext,
+        },
         signing_keys::{RealmKeySet, SigningKey},
     },
 };
@@ -22,10 +24,23 @@ pub enum RotateOutcome {
     Conflict,
 }
 
+pub struct NewExchangedRefreshToken {
+    pub jti: Uuid,
+    pub user_id: Uuid,
+    pub expires_at: DateTime<Utc>,
+    pub session_id: Uuid,
+    pub token_hash: Option<RefreshTokenHash>,
+    pub client_id: String,
+    pub scope: Option<String>,
+    pub certificate_thumbprint: Option<String>,
+    pub exchange_context: RefreshTokenExchangeContext,
+}
+
 pub struct RefreshTokenSuccessor {
     pub jti: Uuid,
     pub expires_at: Option<DateTime<Utc>>,
     pub token_hash: Option<RefreshTokenHash>,
+    pub scope: Option<String>,
     pub certificate_thumbprint: Option<String>,
 }
 
@@ -99,6 +114,11 @@ pub trait RefreshTokenRepository: Send + Sync {
         certificate_thumbprint: Option<String>,
     ) -> impl Future<Output = Result<RefreshToken, SecurityError>> + Send;
 
+    /// Persist a session-bound refresh token minted by RFC 8693 token exchange.
+    fn create_exchanged(
+        &self,
+        token: NewExchangedRefreshToken,
+    ) -> impl Future<Output = Result<RefreshToken, SecurityError>> + Send;
     fn get_by_jti(
         &self,
         jti: Uuid,
@@ -131,6 +151,8 @@ pub trait RefreshTokenRepository: Send + Sync {
         &self,
         hash: RefreshTokenHash,
         client_id: &str,
+        realm_id: Uuid,
+        expect_exchanged: bool,
         successor: RefreshTokenSuccessor,
         binding: RefreshBinding,
     ) -> impl Future<Output = Result<ConsumeOutcome, SecurityError>> + Send;
@@ -138,6 +160,7 @@ pub trait RefreshTokenRepository: Send + Sync {
     fn get_by_hash(
         &self,
         hash: RefreshTokenHash,
+        realm_id: Uuid,
     ) -> impl Future<Output = Result<Option<RefreshToken>, SecurityError>> + Send;
 
     fn revoke_by_hash(

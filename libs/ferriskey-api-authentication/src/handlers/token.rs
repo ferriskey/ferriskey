@@ -95,7 +95,7 @@ pub(super) fn throttled() -> ApiError {
     path = "/protocol/openid-connect/token",
     tag = "auth",
     summary = "Exchange token",
-    description = "Exchanges a token for a JWT token. This endpoint allows clients to exchange various types of tokens (like authorization codes, refresh tokens, etc.) for a JWT token. With `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` (RFC 8693), a confidential client swaps a `subject_token` for a narrower access token and gets the RFC 8693 response instead.",
+    description = "Exchanges a token for a JWT token. This endpoint allows clients to exchange various types of tokens (like authorization codes, refresh tokens, etc.) for a JWT token. With `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` (RFC 8693), a confidential client swaps a `subject_token` for a narrower access token (and optionally a session-bound refresh token when `requested_token_type=urn:ietf:params:oauth:token-type:refresh_token` is opted in on the target policy) and gets the RFC 8693 response instead.",
     request_body = TokenRequestValidator,
     params(
       ("realm_name" = String, Path, description = "Realm name")

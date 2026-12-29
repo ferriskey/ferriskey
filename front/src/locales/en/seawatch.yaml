@@ -54,6 +54,7 @@ event:
   identity_provider_mapper_updated: Identity provider mapper updated
   identity_provider_mapper_deleted: Identity provider mapper deleted
   token_exchanged: Token exchanged
+  exchanged_token_refreshed: Exchanged token refreshed
   account_selected: Account selected
   account_selection_denied: Account selection refused
   device_session_created: Device remembered

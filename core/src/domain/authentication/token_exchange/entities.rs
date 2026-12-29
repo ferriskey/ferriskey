@@ -6,13 +6,17 @@ use utoipa::ToSchema;
 
 /// Token type identifiers defined by RFC 8693 §3, serialized as their URNs.
 ///
-/// All three URNs parse, but only `access_token` is handled for now (see
-/// #1050): [`TokenType::ensure_supported`] rejects the others with
-/// `unsupported_token_type`.
+/// Only `access_token` is accepted as a subject or actor token
+/// ([`TokenType::ensure_supported`]). `refresh_token` is additionally accepted
+/// as `requested_token_type` when the authorizing policy opts in via
+/// `allow_refresh_token` ([`TokenType::ensure_requested_supported`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub enum TokenType {
     #[serde(rename = "urn:ietf:params:oauth:token-type:access_token")]
     AccessToken,
+
+    #[serde(rename = "urn:ietf:params:oauth:token-type:refresh_token")]
+    RefreshToken,
 
     #[serde(rename = "urn:ietf:params:oauth:token-type:id_token")]
     IdToken,
@@ -30,19 +34,33 @@ impl TokenType {
     pub fn from_urn(urn: &str) -> Result<Self, TokenExchangeError> {
         match urn {
             "urn:ietf:params:oauth:token-type:access_token" => Ok(Self::AccessToken),
+            "urn:ietf:params:oauth:token-type:refresh_token" => Ok(Self::RefreshToken),
             "urn:ietf:params:oauth:token-type:id_token" => Ok(Self::IdToken),
             "urn:ietf:params:oauth:token-type:jwt" => Ok(Self::Jwt),
             _ => Err(TokenExchangeError::UnsupportedTokenType),
         }
     }
 
-    /// Returns the token type if the exchange supports it.
+    /// Returns the token type if it is supported as a subject or actor token.
     ///
-    /// Only `access_token` is handled for now; `id_token` and `jwt` parse but
-    /// are rejected with `unsupported_token_type`.
+    /// Only `access_token` is accepted as input; other parsed URNs fail with
+    /// `unsupported_token_type`.
     pub fn ensure_supported(self) -> Result<Self, TokenExchangeError> {
         match self {
             Self::AccessToken => Ok(self),
+            Self::RefreshToken | Self::IdToken | Self::Jwt => {
+                Err(TokenExchangeError::UnsupportedTokenType)
+            }
+        }
+    }
+
+    /// Returns the token type if it is supported as `requested_token_type`.
+    ///
+    /// `access_token` is always supported; `refresh_token` is accepted here
+    /// and gated on the target policy's `allow_refresh_token` flag.
+    pub fn ensure_requested_supported(self) -> Result<Self, TokenExchangeError> {
+        match self {
+            Self::AccessToken | Self::RefreshToken => Ok(self),
             Self::IdToken | Self::Jwt => Err(TokenExchangeError::UnsupportedTokenType),
         }
     }
@@ -97,6 +115,7 @@ mod tests {
     use super::*;
 
     const ACCESS_TOKEN_URN: &str = "urn:ietf:params:oauth:token-type:access_token";
+    const REFRESH_TOKEN_URN: &str = "urn:ietf:params:oauth:token-type:refresh_token";
     const ID_TOKEN_URN: &str = "urn:ietf:params:oauth:token-type:id_token";
     const JWT_URN: &str = "urn:ietf:params:oauth:token-type:jwt";
 
@@ -104,6 +123,7 @@ mod tests {
     fn token_type_serde_round_trips_rfc8693_urns() {
         for (token_type, urn) in [
             (TokenType::AccessToken, ACCESS_TOKEN_URN),
+            (TokenType::RefreshToken, REFRESH_TOKEN_URN),
             (TokenType::IdToken, ID_TOKEN_URN),
             (TokenType::Jwt, JWT_URN),
         ] {
@@ -122,6 +142,10 @@ mod tests {
         assert_eq!(
             TokenType::from_urn(ACCESS_TOKEN_URN),
             Ok(TokenType::AccessToken)
+        );
+        assert_eq!(
+            TokenType::from_urn(REFRESH_TOKEN_URN),
+            Ok(TokenType::RefreshToken)
         );
         assert_eq!(TokenType::from_urn(ID_TOKEN_URN), Ok(TokenType::IdToken));
         assert_eq!(TokenType::from_urn(JWT_URN), Ok(TokenType::Jwt));
@@ -142,11 +166,35 @@ mod tests {
             Ok(TokenType::AccessToken)
         );
         assert_eq!(
+            TokenType::RefreshToken.ensure_supported(),
+            Err(TokenExchangeError::UnsupportedTokenType)
+        );
+        assert_eq!(
             TokenType::IdToken.ensure_supported(),
             Err(TokenExchangeError::UnsupportedTokenType)
         );
         assert_eq!(
             TokenType::Jwt.ensure_supported(),
+            Err(TokenExchangeError::UnsupportedTokenType)
+        );
+    }
+
+    #[test]
+    fn ensure_requested_supported_accepts_access_and_refresh_tokens() {
+        assert_eq!(
+            TokenType::AccessToken.ensure_requested_supported(),
+            Ok(TokenType::AccessToken)
+        );
+        assert_eq!(
+            TokenType::RefreshToken.ensure_requested_supported(),
+            Ok(TokenType::RefreshToken)
+        );
+        assert_eq!(
+            TokenType::IdToken.ensure_requested_supported(),
+            Err(TokenExchangeError::UnsupportedTokenType)
+        );
+        assert_eq!(
+            TokenType::Jwt.ensure_requested_supported(),
             Err(TokenExchangeError::UnsupportedTokenType)
         );
     }
