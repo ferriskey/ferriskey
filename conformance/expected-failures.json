@@ -1,32 +1,5 @@
 [
   {
-    "test-name": "oidcc-response-type-missing",
-    "variant": "*",
-    "configuration-filename": "*",
-    "current-block": "Verify authorization endpoint response",
-    "condition": "EnsureErrorFromAuthorizationEndpointResponse",
-    "expected-result": "failure",
-    "comment": "https://github.com/ferriskey/ferriskey/issues/2299"
-  },
-  {
-    "test-name": "oidcc-response-type-missing",
-    "variant": "*",
-    "configuration-filename": "*",
-    "current-block": "Verify authorization endpoint response",
-    "condition": "RejectAuthCodeInAuthorizationEndpointResponse",
-    "expected-result": "failure",
-    "comment": "https://github.com/ferriskey/ferriskey/issues/2299"
-  },
-  {
-    "test-name": "oidcc-response-type-missing",
-    "variant": "*",
-    "configuration-filename": "*",
-    "current-block": "Verify authorization endpoint response",
-    "condition": "CheckErrorFromAuthorizationEndpointErrorInvalidRequestOrUnsupportedResponseType",
-    "expected-result": "failure",
-    "comment": "https://github.com/ferriskey/ferriskey/issues/2299"
-  },
-  {
     "test-name": "oidcc-scope-address",
     "variant": "*",
     "configuration-filename": "*",
@@ -70,15 +43,6 @@
     "condition": "EnsureIdTokenDoesNotContainNonRequestedClaims",
     "expected-result": "warning",
     "comment": "https://github.com/ferriskey/ferriskey/issues/2302"
-  },
-  {
-    "test-name": "oidcc-response-type-missing",
-    "variant": "*",
-    "configuration-filename": "*",
-    "current-block": "Verify authorization endpoint response",
-    "condition": "CheckForUnexpectedParametersInErrorResponseFromAuthorizationEndpoint",
-    "expected-result": "warning",
-    "comment": "https://github.com/ferriskey/ferriskey/issues/2299"
   },
   {
     "test-name": "oidcc-userinfo-post-body",

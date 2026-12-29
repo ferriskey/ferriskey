@@ -592,6 +592,15 @@ pub async fn auth_handler(
         ));
     };
 
+    if params.response_type.is_empty() {
+        return Ok(authorization_error_response(
+            &params.redirect_uri,
+            "invalid_request",
+            params.state.as_deref(),
+            &issuer,
+        ));
+    }
+
     let is_secure = base_url.starts_with("https://");
     let flow_base_url = root_scoped_base_url(&base_url, &state.args.server.root_path);
 

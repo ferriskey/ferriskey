@@ -613,6 +613,49 @@ mod tests {
 
     #[test]
     #[ignore = "requires PostgreSQL"]
+    fn a_missing_response_type_is_reported_to_the_registered_redirect_uri() {
+        rt().block_on(async {
+            let app = app();
+            let client = app.client(ClientSpec::public()).await;
+            let server = app.server();
+            for (response_type, redirect_uri) in [
+                (None, CALLBACK),
+                (Some(""), CALLBACK),
+                (None, "https://unregistered.test/callback"),
+            ] {
+                let mut request = server
+                    .get(&app.oidc("auth"))
+                    .add_query_param("client_id", &client.client_id)
+                    .add_query_param("redirect_uri", redirect_uri)
+                    .add_query_param("scope", "openid")
+                    .add_query_param("state", "s1");
+                if let Some(response_type) = response_type {
+                    request = request.add_query_param("response_type", response_type);
+                }
+                let response = request.await;
+
+                assert_eq!(response.status_code(), 302, "{}", response.text());
+                assert!(response.maybe_cookie("FERRISKEY_SESSION").is_none());
+                let location = response.header("location");
+                let location = location.to_str().expect("location header");
+                if redirect_uri != CALLBACK {
+                    assert!(!location.starts_with(redirect_uri), "{location}");
+                    assert!(location.contains("login_error="), "{location}");
+                    continue;
+                }
+                assert!(location.starts_with(CALLBACK), "{location}");
+                assert_eq!(
+                    query_param(location, "error").as_deref(),
+                    Some("invalid_request"),
+                    "{response_type:?}: {location}"
+                );
+                assert_eq!(query_param(location, "state").as_deref(), Some("s1"));
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
     fn discovery_lists_the_prompt_values_the_authorize_endpoint_honours() {
         rt().block_on(async {
             let app = app();
