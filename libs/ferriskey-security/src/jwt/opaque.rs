@@ -163,7 +163,9 @@ mod tests {
             "{text}"
         );
 
-        let parsed = OpaqueRefreshToken::try_from(text).expect("exchanged token parses");
+        let parsed = text
+            .parse::<OpaqueRefreshToken>()
+            .expect("exchanged token parses");
         assert_eq!(parsed, token);
         assert!(parsed.is_exchanged());
         assert_eq!(

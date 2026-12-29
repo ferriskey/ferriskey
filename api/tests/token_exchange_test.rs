@@ -2432,7 +2432,8 @@ mod tests {
 
                 // Mismatch A: fkr_ token pointing to an exchanged row -> invalid_grant.
                 let fake_ordinary = OpaqueRefreshToken::generate();
-                let rt2_hash = OpaqueRefreshToken::try_from(rt2.as_str())
+                let rt2_hash = rt2
+                    .parse::<OpaqueRefreshToken>()
                     .expect("parse rt2")
                     .hash();
                 sqlx::query("UPDATE refresh_tokens SET token_hash = $1 WHERE token_hash = $2")
@@ -2447,7 +2448,8 @@ mod tests {
 
                 // Mismatch B: fkrx_ token pointing to an ordinary row -> invalid_grant.
                 let fake_exchanged = OpaqueRefreshToken::generate_exchanged();
-                let ordinary_hash = OpaqueRefreshToken::try_from(ordinary_rt.as_str())
+                let ordinary_hash = ordinary_rt
+                    .parse::<OpaqueRefreshToken>()
                     .expect("parse ordinary")
                     .hash();
                 sqlx::query("UPDATE refresh_tokens SET token_hash = $1 WHERE token_hash = $2")

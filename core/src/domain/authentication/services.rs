@@ -11017,7 +11017,10 @@ mod refresh_plan_tests {
             RefreshPlan::new_exchanged(RefreshTokenFormat::Opaque, 3600).expect("opaque plan");
         let opaque = opaque_plan.opaque_token().expect("opaque token");
         assert!(opaque.token.starts_with("fkrx_"), "{}", opaque.token);
-        let parsed = OpaqueRefreshToken::try_from(opaque.token.as_str()).expect("well formed");
+        let parsed = opaque
+            .token
+            .parse::<OpaqueRefreshToken>()
+            .expect("well formed");
         assert!(parsed.is_exchanged());
         assert_eq!(opaque_plan.hash(), Some(parsed.hash()));
 

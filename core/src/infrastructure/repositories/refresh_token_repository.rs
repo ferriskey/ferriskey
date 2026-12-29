@@ -1157,11 +1157,14 @@ mod tests {
         let seeded = seed().await;
         let consume = |token: OpaqueRefreshToken| {
             let repository = &seeded.repository;
+            let realm_id = seeded.realm_id;
             async move {
                 repository
                     .consume_and_rotate(
                         token.hash(),
                         "web",
+                        realm_id,
+                        token.is_exchanged(),
                         successor(),
                         RefreshBinding::Required(Some(THUMBPRINT.to_string())),
                     )
