@@ -86,7 +86,7 @@ fn algorithm_of(key: &jwt_keys::Model) -> Result<SigningAlgorithm, JwtError> {
             kid = %key.id,
             realm_id = %key.realm_id,
             algorithm = %key.algorithm,
-            "a signing key has an algorithm this version does not know"
+            "skipped a signing key whose algorithm this version does not know"
         );
     })
 }
@@ -308,8 +308,11 @@ impl PostgresKeyStoreRepository {
             .ok_or(JwtError::RealmKeyNotFound)
     }
 
-    async fn key_pair_of(&self, key: jwt_keys::Model) -> Result<JwtKeyPair, JwtError> {
-        let algorithm = algorithm_of(&key)?;
+    async fn key_pair_of(
+        &self,
+        key: jwt_keys::Model,
+        algorithm: SigningAlgorithm,
+    ) -> Result<JwtKeyPair, JwtError> {
         if let Some(known) = self
             .known_key(key.realm_id, key.id)
             .filter(|known| known.algorithm == algorithm)
@@ -352,8 +355,11 @@ impl PostgresKeyStoreRepository {
         let mut active = Vec::with_capacity(rows.len());
         let mut passive = Vec::new();
         for row in rows {
+            let Ok(algorithm) = algorithm_of(&row) else {
+                continue;
+            };
             let retire_at = row.retire_at.map(utc);
-            let key = self.key_pair_of(row).await?;
+            let key = self.key_pair_of(row, algorithm).await?;
             match retire_at {
                 None => active.push(key),
                 Some(retire_at) => passive.push(PassiveKey { key, retire_at }),
@@ -427,7 +433,10 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
             .await
             .map_err(storage_error)?;
 
-        keys.iter().map(|key| signing_key_of(key, now)).collect()
+        Ok(keys
+            .iter()
+            .filter_map(|key| signing_key_of(key, now).ok())
+            .collect())
     }
 
     async fn rotate_key(
@@ -491,6 +500,7 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
             return signing_key_of(&key, now).map(Some);
         }
 
+        let algorithm = algorithm_of(&key)?;
         let revoked = jwt_keys::Entity::update(jwt_keys::ActiveModel {
             id: Set(key.id),
             revoked_at: Set(Some(now.naive_utc())),
@@ -500,16 +510,11 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
         .await
         .map_err(storage_error)?;
 
-        if key.rotated_at.is_none() {
-            jwt_keys::Entity::insert(self.new_key(
-                realm_id,
-                algorithm_of(&key)?,
-                &realm.name,
-                now,
-            )?)
-            .exec_without_returning(&transaction)
-            .await
-            .map_err(storage_error)?;
+        if key.rotated_at.is_none() && algorithm == SigningAlgorithm::Rs256 {
+            jwt_keys::Entity::insert(self.new_key(realm_id, algorithm, &realm.name, now)?)
+                .exec_without_returning(&transaction)
+                .await
+                .map_err(storage_error)?;
         }
 
         transaction.commit().await.map_err(storage_error)?;
@@ -1221,29 +1226,40 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-    async fn spec_2098_3_a_key_with_an_unknown_algorithm_does_not_load() {
+    async fn spec_2098_3_a_key_with_an_unknown_algorithm_is_skipped() {
         let fixture = setup().await;
+        let repository = &fixture.repository;
         let realm_id = insert_realm(&fixture.pool, "tenant-unknown").await;
-        fixture
-            .repository
-            .rotate_key(realm_id, SigningAlgorithm::Rs256, DAY)
-            .await
-            .expect("first key");
-        sqlx::query("UPDATE jwt_keys SET algorithm = 'ML-DSA-65' WHERE realm_id = $1")
-            .bind(Uuid::from(realm_id))
+        let mut kids = Vec::new();
+        for _ in 0..3 {
+            let key = repository
+                .rotate_key(realm_id, SigningAlgorithm::Rs256, DAY)
+                .await
+                .expect("rotate");
+            kids.push(key.kid);
+        }
+        let [unknown, passive, active] = kids[..] else {
+            panic!("three keys");
+        };
+        sqlx::query("UPDATE jwt_keys SET algorithm = 'ML-DSA-65' WHERE id = $1")
+            .bind(unknown)
             .execute(&fixture.pool)
             .await
             .expect("rename the algorithm");
 
-        let set = fixture.repository.get_key_set(realm_id).await.err();
-        let listed = fixture.repository.list_keys(realm_id).await.err();
+        let set = repository.get_key_set(realm_id).await.expect("key set");
+        let listed = repository.list_keys(realm_id).await.expect("listed keys");
+        let refused = repository.revoke_key(realm_id, unknown).await.err();
 
-        for error in [set, listed] {
-            assert!(
-                matches!(&error, Some(JwtError::UnsupportedAlgorithm(name)) if name == "ML-DSA-65"),
-                "{error:?}"
-            );
-        }
+        assert_eq!(published(&set), [active, passive]);
+        assert_eq!(
+            listed.iter().map(|key| key.kid).collect::<Vec<_>>(),
+            [active, passive]
+        );
+        assert!(
+            matches!(&refused, Some(JwtError::UnsupportedAlgorithm(name)) if name == "ML-DSA-65"),
+            "{refused:?}"
+        );
     }
 
     #[tokio::test]
@@ -1358,10 +1374,6 @@ mod tests {
             .expect("revoke es256")
             .expect("the key exists");
         let after_revocation = repository.get_key_set(realm_id).await.expect("key set");
-        let replacement = after_revocation
-            .active(SigningAlgorithm::Es256)
-            .expect("a new es256 key");
-
         assert_eq!(
             after_rotation
                 .active(SigningAlgorithm::Es256)
@@ -1369,8 +1381,8 @@ mod tests {
             Some(es256.id)
         );
         assert_eq!(after_rotation.active_rs256().id, rs256.kid);
-        assert_ne!(replacement.id, es256.id);
         assert_eq!(after_revocation.active_rs256().id, rs256.kid);
+        assert!(after_revocation.active(SigningAlgorithm::Es256).is_none());
         assert!(!published(&after_revocation).contains(&es256.id));
     }
 

@@ -3968,7 +3968,7 @@ export type post_Rotate_signing_key = {
 
     }
 /**
- * Withdraws the key from the JWKS and the SAML descriptor at once: every token it signed stops verifying. Revoking the active key installs a new active key first. Revoking a key twice changes nothing.
+ * Withdraws the key from the JWKS and the SAML descriptor at once: every token it signed stops verifying. Revoking the active RS256 key installs a new active key first; the active key of another algorithm is not replaced. Revoking a key twice changes nothing.
  */
 export type post_Revoke_signing_key = {
       method: "POST",
