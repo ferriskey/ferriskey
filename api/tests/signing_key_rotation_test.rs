@@ -322,111 +322,130 @@ async fn advertised(server: &TestServer, app: &TestApp) -> [Value; 2] {
 #[test]
 #[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test signing_key_rotation_test -- --ignored"]
 fn spec_2100_the_realm_algorithm_signs_new_tokens_and_keeps_the_old_ones() {
+    let app = common::cached_app();
+    rt().block_on(the_realm_algorithm_signs_new_tokens(app));
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test signing_key_rotation_test -- --ignored"]
+fn the_realm_algorithm_applies_at_once_without_the_config_cache() {
+    rt().block_on(async {
+        let app = common::master_instance("").await;
+        the_realm_algorithm_signs_new_tokens(&app).await;
+    });
+}
+
+async fn the_realm_algorithm_signs_new_tokens(app: &TestApp) {
     use jsonwebtoken::Algorithm::{ES256, RS256};
     use serde_json::json;
 
-    let app = common::cached_app();
-    rt().block_on(async {
-        let server = app.server();
-        let admin = app.admin_token(&server).await;
-        let user = app.user(&server, PASSWORD).await;
-        let before = user_tokens(&server, app, &user.username).await;
-        assert_eq!(algorithm_of(token_of(&before, "access_token")), RS256);
-        assert_eq!(
-            advertised(&server, app).await,
-            [json!(["RS256"]), json!(["RS256"])]
-        );
+    let server = app.server();
+    let admin = app.admin_token(&server).await;
+    let user = app.user(&server, PASSWORD).await;
+    let before = user_tokens(&server, app, &user.username).await;
+    assert_eq!(algorithm_of(token_of(&before, "access_token")), RS256);
+    assert_eq!(
+        advertised(&server, app).await,
+        [json!(["RS256"]), json!(["RS256"])]
+    );
 
-        for unknown in ["RSA256", "HS256", "es256", ""] {
-            let refused = server
-                .put(&app.path("/settings"))
-                .authorization_bearer(&admin)
-                .json(&json!({ "default_signing_algorithm": unknown }))
-                .await;
-            assert_eq!(
-                refused.status_code(),
-                400,
-                "{unknown:?}: {}",
-                refused.text()
-            );
-        }
-
-        let chosen = server
+    for unknown in ["RSA256", "HS256", "es256", ""] {
+        let refused = server
             .put(&app.path("/settings"))
             .authorization_bearer(&admin)
-            .json(&json!({ "default_signing_algorithm": "ES256" }))
+            .json(&json!({ "default_signing_algorithm": unknown }))
             .await;
-        assert!(chosen.status_code().is_success(), "{}", chosen.text());
-
-        let listed: Value = listed_keys(&server, app, &admin).await.json();
-        active_kid(&listed, "ES256");
-        active_kid(&listed, "RS256");
         assert_eq!(
-            advertised(&server, app).await,
-            [json!(["RS256", "ES256"]), json!(["RS256", "ES256"])]
+            refused.status_code(),
+            400,
+            "{unknown:?}: {}",
+            refused.text()
         );
-        let after = user_tokens(&server, app, &user.username).await;
-        for name in ["access_token", "refresh_token", "id_token"] {
-            assert_eq!(algorithm_of(token_of(&after, name)), ES256, "{name}");
-        }
+    }
 
-        for tokens in [&before, &after] {
-            let profile = server
-                .get(&app.path("/users/me"))
-                .authorization_bearer(token_of(tokens, "access_token"))
-                .await;
-            assert_eq!(profile.status_code(), 200, "{}", profile.text());
-            let refreshed = common::refresh(
-                &server,
-                app,
-                common::ADMIN_CLIENT_ID,
-                None,
-                token_of(tokens, "refresh_token"),
-            )
+    let chosen = server
+        .put(&app.path("/settings"))
+        .authorization_bearer(&admin)
+        .json(&json!({ "default_signing_algorithm": "ES256" }))
+        .await;
+    assert!(chosen.status_code().is_success(), "{}", chosen.text());
+
+    let listed: Value = listed_keys(&server, app, &admin).await.json();
+    active_kid(&listed, "ES256");
+    active_kid(&listed, "RS256");
+    assert_eq!(
+        advertised(&server, app).await,
+        [json!(["RS256", "ES256"]), json!(["RS256", "ES256"])]
+    );
+    let after = user_tokens(&server, app, &user.username).await;
+    for name in ["access_token", "refresh_token", "id_token"] {
+        assert_eq!(algorithm_of(token_of(&after, name)), ES256, "{name}");
+    }
+
+    for tokens in [&before, &after] {
+        let profile = server
+            .get(&app.path("/users/me"))
+            .authorization_bearer(token_of(tokens, "access_token"))
             .await;
-            assert_eq!(refreshed.status_code(), 200, "{}", refreshed.text());
-            let refreshed: Value = refreshed.json();
-            assert_eq!(algorithm_of(token_of(&refreshed, "access_token")), ES256);
-        }
+        assert_eq!(profile.status_code(), 200, "{}", profile.text());
+        let refreshed = common::refresh(
+            &server,
+            app,
+            common::ADMIN_CLIENT_ID,
+            None,
+            token_of(tokens, "refresh_token"),
+        )
+        .await;
+        assert_eq!(refreshed.status_code(), 200, "{}", refreshed.text());
+        let refreshed: Value = refreshed.json();
+        assert_eq!(algorithm_of(token_of(&refreshed, "access_token")), ES256);
+    }
 
-        let keys: Value = listed_keys(&server, app, &admin).await.json();
-        let rotate = async |query: &str| {
-            let rotated = server
-                .post(&app.path(&format!("/keys/rotate{query}")))
-                .authorization_bearer(&admin)
-                .await;
-            assert_eq!(rotated.status_code(), 201, "{}", rotated.text());
-            let rotated: Value = rotated.json();
-            let all: Value = listed_keys(&server, app, &admin).await.json();
-            (rotated["data"]["algorithm"].clone(), all)
-        };
-
-        let (algorithm, default_rotated) = rotate("").await;
-        assert_eq!(algorithm, "ES256");
-        assert_ne!(
-            active_kid(&default_rotated, "ES256"),
-            active_kid(&keys, "ES256")
-        );
-        assert_eq!(
-            active_kid(&default_rotated, "RS256"),
-            active_kid(&keys, "RS256")
-        );
-
-        let (algorithm, rs256_rotated) = rotate("?algorithm=RS256").await;
-        assert_eq!(algorithm, "RS256");
-        assert_ne!(
-            active_kid(&rs256_rotated, "RS256"),
-            active_kid(&keys, "RS256")
-        );
-        assert_eq!(
-            active_kid(&rs256_rotated, "ES256"),
-            active_kid(&default_rotated, "ES256")
-        );
-
-        let unknown = server
-            .post(&app.path("/keys/rotate?algorithm=RSA256"))
+    let keys: Value = listed_keys(&server, app, &admin).await.json();
+    let rotate = async |query: &str| {
+        let rotated = server
+            .post(&app.path(&format!("/keys/rotate{query}")))
             .authorization_bearer(&admin)
             .await;
-        assert_eq!(unknown.status_code(), 400, "{}", unknown.text());
-    });
+        assert_eq!(rotated.status_code(), 201, "{}", rotated.text());
+        let rotated: Value = rotated.json();
+        let all: Value = listed_keys(&server, app, &admin).await.json();
+        (rotated["data"]["algorithm"].clone(), all)
+    };
+
+    let (algorithm, default_rotated) = rotate("").await;
+    assert_eq!(algorithm, "ES256");
+    assert_ne!(
+        active_kid(&default_rotated, "ES256"),
+        active_kid(&keys, "ES256")
+    );
+    assert_eq!(
+        active_kid(&default_rotated, "RS256"),
+        active_kid(&keys, "RS256")
+    );
+    let signed = user_tokens(&server, app, &user.username).await;
+    for name in ["access_token", "refresh_token", "id_token"] {
+        assert_eq!(
+            kid_of(token_of(&signed, name)),
+            active_kid(&default_rotated, "ES256"),
+            "{name}"
+        );
+    }
+
+    let (algorithm, rs256_rotated) = rotate("?algorithm=RS256").await;
+    assert_eq!(algorithm, "RS256");
+    assert_ne!(
+        active_kid(&rs256_rotated, "RS256"),
+        active_kid(&keys, "RS256")
+    );
+    assert_eq!(
+        active_kid(&rs256_rotated, "ES256"),
+        active_kid(&default_rotated, "ES256")
+    );
+
+    let unknown = server
+        .post(&app.path("/keys/rotate?algorithm=RSA256"))
+        .authorization_bearer(&admin)
+        .await;
+    assert_eq!(unknown.status_code(), 400, "{}", unknown.text());
 }

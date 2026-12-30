@@ -277,8 +277,8 @@ pub trait SigningKeyRepository: Send + Sync {
         grace: chrono::Duration,
     ) -> impl Future<Output = Result<SigningKey, SecurityError>> + Send;
 
-    /// Withdraws `kid` at once. Revoking the active RS256 key installs a new
-    /// one; the active key of another algorithm is not replaced.
+    /// Withdraws `kid` at once. An active key is replaced by a new one when its
+    /// algorithm is RS256 or the one the realm signs with.
     /// `None` when the realm has no such key.
     fn revoke_key(
         &self,

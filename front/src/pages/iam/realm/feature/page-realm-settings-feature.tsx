@@ -188,14 +188,13 @@ export default function PageRealmSettingsFeature() {
 
   const settings = realmData?.settings
 
-  const pristineGeneral = {
-    displayName: realmData?.display_name ?? '',
-    signingAlgorithm: signingAlgorithmOf(settings?.default_signing_algorithm),
+  const pristineName = { displayName: realmData?.display_name ?? '' }
+  const name = useDraft(`${realmData?.id ?? ''}:${pristineName.displayName}`, pristineName)
+
+  const pristineSigning = {
+    algorithm: signingAlgorithmOf(settings?.default_signing_algorithm),
   }
-  const general = useDraft(
-    `${realmData?.id ?? ''}:${realmData?.updated_at ?? ''}:${pristineGeneral.signingAlgorithm}`,
-    pristineGeneral
-  )
+  const signing = useDraft(`${realmData?.id ?? ''}:${pristineSigning.algorithm}`, pristineSigning)
 
   const pristineLogin: LoginDraft = loginSettings
     ? {
@@ -293,7 +292,7 @@ export default function PageRealmSettingsFeature() {
 
   const generalParsed = updateRealmValidator.safeParse({
     name: realmData?.name ?? '',
-    display_name: general.value.displayName,
+    display_name: name.value.displayName,
   })
   const displayNameError = generalParsed.success
     ? undefined
@@ -317,8 +316,8 @@ export default function PageRealmSettingsFeature() {
     invalidEntries(mcp.value.cimdAllowedHosts, isValidCimdHost).length === 0 &&
     invalidEntries(mcp.value.allowedResources, isValidResource).length === 0
 
-  const displayNameDirty = general.value.displayName !== pristineGeneral.displayName
-  const algorithmDirty = general.value.signingAlgorithm !== pristineGeneral.signingAlgorithm
+  const displayNameDirty = name.value.displayName.trim() !== pristineName.displayName.trim()
+  const algorithmDirty = signing.value.algorithm !== pristineSigning.algorithm
   const generalDirty = displayNameDirty || algorithmDirty
   const loginDirty =
     login.value.userRegistration !== pristineLogin.userRegistration ||
@@ -367,7 +366,8 @@ export default function PageRealmSettingsFeature() {
   const canSave = !displayNameError && !loginAliasesError && mcpValid && policyParsed.success
 
   const discard = () => {
-    general.reset()
+    name.reset()
+    signing.reset()
     login.reset()
     tokensDraft.reset()
     rules.reset()
@@ -379,7 +379,7 @@ export default function PageRealmSettingsFeature() {
     if (!realm_name || !canSave) return
 
     if (displayNameDirty && realmData) {
-      const displayName = general.value.displayName.trim()
+      const displayName = name.value.displayName.trim()
       updateRealm(
         {
           path: { name: realm_name },
@@ -411,7 +411,7 @@ export default function PageRealmSettingsFeature() {
         path: { name: realm_name },
         body: {
           ...(algorithmDirty
-            ? { default_signing_algorithm: general.value.signingAlgorithm }
+            ? { default_signing_algorithm: signing.value.algorithm }
             : {}),
           ...(loginDirty
             ? {
@@ -563,9 +563,9 @@ export default function PageRealmSettingsFeature() {
       isLoading={realmLoading}
       tab={tab}
       tabs={tabs}
-      displayName={general.value.displayName}
+      displayName={name.value.displayName}
       displayNameError={displayNameError}
-      signingAlgorithm={general.value.signingAlgorithm}
+      signingAlgorithm={signing.value.algorithm}
       isMaster={realm_name === 'master'}
       login={login.value}
       loginAliasesError={loginAliasesError}
@@ -586,7 +586,7 @@ export default function PageRealmSettingsFeature() {
       whitelistedRoleIds={whitelistedRoleIds}
       signingKeys={{
         keys: signingKeysData?.data ?? [],
-        realmAlgorithm: pristineGeneral.signingAlgorithm,
+        realmAlgorithm: pristineSigning.algorithm,
         isLoading: signingKeysLoading,
         isError: signingKeysError,
         isRotating: rotatingSigningKey,
@@ -612,8 +612,8 @@ export default function PageRealmSettingsFeature() {
       }}
       dirtyCount={dirtyCount}
       canSave={canSave}
-      onDisplayNameChange={(v) => general.patch({ displayName: v })}
-      onSigningAlgorithmChange={(v) => general.patch({ signingAlgorithm: v })}
+      onDisplayNameChange={(v) => name.patch({ displayName: v })}
+      onSigningAlgorithmChange={(v) => signing.patch({ algorithm: v })}
       onLoginChange={login.patch}
       onTokensChange={tokensDraft.patch}
       onMcpChange={mcp.patch}

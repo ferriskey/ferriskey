@@ -25,7 +25,7 @@ import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import { formatTimestamp } from '@/utils/format-date'
 import { REALM_NAMESPACE } from '../realm-namespace'
-import { SIGNING_ALGORITHMS, type SigningAlgorithm } from '../signing-algorithms'
+import { SAML_ALGORITHM, SIGNING_ALGORITHMS, type SigningAlgorithm } from '../signing-algorithms'
 
 type SigningKey = Schemas.SigningKey
 type SigningKeyStatus = Schemas.SigningKeyStatus
@@ -103,7 +103,9 @@ export default function RealmSigningKeysTab({
   const dash = t('keys.table.none')
 
   const openRotate = () => {
-    setRotateAlgorithm(realmAlgorithm)
+    setRotateAlgorithm(
+      activeAlgorithms.includes(realmAlgorithm) ? realmAlgorithm : activeAlgorithms[0]
+    )
     setRotateOpen(true)
   }
 
@@ -297,9 +299,11 @@ export default function RealmSigningKeysTab({
         resourceName={revokeTarget ? shortKid(revokeTarget.kid) : ''}
         title={t('keys.revoke.confirm_title')}
         description={
-          revokeTarget?.status === 'active'
-            ? t('keys.revoke.confirm_description_active')
-            : t('keys.revoke.confirm_description_passive')
+          revokeTarget?.status !== 'active'
+            ? t('keys.revoke.confirm_description_passive')
+            : [SAML_ALGORITHM, realmAlgorithm].includes(revokeTarget.algorithm)
+              ? t('keys.revoke.confirm_description_active')
+              : t('keys.revoke.confirm_description_unused')
         }
         consequences={[t('keys.revoke.consequence_tokens'), t('keys.revoke.consequence_irreversible')]}
         confirmLabel={t('keys.revoke.confirm_action')}

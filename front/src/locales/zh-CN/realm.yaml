@@ -274,6 +274,7 @@ keys:
     button: 撤销
     confirm_title: 撤销此签名密钥？
     confirm_description_active: 此密钥处于活跃状态。撤销后将安装相同算法的新活跃密钥，被撤销密钥签发的令牌会立即失效。
+    confirm_description_unused: 此密钥处于活跃状态，但该域已不再使用其算法签名。撤销后不会安装新密钥，由它签发的令牌会立即失效。
     confirm_description_passive: 此密钥签发的令牌会立即失效，即使它仍在被发布。
     consequence_tokens: 此密钥签发的所有令牌将立即被拒绝。
     consequence_irreversible: 已撤销的密钥无法恢复。

@@ -271,6 +271,7 @@ keys:
     button: Révoquer
     confirm_title: Révoquer cette clé de signature ?
     confirm_description_active: Cette clé est active. La révoquer installe une nouvelle clé active du même algorithme, et les jetons signés par la clé révoquée cessent de fonctionner immédiatement.
+    confirm_description_unused: Cette clé est active, mais le realm ne signe plus avec son algorithme. La révoquer n'installe pas de nouvelle clé, et les jetons qu'elle a signés cessent de fonctionner immédiatement.
     confirm_description_passive: Les jetons signés par cette clé cessent de fonctionner immédiatement, même si elle était encore publiée.
     consequence_tokens: Chaque jeton signé par cette clé est rejeté immédiatement.
     consequence_irreversible: Une clé révoquée ne peut pas être restaurée.

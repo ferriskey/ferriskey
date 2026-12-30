@@ -262,6 +262,7 @@ keys:
     button: Revoke
     confirm_title: Revoke this signing key?
     confirm_description_active: This key is active. Revoking it installs a new active key of the same algorithm, and the tokens signed by the revoked one stop working immediately.
+    confirm_description_unused: This key is active, but the realm no longer signs with its algorithm. Revoking it does not install a new key, and the tokens it signed stop working immediately.
     confirm_description_passive: Tokens signed by this key stop working immediately, even though it was still published.
     consequence_tokens: Every token signed by this key is rejected at once.
     consequence_irreversible: A revoked key cannot be restored.

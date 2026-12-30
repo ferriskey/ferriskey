@@ -100,7 +100,7 @@ pub async fn rotate_signing_key(
     path = "/{realm_name}/keys/{kid}/revoke",
     tag = "realm",
     summary = "Revoke a signing key of a realm",
-    description = "Withdraws the key from the JWKS and the SAML descriptor at once: every token it signed stops verifying. Revoking the active RS256 key installs a new active key first; the active key of another algorithm is not replaced. Revoking a key twice changes nothing.",
+    description = "Withdraws the key from the JWKS and the SAML descriptor at once: every token it signed stops verifying. Revoking an active key installs a new one first when its algorithm is RS256 or the one the realm signs with; the active key of another algorithm is not replaced. Revoking a key twice changes nothing.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
         ("kid" = Uuid, Path, description = "Key id, as published in the JWKS"),
