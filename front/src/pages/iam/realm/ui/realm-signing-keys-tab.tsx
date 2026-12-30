@@ -94,24 +94,25 @@ export default function RealmSigningKeysTab({
   const [rotateOpen, setRotateOpen] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<SigningKey | null>(null)
 
-  const [rotateAlgorithm, setRotateAlgorithm] = useState(realmAlgorithm)
+  const [chosenAlgorithm, setChosenAlgorithm] = useState(realmAlgorithm)
 
   const activeAlgorithms = SIGNING_ALGORITHMS.filter((algorithm) =>
     keys.some((key) => key.algorithm === algorithm && key.status === 'active')
+  )
+  const rotateAlgorithm = [chosenAlgorithm, realmAlgorithm, ...activeAlgorithms].find((algorithm) =>
+    activeAlgorithms.includes(algorithm)
   )
 
   const dash = t('keys.table.none')
 
   const openRotate = () => {
-    setRotateAlgorithm(
-      activeAlgorithms.includes(realmAlgorithm) ? realmAlgorithm : activeAlgorithms[0]
-    )
+    setChosenAlgorithm(realmAlgorithm)
     setRotateOpen(true)
   }
 
   const confirmRotate = () => {
     setRotateOpen(false)
-    onRotate(rotateAlgorithm)
+    if (rotateAlgorithm) onRotate(rotateAlgorithm)
   }
 
   const confirmRevoke = () => {
@@ -266,7 +267,7 @@ export default function RealmSigningKeysTab({
             <Label htmlFor='rotate-algorithm'>{t('keys.table.algorithm')}</Label>
             <Select
               value={rotateAlgorithm}
-              onValueChange={(v) => setRotateAlgorithm(v as SigningAlgorithm)}
+              onValueChange={(v) => setChosenAlgorithm(v as SigningAlgorithm)}
             >
               <SelectTrigger id='rotate-algorithm' className='w-full'>
                 <SelectValue />
@@ -284,7 +285,7 @@ export default function RealmSigningKeysTab({
             <AlertDialogCancel className='outline-none cursor-pointer'>
               {t('keys.dialog.cancel')}
             </AlertDialogCancel>
-            <Button size='sm' onClick={confirmRotate}>
+            <Button size='sm' disabled={!rotateAlgorithm} onClick={confirmRotate}>
               {t('keys.rotate.confirm_action')}
             </Button>
           </AlertDialogFooter>
