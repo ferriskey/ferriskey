@@ -309,11 +309,14 @@ impl PostgresKeyStoreRepository {
     }
 
     async fn key_pair_of(&self, key: jwt_keys::Model) -> Result<JwtKeyPair, JwtError> {
-        if let Some(known) = self.known_key(key.realm_id, key.id) {
+        let algorithm = algorithm_of(&key)?;
+        if let Some(known) = self
+            .known_key(key.realm_id, key.id)
+            .filter(|known| known.algorithm == algorithm)
+        {
             return Ok(known);
         }
 
-        let algorithm = algorithm_of(&key)?;
         let key = if key.certificate.is_some() || algorithm != SigningAlgorithm::Rs256 {
             key
         } else {
@@ -1241,6 +1244,38 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_known_key_whose_algorithm_changed_is_read_again() {
+        let fixture = setup().await;
+        let repository = &fixture.repository;
+        let realm_id = insert_realm(&fixture.pool, "tenant-reimported").await;
+        let imported = repository
+            .rotate_key(realm_id, SigningAlgorithm::Rs256, DAY)
+            .await
+            .expect("first key");
+        repository
+            .rotate_key(realm_id, SigningAlgorithm::Rs256, DAY)
+            .await
+            .expect("second key");
+        repository.get_key_set(realm_id).await.expect("key set");
+
+        sqlx::query("UPDATE jwt_keys SET algorithm = 'PS256' WHERE id = $1")
+            .bind(imported.kid)
+            .execute(&fixture.pool)
+            .await
+            .expect("change the algorithm");
+        repository.key_set_changed(realm_id.into()).await;
+
+        let set = repository.get_key_set(realm_id).await.expect("key set");
+        assert_eq!(
+            set.all()
+                .find(|key| key.id == imported.kid)
+                .map(|key| key.algorithm),
+            Some(SigningAlgorithm::Ps256)
+        );
     }
 
     #[tokio::test]
