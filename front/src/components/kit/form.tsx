@@ -39,7 +39,7 @@ export function FieldRow({
   return (
     <div
       className={cn(
-        'grid gap-x-8 gap-y-2 py-3 md:items-center md:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]',
+        'grid min-h-[52px] gap-x-6 gap-y-2 py-[9px] md:items-center md:grid-cols-[minmax(0,17rem)_minmax(0,1fr)]',
         className
       )}
     >

@@ -286,6 +286,7 @@ export default function PagePortalLayouts({
         />
 
         <Section
+          contained={false}
           title={t('layouts.section.title')}
           description={t('layouts.section.description')}
           action={<ImportButton label={t('actions.import')} onImport={onImport} />}
