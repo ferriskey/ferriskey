@@ -39,7 +39,10 @@ export default function PageMagicLinkRequest({
   const { t } = useTranslation(AUTH_NAMESPACE)
 
   return (
-    <AuthShell title={sent ? t('magic_link.sent.title') : t('magic_link.form.title')}>
+    <AuthShell
+      title={sent ? t('magic_link.sent.title') : t('magic_link.form.title')}
+      description={sent ? undefined : t('magic_link.form.description')}
+    >
       <div className='flex flex-col gap-7'>
         {sent ? (
           <div className='flex flex-col items-center gap-4 py-4'>
@@ -56,9 +59,6 @@ export default function PageMagicLinkRequest({
         ) : (
           <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
             <div className='flex flex-col gap-7'>
-              <p className='text-sm text-muted-foreground'>
-                {t('magic_link.form.description')}
-              </p>
               <div className='grid gap-3'>
                 <FormField
                   control={form.control}
@@ -77,7 +77,7 @@ export default function PageMagicLinkRequest({
                   )}
                 />
               </div>
-              <Button type='submit' className='w-full rounded-lg py-5 text-sm' disabled={isPending}>
+              <Button type='submit' className='h-12 w-full text-[15px]' disabled={isPending}>
                 {isPending
                   ? t('magic_link.form.submitting')
                   : t('magic_link.form.submit')}
@@ -86,10 +86,10 @@ export default function PageMagicLinkRequest({
           </form>
         )}
 
-        <div className='text-center text-xs text-muted-foreground md:text-sm'>
+        <div className='text-center text-sm text-muted-foreground'>
           <Link
             to={withAuthFlow(`/realms/${realm_name}/authentication/login`, search)}
-            className='inline-flex items-center gap-1 font-semibold text-foreground underline underline-offset-4'
+            className='inline-flex items-center gap-1 font-medium text-fk-primary-text underline-offset-4 hover:underline'
           >
             <ArrowLeft className='h-3 w-3' />
             {t('actions.back_to_login')}

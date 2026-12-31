@@ -104,17 +104,17 @@ export default function PageDeviceVerify({
                         autoFocus
                       >
                         <InputOTPGroup>
-                          <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11 uppercase' index={0} />
-                          <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11 uppercase' index={1} />
-                          <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11 uppercase' index={2} />
-                          <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11 uppercase' index={3} />
+                          <InputOTPSlot className='h-12 w-9 bg-fk-surface text-lg font-semibold uppercase sm:w-10' index={0} />
+                          <InputOTPSlot className='h-12 w-9 bg-fk-surface text-lg font-semibold uppercase sm:w-10' index={1} />
+                          <InputOTPSlot className='h-12 w-9 bg-fk-surface text-lg font-semibold uppercase sm:w-10' index={2} />
+                          <InputOTPSlot className='h-12 w-9 bg-fk-surface text-lg font-semibold uppercase sm:w-10' index={3} />
                         </InputOTPGroup>
                         <InputOTPSeparator />
                         <InputOTPGroup>
-                          <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11 uppercase' index={4} />
-                          <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11 uppercase' index={5} />
-                          <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11 uppercase' index={6} />
-                          <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11 uppercase' index={7} />
+                          <InputOTPSlot className='h-12 w-9 bg-fk-surface text-lg font-semibold uppercase sm:w-10' index={4} />
+                          <InputOTPSlot className='h-12 w-9 bg-fk-surface text-lg font-semibold uppercase sm:w-10' index={5} />
+                          <InputOTPSlot className='h-12 w-9 bg-fk-surface text-lg font-semibold uppercase sm:w-10' index={6} />
+                          <InputOTPSlot className='h-12 w-9 bg-fk-surface text-lg font-semibold uppercase sm:w-10' index={7} />
                         </InputOTPGroup>
                       </InputOTP>
                     </FormControl>
@@ -152,7 +152,7 @@ export default function PageDeviceVerify({
               </p>
               {preview.scopes.length > 0 && (
                 <div className='flex flex-col gap-1'>
-                  <p className='text-xs uppercase tracking-wide text-muted-foreground'>
+                  <p className='text-[13px] font-medium text-muted-foreground'>
                     {t('device.consent.grants')}
                   </p>
                   <ul className='flex flex-wrap gap-1'>
@@ -173,7 +173,7 @@ export default function PageDeviceVerify({
           <div className='flex flex-col gap-2'>
             <Button
               type='submit'
-              className='w-full rounded-lg py-5 text-sm'
+              className='h-12 w-full text-[15px]'
               disabled={!form.formState.isValid || isSubmitting}
             >
               {isSubmitting && pendingAction === DEVICE_ACTION.APPROVE ? (
@@ -188,7 +188,7 @@ export default function PageDeviceVerify({
             <Button
               type='button'
               variant='outline'
-              className='w-full rounded-lg py-5 text-sm'
+              className='h-12 w-full text-[15px]'
               disabled={!form.formState.isValid || isSubmitting}
               onClick={form.handleSubmit((values) => onSubmit(values, DEVICE_ACTION.DENY))}
             >
@@ -240,7 +240,7 @@ export function DeviceVerifyResult({
         className={
           'flex h-14 w-14 items-center justify-center rounded-full ' +
           (approved
-            ? 'bg-emerald-500/10 text-emerald-600'
+            ? 'bg-emerald-500/10 text-fk-success'
             : 'bg-destructive/10 text-destructive')
         }
       >
@@ -257,7 +257,7 @@ export function DeviceVerifyResult({
       <Button
         type='button'
         variant='outline'
-        className='w-full rounded-lg py-5 text-sm'
+        className='h-12 w-full text-[15px]'
         onClick={onBackToStart}
       >
         {t('device.retry')}

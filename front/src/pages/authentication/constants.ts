@@ -31,3 +31,6 @@ export const DEVICE_ACTION = {
 } as const
 
 export type DeviceAction = (typeof DEVICE_ACTION)[keyof typeof DEVICE_ACTION]
+
+export const OTP_SLOT_CLASS =
+  'h-[58px] w-full rounded-md border bg-fk-surface text-2xl font-semibold first:rounded-md last:rounded-md'

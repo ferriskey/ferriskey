@@ -28,8 +28,8 @@ export function LoginProviders({ providers }: LoginProvidersProps) {
 
   return (
     <>
-      <div className='relative text-center text-xs after:absolute after:inset-0 after:top-1/2 after:z-0 after:flex after:items-center after:border-t after:border-border'>
-        <span className='relative z-10 bg-card px-2 text-muted-foreground'>
+      <div className='relative text-center text-[13px] after:absolute after:inset-0 after:top-1/2 after:z-0 after:flex after:items-center after:border-t after:border-border'>
+        <span className='relative z-10 bg-fk-canvas px-3 text-muted-foreground'>
           {t('providers.separator')}
         </span>
       </div>
@@ -42,7 +42,7 @@ export function LoginProviders({ providers }: LoginProvidersProps) {
               key={provider.id}
               type='button'
               variant='outline'
-              className='h-10 w-full justify-start gap-2.5 border-input bg-card px-3 text-sm font-medium text-foreground shadow-none hover:bg-muted/40'
+              className='h-12 w-full gap-2.5 text-[15px]'
               onClick={() => {
                 void buildProviderLoginUrl({
                   loginUrl: provider.login_url,
@@ -77,10 +77,9 @@ export function LoginProviders({ providers }: LoginProvidersProps) {
                   </span>
                 )}
               </span>
-              <span className='flex-1 truncate text-left'>
+              <span className='truncate'>
                 {t('providers.continue_with', { name: provider.display_name })}
               </span>
-              <span className='text-xs text-muted-foreground'>→</span>
             </Button>
           )
         })}
