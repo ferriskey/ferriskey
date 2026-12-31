@@ -10,11 +10,13 @@ just = "1.60.0"
 node = "26.15.0"
 pnpm = "10.34.10"
 pre-commit = "4.7.0"
+"pypi:sqlfluff" = "4.6.1"
 python = "3.15.3"
 rust = { version = "1.100.1", components = [
   "rustfmt",
   "clippy",
 ], profile = "minimal" }
+uv = "0.14.0"
 
 [settings]
 disable_backends = ["asdf", "vfox"]

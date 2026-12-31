@@ -73,3 +73,10 @@ repos:
         language: system
         files: ^(mise\.toml|Dockerfile|tools/pnpm/package\.json)$
         pass_filenames: false
+      - id: sqlfluff-lint
+        name: sqlfluff-lint
+        entry: sqlfluff lint --processes 0 --disable-progress-bar
+        language: system
+        types:
+          - sql
+        require_serial: true

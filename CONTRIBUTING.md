@@ -209,6 +209,7 @@ For large changes, open an issue first and discuss the proposal with the maintai
 
 - Rust: `rustfmt` and `clippy`
 - Frontend: TypeScript + Prettier
+- SQL: `sqlfluff`; `sqlfluff fix <file>` reformats a new migration. Never edit a migration that is on `main`: sqlx refuses to run when the checksum of an applied one changes. The migrations written before the linter are listed in [.sqlfluffignore](./.sqlfluffignore)
 - Use meaningful commit messages (see [Conventional Commits](https://www.conventionalcommits.org/))
 
 ---

@@ -1,0 +1,13 @@
+# sqlx stores the checksum of every migration it applies, and refuses to run
+# when an applied file changes, even by a space. The migrations written before
+# sqlfluff, up to 20261222110000, are therefore never reformatted.
+core/migrations/2025*
+core/migrations/20260*
+core/migrations/202610*
+core/migrations/202611*
+core/migrations/2026120*
+core/migrations/2026121*
+core/migrations/2026122[01]*
+core/migrations/202612220*
+core/migrations/2026122210*
+core/migrations/2026122211*
