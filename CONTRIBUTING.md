@@ -182,6 +182,25 @@ For large changes, open an issue first and discuss the proposal with the maintai
 
 ---
 
+## 🛡️ Vulnerability Scans
+
+[Trivy](https://trivy.dev/) fails a run on a high or critical vulnerability that has a fix. Everything else it finds is in the Security tab.
+
+| Workflow | What it scans |
+| --- | --- |
+| [`security.yaml`](.github/workflows/security.yaml) | The lock files on every pull request, and every day with the images of the latest stable release |
+| [`docker.yaml`](.github/workflows/docker.yaml) | The images it builds, before pushing them |
+
+To scan the lock files locally:
+
+```bash
+trivy fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed .
+```
+
+A failed scan is fixed by upgrading the dependency or the base image. A failure of the daily scan with no change of yours means that a new vulnerability was published: a fix on `main` clears it for the images once it is released.
+
+---
+
 <a id="dco"></a>
 
 ## ✍️ Developer Certificate of Origin

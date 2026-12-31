@@ -92,6 +92,33 @@ jobs:
         id: date
         run: echo "today=$(date --utc +%F)" >> "$GITHUB_OUTPUT"
 
+      # Same inputs as the push below, so that one is a cache hit and pushes the
+      # layers scanned here. This export cannot carry attestations.
+      - name: build for the scan
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          platforms: ${{ matrix.runner.platform }}
+          tags: ghcr.io/ferriskey/ferriskey-${{ matrix.target }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: PACKAGES_DATE=${{ steps.date.outputs.today }}
+          cache-from: type=local,src=${{ runner.temp }}/.buildx-cache
+          provenance: false
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+
+      - name: fail on fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: ${{ runner.temp }}/image.tar
+          # Outside the build context: in the workspace, the database would
+          # invalidate the COPY layers, and the push would rebuild them.
+          cache-dir: ${{ runner.temp }}/trivy
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+
       - name: build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
