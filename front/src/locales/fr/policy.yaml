@@ -116,6 +116,7 @@ tabs:
   policies: Règles
   templates: Modèles
   schema: Schéma
+  test: Tester
 
 template:
   source: Modèle
@@ -165,3 +166,24 @@ schema:
     invalid: 'Utilisez des lettres sans accent, des chiffres et _, avec :: entre les parties. FerrisKey est réservé.'
   toast:
     saved: Schéma enregistré
+
+test:
+  title: Tester une demande
+  description: Interroge les règles activées, sans rien modifier.
+  who: Qui
+  who_description: Avec les rôles et les organisations de l'utilisateur. Les groupes et les attributs ne sont pas pris en compte.
+  action: Fait quoi
+  resource: Sur quoi
+  properties: Attributs de la ressource
+  properties_description: Un objet JSON, comme déclaré dans le schéma.
+  context: Contexte
+  context_description: Ce que l'application ajoute à la demande, sous forme d'objet JSON.
+  invalid_json: Ce n'est pas un objet JSON.
+  run: Tester
+  allowed: Autorisé
+  denied: Refusé
+  no_policy: Aucune règle activée n'autorise cette demande.
+  decided_by_one: 'Règle qui décide :'
+  decided_by_many: 'Règles qui décident :'
+  decided_by_other: 'Règles qui décident :'
+  error: La demande n'a pas pu être testée

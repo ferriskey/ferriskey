@@ -100,6 +100,7 @@ nav:
     policies: 访问策略
     templates: 模板
     schema: 架构
+    test: 测试
     settings: 设置
     permissions: 权限
     credentials: 凭据
