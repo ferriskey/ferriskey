@@ -88,10 +88,7 @@ use crate::domain::{
         redirect_uri_matching::redirect_uri_matches_any,
     },
     client_metadata::{ports::ClientMetadataResolver, validation::client_uri_host},
-    common::{
-        RefreshTokenFormat, entities::app_errors::CoreError, generate_random_string,
-        generate_random_token,
-    },
+    common::{RefreshTokenFormat, entities::app_errors::CoreError, generate_random_token},
     credential::{entities::CredentialType, ports::CredentialRepository},
     crypto::HasherRepository,
     email_verification::ports::EmailVerificationService,
@@ -4943,7 +4940,7 @@ where
         scope: &RealmScope,
         client: &Client,
     ) -> Result<AuthenticateOutput, CoreError> {
-        let authorization_code = generate_random_string();
+        let authorization_code = generate_random_token();
         let Finalization {
             binding: sso_session,
             origin,
@@ -5084,7 +5081,7 @@ where
                 })
             }
             None => Ok(AuthenticationResult {
-                code: Some(generate_random_string()),
+                code: Some(generate_random_token()),
                 required_actions: Vec::new(),
                 user_id,
                 token: None,

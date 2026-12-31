@@ -1,14 +1,5 @@
 [
   {
-    "test-name": "oidcc-server",
-    "variant": "*",
-    "configuration-filename": "*",
-    "current-block": "Verify authorization endpoint response",
-    "condition": "EnsureMinimumAuthorizationCodeEntropy",
-    "expected-result": "failure",
-    "comment": "https://github.com/ferriskey/ferriskey/issues/2298"
-  },
-  {
     "test-name": "oidcc-response-type-missing",
     "variant": "*",
     "configuration-filename": "*",

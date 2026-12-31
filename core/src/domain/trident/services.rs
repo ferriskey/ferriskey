@@ -34,7 +34,7 @@ use crate::{
             services::{consent_error_redirect, format_auth_completion},
             value_objects::Identity,
         },
-        common::{entities::app_errors::CoreError, generate_random_string},
+        common::{entities::app_errors::CoreError, generate_random_token},
         credential::{
             entities::{Credential, CredentialData, CredentialType},
             ports::CredentialRepository,
@@ -653,7 +653,7 @@ where
             )
             .await?;
 
-        let authorization_code = generate_random_string();
+        let authorization_code = generate_random_token();
 
         self.auth_session_repository
             .complete_login(
