@@ -65,7 +65,7 @@ Domain code returns `CoreError` or an error of its own; `libs/ferriskey-api-core
 ### Database
 
 - Never edit a migration that is on `main`: sqlx refuses to run when the checksum of an applied one changes, even by a space. Write a new one, with its `.up.sql` and `.down.sql`.
-- Never edit `core/src/entity` by hand. After a migration, regenerate it from an up-to-date database, from `core/`: `sea-orm-cli generate entity -o src/entity --expanded-format`.
+- Never edit `core/src/entity` by hand. After a migration, regenerate it from an up-to-date database, from `core/`: `sea-orm-cli generate entity -o src/entity --expanded-format`. mise does not install `sea-orm-cli`: use `cargo install`, at the version named at the top of the generated files.
 - A new table is either exported with a realm or left out on purpose. Classify it in `core/src/infrastructure/realm_transfer/tables.rs`, or a test fails.
 
 ### Console
@@ -87,4 +87,6 @@ Run what covers your change, and say what you did not run.
 | Console, from `front/` | `pnpm run lint`, `pnpm run build`, `pnpm test` |
 | Texts of the console, from `front/` | `pnpm run i18n:parity` |
 
-The tests that need PostgreSQL are `#[ignore]`: a green `cargo test` has not run them. They read `DATABASE_URL`, and `sh/rust-tests.sh` runs them all, as CI does.
+The tests that need PostgreSQL are `#[ignore]`: a green `cargo test` has not run them. Those of `api` read `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER` and `DATABASE_PASSWORD`, which default to the local stack; those of `core` read `DATABASE_URL`. The `oidc_bdd` suite passes without running anything unless `FERRISKEY_BDD=1` is set.
+
+`sh/rust-tests.sh` runs them all, as CI does, once `DATABASE_URL` and `FERRISKEY_BDD` are set.
