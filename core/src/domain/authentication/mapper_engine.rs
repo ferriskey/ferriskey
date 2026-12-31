@@ -10,12 +10,19 @@ use crate::domain::{
 };
 
 use super::mappers::{
-    audience_mapper::AudienceMapper, full_name_mapper::FullNameMapper,
-    group_membership_mapper::GroupMembershipMapper, hardcoded_claim_mapper::HardcodedClaimMapper,
-    org_detail_mapper::OrgDetailMapper, org_membership_mapper::OrgMembershipMapper,
-    user_attribute_mapper::UserAttributeMapper, user_client_role_mapper::UserClientRoleMapper,
+    audience_mapper::AudienceMapper,
+    full_name_mapper::FullNameMapper,
+    group_membership_mapper::GroupMembershipMapper,
+    hardcoded_claim_mapper::HardcodedClaimMapper,
+    org_detail_mapper::OrgDetailMapper,
+    org_membership_mapper::OrgMembershipMapper,
+    user_attribute_mapper::UserAttributeMapper,
+    user_client_role_mapper::{
+        CLIENT_ID_PLACEHOLDER, UserClientRoleMapper, client_role_claim_path, client_role_filter,
+    },
     user_organization_role_mapper::UserOrganizationRoleMapper,
-    user_property_mapper::UserPropertyMapper, user_realm_role_mapper::UserRealmRoleMapper,
+    user_property_mapper::UserPropertyMapper,
+    user_realm_role_mapper::UserRealmRoleMapper,
 };
 
 /// Organization membership data available to protocol mappers.
@@ -300,7 +307,7 @@ pub fn should_apply_to_token(config: &Value, token_type: TokenType) -> bool {
 enum MapperClaimTarget {
     ClaimPath(String),
     Audience(String),
-    ClientRole(Option<String>),
+    ClientRole(Vec<String>),
     OrgMembership(String),
     OrgRoles(String),
 }
@@ -342,12 +349,8 @@ fn mapper_target(mapper: &ProtocolMapper) -> Option<MapperClaimTarget> {
             (!claim_name.is_empty()).then(|| MapperClaimTarget::ClaimPath(claim_name.to_string()))
         }
         "oidc-usermodel-client-role-mapper" => {
-            let client_id_filter = config
-                .get("client.id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            Some(MapperClaimTarget::ClientRole(client_id_filter))
+            client_role_claim_path(config, client_role_filter(config))
+                .map(MapperClaimTarget::ClientRole)
         }
         "oidc-organization-membership-mapper" => {
             let claim_name = config
@@ -430,8 +433,8 @@ pub fn filter_claims_for_introspection(protocol_mappers: &[ProtocolMapper], clai
                     }
                 }
             }
-            MapperClaimTarget::ClientRole(client_id) => {
-                remove_client_roles(claims, client_id.as_deref());
+            MapperClaimTarget::ClientRole(path) => {
+                remove_client_roles(claims, path);
             }
             MapperClaimTarget::OrgMembership(path) => {
                 let roles_target = MapperClaimTarget::OrgRoles(path.clone());
@@ -457,38 +460,48 @@ pub fn filter_claims_for_introspection(protocol_mappers: &[ProtocolMapper], clai
     }
 }
 
-fn remove_client_roles(claims: &mut JwtClaim, client_id: Option<&str>) {
-    let remove_root = match claims.additional_claims.get_mut("resource_access") {
-        Some(Value::Object(resource_access)) => {
-            match client_id {
-                Some(client_id) => {
-                    let remove_client = match resource_access.get_mut(client_id) {
-                        Some(Value::Object(client_obj)) => {
-                            client_obj.remove("roles");
-                            client_obj.is_empty()
-                        }
-                        _ => false,
-                    };
-                    if remove_client {
-                        resource_access.remove(client_id);
-                    }
-                }
-                None => {
-                    for entry in resource_access.values_mut() {
-                        if let Value::Object(client_obj) = entry {
-                            client_obj.remove("roles");
-                        }
-                    }
-                    resource_access
-                        .retain(|_, v| !matches!(v, Value::Object(obj) if obj.is_empty()));
-                }
-            }
-            resource_access.is_empty()
-        }
-        _ => false,
+/// A segment that still holds `${client_id}` belongs to a mapper that covers every client, so it
+/// matches any client id.
+fn remove_client_roles(claims: &mut JwtClaim, path: &[String]) {
+    let Some((root, rest)) = path.split_first() else {
+        return;
     };
-    if remove_root {
-        claims.additional_claims.remove("resource_access");
+
+    if rest.is_empty() {
+        match root.as_str() {
+            "preferred_username" => claims.preferred_username = None,
+            "email" => claims.email = None,
+            _ => {}
+        }
+    }
+
+    claims
+        .additional_claims
+        .retain(|key, value| !segment_matches(root, key) || !remove_matching(value, rest));
+}
+
+/// Returns whether `value` has to be removed from its parent.
+fn remove_matching(value: &mut Value, path: &[String]) -> bool {
+    let Some((segment, rest)) = path.split_first() else {
+        return true;
+    };
+    let Value::Object(object) = value else {
+        return false;
+    };
+
+    object.retain(|key, child| !segment_matches(segment, key) || !remove_matching(child, rest));
+    object.is_empty()
+}
+
+fn segment_matches(segment: &str, key: &str) -> bool {
+    match (
+        segment.split_once(CLIENT_ID_PLACEHOLDER),
+        segment.rsplit_once(CLIENT_ID_PLACEHOLDER),
+    ) {
+        (Some((prefix, _)), Some((_, suffix))) => key
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.ends_with(suffix)),
+        _ => segment == key,
     }
 }
 
@@ -598,9 +611,17 @@ pub fn set_claim_at_path(claims: &mut HashMap<String, Value>, path: &str, value:
     }
 
     let parts: Vec<&str> = path.split('.').collect();
+    set_claim_at_segments(claims, &parts, value);
+}
+
+/// Same as [`set_claim_at_path`], for a path whose segments may themselves contain dots.
+pub fn set_claim_at_segments(claims: &mut HashMap<String, Value>, parts: &[&str], value: Value) {
+    if parts.is_empty() {
+        return;
+    }
 
     if parts.len() == 1 {
-        claims.insert(path.to_string(), value);
+        claims.insert(parts[0].to_string(), value);
         return;
     }
 
@@ -1476,6 +1497,41 @@ mod tests {
         );
         filter_claims_for_introspection(&mappers, &mut only_roles);
         assert!(!only_roles.additional_claims.contains_key("resource_access"));
+    }
+
+    #[test]
+    fn client_roles_under_a_custom_claim_are_hidden_from_introspection() {
+        for (config, claim, kept) in [
+            (
+                json!({ "client.id": "svc.beta", "claim.name": "groups" }),
+                json!({ "groups": ["write"], "tenant": "acme" }),
+                json!({ "tenant": "acme" }),
+            ),
+            (
+                json!({ "client.id": "svc.beta", "claim.name": "apps.${client_id}.roles" }),
+                json!({ "apps": { "svc.beta": { "roles": ["write"] }, "svc.alpha": { "roles": ["read"] } } }),
+                json!({ "apps": { "svc.alpha": { "roles": ["read"] } } }),
+            ),
+            (
+                json!({ "claim.name": "apps.app-${client_id}.roles" }),
+                json!({ "apps": { "app-svc.beta": { "roles": ["write"] }, "label": { "roles": ["read"] } } }),
+                json!({ "apps": { "label": { "roles": ["read"] } } }),
+            ),
+        ] {
+            let mut config = config;
+            config["introspection.token.claim"] = json!("false");
+            let mappers = vec![mapper_with_config(
+                "oidc-usermodel-client-role-mapper",
+                config.clone(),
+            )];
+            let mut claims = sample_access_claims();
+            claims.additional_claims =
+                serde_json::from_value(claim).expect("the claims are an object");
+
+            filter_claims_for_introspection(&mappers, &mut claims);
+
+            assert_eq!(json!(claims.additional_claims), kept, "{config}");
+        }
     }
 
     #[test]

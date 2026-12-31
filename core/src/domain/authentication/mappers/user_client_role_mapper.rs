@@ -1,23 +1,65 @@
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use crate::domain::common::entities::app_errors::CoreError;
 
-use super::super::mapper_engine::{MapperContext, MapperOutput, TokenType, should_apply_to_token};
+use super::super::mapper_engine::{
+    MapperContext, MapperOutput, TokenType, claim_name_is_acceptable, resolve_claim_name,
+    set_claim_at_segments, should_apply_to_token,
+};
 
-/// Maps client-scoped roles assigned to a user into `resource_access.<client_id>.roles`.
+pub const CLIENT_ID_PLACEHOLDER: &str = "${client_id}";
+const DEFAULT_CLAIM_NAME: &str = "resource_access.${client_id}.roles";
+
+/// The client whose roles are mapped, or `None` when the mapper covers every client.
+pub fn client_role_filter(config: &Value) -> Option<&str> {
+    config
+        .get("client.id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+}
+
+/// Segments of the claim that receives the roles of `client_id`. The placeholder is replaced after
+/// the split, so a client id that contains dots stays in one segment. Without a `client_id`, the
+/// placeholder is left in place.
+pub fn client_role_claim_path(config: &Value, client_id: Option<&str>) -> Option<Vec<String>> {
+    let claim_name = match resolve_claim_name(config, DEFAULT_CLAIM_NAME) {
+        "" => DEFAULT_CLAIM_NAME,
+        name => name,
+    };
+    if !claim_name_is_acceptable(claim_name) {
+        return None;
+    }
+
+    Some(
+        claim_name
+            .split('.')
+            .map(|segment| match client_id {
+                Some(client_id) => segment.replace(CLIENT_ID_PLACEHOLDER, client_id),
+                None => segment.to_string(),
+            })
+            .collect(),
+    )
+}
+
+/// Maps client-scoped roles assigned to a user to a token claim.
 /// Similar to Keycloak's `oidc-usermodel-client-role-mapper`.
 ///
 /// Expected config:
 /// ```json
 /// {
 ///   "client.id": "backend",
+///   "claim.name": "resource_access.${client_id}.roles",
 ///   "access.token.claim": "true",
 ///   "id.token.claim": "false"
 /// }
 /// ```
 ///
-/// When `client.id` is empty or absent, roles from **all** clients are included.
-/// Output shape (always injected under the top-level `resource_access` key):
+/// When `client.id` is empty or absent, roles from **all** clients are included. Clients that end
+/// up in the same claim, because its name has no `${client_id}`, have their roles merged.
+///
+/// `claim.name` defaults to `resource_access.${client_id}.roles`:
 /// ```json
 /// {
 ///   "resource_access": {
@@ -39,38 +81,32 @@ impl UserClientRoleMapper {
             return Ok(MapperOutput::default());
         }
 
-        // Optional filter: only include roles for this specific client.
-        let client_id_filter = config
-            .get("client.id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty());
+        let filter = client_role_filter(config);
+        let clients: BTreeMap<&String, &Vec<String>> = context
+            .client_roles
+            .iter()
+            .filter(|(client_id, _)| filter.is_none_or(|filter| filter == client_id.as_str()))
+            .collect();
 
-        let mut resource_access = serde_json::Map::new();
-
-        for (client_id, roles) in &context.client_roles {
-            if let Some(filter) = client_id_filter
-                && client_id != filter
-            {
-                continue;
+        let mut roles_by_path: BTreeMap<Vec<String>, Vec<&str>> = BTreeMap::new();
+        for (client_id, roles) in clients {
+            let Some(path) = client_role_claim_path(config, Some(client_id)) else {
+                tracing::warn!("A mapper claim name outside the accepted shape was not emitted");
+                return Ok(MapperOutput::default());
+            };
+            let merged = roles_by_path.entry(path).or_default();
+            for role in roles {
+                if !merged.contains(&role.as_str()) {
+                    merged.push(role);
+                }
             }
-
-            let roles_array =
-                Value::Array(roles.iter().map(|r| Value::String(r.clone())).collect());
-
-            let mut client_obj = serde_json::Map::new();
-            client_obj.insert("roles".to_string(), roles_array);
-            resource_access.insert(client_id.clone(), Value::Object(client_obj));
-        }
-
-        if resource_access.is_empty() {
-            return Ok(MapperOutput::default());
         }
 
         let mut output = MapperOutput::default();
-        output.claims.insert(
-            "resource_access".to_string(),
-            Value::Object(resource_access),
-        );
+        for (path, roles) in roles_by_path {
+            let segments: Vec<&str> = path.iter().map(String::as_str).collect();
+            set_claim_at_segments(&mut output.claims, &segments, Value::from(roles));
+        }
 
         Ok(output)
     }
@@ -210,5 +246,71 @@ mod tests {
             .unwrap();
 
         assert!(result.claims.contains_key("resource_access"));
+    }
+
+    fn claims_for(config: Value, context: &MapperContext) -> Value {
+        let result = UserClientRoleMapper
+            .execute(&config, context, TokenType::AccessToken)
+            .unwrap();
+        json!(result.claims)
+    }
+
+    #[test]
+    fn the_roles_go_to_the_configured_claim() {
+        for (claim_name, expected) in [
+            ("groups", json!({ "groups": ["role1", "role2"] })),
+            (
+                "custom.roles",
+                json!({ "custom": { "roles": ["role1", "role2"] } }),
+            ),
+            (
+                "apps.${client_id}",
+                json!({ "apps": { "backend": ["role1", "role2"] } }),
+            ),
+        ] {
+            let config = json!({ "client.id": "backend", "claim.name": claim_name });
+
+            assert_eq!(claims_for(config, &test_context()), expected);
+        }
+    }
+
+    #[test]
+    fn an_empty_claim_name_keeps_the_default_claim() {
+        let config = json!({ "client.id": "backend", "claim.name": "" });
+
+        assert_eq!(
+            claims_for(config, &test_context()),
+            json!({ "resource_access": { "backend": { "roles": ["role1", "role2"] } } })
+        );
+    }
+
+    #[test]
+    fn a_client_id_with_dots_stays_one_key() {
+        let mut context = test_context();
+        context.client_roles = HashMap::from([("svc.beta".to_string(), vec!["write".to_string()])]);
+
+        for config in [
+            json!({}),
+            json!({ "claim.name": "resource_access.${client_id}.roles" }),
+        ] {
+            assert_eq!(
+                claims_for(config, &context),
+                json!({ "resource_access": { "svc.beta": { "roles": ["write"] } } })
+            );
+        }
+    }
+
+    #[test]
+    fn the_roles_of_all_clients_are_merged_in_a_shared_claim() {
+        let mut context = test_context();
+        context.client_roles.insert(
+            "frontend".to_string(),
+            vec!["viewer".to_string(), "role1".to_string()],
+        );
+
+        assert_eq!(
+            claims_for(json!({ "claim.name": "groups" }), &context),
+            json!({ "groups": ["role1", "role2", "viewer"] })
+        );
     }
 }
