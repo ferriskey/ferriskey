@@ -13,6 +13,8 @@ on:
       - mise.lock
       - front/package.json
       - front/pnpm-lock.yaml
+      - front/pnpm-workspace.yaml
+      - front/patches/**
       - front/scripts/**
       - .github/workflows/supply-chain.yaml
   schedule:
