@@ -4,9 +4,19 @@ on:
   push:
     branches:
       - main
+    paths:
+      - .github/workflows/i18n-parity.yaml
+      - front/**
+      - mise.toml
+      - mise.lock
   pull_request:
     branches:
       - main
+    paths:
+      - .github/workflows/i18n-parity.yaml
+      - front/**
+      - mise.toml
+      - mise.lock
 
 permissions:
   contents: read

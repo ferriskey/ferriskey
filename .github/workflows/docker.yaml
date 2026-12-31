@@ -13,19 +13,19 @@ on:
     paths:
       - .github/workflows/docker.yaml
       - api/**
-      - client/**
       - core/**
       - front/**
+      - libs/**
       - .dockerignore
       - Cargo.*
       - Dockerfile
-      - docker/**
+      - tools/pnpm/**
       - '!api/tests/**'
       - '!front/.editorconfig'
       - '!front/.gitignore'
       - '!front/.prettierrc'
       - '!**.example'
-      - '!**md'
+      - '!**.md'
   workflow_dispatch:
     inputs:
       push:
@@ -41,7 +41,43 @@ permissions:
   contents: read
 
 jobs:
+  # A pull request builds only the images it changes; every other event builds
+  # both, since they are published together.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      # A pull request checks out its merge commit, whose first parent is the
+      # base branch: a depth of 2 is enough to diff the two.
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: list the images to build
+        id: targets
+        run: |
+          targets='["api","webapp"]'
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            changed() {
+              ! git diff --quiet HEAD^1 HEAD -- .github/workflows/docker.yaml .dockerignore Dockerfile "$@" ':(exclude,glob)**/*.md'
+            }
+            api=false
+            webapp=false
+            if changed Cargo.toml Cargo.lock api core libs ':(exclude)api/tests'; then api=true; fi
+            if changed front tools/pnpm; then webapp=true; fi
+            targets="$(jq -cn --argjson api "$api" --argjson webapp "$webapp" \
+              '[if $api then "api" else empty end, if $webapp then "webapp" else empty end]')"
+          fi
+          echo "targets=$targets" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs:
+      - changes
+    # An empty matrix is an error, not a skip.
+    if: needs.changes.outputs.targets != '[]'
     runs-on: ${{ matrix.runner.name }}
     permissions:
       contents: read
@@ -53,9 +89,7 @@ jobs:
             platform: linux/amd64
           - name: ubuntu-24.04-arm
             platform: linux/arm64
-        target:
-          - api
-          - webapp
+        target: ${{ fromJSON(needs.changes.outputs.targets) }}
     steps:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
