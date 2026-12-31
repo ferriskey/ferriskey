@@ -85,6 +85,10 @@ _wait-db: _ensure-docker-running
     echo "Postgres did not become ready in time." >&2; \
     exit 1
 
+# Deploy the agent skills declared in pollen.yaml.
+skills: (_ensure-tool "pollen")
+  [ .claude/skills/.pollen.json -nt pollen.yaml ] || pollen update
+
 dev-setup: _ensure-docker-running
   @# Bootstrap local development prerequisites:
   @# - Create api/.env if missing

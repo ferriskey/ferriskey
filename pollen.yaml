@@ -1,0 +1,21 @@
+version: 2
+clients: all
+repos:
+  - repo: https://github.com/leroyguillaume/skills
+    revision: 763872a3979950628c81850648c622167f2a1222  # main
+    skills:
+      - path: api-conventions
+      - path: commit-conventions
+      - path: config-conventions
+      - path: cryptography-conventions
+      - path: functional-conventions
+      - path: just-conventions
+      - path: mise-conventions
+      - path: pollen-conventions
+      - path: pr-conventions
+      - path: rust-conventions
+      - path: rust-http-conventions
+      - path: rust-utoipa-conventions
+      - path: sql-conventions
+      - path: test-conventions
+      - path: ui-copy-conventions

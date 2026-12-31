@@ -39,6 +39,15 @@
         "(?<depName>jnorwood/helm-docs):(?<currentValue>v[\\d.]+)"
       ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "description": "Skill sources in pollen.yaml, e.g. `repo: https://github.com/leroyguillaume/skills` followed by `revision: <sha>  # main`",
+      "customType": "regex",
+      "managerFilePatterns": ["/^pollen\\.yaml$/"],
+      "matchStrings": [
+        "repo: (?<depName>https://\\S+)\\s+revision: (?<currentDigest>[0-9a-f]{40})\\s+#\\s+(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "git-refs"
     }
   ],
   "packageRules": [
@@ -65,6 +74,11 @@
       "matchManagers": ["dockerfile", "docker-compose", "mise", "pre-commit", "custom.regex"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
       "groupName": "tools and images minor and patch"
+    },
+    {
+      "description": "Agent skills get their own PR: they are instructions to read before merging",
+      "matchFileNames": ["pollen.yaml"],
+      "groupName": "agent skills"
     },
     {
       "description": "Rust dependencies",
