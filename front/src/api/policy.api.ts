@@ -154,3 +154,8 @@ export const useReplacePolicySchema = () => {
     onSuccess: () => invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/schema'),
   })
 }
+
+export const useSimulatePolicies = () =>
+  useMutation(
+    window.tanstackApi.mutation('post', '/realms/{realm_name}/authz/simulate').mutationOptions
+  )

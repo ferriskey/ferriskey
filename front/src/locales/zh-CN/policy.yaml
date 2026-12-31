@@ -114,6 +114,7 @@ tabs:
   policies: 策略
   templates: 模板
   schema: 架构
+  test: 测试
 
 template:
   source: 模板
@@ -161,3 +162,22 @@ schema:
     invalid: '只能使用字母、数字和 _，各部分之间用 :: 分隔。FerrisKey 为保留名称。'
   toast:
     saved: 架构已保存
+
+test:
+  title: 测试请求
+  description: 使用已启用的策略判断，不会更改任何内容。
+  who: 谁
+  who_description: 包含该用户的角色和组织，不包含组和属性。
+  action: 执行什么
+  resource: 对什么
+  properties: 资源属性
+  properties_description: JSON 对象，与架构中的声明一致。
+  context: 上下文
+  context_description: 应用附加到请求中的信息，格式为 JSON 对象。
+  invalid_json: 这不是 JSON 对象。
+  run: 测试
+  allowed: 允许
+  denied: 拒绝
+  no_policy: 没有已启用的策略允许此请求。
+  decided_by_other: 起决定作用的策略：
+  error: 无法测试该请求

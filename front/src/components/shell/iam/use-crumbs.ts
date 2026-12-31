@@ -24,6 +24,7 @@ const NAMED_SEGMENTS = [
   'policies',
   'templates',
   'schema',
+  'test',
   'seawatch',
   'compass',
   'settings',

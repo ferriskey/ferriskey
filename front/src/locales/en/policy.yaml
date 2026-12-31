@@ -117,6 +117,7 @@ tabs:
   policies: Policies
   templates: Templates
   schema: Schema
+  test: Test
 
 template:
   source: Template
@@ -165,3 +166,23 @@ schema:
     invalid: 'Use letters, digits and _, with :: between parts. FerrisKey is reserved.'
   toast:
     saved: Schema saved
+
+test:
+  title: Test a request
+  description: Asks the enabled policies, without changing anything.
+  who: Who
+  who_description: With the roles and organizations of the user. Groups and attributes are left out.
+  action: Does what
+  resource: On what
+  properties: Resource attributes
+  properties_description: A JSON object, as declared in the schema.
+  context: Context
+  context_description: What the application adds to the request, as a JSON object.
+  invalid_json: This is not a JSON object.
+  run: Test
+  allowed: Allowed
+  denied: Denied
+  no_policy: No enabled policy allows this request.
+  decided_by_one: 'Policy that decides:'
+  decided_by_other: 'Policies that decide:'
+  error: The request could not be tested

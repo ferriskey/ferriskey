@@ -107,6 +107,7 @@ nav:
     policies: Access policies
     templates: Templates
     schema: Schema
+    test: Test
     settings: Settings
     permissions: Permissions
     credentials: Credentials
