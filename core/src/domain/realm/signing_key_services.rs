@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use chrono::Duration;
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::ports::SigningKeyRepository;
 use ferriskey_security::jwt::signing_keys::{SigningKey, retirement_grace};
 use serde_json::json;
@@ -177,7 +178,7 @@ where
         let grace = self.retirement_grace(&scope).await?;
         let key = self
             .signing_key_repository
-            .rotate_key(scope.id(), grace)
+            .rotate_key(scope.id(), SigningAlgorithm::Rs256, grace)
             .await
             .map_err(|error| CoreError::InvalidKey(error.to_string()))?;
 

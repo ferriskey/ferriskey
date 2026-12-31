@@ -62,6 +62,7 @@ fn significant(bytes: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use ferriskey_security::jwt::algorithm::SigningAlgorithm;
     use ferriskey_security::jwt::entities::JwtKeyPair;
     use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ED25519};
     use serde_json::{Value, json};
@@ -113,10 +114,18 @@ pub(crate) mod tests {
     }
 
     fn rsa_holder() -> Holder {
-        let (private, public) = JwtKeyPair::generate().expect("generate a key");
+        let (private, public) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate a key");
         let pem = JwtKeyPair::self_signed_certificate(&private, "test").expect("certificate");
-        let pair = JwtKeyPair::from_pem(&private, &public, &pem, Uuid::new_v4(), Uuid::new_v4())
-            .expect("key pair");
+        let pair = JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
+            &private,
+            &public,
+            Some(&pem),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        )
+        .expect("key pair");
         let jwk = serde_json::to_value(pair.to_jwk_key().expect("jwk")).expect("json");
         let der = x509_parser::pem::parse_x509_pem(pem.as_bytes())
             .expect("pem")

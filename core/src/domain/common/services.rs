@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::domain::authentication::entities::AuthProtocol;
 
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::ports::KeyStoreRepository;
 
 use crate::domain::{
@@ -179,7 +180,7 @@ where
         };
 
         self.keystore_repository
-            .get_or_generate_key(realm.id)
+            .get_or_generate_key(realm.id, SigningAlgorithm::Rs256)
             .await
             .map_err(|_| CoreError::RealmKeyNotFound)?;
 

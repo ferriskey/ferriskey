@@ -587,7 +587,10 @@ export type ForgotPasswordRequest = { email: string }
 export type ForgotPasswordResponse = unknown
 export type GenerateRecoveryCodesRequest = { amount: number, code_format: string, elevation_id: string }
 export type GenerateRecoveryCodesResponse = { codes: Array<string> }
-export type JwkKey = { alg: string, e: string, kid: string, kty: string, n: string, use: string }
+export type RsaJwk = { alg: string, e: string, kid: string, kty: string, n: string, use: string }
+export type EcJwk = { alg: string, crv: string, kid: string, kty: string, use: string, x: string, y: string }
+export type OkpJwk = { alg: string, crv: string, kid: string, kty: string, use: string, x: string }
+export type JwkKey = (RsaJwk | EcJwk | OkpJwk)
 export type GetCertsResponse = { keys: Array<JwkKey> }
 export type GetClientResponse = { data: Client }
 export type GetClientRolesResponse = { data: Array<Role> }
@@ -1134,7 +1137,8 @@ export type SetUserAttributesValidator = {
 }
 export type SetupOtpResponse = { issuer: string, otpauth_url: string, secret: string }
 export type SigningKeyStatus = ("active" | "passive" | "retired" | "revoked")
-export type SigningKey = { algorithm: string, created_at: string, kid: string, realm_id: string, retire_at?: (string | null), revoked_at?: (string | null), rotated_at?: (string | null), status: SigningKeyStatus }
+export type SigningAlgorithm = ("RS256" | "PS256" | "ES256" | "EdDSA")
+export type SigningKey = { algorithm: SigningAlgorithm, created_at: string, kid: string, realm_id: string, retire_at?: (string | null), revoked_at?: (string | null), rotated_at?: (string | null), status: SigningKeyStatus }
 export type SigningKeyResponse = { data: SigningKey }
 export type SigningKeysResponse = { data: Array<SigningKey> }
 export type SimulatedEntity = { id: string, parents?: (Array<EntityRefBody> | null), properties?: (Record<string, unknown> | null), type: string }
@@ -3964,7 +3968,7 @@ export type post_Rotate_signing_key = {
 
     }
 /**
- * Withdraws the key from the JWKS and the SAML descriptor at once: every token it signed stops verifying. Revoking the active key installs a new active key first. Revoking a key twice changes nothing.
+ * Withdraws the key from the JWKS and the SAML descriptor at once: every token it signed stops verifying. Revoking the active RS256 key installs a new active key first; the active key of another algorithm is not replaced. Revoking a key twice changes nothing.
  */
 export type post_Revoke_signing_key = {
       method: "POST",

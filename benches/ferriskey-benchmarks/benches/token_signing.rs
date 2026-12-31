@@ -1,4 +1,5 @@
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::entities::{ClaimsTyp, JwtClaim, JwtKeyPair};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use uuid::Uuid;
@@ -18,7 +19,8 @@ fn access_token_claims() -> JwtClaim {
 }
 
 fn token_signing(c: &mut Criterion) {
-    let (private_pem, public_pem) = JwtKeyPair::generate().expect("generate an RSA key pair");
+    let (private_pem, public_pem) =
+        JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate an RSA key pair");
     let encoding_key = EncodingKey::from_rsa_pem(private_pem.as_bytes()).expect("encoding key");
     let decoding_key = DecodingKey::from_rsa_pem(public_pem.as_bytes()).expect("decoding key");
     let header = Header::new(Algorithm::RS256);
@@ -27,14 +29,15 @@ fn token_signing(c: &mut Criterion) {
     let certificate =
         JwtKeyPair::self_signed_certificate(&private_pem, "bench").expect("certificate");
     let key_pair = JwtKeyPair::from_pem(
+        SigningAlgorithm::Rs256,
         &private_pem,
         &public_pem,
-        &certificate,
+        Some(&certificate),
         Uuid::nil(),
         Uuid::nil(),
     )
     .expect("parse the key pair once");
-    let signer = key_pair.signer();
+    let signer = key_pair.signer().expect("rs256 signer");
     let (signing_input, _) = token.rsplit_once('.').expect("a compact JWS");
     let mut validation = Validation::new(Algorithm::RS256);
     validation.set_audience(&["master-realm", "account"]);
@@ -56,9 +59,10 @@ fn token_signing(c: &mut Criterion) {
     c.bench_function("parse the realm key pair", |b| {
         b.iter(|| {
             JwtKeyPair::from_pem(
+                SigningAlgorithm::Rs256,
                 black_box(&private_pem),
                 black_box(&public_pem),
-                black_box(&certificate),
+                Some(black_box(&certificate)),
                 Uuid::nil(),
                 Uuid::nil(),
             )

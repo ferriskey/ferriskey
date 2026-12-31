@@ -2,6 +2,7 @@ mod common;
 
 use axum_test::TestServer;
 use common::{TestApp, app, password_grant, rt};
+use ferriskey_security::jwt::{algorithm::SigningAlgorithm, entities::JwtKeyPair};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -132,5 +133,65 @@ fn a_rotated_key_keeps_verifying_until_it_is_revoked() {
 
         assert_eq!(security_events(app, "signing_key_rotated").await, 1);
         assert_eq!(security_events(app, "signing_key_revoked").await, 1);
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test signing_key_rotation_test -- --ignored"]
+fn spec_2098_8_tokens_are_signed_with_rs256_beside_a_newer_es256_key() {
+    let app = common::sealed_app();
+    rt().block_on(async {
+        let server = app.server();
+        let admin = app.admin_token(&server).await;
+        let (private, public) = JwtKeyPair::generate(SigningAlgorithm::Es256).expect("es256");
+        let es256 = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO jwt_keys (id, realm_id, private_key, public_key, created_at, algorithm) \
+             VALUES ($1, $2, $3, $4, NOW() + interval '1 hour', 'ES256')",
+        )
+        .bind(es256)
+        .bind(app.realm_id)
+        .bind(private)
+        .bind(public)
+        .execute(&app.pool)
+        .await
+        .expect("insert the es256 key");
+        let rotated = server
+            .post(&app.path("/keys/rotate"))
+            .authorization_bearer(&admin)
+            .await;
+        assert_eq!(rotated.status_code(), 201, "{}", rotated.text());
+        let rs256 = rotated.json::<Value>()["data"]["kid"]
+            .as_str()
+            .expect("kid")
+            .to_string();
+
+        let user = app.user(&server, PASSWORD).await;
+        let tokens: Value = password_grant(
+            &server,
+            app,
+            common::ADMIN_CLIENT_ID,
+            None,
+            &user.username,
+            PASSWORD,
+        )
+        .await
+        .json();
+        for name in ["access_token", "refresh_token", "id_token"] {
+            let token = tokens[name]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: {tokens}"));
+            let header = jsonwebtoken::decode_header(token).expect("jwt header");
+            assert_eq!(header.alg, jsonwebtoken::Algorithm::RS256, "{name}");
+            assert_eq!(header.kid.as_deref(), Some(rs256.as_str()), "{name}");
+        }
+
+        let profile = server
+            .get(&app.path("/users/me"))
+            .authorization_bearer(tokens["access_token"].as_str().expect("access token"))
+            .await;
+        assert_eq!(profile.status_code(), 200, "{}", profile.text());
+        let published = published_kids(&server, app).await;
+        assert_eq!(published[..2], [rs256, es256.to_string()]);
     });
 }

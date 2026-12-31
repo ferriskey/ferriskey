@@ -22,6 +22,7 @@ use ferriskey_core::{
         ports::CoreService,
     },
 };
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::entities::JwtKeyPair;
 use serde_json::{Value, json};
 use sqlx::{Executor, PgPool};
@@ -148,10 +149,19 @@ fn harness() -> &'static Harness {
 }
 
 async fn boot() -> Harness {
-    let (private_pem, public_pem) = JwtKeyPair::generate().expect("generate rsa key");
-    let key_pair = JwtKeyPair::from_pem(&private_pem, &public_pem, "", Uuid::nil(), Uuid::nil())
-        .expect("idp key pair");
-    let public = key_pair.to_jwk_key().expect("idp jwk");
+    let (private_pem, public_pem) =
+        JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate rsa key");
+    let key_pair = JwtKeyPair::from_pem(
+        SigningAlgorithm::Rs256,
+        &private_pem,
+        &public_pem,
+        None,
+        Uuid::nil(),
+        Uuid::nil(),
+    )
+    .expect("idp key pair");
+    let public = serde_json::to_value(key_pair.to_jwk_key().expect("idp jwk"))
+        .expect("serialize the idp jwk");
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -163,7 +173,7 @@ async fn boot() -> Harness {
         encoding: key_pair.encoding_key,
         jwks: json!({"keys": [{
             "kty": "RSA", "use": "sig", "kid": KID, "alg": "RS256",
-            "n": public.n, "e": public.e,
+            "n": public["n"], "e": public["e"],
         }]}),
         tokens: Mutex::new(HashMap::new()),
         userinfo: Mutex::new(HashMap::new()),

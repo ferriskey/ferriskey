@@ -3,9 +3,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::entities::JwtKeyPair;
-
-pub const SIGNING_ALGORITHM: &str = "RS256";
+use super::{algorithm::SigningAlgorithm, entities::JwtKeyPair};
+use crate::SecurityError;
 
 /// Matches the leeway `jsonwebtoken` grants on `exp`, so a token accepted at the
 /// edge of its lifetime is never refused because its key retired a second earlier.
@@ -45,7 +44,7 @@ impl SigningKeyLifecycle {
 pub struct SigningKey {
     pub kid: Uuid,
     pub realm_id: Uuid,
-    pub algorithm: String,
+    pub algorithm: SigningAlgorithm,
     pub status: SigningKeyStatus,
     pub created_at: DateTime<Utc>,
     pub rotated_at: Option<DateTime<Utc>>,
@@ -57,6 +56,7 @@ impl SigningKey {
     pub fn new(
         kid: Uuid,
         realm_id: Uuid,
+        algorithm: SigningAlgorithm,
         created_at: DateTime<Utc>,
         lifecycle: SigningKeyLifecycle,
         now: DateTime<Utc>,
@@ -64,7 +64,7 @@ impl SigningKey {
         Self {
             kid,
             realm_id,
-            algorithm: SIGNING_ALGORITHM.to_string(),
+            algorithm,
             status: lifecycle.status_at(now),
             created_at,
             rotated_at: lifecycle.rotated_at,
@@ -88,29 +88,58 @@ pub struct PassiveKey {
     pub retire_at: DateTime<Utc>,
 }
 
-/// The keys of a realm that are published: the active one, which signs, and the
-/// passive ones, which only verify until they retire.
+/// The keys of a realm that are published: the active ones, which sign, one per
+/// algorithm, and the passive ones, which only verify until they retire.
 #[derive(Clone)]
 pub struct RealmKeySet {
-    active: JwtKeyPair,
+    rs256: JwtKeyPair,
+    others: Vec<JwtKeyPair>,
     passive: Vec<PassiveKey>,
 }
 
 impl RealmKeySet {
-    pub fn new(active: JwtKeyPair, passive: Vec<PassiveKey>) -> Self {
-        Self { active, passive }
+    pub fn new(
+        active: impl IntoIterator<Item = JwtKeyPair>,
+        passive: Vec<PassiveKey>,
+    ) -> Result<Self, SecurityError> {
+        let (rs256, mut others): (Vec<_>, Vec<_>) = active
+            .into_iter()
+            .partition(|key| key.algorithm == SigningAlgorithm::Rs256);
+        others.sort_by_key(|key| {
+            SigningAlgorithm::ALL
+                .iter()
+                .position(|algorithm| *algorithm == key.algorithm)
+        });
+
+        Ok(Self {
+            rs256: rs256
+                .into_iter()
+                .next()
+                .ok_or(SecurityError::RealmKeyNotFound)?,
+            others,
+            passive,
+        })
     }
 
-    pub fn active(&self) -> &JwtKeyPair {
-        &self.active
+    pub fn active_rs256(&self) -> &JwtKeyPair {
+        &self.rs256
+    }
+
+    pub fn active(&self, algorithm: SigningAlgorithm) -> Option<&JwtKeyPair> {
+        self.all_active().find(|key| key.algorithm == algorithm)
+    }
+
+    fn all_active(&self) -> impl Iterator<Item = &JwtKeyPair> {
+        std::iter::once(&self.rs256).chain(&self.others)
     }
 
     pub fn all(&self) -> impl Iterator<Item = &JwtKeyPair> {
-        std::iter::once(&self.active).chain(self.passive.iter().map(|passive| &passive.key))
+        self.all_active()
+            .chain(self.passive.iter().map(|passive| &passive.key))
     }
 
     pub fn published_at(&self, now: DateTime<Utc>) -> impl Iterator<Item = &JwtKeyPair> {
-        std::iter::once(&self.active).chain(
+        self.all_active().chain(
             self.passive
                 .iter()
                 .filter(move |passive| now < passive.retire_at)
@@ -119,10 +148,10 @@ impl RealmKeySet {
     }
 
     /// The key that verifies a token carrying `kid`. A token without a `kid`
-    /// predates rotation and can only have been signed by the active key.
+    /// predates rotation and can only have been signed by the active RS256 key.
     pub fn verification_key(&self, kid: Option<&str>, now: DateTime<Utc>) -> Option<&JwtKeyPair> {
         let Some(kid) = kid else {
-            return Some(&self.active);
+            return Some(&self.rs256);
         };
         let kid = Uuid::parse_str(kid).ok()?;
 
@@ -135,10 +164,12 @@ mod tests {
     use super::*;
 
     fn key_pair(id: Uuid) -> JwtKeyPair {
-        let (private_key, public_key) = JwtKeyPair::generate().expect("generate key");
-        let certificate =
-            JwtKeyPair::self_signed_certificate(&private_key, "tenant").expect("certificate");
-        JwtKeyPair::from_pem(&private_key, &public_key, &certificate, Uuid::nil(), id)
+        key_pair_for(SigningAlgorithm::Rs256, id)
+    }
+
+    fn key_pair_for(algorithm: SigningAlgorithm, id: Uuid) -> JwtKeyPair {
+        let (private_key, public_key) = JwtKeyPair::generate(algorithm).expect("generate key");
+        JwtKeyPair::from_pem(algorithm, &private_key, &public_key, None, Uuid::nil(), id)
             .expect("key pair")
     }
 
@@ -202,7 +233,7 @@ mod tests {
         let passive = Uuid::new_v4();
         let retired = Uuid::new_v4();
         let set = RealmKeySet::new(
-            key_pair(active),
+            [key_pair(active)],
             vec![
                 PassiveKey {
                     key: key_pair(passive),
@@ -213,7 +244,8 @@ mod tests {
                     retire_at: at(10),
                 },
             ],
-        );
+        )
+        .expect("key set");
 
         let published: Vec<Uuid> = set.published_at(at(50)).map(|key| key.id).collect();
 
@@ -225,12 +257,13 @@ mod tests {
         let active = Uuid::new_v4();
         let passive = Uuid::new_v4();
         let set = RealmKeySet::new(
-            key_pair(active),
+            [key_pair(active)],
             vec![PassiveKey {
                 key: key_pair(passive),
                 retire_at: at(100),
             }],
-        );
+        )
+        .expect("key set");
 
         let found = set.verification_key(Some(&passive.to_string()), at(50));
         let after_retirement = set.verification_key(Some(&passive.to_string()), at(100));
@@ -241,5 +274,50 @@ mod tests {
         assert!(after_retirement.is_none());
         assert!(unknown.is_none());
         assert_eq!(without_kid.map(|key| key.id), Some(active));
+    }
+
+    #[test]
+    fn spec_2098_10_a_token_without_a_kid_is_verified_by_the_rs256_key() {
+        let rs256 = Uuid::new_v4();
+        let es256 = Uuid::new_v4();
+        let set = RealmKeySet::new(
+            [
+                key_pair_for(SigningAlgorithm::EdDsa, Uuid::new_v4()),
+                key_pair_for(SigningAlgorithm::Es256, es256),
+                key_pair_for(SigningAlgorithm::Rs256, rs256),
+            ],
+            Vec::new(),
+        )
+        .expect("key set");
+        let published: Vec<SigningAlgorithm> =
+            set.published_at(at(0)).map(|key| key.algorithm).collect();
+
+        assert_eq!(
+            set.verification_key(None, at(0)).map(|key| key.id),
+            Some(rs256)
+        );
+        assert_eq!(
+            set.active(SigningAlgorithm::Es256).map(|key| key.id),
+            Some(es256)
+        );
+        assert!(set.active(SigningAlgorithm::Ps256).is_none());
+        assert_eq!(
+            published,
+            [
+                SigningAlgorithm::Rs256,
+                SigningAlgorithm::Es256,
+                SigningAlgorithm::EdDsa
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_set_without_an_active_rs256_key_is_refused() {
+        let set = RealmKeySet::new(
+            [key_pair_for(SigningAlgorithm::Es256, Uuid::new_v4())],
+            Vec::new(),
+        );
+
+        assert!(matches!(set, Err(SecurityError::RealmKeyNotFound)));
     }
 }
