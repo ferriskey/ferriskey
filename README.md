@@ -106,7 +106,9 @@ docker compose --profile registry down -v
 
 ### Configuration
 
-The API reads its settings from environment variables. The [configuration guide](https://docs.ferriskey.rs/en/discover/guides/configuration) describes them and gives their defaults. Set `ADMIN_PASSWORD` to a password of your own before exposing an instance.
+The API reads its settings from environment variables. The [configuration guide](https://docs.ferriskey.rs/en/discover/guides/configuration) describes them and gives their defaults.
+
+**Change the password of `admin` in the console before exposing an instance.** `ADMIN_PASSWORD` only applies when the account is created, on the first start: setting it later changes nothing.
 
 ## Community
 

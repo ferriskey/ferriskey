@@ -27,7 +27,7 @@ mise install
 just setup
 ```
 
-`just setup` installs the console dependencies and the git hooks. With mise activated, it also runs each time you enter the repository, so a pull that changes them needs no manual step.
+`just setup` installs the console dependencies and the git hooks. With mise activated, it also runs each time you enter the repository. After a pull made from inside it, run `just setup` again or leave and come back.
 
 ### Running the local stack
 
