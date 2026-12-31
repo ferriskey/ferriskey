@@ -94,7 +94,7 @@ export default function PageResetPassword({
                 </div>
                 <Button
                   type='submit'
-                  className='w-full rounded-lg py-5 text-sm'
+                  className='h-12 w-full text-[15px]'
                   disabled={!isFormSubmittable}
                 >
                   {isPending ? t('reset_password.submitting') : t('reset_password.submit')}
@@ -124,8 +124,8 @@ function PasswordChangedMessage() {
 
   return (
     <div className='flex flex-col items-center gap-4 py-4'>
-      <div className='flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100'>
-        <CheckCircle2 className='h-6 w-6 text-emerald-600' />
+      <div className='flex h-12 w-12 items-center justify-center rounded-full bg-fk-success-soft'>
+        <CheckCircle2 className='h-6 w-6 text-fk-success' />
       </div>
       <p className='text-center text-sm text-muted-foreground'>
         {t('reset_password.changed')}
@@ -139,13 +139,13 @@ function InvalidTokenMessage({ realmName }: { realmName?: string }) {
 
   return (
     <div className='flex flex-col items-center gap-4 py-4'>
-      <div className='flex h-12 w-12 items-center justify-center rounded-full bg-amber-100'>
-        <AlertTriangle className='h-6 w-6 text-amber-600' />
+      <div className='flex h-12 w-12 items-center justify-center rounded-full bg-fk-amber-soft'>
+        <AlertTriangle className='h-6 w-6 text-fk-amber' />
       </div>
       <p className='text-center text-sm text-muted-foreground'>{t('reset_password.invalid')}</p>
       <Link
         to={`/realms/${realmName}/authentication/forgot-password`}
-        className='font-semibold text-foreground underline underline-offset-4 text-sm'
+        className='font-medium text-fk-primary-text underline-offset-4 hover:underline text-sm'
       >
         {t('reset_password.request_new')}
       </Link>

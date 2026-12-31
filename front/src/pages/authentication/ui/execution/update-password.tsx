@@ -53,7 +53,7 @@ export default function UpdatePassword({ handleClick, requirements }: UpdatePass
                       key={requirement.id}
                       className={cn(
                         'flex items-center gap-2 text-xs transition-colors',
-                        isMet ? 'text-emerald-600' : 'text-muted-foreground'
+                        isMet ? 'text-fk-success' : 'text-muted-foreground'
                       )}
                     >
                       {isMet ? (
@@ -89,7 +89,7 @@ export default function UpdatePassword({ handleClick, requirements }: UpdatePass
               )}
             />
           </div>
-          <Button type='submit' className='w-full rounded-lg py-5 text-sm' disabled={isPending}>
+          <Button type='submit' className='h-12 w-full text-[15px]' disabled={isPending}>
             {isPending ? t('update_password.submitting') : t('update_password.submit')}
           </Button>
         </div>

@@ -23,12 +23,15 @@ export default function PageForgotPassword({ form, onSubmit, submitted, isPendin
   const { t } = useTranslation(AUTH_NAMESPACE)
 
   return (
-    <AuthShell title={t('forgot_password.title')}>
+    <AuthShell
+      title={t('forgot_password.title')}
+      description={submitted ? undefined : t('forgot_password.description')}
+    >
       <div className='flex flex-col gap-7'>
         {submitted ? (
           <div className='flex flex-col items-center gap-4 py-4'>
-            <div className='flex h-12 w-12 items-center justify-center rounded-full bg-green-100'>
-              <CheckCircle className='h-6 w-6 text-green-600' />
+            <div className='flex h-12 w-12 items-center justify-center rounded-full bg-fk-success-soft'>
+              <CheckCircle className='h-6 w-6 text-fk-success' />
             </div>
             <p className='text-center text-sm text-muted-foreground'>
               {t('forgot_password.sent')}
@@ -37,9 +40,6 @@ export default function PageForgotPassword({ form, onSubmit, submitted, isPendin
         ) : (
           <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
             <div className='flex flex-col gap-7'>
-              <p className='text-sm text-muted-foreground'>
-                {t('forgot_password.description')}
-              </p>
               <div className='grid gap-3'>
                 <FormField
                   control={form.control}
@@ -56,7 +56,7 @@ export default function PageForgotPassword({ form, onSubmit, submitted, isPendin
                   )}
                 />
               </div>
-              <Button type='submit' className='w-full rounded-lg py-5 text-sm' disabled={isPending}>
+              <Button type='submit' className='h-12 w-full text-[15px]' disabled={isPending}>
                 {isPending
                   ? t('forgot_password.submitting')
                   : t('forgot_password.submit')}
@@ -65,10 +65,10 @@ export default function PageForgotPassword({ form, onSubmit, submitted, isPendin
           </form>
         )}
 
-        <div className='text-center text-xs text-muted-foreground md:text-sm'>
+        <div className='text-center text-sm text-muted-foreground'>
           <Link
             to={withAuthFlow(`/realms/${realm_name}/authentication/login`, search)}
-            className='font-semibold text-foreground underline underline-offset-4'
+            className='font-medium text-fk-primary-text underline-offset-4 hover:underline'
           >
             {t('actions.back_to_login')}
           </Link>

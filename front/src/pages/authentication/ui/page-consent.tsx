@@ -59,7 +59,7 @@ export default function PageConsent({
         ) : undefined
       }
     >
-      <div className='flex flex-col gap-7'>
+      <div className='flex flex-col gap-4'>
         {errorMessage && (
           <div
             role='alert'
@@ -76,16 +76,16 @@ export default function PageConsent({
           </div>
         ) : (
           <>
-            <div className='flex flex-col gap-2'>
+            <div className='divide-y divide-fk-line-soft rounded-lg border border-fk-line bg-fk-surface px-[18px] py-1.5'>
               {defaultScopes.length > 0 && (
-                <p className='text-xs uppercase tracking-wide text-muted-foreground'>
+                <p className='py-2.5 text-[13px] text-muted-foreground'>
                   {t('consent.default_scopes_label')}
                 </p>
               )}
               {defaultScopes.map((scope) => (
                 <div
                   key={scope.name}
-                  className='flex items-center gap-3 rounded-lg border border-border p-3'
+                  className='flex min-h-[46px] items-center gap-3 py-2'
                 >
                   <Lock className='h-4 w-4 shrink-0 text-muted-foreground' />
                   <div className='flex flex-col'>
@@ -101,14 +101,14 @@ export default function PageConsent({
                 </div>
               ))}
               {optionalScopes.length > 0 && (
-                <p className='pt-2 text-xs uppercase tracking-wide text-muted-foreground'>
+                <p className='py-2.5 text-[13px] text-muted-foreground'>
                   {t('consent.optional_scopes_label')}
                 </p>
               )}
               {optionalScopes.map((scope) => (
                 <div
                   key={scope.name}
-                  className='flex items-center justify-between gap-3 rounded-lg border border-border p-3'
+                  className='flex min-h-[46px] items-center justify-between gap-3 py-2'
                 >
                   <div className='flex flex-col'>
                     <span className='text-sm font-medium text-foreground'>
@@ -132,7 +132,7 @@ export default function PageConsent({
             <div className='flex flex-col gap-2'>
               <Button
                 type='button'
-                className='w-full rounded-lg py-5 text-sm'
+                className='h-12 w-full text-[15px]'
                 disabled={isSubmitting}
                 onClick={onAllow}
               >
@@ -147,8 +147,8 @@ export default function PageConsent({
               </Button>
               <Button
                 type='button'
-                variant='outline'
-                className='w-full rounded-lg py-5 text-sm'
+                variant='ghost'
+                className='h-12 w-full text-[15px]'
                 disabled={isSubmitting}
                 onClick={onDeny}
               >

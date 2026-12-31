@@ -24,10 +24,8 @@ export interface PageAccountChooserProps {
   onUseAnother: () => void
 }
 
-const CONTENT_CLASS = 'p-5 md:p-7'
-
 const ROW_CLASS =
-  'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-fk-raised focus-visible:bg-fk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fk-brand/40 disabled:pointer-events-none disabled:opacity-60'
+  'flex w-full items-center gap-[13px] px-3.5 py-[13px] text-left transition-colors hover:bg-fk-raised focus-visible:bg-fk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fk-brand/40 disabled:pointer-events-none disabled:opacity-60'
 
 export default function PageAccountChooser({
   isLoading,
@@ -53,12 +51,12 @@ export default function PageAccountChooser({
           values={{ name: appName }}
           components={{
             app: (
-              <span className='inline-flex items-center rounded-md border border-fk-primary-border bg-fk-primary-soft px-1.5 py-0.5 text-[13px] font-medium leading-5 text-fk-primary-text' />
+              <span className='font-semibold text-fk-ink' />
             ),
           }}
         />
       }
-      asideContent={
+      notice={
         errorMessage && (
           <div
             role='alert'
@@ -68,18 +66,16 @@ export default function PageAccountChooser({
           </div>
         )
       }
-      asideFooter={
+      footer={
         !isLoading &&
         accounts.length > 0 && (
-          <p className='flex items-center gap-1.5 text-xs text-fk-muted'>
+          <p className='flex items-center gap-1.5 text-fk-muted'>
             <ShieldCheck className='size-3.5 text-fk-success' />
             {t('account_chooser.remembered', { count: accounts.length })}
           </p>
         )
       }
       realmName={realmName}
-      layout='split'
-      contentClassName={CONTENT_CLASS}
     >
       {isLoading ? (
         <div
@@ -90,7 +86,7 @@ export default function PageAccountChooser({
         >
           {[0, 1, 2].map((index) => (
             <div key={index} className='flex items-center gap-3 px-3 py-2.5'>
-              <div className='size-6 shrink-0 animate-pulse rounded-full bg-fk-line' />
+              <div className='size-10 shrink-0 animate-pulse rounded-full bg-fk-line' />
               <div className='min-w-0 flex-1 space-y-1.5'>
                 <div className='h-3.5 w-1/2 animate-pulse rounded bg-fk-line' />
                 <div className='h-3 w-3/4 animate-pulse rounded bg-fk-line-soft' />
@@ -99,7 +95,11 @@ export default function PageAccountChooser({
           ))}
         </div>
       ) : (
-        <ul className='space-y-1' aria-label={t('account_chooser.title')}>
+        <div className='space-y-4'>
+        <ul
+          className='divide-y divide-fk-line-soft overflow-hidden rounded-lg border border-fk-line bg-fk-surface'
+          aria-label={t('account_chooser.title')}
+        >
           {accounts.map((account) => (
             <li key={account.sessionId} className='group relative'>
               <button
@@ -111,16 +111,16 @@ export default function PageAccountChooser({
               >
                 <span
                   aria-hidden
-                  className={`flex size-6 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold ${avatarColorClass(account.displayName, account.maskedEmail)}`}
+                  className={`flex size-10 shrink-0 items-center justify-center rounded-full border text-sm font-semibold ${avatarColorClass(account.displayName, account.maskedEmail)}`}
                 >
                   {avatarInitial(account.displayName)}
                 </span>
                 <span className='min-w-0 flex-1'>
-                  <span className='block truncate text-sm font-medium text-fk-ink'>
+                  <span className='block truncate text-[15px] font-semibold text-fk-ink'>
                     {account.displayName}
                   </span>
                   {account.maskedEmail && (
-                    <span className='block truncate text-xs text-fk-muted'>
+                    <span className='block truncate text-[13px] text-fk-muted'>
                       {account.maskedEmail}
                     </span>
                   )}
@@ -145,25 +145,18 @@ export default function PageAccountChooser({
               </Button>
             </li>
           ))}
-          <li className='pt-2'>
-            <button
-              type='button'
-              className='flex w-full items-center gap-3 rounded-xl border border-dashed border-fk-line px-3 py-2.5 text-left transition-colors hover:border-fk-primary-border hover:bg-fk-primary-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fk-brand/40 disabled:pointer-events-none disabled:opacity-60'
-              disabled={isLoading || isBusy}
-              onClick={onUseAnother}
-            >
-              <span
-                aria-hidden
-                className='flex size-6 shrink-0 items-center justify-center rounded-full border border-dashed border-fk-muted/50 text-fk-muted'
-              >
-                <Plus className='size-3.5' />
-              </span>
-              <span className='min-w-0 flex-1 truncate text-sm font-medium text-fk-ink'>
-                {t('account_chooser.use_another')}
-              </span>
-            </button>
-          </li>
         </ul>
+        <Button
+          type='button'
+          variant='outline'
+          className='h-12 w-full text-[15px]'
+          disabled={isLoading || isBusy}
+          onClick={onUseAnother}
+        >
+          <Plus className='size-4' />
+          {t('account_chooser.use_another')}
+        </Button>
+        </div>
       )}
     </AuthShell>
   )

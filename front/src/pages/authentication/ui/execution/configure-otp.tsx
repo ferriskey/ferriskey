@@ -11,7 +11,7 @@ import type { VerifyOtpSchema } from '../../schemas/verify-otp.schema'
 import { useFormContext } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { FormControl, FormField, FormItem } from '@/components/ui/form'
-import { AUTH_NAMESPACE } from '../../constants'
+import { AUTH_NAMESPACE, OTP_SLOT_CLASS } from '../../constants'
 import AuthShell from '../../components/auth-shell'
 
 const QR_BACKGROUND_COLOR = 'transparent'
@@ -84,7 +84,7 @@ export default function ConfigureOtp({
                   className='shrink-0'
                 >
                   {secretCopied ? (
-                    <CheckCircle className='h-4 w-4 text-green-500' />
+                    <CheckCircle className='h-4 w-4 text-fk-success' />
                   ) : (
                     <Copy className='h-4 w-4' />
                   )}
@@ -101,29 +101,14 @@ export default function ConfigureOtp({
                 control={form.control}
                 name='pin'
                 render={({ field }) => (
-                  <FormItem>
+                  <FormItem className='w-full'>
                     <FormControl>
                       <InputOTP {...field} maxLength={6} pattern={REGEXP_ONLY_DIGITS}>
-                        <div className='flex items-center gap-1 sm:gap-3'>
-                          <InputOTPGroup>
-                            <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11' index={0} />
-                          </InputOTPGroup>
-                          <InputOTPGroup>
-                            <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11' index={1} />
-                          </InputOTPGroup>
-                          <InputOTPGroup>
-                            <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11' index={2} />
-                          </InputOTPGroup>
-                          <InputOTPGroup>
-                            <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11' index={3} />
-                          </InputOTPGroup>
-                          <InputOTPGroup>
-                            <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11' index={4} />
-                          </InputOTPGroup>
-                          <InputOTPGroup>
-                            <InputOTPSlot className='h-10 w-9 sm:h-11 sm:w-11' index={5} />
-                          </InputOTPGroup>
-                        </div>
+                        <InputOTPGroup className='grid w-full grid-cols-6 gap-2'>
+                          {[0, 1, 2, 3, 4, 5].map((index) => (
+                            <InputOTPSlot key={index} index={index} className={OTP_SLOT_CLASS} />
+                          ))}
+                        </InputOTPGroup>
                       </InputOTP>
                     </FormControl>
                   </FormItem>
@@ -143,7 +128,7 @@ export default function ConfigureOtp({
                 />
               )}
             />
-            <div className='flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400'>
+            <div className='flex items-start gap-2 rounded-md border border-fk-amber-border bg-fk-amber-soft px-3 py-2 text-xs text-fk-amber'>
               <ShieldCheck className='mt-0.5 h-4 w-4 shrink-0' />
               <span>{t('configure_otp.step_verify.backup_hint')}</span>
             </div>
@@ -152,7 +137,7 @@ export default function ConfigureOtp({
           <div className='flex flex-col gap-2'>
             <Button
               type='submit'
-              className='w-full rounded-lg py-5 text-sm'
+              className='h-12 w-full text-[15px]'
               disabled={!form.formState.isValid}
             >
               {t('configure_otp.submit')}
@@ -161,7 +146,7 @@ export default function ConfigureOtp({
               <Button
                 type='button'
                 variant='outline'
-                className='w-full rounded-lg py-5 text-sm'
+                className='h-12 w-full text-[15px]'
                 onClick={handleCancel}
               >
                 {t('actions.cancel')}

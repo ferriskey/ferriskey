@@ -28,8 +28,8 @@ export default function PageRegister({ form, onSubmit, backToLogin, policy }: Pa
       <Form {...form}>
         <form method='post' onSubmit={form.handleSubmit(onSubmit)}>
           <div className='flex flex-col gap-7'>
-            <div className='grid gap-6'>
-              <div className='grid gap-2'>
+            <div className='grid gap-4'>
+              <div className='grid gap-4'>
                 <FormField
                   control={form.control}
                   name='username'
@@ -61,7 +61,7 @@ export default function PageRegister({ form, onSubmit, backToLogin, policy }: Pa
                 />
               </div>
 
-              <div className='grid gap-2'>
+              <div className='grid gap-4'>
                 <FormField
                   control={form.control}
                   name='password'
@@ -104,7 +104,7 @@ export default function PageRegister({ form, onSubmit, backToLogin, policy }: Pa
                 />
               </div>
 
-              <div className='grid grid-cols-2 gap-2'>
+              <div className='grid grid-cols-2 gap-4'>
                 <FormField
                   control={form.control}
                   name='firstName'
@@ -138,11 +138,11 @@ export default function PageRegister({ form, onSubmit, backToLogin, policy }: Pa
             </div>
 
             <div className='flex flex-col gap-2'>
-              <Button className='w-full' disabled={!isFormSubmittable}>
+              <Button className='h-12 w-full text-[15px]' disabled={!isFormSubmittable}>
                 {t('register.submit')}
               </Button>
 
-              <Button type='button' variant='outline' onClick={backToLogin} className='w-full'>
+              <Button type='button' variant='outline' onClick={backToLogin} className='h-12 w-full text-[15px]'>
                 {t('actions.back_to_login')}
               </Button>
             </div>

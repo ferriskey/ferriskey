@@ -27,7 +27,7 @@ export default function ConfigurePasskey({
         {isSuccess ? (
           <div className='flex flex-col items-center gap-3 py-4 text-center'>
             <div className='flex h-12 w-12 items-center justify-center rounded-full bg-green-500/10'>
-              <CheckCircle className='h-6 w-6 text-green-600 dark:text-green-400' />
+              <CheckCircle className='h-6 w-6 text-fk-success dark:text-green-400' />
             </div>
             <p className='text-base font-semibold text-foreground'>
               {t('configure_passkey.success')}
@@ -69,7 +69,7 @@ export default function ConfigurePasskey({
 
             <Button
               type='button'
-              className='w-full rounded-lg py-5 text-sm'
+              className='h-12 w-full text-[15px]'
               onClick={onRegister}
               disabled={isLoading}
             >

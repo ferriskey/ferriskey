@@ -34,11 +34,11 @@ export default function PageEmailVerifiedFeature() {
       }
     >
       <div className='flex flex-col items-center gap-6 text-center'>
-        <div className='flex h-14 w-14 items-center justify-center rounded-full bg-green-100'>
-          <CheckCircle className='h-8 w-8 text-green-600' />
+        <div className='flex h-14 w-14 items-center justify-center rounded-full bg-fk-success-soft'>
+          <CheckCircle className='h-8 w-8 text-fk-success' />
         </div>
         {knowsClient && (
-          <Button asChild className='w-full rounded-lg py-5 text-sm'>
+          <Button asChild className='h-12 w-full text-[15px]'>
             <Link to={withAuthFlow(`/realms/${realm_name}/authentication/login`, search)}>
               {t('email_verified.action')}
             </Link>

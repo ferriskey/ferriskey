@@ -1,6 +1,8 @@
 import { cn } from '@/lib/utils'
 import { Eye, EyeClosed } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useId, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Input } from '@/components/ui/input'
 
 export interface InputTextProps {
   name: string
@@ -38,99 +40,61 @@ export function InputText({
   togglePasswordVisibility = false,
   required = false,
 }: InputTextProps) {
-  const [focused, setFocused] = useState<boolean>(false)
-  const inputRef = useRef<HTMLDivElement>(null)
-  const currentValue =
-    typeof value === 'number' && Number.isNaN(value) ? '' : value
-  const [currentType, setCurrentType] = useState<string>(type)
-
-  const hasFocus = focused
-  const hasLabelUp =
-    hasFocus ||
-    (currentValue?.toString() && currentValue?.toString().length > 0)
-      ? 'input--label-up'
-      : ''
-
-  const hasError = error && error.length > 0 ? 'input--error' : ''
-
-  const inputActions = hasFocus
-    ? 'input--focused'
-    : disabled && !togglePasswordVisibility
-      ? 'input--disabled'
-      : ''
+  const id = useId()
+  const { t } = useTranslation()
+  const [revealed, setRevealed] = useState(false)
+  const currentValue = typeof value === 'number' && Number.isNaN(value) ? '' : value
+  const isPassword = type === 'password'
+  const canReveal =
+    isPassword && String(currentValue).length > 0 && (!disabled || togglePasswordVisibility)
 
   return (
-    <div
-      className={className}
-      onClick={() => inputRef.current?.querySelector('input')?.focus()}
-    >
+    <div className={cn('flex flex-col gap-[7px]', className)}>
+      <label htmlFor={id} className='text-sm font-semibold text-foreground'>
+        {label}
+        {required && (
+          <span aria-hidden='true' className='ml-0.5 text-destructive'>
+            *
+          </span>
+        )}
+      </label>
+
       <div className='relative'>
-        <div
-          className={cn('input', inputActions, hasError, hasLabelUp)}
-          ref={inputRef}
-        >
-          <div>
-            <label
-              htmlFor={label}
-              className={cn(hasFocus ? 'text-xs' : 'translate-y-2 text-sm')}
-            >
-              {label}
-              {required && (
-                <span aria-hidden='true' className='ml-0.5 text-destructive'>
-                  *
-                </span>
-              )}
-            </label>
+        <Input
+          id={id}
+          name={name}
+          type={isPassword && revealed ? 'text' : type}
+          className={cn(isPassword && 'pr-10')}
+          disabled={disabled}
+          required={required}
+          aria-required={required || undefined}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `${id}-error` : undefined}
+          autoComplete={autoComplete}
+          value={currentValue}
+          onChange={(e) =>
+            onChange?.(type === 'number' ? e.currentTarget.valueAsNumber : e.currentTarget.value)
+          }
+          onBlur={onBlur}
+        />
 
-            <input
-              name={name}
-              id={label}
-              className={'input__value'}
-              type={currentType}
-              disabled={disabled}
-              required={required}
-              aria-required={required || undefined}
-              autoComplete={autoComplete}
-              value={currentValue}
-              onChange={(e) => {
-                if (!onChange) return
-
-                if (type === 'number') {
-                  onChange(e.currentTarget.valueAsNumber)
-                  return
-                }
-
-                onChange(e.currentTarget.value)
-              }}
-              onFocus={() => setFocused(true)}
-              onBlur={() => {
-                setFocused(false)
-                onBlur?.()
-              }}
-            />
-
-            {String(currentValue).length > 0 && type === 'password' && (
-              <div
-                className='absolute right-4 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-muted-foreground'
-                onClick={() => {
-                  setCurrentType(
-                    currentType === 'password' ? 'text' : 'password'
-                  )
-
-                }}
-              >
-                {currentType === 'password' && <Eye className='text-sm' />}
-                {currentType !== 'password' && (
-                  <EyeClosed className='text-sm' />
-                )}
-              </div>
-            )}
-          </div>
-        </div>
+        {canReveal && (
+          <button
+            type='button'
+            onClick={() => setRevealed((shown) => !shown)}
+            aria-label={t('portal_input.show_password')}
+            aria-pressed={revealed}
+            className='absolute inset-y-0 right-0 grid w-10 cursor-pointer place-items-center text-muted-foreground transition-colors hover:text-foreground'
+          >
+            {revealed ? <EyeClosed className='size-4' /> : <Eye className='size-4' />}
+          </button>
+        )}
       </div>
 
       {error && (
-        <p className='mt-0.5 px-3 text-xs font-medium text-destructive'>{error}</p>
+        <p id={`${id}-error`} className='text-xs font-medium text-destructive'>
+          {error}
+        </p>
       )}
     </div>
   )
