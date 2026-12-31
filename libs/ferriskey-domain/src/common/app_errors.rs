@@ -434,9 +434,6 @@ pub enum CoreError {
     #[error("Email verification token is invalid or expired")]
     InvalidOrExpiredToken,
 
-    #[error("Email verification template is not configured for this realm")]
-    EmailVerificationTemplateNotConfigured,
-
     #[error("Portal theme page tree is missing required blocks: {0}")]
     PortalThemePageInvalid(String),
 
@@ -664,9 +661,6 @@ impl CoreError {
             CoreError::InvalidEmailTemplateStructure(_) => "invalid_email_template_structure",
             CoreError::EmailTemplateRenderError(_) => "email_template_render_error",
             CoreError::InvalidOrExpiredToken => "invalid_or_expired_token",
-            CoreError::EmailVerificationTemplateNotConfigured => {
-                "email_verification_template_not_configured"
-            }
             CoreError::PortalThemePageInvalid(_) => "portal_theme_page_invalid",
             CoreError::PortalThemeInvalidForActivation(_) => "portal_theme_invalid_for_activation",
             CoreError::PortalThemeActive => "portal_theme_active",
@@ -1047,10 +1041,6 @@ mod tests {
             ),
             (CoreError::InvalidOrExpiredToken, "invalid_or_expired_token"),
             (
-                CoreError::EmailVerificationTemplateNotConfigured,
-                "email_verification_template_not_configured",
-            ),
-            (
                 CoreError::PortalThemePageInvalid(payload.clone()),
                 "portal_theme_page_invalid",
             ),
@@ -1162,7 +1152,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 157);
+        assert_eq!(every_variant_with_expected_reason().len(), 156);
     }
 
     #[test]

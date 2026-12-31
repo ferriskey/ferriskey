@@ -916,17 +916,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_realm_without_template_or_smtp_sends_nothing_and_completes() {
-        for (template, smtp, code) in [
-            (None, true, "TEMPLATE_NOT_CONFIGURED"),
-            (Some(Uuid::new_v4()), false, "SMTP_NOT_CONFIGURED"),
-        ] {
+    async fn a_realm_without_smtp_sends_nothing_and_completes() {
+        for template in [None, Some(Uuid::new_v4())] {
             for kind in KINDS {
                 let (realm, user) = fixtures();
                 let mail = queued(&realm, &user, kind, 1, 15);
                 let scenario = Scenario {
                     template,
-                    smtp,
+                    smtp: false,
                     ..Scenario::sendable()
                 };
                 let (delivery, probe) = build(&scenario, vec![mail.clone()]);
@@ -934,7 +931,7 @@ mod tests {
                 deliver_due(&delivery).await;
 
                 assert!(probe.sent().is_empty());
-                assert_eq!(probe.error_codes(), vec![code.to_string()]);
+                assert_eq!(probe.error_codes(), vec!["SMTP_NOT_CONFIGURED".to_string()]);
                 assert_eq!(probe.completed(), vec![mail.id]);
                 assert!(probe.retried().is_empty());
             }
@@ -1014,18 +1011,19 @@ mod tests {
     async fn the_realm_settings_reach_the_scope_the_mail_is_rendered_with() {
         let (realm, user) = fixtures();
         let mail = queued(&realm, &user, LoginMailKind::MagicLink, 1, 15);
+        let template = Uuid::new_v4();
         let scenario = Scenario {
-            template: None,
+            template: Some(template),
             ..Scenario::sendable()
         };
         let (delivery, probe) = build(&scenario, vec![mail]);
 
         deliver_due(&delivery).await;
 
-        assert_eq!(
-            probe.error_codes(),
-            vec!["TEMPLATE_NOT_CONFIGURED".to_string()]
-        );
+        let events = probe.events();
+        assert_eq!(events.len(), 1);
+        let details = events[0].details.clone().unwrap_or_default();
+        assert_eq!(details["template_id"], template.to_string());
     }
 
     #[tokio::test]

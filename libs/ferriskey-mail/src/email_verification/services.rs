@@ -209,8 +209,7 @@ where
         let template_id = realm
             .settings
             .as_ref()
-            .and_then(|s| s.email_verification_template_id)
-            .ok_or(CoreError::EmailVerificationTemplateNotConfigured)?;
+            .and_then(|s| s.email_verification_template_id);
 
         let smtp_config = self
             .smtp_config_repository
@@ -260,19 +259,22 @@ where
             verification_link, expiration_label
         );
 
-        let html_body = self
-            .render_email_template(
-                &scope,
-                template_id,
-                &user,
-                user_agent.as_deref(),
-                &[
-                    ("verification_link", verification_link.as_str()),
-                    ("expiration", expiration_label.as_str()),
-                ],
-            )
-            .await
-            .ok();
+        let html_body = match template_id {
+            Some(template_id) => self
+                .render_email_template(
+                    &scope,
+                    template_id,
+                    &user,
+                    user_agent.as_deref(),
+                    &[
+                        ("verification_link", verification_link.as_str()),
+                        ("expiration", expiration_label.as_str()),
+                    ],
+                )
+                .await
+                .ok(),
+            None => None,
+        };
 
         let delivery = timeout(
             EMAIL_DELIVERY_TIMEOUT,
@@ -1222,18 +1224,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_send_verification_email_no_template() {
+    async fn a_realm_without_a_template_sends_the_plain_text_verification_email() {
         let mut realm = test_realm();
-        // Settings with no template configured
-        let settings = RealmSetting::new(realm.id, Some("RS256".to_string()));
-        realm.settings = Some(settings);
+        let smtp_config = test_smtp_config(&realm);
+        realm.settings = Some(RealmSetting::new(realm.id, Some("RS256".to_string())));
 
         let user = test_user(&realm);
-        let realm_clone = realm.clone();
+        let user_id = user.id;
 
         let mut realm_repo = MockRealmRepository::new();
         realm_repo.expect_get_by_name().returning(move |_| {
-            let r = realm_clone.clone();
+            let r = realm.clone();
             Box::pin(async move { Ok(Some(r)) })
         });
 
@@ -1243,13 +1244,45 @@ mod tests {
             Box::pin(async move { Ok(Unscoped::new(u)) })
         });
 
+        let mut evrt = MockEmailVerificationTokenRepository::new();
+        evrt.expect_create().times(1).returning(|input| {
+            let token = EmailVerificationToken {
+                id: Uuid::new_v4(),
+                user_id: input.user_id,
+                realm_id: input.realm_id,
+                token_hash: input.token_hash,
+                email: input.email,
+                expires_at: input.expires_at,
+                created_at: Utc::now(),
+                used_at: None,
+            };
+            Box::pin(async move { Ok(token) })
+        });
+
+        let mut smtp_repo = MockSmtpConfigRepository::new();
+        smtp_repo.expect_get_by_realm_id().returning(move |_| {
+            let s = smtp_config.clone();
+            Box::pin(async move { Ok(Some(s)) })
+        });
+
+        let mut email_port = MockEmailPort::new();
+        email_port
+            .expect_send_email()
+            .withf(|_, _, _, body, html_body| {
+                body.contains(
+                    "http://localhost/realms/test-realm/authentication/verify-email?token=",
+                ) && html_body.is_none()
+            })
+            .times(1)
+            .returning(|_, _, _, _, _| Box::pin(async { Ok(()) }));
+
         let service = build_service(
-            MockEmailVerificationTokenRepository::new(),
+            evrt,
             user_repo,
             realm_repo,
             MockUserRequiredActionRepository::new(),
-            MockEmailPort::new(),
-            MockSmtpConfigRepository::new(),
+            email_port,
+            smtp_repo,
             MockEmailTemplateRepository::new(),
             MockWebhookRepository::new(),
             MockSecurityEventRepository::new(),
@@ -1257,17 +1290,14 @@ mod tests {
 
         let result = service
             .send_verification_email(
-                Uuid::new_v4(),
+                user_id,
                 "test-realm".to_string(),
                 "http://localhost".to_string(),
                 None,
             )
             .await;
 
-        assert!(matches!(
-            result,
-            Err(CoreError::EmailVerificationTemplateNotConfigured)
-        ));
+        assert!(result.is_ok(), "{result:?}");
     }
 
     #[tokio::test]

@@ -378,9 +378,6 @@ impl From<CoreError> for ApiError {
             CoreError::InvalidOrExpiredToken => {
                 Self::BadRequest("Invalid or expired email verification token".into())
             }
-            CoreError::EmailVerificationTemplateNotConfigured => {
-                Self::BadRequest("Email verification template is not configured for this realm".into())
-            }
             CoreError::PortalThemePageInvalid(details) => {
                 Self::validation_error("tree", reason, details)
             }
