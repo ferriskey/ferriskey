@@ -22,7 +22,7 @@ use ferriskey_api::{
 };
 use ferriskey_api_core::client_certificate::CertificateSource;
 use ferriskey_core::{
-    application::create_service_with_secrets,
+    application::{create_service_with_login_throttle, create_service_with_secrets},
     domain::common::{
         DatabaseConfig, FerriskeyConfig, RefreshTokenCommit, RefreshTokenFormat,
         entities::StartupConfig, ports::CoreService,
@@ -203,6 +203,10 @@ pub async fn master_instance(secrets_encryption_keys: &str) -> TestApp {
     .await
 }
 
+pub fn boot_server_with_args(server: ServerArgs) -> TestApp {
+    boot_server(server, RefreshTokenFormat::default())
+}
+
 fn boot_server(server: ServerArgs, refresh_token_format: RefreshTokenFormat) -> TestApp {
     block_on_boot(TestApp::boot(
         0,
@@ -302,7 +306,7 @@ impl TestApp {
             statement_timeout: None,
         };
 
-        let service = create_service_with_secrets(
+        let service = create_service_with_login_throttle(
             FerriskeyConfig {
                 webhook_allow_private_endpoints: false,
                 client_metadata_allow_private_endpoints: false,
@@ -315,6 +319,7 @@ impl TestApp {
                 database: database.clone(),
             },
             secrets_encryption_keys,
+            server.login_throttle_config(),
         )
         .await
         .expect("create service");
@@ -385,6 +390,45 @@ impl TestApp {
             true,
         )
         .await
+    }
+
+    pub async fn sibling_with_server(&self, server: ServerArgs) -> TestApp {
+        let service = create_service_with_login_throttle(
+            FerriskeyConfig {
+                webhook_allow_private_endpoints: false,
+                client_metadata_allow_private_endpoints: false,
+                revocation_allow_private_endpoints: server.client_certificate.is_some(),
+                config_cache_ttl_seconds: self.config_cache_ttl_seconds,
+                password_hashing: PasswordHashingCost::default(),
+                refresh_token_format: RefreshTokenFormat::default(),
+                refresh_token_commit: RefreshTokenCommit::default(),
+                webapp_url: "http://localhost:5555".to_string(),
+                database: DatabaseConfig {
+                    max_connections: 10,
+                    min_connections: 1,
+                    statement_timeout: None,
+                    ..self.database.clone()
+                },
+            },
+            "",
+            server.login_throttle_config(),
+        )
+        .await
+        .expect("create sibling service");
+
+        let args = Args {
+            server,
+            ..Args::default()
+        };
+        let state = AppState::new(Arc::new(args), service);
+        TestApp {
+            router: Mutex::new(router(state).expect("build router")),
+            realm: self.realm.clone(),
+            realm_id: self.realm_id,
+            pool: self.pool.clone(),
+            database: self.database.clone(),
+            config_cache_ttl_seconds: self.config_cache_ttl_seconds,
+        }
     }
 
     async fn sibling_configured(

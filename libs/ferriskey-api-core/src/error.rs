@@ -359,6 +359,15 @@ impl From<CoreError> for ApiError {
             CoreError::AccountLocked => Self::Unauthorized(
                 "Account is temporarily locked due to too many failed login attempts".into(),
             ),
+            CoreError::TooManyRequests {
+                retry_after_seconds,
+            } => Self::TooManyRequests {
+                body: ApiErrorBody::new(
+                    "Too many failed login attempts from this address; retry later.",
+                    reason,
+                ),
+                retry_after_seconds,
+            },
             CoreError::ClientUnderMaintenance(detail) => Self::ServiceUnavailable(detail.into()),
             CoreError::EmailTemplateNotFound => {
                 Self::NotFound("Email template not found".into())
@@ -899,6 +908,9 @@ mod tests {
             CoreError::SessionRevoked,
             CoreError::UserDisabled,
             CoreError::AccountLocked,
+            CoreError::TooManyRequests {
+                retry_after_seconds: 15,
+            },
             CoreError::RealmKeyNotFound,
             CoreError::WebhookDeliveryNotReplayable,
             CoreError::ClientUnderMaintenance("Scheduled maintenance".to_string()),
@@ -961,5 +973,26 @@ mod tests {
             serialized_error(bad_id).await["reason"],
             json!("invalid_supplied_id")
         );
+    }
+
+    #[tokio::test]
+    async fn too_many_requests_renders_429_with_retry_after_header() {
+        let response = ApiError::from(CoreError::TooManyRequests {
+            retry_after_seconds: 12,
+        })
+        .into_response();
+
+        assert_eq!(response.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("12")
+        );
+
+        let body = serialized_error(response).await;
+        assert_eq!(body["code"], json!("E_TOO_MANY_REQUESTS"));
+        assert_eq!(body["reason"], json!("too_many_requests"));
     }
 }

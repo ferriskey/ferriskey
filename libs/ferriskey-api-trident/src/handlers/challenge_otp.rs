@@ -12,6 +12,7 @@ use ferriskey_api_core::{
     app_state::AppState,
     device_cookie::device_token,
     login_step::LoginStepReply,
+    request_context::RequestContext,
     url::{FullUrl, WebappUrl},
 };
 use ferriskey_core::domain::authentication::value_objects::Identity;
@@ -58,15 +59,18 @@ fn challenge_error(error: CoreError) -> ApiError {
         (status = 200, description = "Successfully challenged OTP", body = ChallengeOtpResponse),
         (status = 400, description = "Invalid request payload", body = ApiErrorResponse),
         (status = 401, description = "Missing or invalid session cookie, or account locked", body = ApiErrorResponse),
+        (status = 429, description = "Too many failed verification attempts from this address; retry after the `Retry-After` delay", body = ApiErrorResponse),
         (status = 500, description = "Internal server error", body = ApiErrorResponse),
     )
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn challenge_otp(
     Path(realm_name): Path<String>,
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
     FullUrl(_, base_url): FullUrl,
     WebappUrl(webapp_url): WebappUrl,
+    context: RequestContext,
     cookie: CookieManager,
     ValidateJson(payload): ValidateJson<ChallengeOtpRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -84,6 +88,7 @@ pub async fn challenge_otp(
                 code: payload.code,
                 session_code,
                 webapp_base_url: webapp_url,
+                ip_address: context.ip_address,
             },
         )
         .await
@@ -132,6 +137,23 @@ mod tests {
         assert_eq!(
             status_of(CoreError::AccountLocked),
             StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn a_throttled_address_is_too_many_requests_with_retry_after() {
+        let response = challenge_error(CoreError::TooManyRequests {
+            retry_after_seconds: 8,
+        })
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("8")
         );
     }
 

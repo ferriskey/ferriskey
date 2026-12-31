@@ -79,6 +79,7 @@ pub struct GrantTypeParams {
     pub resource: Option<String>,
     pub confirmation: Option<Confirmation>,
     pub presented_certificate: Option<Confirmation>,
+    pub ip_address: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

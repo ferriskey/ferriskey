@@ -158,9 +158,17 @@ impl LdapClientImpl {
         // Decrypt the password before using it
         let password = Self::decrypt_password(&config.bind.bind_password_encrypted)?;
 
-        ldap.simple_bind(&config.bind.bind_dn, &password)
+        let bind_res = ldap
+            .simple_bind(&config.bind.bind_dn, &password)
             .await
             .map_err(|e| CoreError::External(format!("LDAP Bind failed: {}", e)))?;
+        if bind_res.rc != 0 {
+            let _ = ldap.unbind().await;
+            return Err(CoreError::External(format!(
+                "LDAP admin bind failed with result code: {}",
+                bind_res.rc
+            )));
+        }
 
         Ok(ldap)
     }
@@ -195,7 +203,7 @@ impl LdapClientImpl {
             .replace("{0}", username)
             .replace("{username}", username);
 
-        let SearchResult(rs, _res) = ldap
+        let SearchResult(rs, res) = ldap
             .search(
                 &config.search.base_dn,
                 Scope::Subtree,
@@ -204,6 +212,14 @@ impl LdapClientImpl {
             )
             .await
             .map_err(|e| CoreError::External(format!("LDAP User Search failed: {}", e)))?;
+
+        if res.rc != 0 {
+            let _ = ldap.unbind().await;
+            return Err(CoreError::External(format!(
+                "LDAP User Search failed with result code: {}",
+                res.rc
+            )));
+        }
 
         let mut matched_entry: Option<SearchEntry> = None;
         for entry in rs {
@@ -249,27 +265,9 @@ impl LdapClientImpl {
 
         let bind_result = user_ldap.simple_bind(&user_dn, password).await;
 
-        match bind_result {
-            Ok(bind_response) => {
-                // Check bind result code - 0 = success, anything else = failure
-                if bind_response.rc != 0 {
-                    warn!(
-                        "LDAP bind failed for user {} with result code: {}",
-                        username, bind_response.rc
-                    );
-                    let _ = user_ldap.unbind().await;
-                    return Err(CoreError::FederationAuthenticationFailed(
-                        "Invalid LDAP credentials".to_string(),
-                    ));
-                }
-            }
-            Err(e) => {
-                warn!("LDAP bind error for user {}: {}", username, e);
-                let _ = user_ldap.unbind().await;
-                return Err(CoreError::FederationAuthenticationFailed(
-                    "Invalid LDAP credentials".to_string(),
-                ));
-            }
+        if let Err(err) = classify_user_bind_result(username, bind_result) {
+            let _ = user_ldap.unbind().await;
+            return Err(err);
         }
 
         // 4. Map to FederatedUser
@@ -469,5 +467,85 @@ impl LdapClientImpl {
             last_name,
             attributes: Some(all_attributes),
         })
+    }
+}
+
+const LDAP_INVALID_CREDENTIALS_RC: u32 = 49;
+
+/// Classifies an LDAP user bind result so genuine credential rejections
+/// (RFC 4511 rc=49) map to `FederationAuthenticationFailed`, while server
+/// availability/protocol/transport errors map to `CoreError::External`.
+fn classify_user_bind_result(
+    username: &str,
+    bind_result: Result<ldap3::LdapResult, ldap3::LdapError>,
+) -> Result<(), CoreError> {
+    match bind_result {
+        Ok(bind_response) if bind_response.rc == 0 => Ok(()),
+        Ok(bind_response) if bind_response.rc == LDAP_INVALID_CREDENTIALS_RC => {
+            warn!(
+                "LDAP bind rejected credentials for user {} (rc=49)",
+                username
+            );
+            Err(CoreError::FederationAuthenticationFailed(
+                "Invalid LDAP credentials".to_string(),
+            ))
+        }
+        Ok(bind_response) => {
+            warn!(
+                "LDAP bind failed for user {} with technical result code: {}",
+                username, bind_response.rc
+            );
+            Err(CoreError::External(format!(
+                "LDAP bind failed with result code: {}",
+                bind_response.rc
+            )))
+        }
+        Err(e) => {
+            warn!("LDAP bind transport error for user {}: {}", username, e);
+            Err(CoreError::External(format!("LDAP bind error: {}", e)))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ldap_result(rc: u32) -> ldap3::LdapResult {
+        ldap3::LdapResult {
+            rc,
+            matched: String::new(),
+            text: String::new(),
+            refs: Vec::new(),
+            ctrls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ldap_bind_classification_distinguishes_invalid_credentials_from_technical_errors() {
+        assert!(classify_user_bind_result("alice", Ok(ldap_result(0))).is_ok());
+
+        assert!(matches!(
+            classify_user_bind_result("alice", Ok(ldap_result(49))),
+            Err(CoreError::FederationAuthenticationFailed(_))
+        ));
+
+        for technical_rc in [1, 51, 52, 53, 81] {
+            assert!(
+                matches!(
+                    classify_user_bind_result("alice", Ok(ldap_result(technical_rc))),
+                    Err(CoreError::External(_))
+                ),
+                "rc={technical_rc} must be treated as a technical external error"
+            );
+        }
+
+        let io_err = ldap3::LdapError::Io {
+            source: std::io::Error::new(std::io::ErrorKind::ConnectionReset, "connection reset"),
+        };
+        assert!(matches!(
+            classify_user_bind_result("alice", Err(io_err)),
+            Err(CoreError::External(_))
+        ));
     }
 }
