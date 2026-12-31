@@ -1,8 +1,8 @@
-import { ArrowLeft, KeyRound } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
 import SaveBar from '@/components/kit/save-bar'
-import { DetailHeader, IconTile, PageShell, PageTabs, Pill, type TabItem } from '@/components/kit'
+import { DetailHeader, ObjectIcon, PageShell, PageTabs, Pill, type TabItem } from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import type { Schemas } from '@/api/api.client'
@@ -111,11 +111,7 @@ export default function PageClientScopeDetail({
       <DetailHeader
         onBack={onBack}
         backLabel={t('detail.back')}
-        icon={
-          <IconTile tone='info' className='size-15'>
-            <KeyRound className='size-6' strokeWidth={1.75} />
-          </IconTile>
-        }
+        icon={<ObjectIcon kind='scope' size='xl' />}
         title={scope.name}
         pills={
           <>

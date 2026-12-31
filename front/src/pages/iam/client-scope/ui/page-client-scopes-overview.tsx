@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { KeyRound, Plus, Trash2 } from 'lucide-react'
+import { Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
 import { ConfirmDeleteAlert } from '@/components/confirm-delete-alert'
-import { ListingPage, IconTile, Pill } from '@/components/kit'
+import { ListingPage, ObjectIcon, Pill } from '@/components/kit'
 import type {
   CardSpec,
   Column,
@@ -195,11 +195,8 @@ export default function PageClientScopesOverview({
   ]
 
   const card: CardSpec<ClientScope> = {
-    avatar: () => (
-      <IconTile tone='info'>
-        <KeyRound className='size-4' strokeWidth={1.75} />
-      </IconTile>
-    ),
+    avatar: () => <ObjectIcon kind='scope' />,
+    avatarInList: true,
     title: (s) => s.name,
     subtitle: (s) => s.protocol,
     badges: (s) => (

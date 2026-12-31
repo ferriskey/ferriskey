@@ -1,8 +1,7 @@
-import { createElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus } from 'lucide-react'
 import { Button } from '@/components/kit/button'
-import { CreatePickerDialog, IconTile, ListingPage, Pill, StatusDot } from '@/components/kit'
+import { CreatePickerDialog, ListingPage, ObjectIcon, Pill, StatusDot } from '@/components/kit'
 import type {
   CardSpec,
   ChartTone,
@@ -14,10 +13,10 @@ import type {
   ViewMode,
 } from '@/components/kit'
 import { formatDate } from '@/utils/format-date'
+import { clientObjectKind } from '@/lib/client-object-kind'
 import type { Schemas } from '@/api/api.client'
 import {
   applicationTypeChoices,
-  applicationTypeIcon,
   applicationTypeMeta,
   applicationTypeMetas,
   inferApplicationType,
@@ -46,10 +45,6 @@ export interface PageApplicationsListProps {
   applicationHref: (application: Client) => string
 }
 
-type TileTone = 'info' | 'success' | 'violet' | 'amber' | 'danger' | 'primary'
-
-const tileTone = (tone: PillTone): TileTone => (tone === 'neutral' ? 'info' : tone)
-
 const metricTone = (tone: PillTone): ChartTone =>
   tone === 'neutral' || tone === 'danger' ? 'info' : tone
 
@@ -76,15 +71,6 @@ export default function PageApplicationsList({
   const { t } = useTranslation('console')
 
   const metaOf = (application: Client) => applicationTypeMeta(inferApplicationType(application), t)
-
-  const typeIcon = (application: Client) => {
-    const meta = metaOf(application)
-    return (
-      <IconTile tone={tileTone(meta.tone)}>
-        {createElement(applicationTypeIcon(meta.key), { className: 'size-4', strokeWidth: 1.75 })}
-      </IconTile>
-    )
-  }
 
   const columns: Column<Client>[] = [
     {
@@ -160,7 +146,8 @@ export default function PageApplicationsList({
   ]
 
   const card: CardSpec<Client> = {
-    avatar: typeIcon,
+    avatar: (c) => <ObjectIcon kind={clientObjectKind(c)} />,
+    avatarInList: true,
     title: displayName,
     subtitle: (c) => c.client_id,
     badges: (c) => {

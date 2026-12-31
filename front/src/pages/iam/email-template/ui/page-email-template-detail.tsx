@@ -5,7 +5,7 @@ import { Button } from '@/components/kit/button'
 import { Input } from '@/components/ui/input'
 import SaveBar from '@/components/kit/save-bar'
 import { DangerZone } from '@/components/kit/danger-zone'
-import { DetailHeader, FieldRow, IconTile, PageShell, Pill, Section } from '@/components/kit'
+import { DetailHeader, FieldRow, ObjectIcon, PageShell, Pill, Section } from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import type { Schemas } from '@/api/api.client'
@@ -106,11 +106,7 @@ export default function PageEmailTemplateDetail({
       <DetailHeader
         onBack={onBack}
         backLabel={t('detail.back')}
-        icon={
-          <IconTile tone={spec.tone} className='size-15'>
-            <spec.icon className='size-6' strokeWidth={1.5} />
-          </IconTile>
-        }
+        icon={<ObjectIcon kind='email' size='xl' />}
         title={template.name}
         pills={
           <>

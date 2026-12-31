@@ -1,6 +1,6 @@
-import { Loader, Monitor, User } from 'lucide-react'
+import { Loader } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { ListingPage, IconTile, Pill } from '@/components/kit'
+import { ListingPage, ObjectIcon, Pill } from '@/components/kit'
 import type {
   CardSpec,
   Column,
@@ -220,15 +220,7 @@ export default function PageFlows({
   ]
 
   const card: CardSpec<CompassFlow> = {
-    avatar: (f) => (
-      <IconTile tone={f.user_id ? 'info' : 'amber'}>
-        {f.user_id ? (
-          <User className='size-4' strokeWidth={1.75} />
-        ) : (
-          <Monitor className='size-4' strokeWidth={1.75} />
-        )}
-      </IconTile>
-    ),
+    avatar: () => <ObjectIcon kind='flow' />,
     title: (f) => formatDateTime(f.started_at),
     subtitle: (f) => f.id,
     badges: (f) => (

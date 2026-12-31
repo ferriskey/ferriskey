@@ -1,9 +1,10 @@
-import { LogOut, Monitor, ShieldOff, UserRound } from 'lucide-react'
+import { LogOut, Monitor, ShieldOff } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAccountTabs } from './use-account-tabs'
 import { ConfirmDeleteAlert } from '@/components/confirm-delete-alert'
 import { useConfirmDeleteAlert } from '@/hooks/use-confirm-delete-alert.ts'
 import {
+  Avatar,
   Button,
   DataView,
   DetailHeader,
@@ -198,11 +199,7 @@ export default function PageAccountSessions({
   return (
     <PageShell>
       <DetailHeader
-        icon={
-          <IconTile tone='primary' className='size-15'>
-            <UserRound className='size-6' strokeWidth={1.75} />
-          </IconTile>
-        }
+        icon={<Avatar name={profile.username} size='xl' />}
         title={profile.username}
         pills={
           <Pill tone={profile.email_verified ? 'info' : 'amber'} mono>

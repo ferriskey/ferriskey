@@ -7,6 +7,7 @@ import {
   IconTile,
   ListingToolbar,
   MetricsBand,
+  ObjectIcon,
   PageShell,
   PaginationBar,
   Pill,
@@ -301,11 +302,7 @@ export default function PagePortalLayouts({
             rows={rows}
             columns={columns}
             card={{
-              avatar: ({ layout }) => (
-                <IconTile tone={layout.is_default ? 'violet' : 'info'}>
-                  <LayoutTemplate className='size-4' strokeWidth={1.75} />
-                </IconTile>
-              ),
+              avatar: () => <ObjectIcon kind='portal' />,
               title: ({ layout }) => layout.name,
               subtitle: ({ layout }) => t('layouts.row.identifier', { id: layout.id }),
               badges: ({ layout }) => (

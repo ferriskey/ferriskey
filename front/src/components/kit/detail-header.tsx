@@ -37,7 +37,7 @@ export function DetailHeader({
       )}
 
       <div className='flex flex-wrap items-start justify-between gap-4'>
-        <div className='flex items-center gap-3'>
+        <div className='flex min-w-0 items-center gap-4 sm:gap-[22px]'>
           {icon}
           <div className='min-w-0'>
             <h1 className={tokens.header.title}>{title}</h1>

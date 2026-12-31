@@ -1,9 +1,18 @@
 import type { ReactNode } from 'react'
-import { ArrowLeft, Bot } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
 import SaveBar from '@/components/kit/save-bar'
-import { DetailHeader, IconTile, PageShell, PageTabs, Pill, Squircle, StatusDot, type TabItem } from '@/components/kit'
+import {
+  Avatar,
+  DetailHeader,
+  ObjectIcon,
+  PageShell,
+  PageTabs,
+  Pill,
+  StatusDot,
+  type TabItem,
+} from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { isServiceAccount } from '@/utils'
 import type { Schemas } from '@/api/api.client'
@@ -113,11 +122,9 @@ export default function PageUserDetail({
         backLabel={t('detail.back')}
         icon={
           serviceAccount ? (
-            <IconTile tone='violet' className='size-15'>
-              <Bot className='size-6' strokeWidth={1.75} />
-            </IconTile>
+            <ObjectIcon kind='service' size='xl' />
           ) : (
-            <Squircle name={user.username} size='xl' />
+            <Avatar name={user.username} size='xl' />
           )
         }
         title={user.username}

@@ -1,7 +1,7 @@
-import { Plus, Webhook as WebhookIcon } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
-import { IconTile, ListingPage, Pill } from '@/components/kit'
+import { ListingPage, ObjectIcon, Pill } from '@/components/kit'
 import type {
   CardSpec,
   Column,
@@ -146,11 +146,8 @@ export default function PageWebhooksOverview({
   ]
 
   const card: CardSpec<Webhook> = {
-    avatar: (w) => (
-      <IconTile tone={w.subscribers.length > 0 ? 'info' : 'amber'}>
-        <WebhookIcon className='size-4' strokeWidth={1.75} />
-      </IconTile>
-    ),
+    avatar: () => <ObjectIcon kind='webhook' />,
+    avatarInList: true,
     title: (w) => label(w),
     subtitle: (w) => w.endpoint,
     badges: (w) => (

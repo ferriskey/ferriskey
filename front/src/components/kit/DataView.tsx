@@ -32,6 +32,7 @@ export interface Column<T> {
 
 export interface CardSpec<T> {
   avatar?: (row: T) => ReactNode
+  avatarInList?: boolean
   title: (row: T) => ReactNode
   subtitle?: (row: T) => ReactNode
   badges?: (row: T) => ReactNode
@@ -382,6 +383,7 @@ export function DataView<T>({
                 )}
                 {columns.map((col, ci) => {
                   const content = col.render(row)
+                  const avatar = ci === 0 && card.avatarInList && card.avatar?.(row)
                   return (
                     <td
                       key={col.key}
@@ -394,8 +396,12 @@ export function DataView<T>({
                       {ci === 0 && href ? (
                         <Link
                           to={href}
-                          className='font-medium text-neutral-900 dark:text-neutral-100 transition-colors hover:text-fk-primary-text'
+                          className={cn(
+                            'font-medium text-neutral-900 dark:text-neutral-100 transition-colors hover:text-fk-primary-text',
+                            avatar && 'flex items-center gap-3'
+                          )}
                         >
+                          {avatar}
                           {content}
                         </Link>
                       ) : (

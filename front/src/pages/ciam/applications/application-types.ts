@@ -53,8 +53,6 @@ const APPLICATION_TYPE_ICONS = {
   device: MonitorSmartphone,
 } as const
 
-export const applicationTypeIcon = (type: ApplicationType) => APPLICATION_TYPE_ICONS[type]
-
 export const isApplicationType = (value: string | null): value is ApplicationType =>
   APPLICATION_TYPES.some((type) => type === value)
 

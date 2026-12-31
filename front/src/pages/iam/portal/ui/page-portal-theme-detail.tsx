@@ -1,10 +1,10 @@
 import { Trans, useTranslation } from 'react-i18next'
-import { AlertTriangle, ArrowLeft, Check, Palette } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Check } from 'lucide-react'
 import { Button } from '@/components/kit/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import SaveBar from '@/components/kit/save-bar'
 import { DangerZone } from '@/components/kit/danger-zone'
-import { DetailHeader, IconTile, PageShell, PageTabs, Pill, type TabItem } from '@/components/kit'
+import { DetailHeader, ObjectIcon, PageShell, PageTabs, Pill, type TabItem } from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import type { Schemas } from '@/api/api.client'
@@ -115,11 +115,7 @@ export default function PagePortalThemeDetail({
       <DetailHeader
         onBack={onBack}
         backLabel={t('header.title')}
-        icon={
-          <IconTile tone={isActive ? 'primary' : 'info'} className='size-15'>
-            <Palette className='size-6' strokeWidth={1.5} />
-          </IconTile>
-        }
+        icon={<ObjectIcon kind='portal' size='xl' />}
         title={name}
         pills={
           <>

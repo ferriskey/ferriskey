@@ -1,5 +1,7 @@
 export { Button } from './button'
-export { Pill, StatusDot, Squircle, IconTile } from './primitives'
+export { Pill, StatusDot, Avatar, IconTile } from './primitives'
+export { ObjectIcon } from './object-icon'
+export type { ObjectKind } from './object-icon-layers'
 export type { PillTone } from './primitives'
 export { PageShell } from './page-shell'
 export { DetailHeader } from './detail-header'

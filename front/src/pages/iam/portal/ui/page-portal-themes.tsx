@@ -17,6 +17,7 @@ import {
   IconTile,
   ListingToolbar,
   MetricsBand,
+  ObjectIcon,
   PageShell,
   PaginationBar,
   Pill,
@@ -375,11 +376,7 @@ export default function PagePortalThemes({
             rows={rows}
             columns={columns}
             card={{
-              avatar: ({ isActive }) => (
-                <IconTile tone={isActive ? 'primary' : 'info'}>
-                  <Palette className='size-4' strokeWidth={1.75} />
-                </IconTile>
-              ),
+              avatar: () => <ObjectIcon kind='portal' />,
               title: ({ theme }) => theme.name,
               subtitle: ({ theme }) => t('themes.row.identifier', { id: theme.id }),
               badges: ({ isActive, failures }) => (

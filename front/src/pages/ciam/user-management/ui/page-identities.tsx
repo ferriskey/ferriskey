@@ -1,7 +1,7 @@
 import { MailCheck, MailX, Plus, UserCog } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
-import { ListingPage, Pill, Squircle, StatusDot } from '@/components/kit'
+import { Avatar, ListingPage, Pill, StatusDot } from '@/components/kit'
 import type {
   CardSpec,
   Column,
@@ -171,7 +171,8 @@ export default function PageIdentities({
   ]
 
   const card: CardSpec<User> = {
-    avatar: (u) => <Squircle name={u.username} />,
+    avatar: (u) => <Avatar name={displayName(u)} />,
+    avatarInList: true,
     title: (u) => displayName(u),
     subtitle: (u) => u.email || u.username,
     badges: (u) => (

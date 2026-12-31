@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
+import { initialsOf } from './initials'
 
 export type PillTone =
   | 'neutral'
@@ -56,43 +57,26 @@ export function StatusDot({ on }: { on: boolean }) {
   )
 }
 
-const squircleTones = [
-  'bg-fk-brand',
-  'bg-fk-primary',
-  'bg-fk-info-dot',
-  'bg-[#187a40]',
-  'bg-fk-violet',
-  'bg-[#7a5a00]',
-]
-
-export function Squircle({
+export function Avatar({
   name,
   size = 'md',
   className,
 }: {
   name: string
-  size?: 'sm' | 'md' | 'lg' | 'xl'
+  size?: 'md' | 'xl'
   className?: string
 }) {
-  const tone =
-    squircleTones[
-      name.split('').reduce((a, c) => a + c.charCodeAt(0), 0) %
-        squircleTones.length
-    ]
-
   return (
     <span
+      aria-hidden
       className={cn(
-        'grid shrink-0 place-items-center rounded-md font-semibold uppercase text-white',
-        size === 'sm' && 'size-6 text-[11px]',
-        size === 'md' && 'size-9 text-sm',
-        size === 'lg' && 'size-11 text-base',
-        size === 'xl' && 'size-15 text-2xl',
-        tone,
+        'grid shrink-0 place-items-center rounded-full bg-[#eaeae6] font-semibold text-neutral-900 dark:bg-fk-raised dark:text-neutral-100',
+        size === 'md' && 'size-[34px] text-xs',
+        size === 'xl' && 'size-14 text-xl sm:size-[72px] sm:text-2xl',
         className
       )}
     >
-      {name.charAt(0)}
+      {initialsOf(name)}
     </span>
   )
 }

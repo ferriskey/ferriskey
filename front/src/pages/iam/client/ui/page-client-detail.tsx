@@ -2,9 +2,10 @@ import type { ReactNode } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
-import { DetailHeader, PageShell, PageTabs, Pill, Squircle, type TabItem } from '@/components/kit'
+import { DetailHeader, ObjectIcon, PageShell, PageTabs, Pill, type TabItem } from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
+import { clientObjectKind } from '@/lib/client-object-kind'
 import type { Schemas } from '@/api/api.client'
 import { clientAuthenticationOf, clientStateOf } from '../client-choices'
 
@@ -73,7 +74,7 @@ export default function PageClientDetail({
       <DetailHeader
         onBack={onBack}
         backLabel={t('detail.back')}
-        icon={<Squircle name={client.name || client.client_id} size='xl' />}
+        icon={<ObjectIcon kind={clientObjectKind(client)} size='xl' />}
         title={client.name}
         caption={
           <p className='font-mono-ui text-xs text-neutral-400 dark:text-neutral-500'>{client.client_id}</p>
