@@ -556,7 +556,7 @@ pub async fn auth_handler(
             );
             return Ok(login_error(&e));
         }
-        Err(CoreError::PushedAuthorizationRequired) => {
+        Err(CoreError::InvalidRequest | CoreError::PushedAuthorizationRequired) => {
             return Ok(authorization_error_response(
                 &params.redirect_uri,
                 "invalid_request",

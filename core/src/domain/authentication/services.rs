@@ -1877,6 +1877,10 @@ where
             input.code_challenge_method.as_ref(),
         )?;
 
+        if input.response_type.is_empty() {
+            return Err(CoreError::InvalidRequest);
+        }
+
         if input.acr_essential {
             let acr_request = AcrRequest::parse(input.acr_values.as_deref());
             let default_acr_loa_map = AcrLoaMap::default();
