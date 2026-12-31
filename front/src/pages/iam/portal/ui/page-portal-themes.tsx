@@ -360,6 +360,7 @@ export default function PagePortalThemes({
         />
 
         <Section
+          contained={false}
           title={t('themes.section.title')}
           description={t('themes.section.description')}
           action={<ImportButton label={t('actions.import')} onImport={onImport} />}

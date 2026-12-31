@@ -299,6 +299,7 @@ export default function TemplatesTab({
         </Section>
 
         <Section
+          contained={false}
           title={t('list.templates.title')}
           description={t('list.templates.description')}
         >

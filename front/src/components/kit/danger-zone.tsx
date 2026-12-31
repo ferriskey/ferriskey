@@ -40,7 +40,7 @@ export function DangerZone({
 
   return (
     <>
-      <section className='rounded-lg border border-fk-danger-border bg-fk-danger-soft/40 p-5'>
+      <section className='max-w-[800px] rounded-lg border border-fk-danger-border bg-fk-danger-soft/40 p-5'>
         <div className='flex flex-wrap items-start justify-between gap-4'>
           <div className='min-w-0 max-w-xl'>
             <h3 className='text-sm font-semibold text-fk-danger'>{label}</h3>

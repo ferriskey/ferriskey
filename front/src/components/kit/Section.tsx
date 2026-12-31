@@ -23,7 +23,7 @@ export function Section({
   className,
 }: SectionProps) {
   return (
-    <section className={cn('min-w-0', className)}>
+    <section className={cn('min-w-0', contained && 'max-w-[800px]', className)}>
       <div className='flex items-end justify-between gap-4 pb-3'>
         <div className='min-w-0'>
           <h2 className='text-[19px] font-semibold leading-[1.35] tracking-[-0.025em] text-fk-ink'>{title}</h2>
