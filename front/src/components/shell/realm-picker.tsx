@@ -35,9 +35,9 @@ export function RealmPicker({
         <PopoverTrigger asChild>
           <button
             type='button'
-            className='inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-fk-line px-2 py-1 text-[13px] font-medium transition-colors hover:bg-neutral-100 dark:hover:bg-fk-raised'
+            className='inline-flex shrink-0 cursor-pointer min-h-[30px] items-center gap-[7px] rounded-md border border-fk-line bg-fk-surface px-2 text-[13px] font-semibold transition-colors hover:bg-fk-raised'
           >
-            {realm.toLowerCase()}
+            {realm}
             <ChevronsUpDown className='size-3 text-neutral-400 dark:text-neutral-500' />
           </button>
         </PopoverTrigger>

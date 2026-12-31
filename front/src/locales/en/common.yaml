@@ -79,7 +79,7 @@ shell:
     create: Create realm
 
 # Administration console navigation. The same labels title the sidebar entries and the
-# breadcrumbs, and the breadcrumb renders them lowercased — write them in sentence case.
+# breadcrumbs — write them in sentence case.
 nav:
   not_implemented: '{{label}} — not implemented yet'
   section:

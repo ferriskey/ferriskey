@@ -1,75 +1,70 @@
 import { useTranslation } from 'react-i18next'
-import { NavLink, useLocation } from 'react-router-dom'
+import { NavLink } from 'react-router-dom'
+import type { LucideIcon } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import { navSections, navSectionKey, navSegmentKey, type NavItem } from './iam/nav'
 
-function ItemBody({
-  item,
-  label,
-  active,
-  collapsed,
-}: {
-  item: NavItem
+export interface NavTreeItem {
+  key: string
+  to: string
   label: string
+  icon: LucideIcon
   active: boolean
-  collapsed: boolean
-}) {
+  disabled?: boolean
+}
+
+export interface NavTreeGroup {
+  key: string
+  label: string
+  items: NavTreeItem[]
+}
+
+function ItemBody({ item, collapsed }: { item: NavTreeItem; collapsed: boolean }) {
   return (
     <>
-      {active && !collapsed && (
-        <span className='absolute -left-2 top-1 h-[calc(100%-0.5rem)] w-[2.5px] rounded-full bg-fk-brand' />
-      )}
-      <item.icon className='size-3.5 shrink-0' strokeWidth={1.75} />
-      {!collapsed && <span className='min-w-0 flex-1 truncate'>{label}</span>}
+      <item.icon className='size-[17px] shrink-0' strokeWidth={1.7} />
+      {!collapsed && <span className='min-w-0 flex-1 truncate'>{item.label}</span>}
     </>
   )
 }
 
-function SidebarLink({
-  item,
-  base,
-  collapsed,
-}: {
-  item: NavItem
-  base: string
-  collapsed: boolean
-}) {
+function SidebarLink({ item, collapsed }: { item: NavTreeItem; collapsed: boolean }) {
   const { t } = useTranslation()
-  const { pathname } = useLocation()
-  const to = `${base}/${item.to}`
-  const active = pathname.startsWith(to)
-  const label = t(navSegmentKey(item.to))
 
   const shape = cn(
-    'group relative flex items-center gap-2 rounded-md text-[13px] transition-colors',
-    collapsed ? 'justify-center px-0 py-1.5' : 'px-2 py-1'
+    'flex min-h-8 items-center gap-[11px] rounded-md text-sm transition-colors',
+    collapsed ? 'justify-center' : 'px-2.5'
   )
 
   if (item.disabled) {
     return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className={cn(shape, 'cursor-not-allowed text-neutral-300 dark:text-neutral-600')} aria-disabled>
-            <ItemBody item={item} label={label} active={false} collapsed={collapsed} />
+          <span
+            className={cn(shape, 'cursor-not-allowed text-neutral-300 dark:text-neutral-600')}
+            aria-disabled
+          >
+            <ItemBody item={item} collapsed={collapsed} />
           </span>
         </TooltipTrigger>
-        <TooltipContent side='right'>{t('nav.not_implemented', { label })}</TooltipContent>
+        <TooltipContent side='right'>
+          {t('nav.not_implemented', { label: item.label })}
+        </TooltipContent>
       </Tooltip>
     )
   }
 
   const link = (
     <NavLink
-      to={to}
+      to={item.to}
+      aria-label={collapsed ? item.label : undefined}
       className={cn(
         shape,
-        active
-          ? 'bg-fk-primary-soft font-medium text-fk-primary-text'
-          : 'text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-fk-raised'
+        'text-fk-ink focus-visible:outline-2 focus-visible:outline-fk-primary',
+        item.active ? 'bg-secondary font-semibold' : 'hover:bg-accent'
       )}
     >
-      <ItemBody item={item} label={label} active={active} collapsed={collapsed} />
+      <ItemBody item={item} collapsed={collapsed} />
     </NavLink>
   )
 
@@ -78,30 +73,31 @@ function SidebarLink({
   return (
     <Tooltip>
       <TooltipTrigger asChild>{link}</TooltipTrigger>
-      <TooltipContent side='right'>{label}</TooltipContent>
+      <TooltipContent side='right'>{item.label}</TooltipContent>
     </Tooltip>
   )
 }
 
-export function NavTree({ base, collapsed }: { base: string; collapsed: boolean }) {
+export function NavTree({ groups, collapsed }: { groups: NavTreeGroup[]; collapsed: boolean }) {
   const { t } = useTranslation()
 
   return (
     <nav
+      aria-label={t('shell.navigation')}
       className={cn(
-        'flex-1 overflow-y-auto overflow-x-hidden py-2',
-        collapsed ? 'px-1.5' : 'px-2',
+        'flex flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto pt-1 pb-3',
+        collapsed ? 'px-2' : 'px-2.5'
       )}
     >
-      {navSections.map((section, i) => (
-        <div key={section.key} className={cn('space-y-0.5', i > 0 && 'mt-5')}>
+      {groups.map((group) => (
+        <div key={group.key} className='flex flex-col gap-px'>
           {!collapsed && (
-            <p className='px-2 pb-1 text-[11px] font-medium text-neutral-400 dark:text-neutral-500'>
-              {t(navSectionKey(section.key))}
+            <p className='px-2.5 pb-1 text-xs text-neutral-600 dark:text-neutral-400'>
+              {group.label}
             </p>
           )}
-          {section.items.map((item) => (
-            <SidebarLink key={item.to} item={item} base={base} collapsed={collapsed} />
+          {group.items.map((item) => (
+            <SidebarLink key={item.key} item={item} collapsed={collapsed} />
           ))}
         </div>
       ))}

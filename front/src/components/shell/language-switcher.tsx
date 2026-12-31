@@ -40,8 +40,10 @@ export function LanguageSwitcher() {
           className='inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-fk-line px-2 py-1 text-[13px] font-medium transition-colors hover:bg-neutral-100 dark:hover:bg-fk-raised'
         >
           <Languages className='size-3.5 shrink-0 text-neutral-400 dark:text-neutral-500' />
-          <span lang={locale}>{activeName}</span>
-          <ChevronsUpDown className='size-3 text-neutral-400 dark:text-neutral-500' />
+          <span lang={locale} className='hidden md:inline'>
+            {activeName}
+          </span>
+          <ChevronsUpDown className='hidden size-3 md:block text-neutral-400 dark:text-neutral-500' />
         </button>
       </PopoverTrigger>
       <PopoverContent align='end' sideOffset={6} className='w-56 p-0'>
