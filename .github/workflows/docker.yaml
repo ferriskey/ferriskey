@@ -164,7 +164,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: PACKAGES_DATE=${{ steps.date.outputs.today }}
           cache-from: type=local,src=${{ runner.temp }}/.buildx-cache
-          cache-to: type=local,dest=${{ runner.temp }}/.buildx-cache-new,mode=max
+          # Only main saves its layers: elsewhere, exporting them is wasted time.
+          cache-to: ${{ github.ref_name == github.event.repository.default_branch && format('type=local,dest={0}/.buildx-cache-new,mode=max', runner.temp) || '' }}
           # Both attestations ride along in the per-platform image index that
           # the manifest step merges, so the published image carries them.
           provenance: mode=max
@@ -191,6 +192,7 @@ jobs:
       # https://github.com/docker/build-push-action/issues/252
       # https://github.com/moby/buildkit/issues/1896
       - name: move cache
+        if: github.ref_name == github.event.repository.default_branch
         run: |
           rm -rf ${{ runner.temp }}/.buildx-cache
           mv ${{ runner.temp }}/.buildx-cache-new ${{ runner.temp }}/.buildx-cache
@@ -203,6 +205,28 @@ jobs:
         with:
           path: ${{ runner.temp }}/.buildx-cache
           key: buildx-${{ runner.arch }}-${{ matrix.target }}-${{ github.sha }}
+
+  # Every push to main saves about 3.7 GB of layers. Left to pile up, they
+  # exceed the 10 GB quota of the repository and evict the Rust caches.
+  prune-cache:
+    if: github.ref_name == github.event.repository.default_branch
+    needs:
+      - build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: delete the superseded layer caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # The newest entry of each architecture and image stays.
+          ids="$(gh cache list --ref "$GITHUB_REF" --key buildx- --limit 100 --json id,key,createdAt \
+            --jq 'group_by(.key | sub("-[0-9a-f]{40}$"; ""))[] | sort_by(.createdAt) | .[:-1][].id')"
+          for id in $ids; do
+            gh cache delete "$id" || echo "::warning::could not delete the cache $id"
+          done
 
   push-manifest:
     if: inputs.push || startsWith(github.ref, 'refs/tags/v') || github.ref_name == github.event.repository.default_branch
