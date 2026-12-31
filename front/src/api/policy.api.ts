@@ -73,3 +73,51 @@ export const useValidatePolicies = () =>
     window.tanstackApi.mutation('post', '/realms/{realm_name}/authz/policies/validate')
       .mutationOptions
   )
+
+export const useGetPolicyTemplates = ({ realm = 'master' }: BaseQuery) =>
+  useQuery(
+    window.tanstackApi.get('/realms/{realm_name}/authz/templates', {
+      path: { realm_name: realm },
+    }).queryOptions
+  )
+
+export const useGetPolicyTemplate = ({
+  realm = 'master',
+  templateId,
+}: BaseQuery & { templateId: string | undefined }) =>
+  useQuery({
+    ...window.tanstackApi.get('/realms/{realm_name}/authz/templates/{template_id}', {
+      path: { realm_name: realm, template_id: templateId ?? '' },
+    }).queryOptions,
+    enabled: !!templateId,
+  })
+
+export const useCreatePolicyTemplate = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    ...window.tanstackApi.mutation('post', '/realms/{realm_name}/authz/templates').mutationOptions,
+    onSuccess: () => invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/templates'),
+  })
+}
+
+export const useUpdatePolicyTemplate = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    ...window.tanstackApi.mutation('put', '/realms/{realm_name}/authz/templates/{template_id}')
+      .mutationOptions,
+    onSuccess: () =>
+      Promise.all([
+        invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/templates'),
+        invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/templates/{template_id}'),
+      ]),
+  })
+}
+
+export const useDeletePolicyTemplate = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    ...window.tanstackApi.mutation('delete', '/realms/{realm_name}/authz/templates/{template_id}')
+      .mutationOptions,
+    onSuccess: () => invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/templates'),
+  })
+}

@@ -81,7 +81,17 @@ editor:
   issue_at: 第 {{line}} 行，第 {{column}} 列：{{message}}
 
 linked:
-  description: 此策略填充模板中的空位，并随模板一起变化。
+  template: 模板
+  principal:
+    label: 谁
+    description: 填充 ?principal。
+  resource:
+    label: 对什么
+    description: 填充 ?resource。
+  type: 类型
+  id: 标识符
+  choose: 选择…
+  idle: 填充所有空位后即可检查策略。
 
 save:
   title_other: '{{count}} 项未保存的更改'
@@ -99,3 +109,39 @@ toast:
   created: 策略已创建
   saved: 策略已保存
   deleted: 策略已删除
+
+tabs:
+  policies: 策略
+  templates: 模板
+
+template:
+  source: 模板
+  editor_label: Cedar 策略模板
+  use: 用此模板创建策略
+  idle: 保存时检查。
+  no_slot: 在需要由策略填充的位置写入 ?principal 或 ?resource。
+  no_match: 没有匹配的模板
+  columns:
+    name: 模板
+    slots: 待填充
+    policies: 策略
+  empty:
+    label: 暂无模板
+    hint: 模板是带有空位的策略，无需编写 Cedar 即可填充。
+  not_found:
+    title: 未找到模板
+    hint: 该模板可能已被删除。
+  create:
+    action: 新建模板
+    title: 新建模板
+    description: 带有空位的策略，无需编写 Cedar 即可填充。
+    save: 创建模板
+  used_by_other: '{{count}} 条策略使用此模板，保存后会随之改变。'
+  delete:
+    label: 删除此模板
+    description: 正在被策略使用的模板无法删除。
+    confirm_description: 之后将无法再用此模板创建策略。
+  toast:
+    created: 模板已创建
+    saved: 模板已保存
+    deleted: 模板已删除

@@ -15,12 +15,14 @@ export function CedarEditor({
   value,
   onChange,
   check,
+  idleLabel,
   readOnly = false,
 }: {
   label: string
   value: string
   onChange?: (value: string) => void
   check?: CedarCheck
+  idleLabel?: string
   readOnly?: boolean
 }) {
   const lines = Math.max(value.split('\n').length, readOnly ? 1 : MIN_LINES)
@@ -48,16 +50,16 @@ export function CedarEditor({
           className='min-w-0 flex-1 resize-none overflow-x-auto overflow-y-hidden bg-transparent px-3 py-3 text-fk-ink outline-none'
         />
       </div>
-      {check && <CheckLine check={check} />}
+      {check && <CheckLine check={check} idleLabel={idleLabel} />}
     </div>
   )
 }
 
-function CheckLine({ check }: { check: CedarCheck }) {
+export function CheckLine({ check, idleLabel }: { check: CedarCheck; idleLabel?: string }) {
   const { t } = useTranslation('policy')
 
   const text = () => {
-    if (check.status === 'idle') return t('editor.idle')
+    if (check.status === 'idle') return idleLabel ?? t('editor.idle')
     if (check.status === 'checking') return t('editor.checking')
     if (check.status === 'valid') return t('editor.valid')
     const { line, column, message } = check.issue

@@ -54,6 +54,7 @@ const technicalJsxAttributes = [
   'align',
   'tone',
   'kind',
+  'tab',
   'target',
   'rel',
   'htmlFor',

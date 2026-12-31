@@ -8,10 +8,12 @@ import { tokens } from '@/styles/style-tokens'
 export interface PolicyDraft {
   name: string
   description: string
-  enabled: boolean
+  /** Left out for what cannot be turned off, such as a template. */
+  enabled?: boolean
 }
 
 export interface PagePolicyEditorProps {
+  backLabel: string
   title: string
   subtitle?: ReactNode
   draft: PolicyDraft
@@ -20,7 +22,10 @@ export interface PagePolicyEditorProps {
   canSave: boolean
   saveTitle: string
   saveLabel: string
+  /** Shown at the end of the header. */
+  action?: ReactNode
   notice?: ReactNode
+  sourceTitle: string
   /** The Cedar source, or what stands for it. */
   children: ReactNode
   danger?: ReactNode
@@ -31,6 +36,7 @@ export interface PagePolicyEditorProps {
 }
 
 export default function PagePolicyEditor({
+  backLabel,
   title,
   subtitle,
   draft,
@@ -39,7 +45,9 @@ export default function PagePolicyEditor({
   canSave,
   saveTitle,
   saveLabel,
+  action,
   notice,
+  sourceTitle,
   children,
   danger,
   onDraftChange,
@@ -53,7 +61,7 @@ export default function PagePolicyEditor({
     <PageShell>
       <DetailHeader
         onBack={onBack}
-        backLabel={t('title')}
+        backLabel={backLabel}
         title={title}
         caption={
           subtitle && (
@@ -62,6 +70,7 @@ export default function PagePolicyEditor({
             </div>
           )
         }
+        meta={action}
       />
 
       <div className={`mt-6 max-w-[800px] ${tokens.page.blockGap}`}>
@@ -95,22 +104,24 @@ export default function PagePolicyEditor({
               onChange={(event) => onDraftChange({ description: event.target.value })}
             />
           </FieldRow>
-          <FieldRow
-            label={t('form.enabled.label')}
-            description={t('form.enabled.description')}
-            htmlFor='policy-enabled'
-          >
-            <SwitchField
-              id='policy-enabled'
-              checked={draft.enabled}
-              onCheckedChange={(enabled) => onDraftChange({ enabled })}
-              onLabel={t('status.enabled')}
-              offLabel={t('status.disabled')}
-            />
-          </FieldRow>
+          {draft.enabled !== undefined && (
+            <FieldRow
+              label={t('form.enabled.label')}
+              description={t('form.enabled.description')}
+              htmlFor='policy-enabled'
+            >
+              <SwitchField
+                id='policy-enabled'
+                checked={draft.enabled}
+                onCheckedChange={(enabled) => onDraftChange({ enabled })}
+                onLabel={t('status.enabled')}
+                offLabel={t('status.disabled')}
+              />
+            </FieldRow>
+          )}
         </Section>
 
-        <Section title={t('form.rule')} contained={false}>
+        <Section title={sourceTitle} contained={false}>
           {children}
         </Section>
 
