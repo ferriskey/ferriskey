@@ -108,6 +108,9 @@ impl From<CoreError> for ApiError {
             CoreError::RealmAlreadyExists(name) => {
                 Self::Conflict(CoreError::RealmAlreadyExists(name).to_string().into())
             }
+            CoreError::RoleAlreadyExists(name) => {
+                Self::Conflict(CoreError::RoleAlreadyExists(name).to_string().into())
+            }
             CoreError::InvalidUser => Self::Unauthorized("Invalid user".into()),
             CoreError::InvalidPassword => Self::Unauthorized("Invalid password".into()),
             CoreError::InvalidState => Self::BadRequest("Invalid state".into()),

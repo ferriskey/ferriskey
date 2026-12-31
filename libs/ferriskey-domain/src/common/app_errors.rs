@@ -85,6 +85,9 @@ pub enum CoreError {
     #[error("A realm named {0} already exists")]
     RealmAlreadyExists(String),
 
+    #[error("A role named {0} already exists in this realm")]
+    RoleAlreadyExists(String),
+
     #[error("Invalid user")]
     InvalidUser,
 
@@ -548,6 +551,7 @@ impl CoreError {
             CoreError::InvalidClient => "invalid_client",
             CoreError::InvalidRealm => "invalid_realm",
             CoreError::RealmAlreadyExists(_) => "realm_already_exists",
+            CoreError::RoleAlreadyExists(_) => "role_already_exists",
             CoreError::InvalidUser => "invalid_user",
             CoreError::InvalidPassword => "invalid_password",
             CoreError::InvalidState => "invalid_state",
@@ -782,6 +786,10 @@ mod tests {
             (
                 CoreError::RealmAlreadyExists(payload.clone()),
                 "realm_already_exists",
+            ),
+            (
+                CoreError::RoleAlreadyExists(payload.clone()),
+                "role_already_exists",
             ),
             (CoreError::InvalidUser, "invalid_user"),
             (CoreError::InvalidPassword, "invalid_password"),
@@ -1154,7 +1162,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 156);
+        assert_eq!(every_variant_with_expected_reason().len(), 157);
     }
 
     #[test]

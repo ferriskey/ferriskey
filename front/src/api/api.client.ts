@@ -2942,6 +2942,7 @@ export type post_Create_client_role = {
       responses: {201: Schemas.Role,
 401: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
@@ -6101,6 +6102,7 @@ export type post_Create_realm_role = {
 400: Schemas.ApiErrorResponse,
 401: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
@@ -6140,6 +6142,7 @@ export type put_Update_role = {
 400: Schemas.ApiErrorResponse,
 403: Schemas.ApiErrorResponse,
 404: Schemas.ApiErrorResponse,
+409: Schemas.ApiErrorResponse,
 500: Schemas.ApiErrorResponse,
 },
 
