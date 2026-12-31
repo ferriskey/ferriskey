@@ -112,6 +112,7 @@ nav:
     compass: Compass
     policies: Règles d'accès
     templates: Modèles
+    schema: Schéma
     settings: Paramètres
     permissions: Permissions
     credentials: Identifiants

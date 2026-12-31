@@ -115,6 +115,7 @@ toast:
 tabs:
   policies: Règles
   templates: Modèles
+  schema: Schéma
 
 template:
   source: Modèle
@@ -149,3 +150,18 @@ template:
     created: Modèle créé
     saved: Modèle enregistré
     deleted: Modèle supprimé
+
+schema:
+  description: Les ressources et les actions de vos applications. Les règles sont contrôlées avec.
+  editor_label: Schéma Cedar
+  idle: Contrôlé à l'enregistrement, avec les règles qui l'utilisent.
+  own: Vos ressources
+  builtin: Fourni par FerrisKey
+  builtin_label: Schéma fourni par FerrisKey
+  builtin_description: Utilisateurs, rôles, groupes et agents. Vous pouvez utiliser ces types dans votre schéma et vos règles.
+  namespace:
+    label: Espace de noms
+    description: Le même que dans le schéma. FerrisKey est réservé.
+    invalid: 'Utilisez des lettres sans accent, des chiffres et _, avec :: entre les parties. FerrisKey est réservé.'
+  toast:
+    saved: Schéma enregistré

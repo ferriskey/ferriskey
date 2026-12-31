@@ -23,6 +23,7 @@ const NAMED_SEGMENTS = [
   'portal',
   'policies',
   'templates',
+  'schema',
   'seawatch',
   'compass',
   'settings',

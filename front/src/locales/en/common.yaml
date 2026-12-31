@@ -106,6 +106,7 @@ nav:
     compass: Compass
     policies: Access policies
     templates: Templates
+    schema: Schema
     settings: Settings
     permissions: Permissions
     credentials: Credentials

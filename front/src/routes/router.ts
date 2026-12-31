@@ -51,6 +51,9 @@ export const POLICIES_URL = (realmName = ':realm_name') =>
 export const POLICY_TEMPLATES_URL = (realmName = ':realm_name') =>
   `${POLICIES_URL(realmName)}/templates`
 
+export const POLICY_SCHEMA_URL = (realmName = ':realm_name') =>
+  `${POLICIES_URL(realmName)}/schema`
+
 export const ACCOUNT_URL = (realmName = ':realm_name') =>
   `${REALM_URL(realmName)}/account`
 

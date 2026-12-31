@@ -116,6 +116,7 @@ toast:
 tabs:
   policies: Policies
   templates: Templates
+  schema: Schema
 
 template:
   source: Template
@@ -149,3 +150,18 @@ template:
     created: Template created
     saved: Template saved
     deleted: Template deleted
+
+schema:
+  description: The resources and actions of your applications. Policies are checked against it.
+  editor_label: Cedar schema
+  idle: Checked when you save, along with the policies that use it.
+  own: Your resources
+  builtin: Provided by FerrisKey
+  builtin_label: Schema provided by FerrisKey
+  builtin_description: Users, roles, groups and agents. You can use these types in your schema and your policies.
+  namespace:
+    label: Namespace
+    description: The same as in the schema. FerrisKey is reserved.
+    invalid: 'Use letters, digits and _, with :: between parts. FerrisKey is reserved.'
+  toast:
+    saved: Schema saved
