@@ -1,0 +1,104 @@
+title: Access policies
+description: Who can do what in your applications, written in Cedar.
+
+# Shown when the server was started without the policy API. The variable name is not translated.
+unavailable:
+  title: Access policies are off on this server
+  hint: Start the API with AUTHZ_ENABLED=true to use them.
+
+state:
+  label: Answer applications
+  'on': Applications get an answer from the enabled policies.
+  'off': Applications get an error until this is turned on.
+  toast:
+    'on': Applications now get an answer.
+    'off': Applications no longer get an answer.
+
+effect:
+  permit: Allows
+  forbid: Denies
+
+status:
+  enabled: Enabled
+  disabled: Disabled
+
+origin:
+  written: Written by hand
+  template: From a template
+  managed: Managed by {{manager}}
+
+list:
+  create: New policy
+  search_placeholder: Search by name or description…
+  columns:
+    name: Policy
+    effect: Effect
+    origin: Origin
+    status: Status
+  # The number is a counter next to the label, it never inflects the word.
+  filters:
+    all: All {{count}}
+    permit: Allow {{count}}
+    forbid: Deny {{count}}
+    disabled: Disabled {{count}}
+  no_match: No policy matches
+  empty:
+    label: No policy yet
+    hint: Every request is denied until a policy allows it.
+
+decision:
+  title: How a decision is made.
+  body: A policy that denies always wins. If no policy allows the request, the answer is no.
+
+create:
+  title: New policy
+  description: The policy is checked while you type. It stays off until you enable it.
+  save_title: New policy
+  save: Create policy
+
+detail:
+  managed: '{{manager}} manages this policy and may overwrite your changes.'
+  not_found:
+    title: Policy not found
+    hint: It may have been deleted.
+
+form:
+  general: General
+  rule: Rule
+  name:
+    label: Name
+    description: Unique in the realm. Shown with each decision.
+    invalid: 'Use letters, digits and - _ . : only, 128 characters at most.'
+  description:
+    label: Description
+  enabled:
+    label: Enabled
+    description: A disabled policy is ignored.
+
+editor:
+  policy_label: Cedar policy
+  idle: Write a policy to check it.
+  checking: Checking…
+  valid: No error
+  issue_at: 'Line {{line}}, column {{column}}: {{message}}'
+
+linked:
+  description: This policy fills in the blanks of a template. Its rule changes with the template.
+
+save:
+  title_one: '{{count}} unsaved change'
+  title_other: '{{count}} unsaved changes'
+  blocked: Fix the errors before saving.
+  action: Save
+
+delete:
+  label: Delete this policy
+  description: Access changes from the next request.
+  action: Delete
+  confirm_title: Delete {{name}}?
+  confirm_description: Access that this policy gave or refused changes from the next request.
+
+toast:
+  created: Policy created
+  saved: Policy saved
+  deleted: Policy deleted

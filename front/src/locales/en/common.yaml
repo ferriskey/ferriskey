@@ -104,6 +104,7 @@ nav:
     # authentication-tracing module. Translate them only if the product names are localised.
     seawatch: Sea Watch
     compass: Compass
+    policies: Access policies
     settings: Settings
     permissions: Permissions
     credentials: Credentials

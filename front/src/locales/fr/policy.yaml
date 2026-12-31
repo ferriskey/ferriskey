@@ -1,0 +1,103 @@
+title: Règles d'accès
+description: Qui peut faire quoi dans vos applications, écrit en Cedar.
+
+unavailable:
+  title: Les règles d'accès sont désactivées sur ce serveur
+  hint: Démarrez l'API avec AUTHZ_ENABLED=true pour les utiliser.
+
+state:
+  label: Répondre aux applications
+  'on': Les applications reçoivent la réponse des règles activées.
+  'off': Les applications reçoivent une erreur tant que ce réglage est désactivé.
+  toast:
+    'on': Les applications reçoivent maintenant une réponse.
+    'off': Les applications ne reçoivent plus de réponse.
+
+effect:
+  permit: Autorise
+  forbid: Refuse
+
+status:
+  enabled: Activée
+  disabled: Désactivée
+
+origin:
+  written: Écrite à la main
+  template: À partir d'un modèle
+  managed: Gérée par {{manager}}
+
+list:
+  create: Nouvelle règle
+  search_placeholder: Rechercher par nom ou description…
+  columns:
+    name: Règle
+    effect: Effet
+    origin: Origine
+    status: Statut
+  filters:
+    all: Toutes {{count}}
+    permit: Autorisent {{count}}
+    forbid: Refusent {{count}}
+    disabled: Désactivées {{count}}
+  no_match: Aucune règle ne correspond
+  empty:
+    label: Aucune règle pour l'instant
+    hint: Toute demande est refusée tant qu'aucune règle ne l'autorise.
+
+decision:
+  title: Comment une décision est prise.
+  body: Une règle qui refuse l'emporte toujours. Si aucune règle n'autorise la demande, c'est non.
+
+create:
+  title: Nouvelle règle
+  description: La règle est contrôlée pendant la saisie. Elle reste sans effet tant que vous ne l'activez pas.
+  save_title: Nouvelle règle
+  save: Créer la règle
+
+detail:
+  managed: '{{manager}} gère cette règle et peut remplacer vos modifications.'
+  not_found:
+    title: Règle introuvable
+    hint: Elle a peut-être été supprimée.
+
+form:
+  general: Général
+  rule: Règle
+  name:
+    label: Nom
+    description: Unique dans le realm. Affiché avec chaque décision.
+    invalid: 'Utilisez seulement des lettres sans accent, des chiffres et - _ . :, 128 caractères au plus.'
+  description:
+    label: Description
+  enabled:
+    label: Activée
+    description: Une règle désactivée est ignorée.
+
+editor:
+  policy_label: Règle Cedar
+  idle: Écrivez une règle pour la contrôler.
+  checking: Contrôle en cours…
+  valid: Aucune erreur
+  issue_at: 'Ligne {{line}}, colonne {{column}} : {{message}}'
+
+linked:
+  description: Cette règle remplit les trous d'un modèle. Elle change avec lui.
+
+save:
+  title_one: '{{count}} modification non enregistrée'
+  title_many: '{{count}} de modifications non enregistrées'
+  title_other: '{{count}} modifications non enregistrées'
+  blocked: Corrigez les erreurs avant d'enregistrer.
+  action: Enregistrer
+
+delete:
+  label: Supprimer cette règle
+  description: Les accès changent dès la prochaine demande.
+  action: Supprimer
+  confirm_title: Supprimer {{name}} ?
+  confirm_description: Les accès que cette règle autorise ou refuse changent dès la prochaine demande.
+
+toast:
+  created: Règle créée
+  saved: Règle enregistrée
+  deleted: Règle supprimée

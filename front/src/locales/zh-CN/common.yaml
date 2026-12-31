@@ -97,6 +97,7 @@ nav:
     authentication: 认证
     seawatch: Sea Watch
     compass: Compass
+    policies: 访问策略
     settings: 设置
     permissions: 权限
     credentials: 凭据
