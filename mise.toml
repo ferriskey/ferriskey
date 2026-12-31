@@ -4,6 +4,7 @@ min_version = "2026.12.3"
 "cargo:cargo-watch" = "8.5.3"
 "cargo:sqlx-cli" = { version = "0.9.0", default-features = false, features = "postgres" }
 cargo-deny = "0.20.2"
+"github:groupbees/pollen" = "0.9.0"
 helm = "4.3.3"
 just = "1.60.0"
 node = "26.15.0"

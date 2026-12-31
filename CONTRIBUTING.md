@@ -164,7 +164,38 @@ We encourage:
 - Clear commit messages
 - Conventional commit style (recommended)
 
-AI tools are welcome and are not credited: no `Co-authored-by` line for a tool, no "generated with" line in a pull request or an issue. See the [AI policy](./AI_POLICY.md).
+AI tools are welcome and are not credited: see [AI Tools](#ai-tools).
+
+---
+
+<a id="ai-tools"></a>
+
+## 🤖 AI Tools
+
+You may use any AI tool, and you do not have to tell us which one. You are the author of what you submit:
+
+- Read, understand and test all of it, and be able to explain it in your own words.
+- Check that what the tool produced can be contributed under Apache-2.0.
+- Certify the [DCO](#dco) yourself: only a person can.
+- Answer maintainers yourself. Reviews, questions and decisions are between people. If a maintainer asks how a change was made, answer honestly.
+
+Tools do not sign. Configure yours so that it adds no `Co-authored-by`, `Generated-by` or `Assisted-by` line to a commit, and no "generated with" or "made by" line to a pull request, an issue or a comment. A maintainer may ask you to remove them before merging.
+
+We close contributions that nobody has read: unreviewed generated code, reports that were not verified, pull requests opened by an agent with no person behind them.
+
+Bots installed by the maintainers (review, dependency updates) act under their own account, and these rules do not cover them.
+
+### Agent instructions and skills
+
+[AGENTS.md](./AGENTS.md) holds the instructions for coding agents. Claude Code reads it from version 2.1.277, unless there is a `CLAUDE.md` or a `CLAUDE.local.md` in the repository or above it.
+
+[pollen](https://groupbees.github.io/pollen/) deploys the skills declared in [pollen.yaml](./pollen.yaml) into `.claude/skills/` and `.agents/skills/`, which Git ignores:
+
+```bash
+just skills
+```
+
+Add a skill in `pollen.yaml`, never in those directories. Renovate moves the pinned commit: read what changed in the source between the two commits before merging, as agents will follow it.
 
 ---
 

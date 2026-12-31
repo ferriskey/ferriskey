@@ -14,3 +14,6 @@ openapi.json
 
 mise.local.toml
 mise.local.lock
+
+.claude/skills/
+.agents/skills/
