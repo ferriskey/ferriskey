@@ -95,7 +95,7 @@ fn signing_algorithms(c: &mut Criterion) {
         )
         .expect("load the key pair")
     });
-    let key_set = RealmKeySet::new(keys, Vec::new()).expect("key set");
+    let key_set = RealmKeySet::new(SigningAlgorithm::Rs256, keys, Vec::new()).expect("key set");
 
     for algorithm in SigningAlgorithm::ALL {
         let key = key_set.active(algorithm).expect("active key");

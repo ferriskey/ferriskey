@@ -24,7 +24,7 @@ use crate::domain::{
     common::generate_uuid_v7,
     jwt::{JwtError, entities::JwtKeyPair},
 };
-use crate::entity::{jwt_keys, realms};
+use crate::entity::{jwt_keys, realm_settings, realms};
 use crate::infrastructure::token_state::{Change, TokenState};
 
 pub const PRIVATE_KEY_PURPOSE: &str = "jwt_keys.private_key";
@@ -338,18 +338,37 @@ impl PostgresKeyStoreRepository {
         )
     }
 
+    async fn realm_algorithm<C: ConnectionTrait>(
+        &self,
+        connection: &C,
+        realm_id: Uuid,
+    ) -> Result<SigningAlgorithm, JwtError> {
+        let stored: Option<Option<String>> = realm_settings::Entity::find()
+            .select_only()
+            .column(realm_settings::Column::DefaultSigningAlgorithm)
+            .filter(realm_settings::Column::RealmId.eq(realm_id))
+            .into_tuple()
+            .one(connection)
+            .await
+            .map_err(storage_error)?;
+
+        Ok(SigningAlgorithm::of_realm(stored.flatten().as_deref()))
+    }
+
     async fn load_set(&self, realm_id: Uuid) -> Result<Arc<RealmKeySet>, JwtError> {
         let generation = self.generation();
         let now = Utc::now();
 
+        let signs_with = self.realm_algorithm(&self.db, realm_id).await?;
         let mut rows = self.published_rows(realm_id, now).await?;
-        let signs_rs256 = |row: &jwt_keys::Model| {
-            row.rotated_at.is_none() && row.algorithm == SigningAlgorithm::Rs256.as_str()
-        };
-        if !rows.iter().any(signs_rs256) {
-            self.generate_first_key(realm_id, SigningAlgorithm::Rs256)
-                .await?;
-            rows = self.published_rows(realm_id, now).await?;
+        for algorithm in [SigningAlgorithm::Rs256, signs_with] {
+            let has_active_key = rows
+                .iter()
+                .any(|row| row.rotated_at.is_none() && row.algorithm == algorithm.as_str());
+            if !has_active_key {
+                self.generate_first_key(realm_id, algorithm).await?;
+                rows = self.published_rows(realm_id, now).await?;
+            }
         }
 
         let mut active = Vec::with_capacity(rows.len());
@@ -366,7 +385,7 @@ impl PostgresKeyStoreRepository {
             }
         }
 
-        let set = Arc::new(RealmKeySet::new(active, passive)?);
+        let set = Arc::new(RealmKeySet::new(signs_with, active, passive)?);
         self.remember_set(realm_id, &set, generation);
 
         Ok(set)
@@ -424,6 +443,16 @@ impl KeyStoreRepository for PostgresKeyStoreRepository {
 
 impl SigningKeyRepository for PostgresKeyStoreRepository {
     async fn list_keys(&self, realm_id: RealmId) -> Result<Vec<SigningKey>, JwtError> {
+        // Generates the keys the realm still misses, such as the one of an
+        // algorithm it was just moved to. A key that does not open must stay
+        // listed: its `kid` is what an admin needs to revoke it.
+        if let Err(error) = self.get_key_set(realm_id).await {
+            error!(
+                realm_id = %Uuid::from(realm_id),
+                %error,
+                "listing the signing keys of a realm whose key set does not load"
+            );
+        }
         let now = Utc::now();
 
         let keys = jwt_keys::Entity::find()
@@ -510,7 +539,9 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
         .await
         .map_err(storage_error)?;
 
-        if key.rotated_at.is_none() && algorithm == SigningAlgorithm::Rs256 {
+        let still_signs = algorithm == SigningAlgorithm::Rs256
+            || algorithm == self.realm_algorithm(&transaction, realm_id).await?;
+        if key.rotated_at.is_none() && still_signs {
             jwt_keys::Entity::insert(self.new_key(realm_id, algorithm, &realm.name, now)?)
                 .exec_without_returning(&transaction)
                 .await
@@ -1411,6 +1442,135 @@ mod tests {
         include_str!("../../../migrations/20261222100000_add_algorithm_to_jwt_keys.up.sql");
     const DOWN: &str =
         include_str!("../../../migrations/20261222100000_add_algorithm_to_jwt_keys.down.sql");
+
+    async fn store_realm_algorithm(
+        pool: &sqlx::PgPool,
+        realm_id: RealmId,
+        algorithm: Option<&str>,
+    ) {
+        sqlx::query(
+            "INSERT INTO realm_settings (id, realm_id, updated_at, default_signing_algorithm) \
+             VALUES ($1, $2, NOW(), $3)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(Uuid::from(realm_id))
+        .bind(algorithm)
+        .execute(pool)
+        .await
+        .expect("realm settings");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn spec_2100_1_the_key_set_holds_the_key_of_the_realm_algorithm() {
+        let fixture = setup().await;
+
+        for (name, stored, expected, keys) in [
+            ("tenant-none", None, SigningAlgorithm::Rs256, 1),
+            ("tenant-rs", Some("RS256"), SigningAlgorithm::Rs256, 1),
+            ("tenant-es", Some("ES256"), SigningAlgorithm::Es256, 2),
+            ("tenant-unknown", Some("RSA256"), SigningAlgorithm::Rs256, 1),
+        ] {
+            let realm_id = insert_realm(&fixture.pool, name).await;
+            store_realm_algorithm(&fixture.pool, realm_id, stored).await;
+
+            let set = fixture
+                .repository
+                .get_key_set(realm_id)
+                .await
+                .expect("key set");
+            let signing = fixture
+                .repository
+                .get_signing_key(realm_id)
+                .await
+                .expect("signing key");
+
+            assert_eq!(signing.algorithm, expected, "{name}");
+            assert_eq!(set.signing_key().id, signing.id, "{name}");
+            assert_eq!(count_keys(&fixture.pool, realm_id).await, keys, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_revoked_key_is_replaced_only_while_the_realm_signs_with_its_algorithm() {
+        let fixture = setup().await;
+        let repository = &fixture.repository;
+        let realm_id = insert_realm(&fixture.pool, "tenant-back-to-rs256").await;
+        store_realm_algorithm(&fixture.pool, realm_id, Some("ES256")).await;
+        let first = repository.get_signing_key(realm_id).await.expect("es256");
+
+        repository
+            .revoke_key(realm_id, first.id)
+            .await
+            .expect("revoke the key in use");
+        let second = repository.get_signing_key(realm_id).await.expect("es256");
+        sqlx::query("UPDATE realm_settings SET default_signing_algorithm = 'RS256'")
+            .execute(&fixture.pool)
+            .await
+            .expect("go back to RS256");
+        repository
+            .revoke_key(realm_id, second.id)
+            .await
+            .expect("revoke the key left behind");
+        let set = repository.get_key_set(realm_id).await.expect("key set");
+
+        assert_eq!(second.algorithm, SigningAlgorithm::Es256);
+        assert_ne!(second.id, first.id);
+        assert_eq!(published(&set), [set.active_rs256().id]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_key_that_does_not_open_is_still_listed_and_can_be_revoked() {
+        let fixture = setup().await;
+        let realm_id = insert_realm(&fixture.pool, "tenant-unreadable").await;
+        let sealed = sealing(fixture.repository.db.clone())
+            .get_or_generate_key(realm_id, SigningAlgorithm::Rs256)
+            .await
+            .expect("sealed key");
+        let repository = PostgresKeyStoreRepository::new(fixture.repository.db.clone());
+
+        assert!(repository.get_key_set(realm_id).await.is_err());
+        let listed = repository.list_keys(realm_id).await.expect("listed keys");
+        repository
+            .revoke_key(realm_id, sealed.id)
+            .await
+            .expect("revoke");
+        let recovered = repository.get_key_set(realm_id).await.expect("key set");
+
+        assert_eq!(
+            listed.iter().map(|key| key.kid).collect::<Vec<_>>(),
+            [sealed.id]
+        );
+        assert_ne!(recovered.active_rs256().id, sealed.id);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn spec_2100_4_the_migration_resets_a_setting_that_had_no_effect() {
+        const UP: &str = include_str!(
+            "../../../migrations/20261222110000_reset_default_signing_algorithm.up.sql"
+        );
+        let fixture = setup().await;
+        for (name, stored) in [
+            ("tenant-none", None),
+            ("tenant-es", Some("ES256")),
+            ("tenant-master", Some("RSA256")),
+        ] {
+            let realm_id = insert_realm(&fixture.pool, name).await;
+            store_realm_algorithm(&fixture.pool, realm_id, stored).await;
+        }
+
+        sqlx::raw_sql(UP).execute(&fixture.pool).await.expect("up");
+
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT DISTINCT default_signing_algorithm FROM realm_settings")
+                .fetch_all(&fixture.pool)
+                .await
+                .expect("stored algorithms");
+        assert_eq!(stored, [Some("RS256".to_string())]);
+    }
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]

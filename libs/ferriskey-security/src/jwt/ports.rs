@@ -242,6 +242,18 @@ pub trait KeyStoreRepository: Send + Sync {
         algorithm: SigningAlgorithm,
     ) -> impl Future<Output = Result<JwtKeyPair, SecurityError>> + Send;
 
+    /// The active key of the algorithm the realm signs its tokens with.
+    fn get_signing_key(
+        &self,
+        realm_id: RealmId,
+    ) -> impl Future<Output = Result<JwtKeyPair, SecurityError>> + Send {
+        async move {
+            self.get_key_set(realm_id)
+                .await
+                .map(|set| set.signing_key().clone())
+        }
+    }
+
     /// The active keys and the passive keys still published for verification.
     fn get_key_set(
         &self,
@@ -265,8 +277,8 @@ pub trait SigningKeyRepository: Send + Sync {
         grace: chrono::Duration,
     ) -> impl Future<Output = Result<SigningKey, SecurityError>> + Send;
 
-    /// Withdraws `kid` at once. Revoking the active RS256 key installs a new
-    /// one; the active key of another algorithm is not replaced.
+    /// Withdraws `kid` at once. An active key is replaced by a new one when its
+    /// algorithm is RS256 or the one the realm signs with.
     /// `None` when the realm has no such key.
     fn revoke_key(
         &self,

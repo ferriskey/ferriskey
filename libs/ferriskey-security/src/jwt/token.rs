@@ -164,7 +164,12 @@ mod tests {
     }
 
     fn one_key_per_algorithm() -> RealmKeySet {
-        RealmKeySet::new(SigningAlgorithm::ALL.map(key), Vec::new()).expect("key set")
+        RealmKeySet::new(
+            SigningAlgorithm::Rs256,
+            SigningAlgorithm::ALL.map(key),
+            Vec::new(),
+        )
+        .expect("key set")
     }
 
     fn library_token(key: &JwtKeyPair, announced: Algorithm, kid: Option<Uuid>) -> String {
@@ -241,7 +246,8 @@ mod tests {
             } else {
                 vec![signing.clone(), key(SigningAlgorithm::Rs256)]
             };
-            let set = RealmKeySet::new(active, Vec::new()).expect("key set");
+            let set =
+                RealmKeySet::new(SigningAlgorithm::Rs256, active, Vec::new()).expect("key set");
 
             let accepted = library_token(&signing, owned.into(), Some(signing.id));
             let refused = library_token(&signing, announced, Some(signing.id));

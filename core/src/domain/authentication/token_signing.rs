@@ -66,7 +66,7 @@ mod tests {
             .expect("key pair")
         });
 
-        RealmKeySet::new(keys, Vec::new()).expect("key set")
+        RealmKeySet::new(SigningAlgorithm::Rs256, keys, Vec::new()).expect("key set")
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

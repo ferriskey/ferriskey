@@ -18,6 +18,7 @@ use crate::domain::{
 };
 use ferriskey_domain::authentication::assurance::AcrLoaMap;
 use ferriskey_domain::realm::LoginAliases;
+use ferriskey_security::jwt::algorithm::SigningAlgorithm;
 use ferriskey_security::jwt::signing_keys::SigningKey;
 
 pub trait RealmService: Send + Sync {
@@ -105,10 +106,13 @@ pub trait SigningKeyService: Send + Sync {
         realm_name: String,
     ) -> impl Future<Output = Result<Vec<SigningKey>, CoreError>> + Send;
 
+    /// Rotates the key of `algorithm`, or of the one the realm signs its tokens
+    /// with.
     fn rotate_signing_key(
         &self,
         identity: Identity,
         realm_name: String,
+        algorithm: Option<SigningAlgorithm>,
     ) -> impl Future<Output = Result<SigningKey, CoreError>> + Send;
 
     fn revoke_signing_key(
@@ -182,7 +186,7 @@ pub struct UpdateRealmInput {
 
 pub struct UpdateRealmSettingInput {
     pub realm_name: String,
-    pub algorithm: Option<String>,
+    pub algorithm: Option<SigningAlgorithm>,
 
     pub user_registration_enabled: Option<bool>,
     pub forgot_password_enabled: Option<bool>,
