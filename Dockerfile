@@ -5,9 +5,20 @@ WORKDIR /usr/local/src/ferriskey
 RUN cargo install cargo-chef --version 0.1.77 --locked && \
     cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres
 
+# ── Rust sources: every workspace member, and nothing else ────────────────────
+# The whole context would recompile the API whenever the front end changes.
+FROM scratch AS rust-sources
+
+COPY Cargo.toml Cargo.lock /
+COPY api /api
+COPY benches /benches
+COPY client /client
+COPY core /core
+COPY libs /libs
+
 # ── Planner: analyse the workspace and produce recipe.json ────────────────────
 FROM chef AS planner
-COPY . .
+COPY --from=rust-sources / .
 RUN cargo chef prepare --recipe-path recipe.json
 
 # ── Builder: cook deps first (cached), then build real source ─────────────────
@@ -16,7 +27,7 @@ FROM chef AS builder
 COPY --from=planner /usr/local/src/ferriskey/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 
-COPY . .
+COPY --from=rust-sources / .
 # Only this binary is shipped; skip the rest of the workspace.
 RUN cargo build --release --bin ferriskey-api
 
