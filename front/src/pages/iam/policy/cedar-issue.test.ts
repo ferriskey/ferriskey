@@ -24,3 +24,8 @@ test('takes the first message of a refused save', () => {
   })
   assert.equal(cedarIssueOf(undefined), undefined)
 })
+
+test('names the policy that a schema breaks, without a position in the schema', () => {
+  const errors = [{ field: 'role-lit', message: '1:43: unrecognized action `read`' }]
+  assert.deepEqual(cedarIssueOf(errors, 'schema'), { message: 'role-lit: unrecognized action `read`' })
+})

@@ -14,11 +14,19 @@ export function parseCedarMessage(text: string): Schemas.IssueBody {
   return { message, line: Number(position[1]), column: Number(position[2]) }
 }
 
-/** The first compiler message of a refused save. The generic text of the error code hides it. */
-export function cedarIssueOf(errors: unknown): Schemas.IssueBody | undefined {
+/**
+ * The first compiler message of a refused save. The generic text of the error code hides it.
+ * Given `subject`, an error on anything else is told by name: its position is not in the text on
+ * the page.
+ */
+export function cedarIssueOf(errors: unknown, subject?: string): Schemas.IssueBody | undefined {
   if (!Array.isArray(errors)) return undefined
   const first = errors.find(
-    (entry): entry is Schemas.IssueBody => typeof entry?.message === 'string'
+    (entry): entry is { field: string; message: string } => typeof entry?.message === 'string'
   )
-  return first && parseCedarMessage(first.message)
+  if (!first) return undefined
+  const issue = parseCedarMessage(first.message)
+  return subject && first.field !== subject
+    ? { message: `${first.field}: ${issue.message}` }
+    : issue
 }

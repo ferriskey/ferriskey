@@ -113,6 +113,7 @@ toast:
 tabs:
   policies: 策略
   templates: 模板
+  schema: 架构
 
 template:
   source: 模板
@@ -145,3 +146,18 @@ template:
     created: 模板已创建
     saved: 模板已保存
     deleted: 模板已删除
+
+schema:
+  description: 应用的资源和操作，策略会据此检查。
+  editor_label: Cedar 架构
+  idle: 保存时检查，同时检查使用它的策略。
+  own: 您的资源
+  builtin: FerrisKey 提供
+  builtin_label: FerrisKey 提供的架构
+  builtin_description: 用户、角色、组和代理。这些类型可用于架构和策略。
+  namespace:
+    label: 命名空间
+    description: 与架构中的命名空间一致。FerrisKey 为保留名称。
+    invalid: '只能使用字母、数字和 _，各部分之间用 :: 分隔。FerrisKey 为保留名称。'
+  toast:
+    saved: 架构已保存

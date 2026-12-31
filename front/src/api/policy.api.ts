@@ -121,3 +121,36 @@ export const useDeletePolicyTemplate = () => {
     onSuccess: () => invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/templates'),
   })
 }
+
+const NOT_FOUND = 404
+
+/** `null` when the realm has not written a schema yet. */
+export const useGetPolicySchema = ({ realm = 'master' }: BaseQuery) => {
+  const query = useQuery({
+    ...window.tanstackApi.get('/realms/{realm_name}/authz/schema', {
+      path: { realm_name: realm },
+    }).queryOptions,
+    retry: false,
+  })
+  const missing = (query.error as { status?: number } | null)?.status === NOT_FOUND
+  return {
+    schema: missing ? null : query.data,
+    isLoading: query.isLoading,
+    error: missing ? null : query.error,
+  }
+}
+
+export const useGetBuiltinPolicySchema = ({ realm = 'master' }: BaseQuery) =>
+  useQuery(
+    window.tanstackApi.get('/realms/{realm_name}/authz/schema/builtin', {
+      path: { realm_name: realm },
+    }).queryOptions
+  )
+
+export const useReplacePolicySchema = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    ...window.tanstackApi.mutation('put', '/realms/{realm_name}/authz/schema').mutationOptions,
+    onSuccess: () => invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/schema'),
+  })
+}
