@@ -40,21 +40,21 @@ export interface StyleTokens {
 
 export const tokens: StyleTokens = {
   page: {
-    padding: 'px-4 py-3 md:px-5 md:py-4',
-    maxWidth: 'max-w-[1600px]',
-    sectionGap: 'space-y-3',
+    padding: 'px-4 pt-6 pb-16 md:px-9 md:pt-8',
+    maxWidth: 'max-w-[1120px]',
+    sectionGap: 'space-y-4',
     blockGap: 'space-y-6',
   },
   header: {
-    title: 'text-lg font-semibold tracking-tight',
-    spacing: 'pb-3',
+    title: 'text-[26px] leading-[1.12] font-semibold tracking-[-0.04em] sm:text-[34px]',
+    spacing: 'pb-6',
   },
   table: {
-    cellPadding: 'px-2.5 py-2',
-    headerPadding: 'px-2.5 py-1.5',
-    text: 'text-[13px]',
+    cellPadding: 'py-2.5 pr-3.5 pl-0 first:pl-1',
+    headerPadding: 'pt-2 pb-[9px] pr-3.5 pl-0 first:pl-1',
+    text: 'text-sm',
     headerText:
-      'text-[11px] font-medium uppercase tracking-wide text-neutral-400 dark:text-neutral-500',
+      'text-[13px] font-medium text-neutral-500',
     showFooterAggregates: true,
     sortable: true,
     selectable: true,
@@ -66,7 +66,7 @@ export const tokens: StyleTokens = {
     showFlows: true,
   },
   surface: {
-    panel: 'rounded-sm border border-fk-line bg-white dark:bg-fk-surface',
+    panel: 'rounded-xl border border-fk-line bg-fk-surface',
     divider: 'divide-y divide-fk-line-soft',
   },
   toolbar: {

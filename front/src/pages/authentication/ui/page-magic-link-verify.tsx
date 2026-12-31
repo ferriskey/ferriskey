@@ -1,4 +1,4 @@
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 import LoaderSpinner from '@/components/ui/loader-spinner'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'

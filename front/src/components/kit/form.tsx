@@ -26,7 +26,7 @@ export function FieldRow({
       <div className={cn('space-y-1.5 py-4', className)}>
         <label
           htmlFor={htmlFor}
-          className='block text-sm font-medium text-neutral-900 dark:text-neutral-100'
+          className='block text-[14.5px] font-medium text-neutral-900 dark:text-neutral-100'
         >
           {label}
         </label>
@@ -39,14 +39,14 @@ export function FieldRow({
   return (
     <div
       className={cn(
-        'grid gap-x-8 gap-y-2 py-4 md:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]',
+        'grid gap-x-8 gap-y-2 py-3 md:items-center md:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]',
         className
       )}
     >
       <div className='min-w-0'>
         <label
           htmlFor={htmlFor}
-          className='block text-sm font-medium text-neutral-900 dark:text-neutral-100'
+          className='block text-[14.5px] font-medium text-neutral-900 dark:text-neutral-100'
         >
           {label}
         </label>
@@ -167,7 +167,7 @@ export function ChoiceCards<T extends string>({
             tabIndex={selected ? 0 : -1}
             onClick={() => !blocked && onChange(o.value)}
             className={cn(
-              'relative flex flex-col gap-1 border border-fk-line p-3 text-left transition-colors',
+              'relative flex flex-col gap-1 border border-fk-line p-3.5 text-left transition-colors',
               'focus-visible:z-20 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-fk-primary/30',
               first && 'rounded-l-lg',
               last && 'rounded-r-lg',
@@ -235,7 +235,7 @@ export function OrderedChoiceCards<T extends string>({
             title={pinned ? pinnedReason : undefined}
             onClick={() => toggle(o.value)}
             className={cn(
-              'relative flex flex-col gap-1 border border-fk-line p-3 text-left transition-colors',
+              'relative flex flex-col gap-1 border border-fk-line p-3.5 text-left transition-colors',
               'focus-visible:z-20 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-fk-primary/30',
               first && 'rounded-l-lg',
               last && 'rounded-r-lg',
@@ -281,7 +281,7 @@ function ChoiceCardHead<T extends string>({
         )}
         <span
           className={cn(
-            'text-xs font-medium',
+            'text-sm font-semibold',
             selected ? 'text-fk-primary-text' : 'text-neutral-900 dark:text-neutral-100'
           )}
         >
@@ -303,7 +303,7 @@ function ChoiceCardHead<T extends string>({
       {option.description && (
         <span
           className={cn(
-            'text-xs leading-relaxed',
+            'text-[13px] leading-snug',
             selected ? 'text-fk-primary-text/80' : 'text-neutral-500 dark:text-neutral-400'
           )}
         >

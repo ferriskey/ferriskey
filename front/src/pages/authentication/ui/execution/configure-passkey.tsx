@@ -1,4 +1,4 @@
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 import { CheckCircle, Fingerprint, KeyRound, ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { BasicSpinner } from '@/components/ui/spinner'

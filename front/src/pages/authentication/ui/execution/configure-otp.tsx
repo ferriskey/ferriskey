@@ -1,4 +1,4 @@
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 import { InputText } from '@/components/ui/input-text'
 import { Separator } from '@/components/ui/separator'
 import { CheckCircle, Copy, ShieldCheck } from 'lucide-react'

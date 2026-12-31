@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import type { ReactNode} from 'react'
 import { useMemo, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import { Button } from './button'
+import { Button } from '@/components/kit/button'
 import { Checkbox } from './checkbox'
 import {
   DropdownMenu,

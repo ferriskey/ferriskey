@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, CheckCircle2, LayoutGrid, List } from 'lucide-react'
+import { LayoutGrid, List } from 'lucide-react'
 import { Button } from '@/components/kit/button'
 import type { ChartTone } from './charts'
 import { MetricsBand } from './MetricsBand'
@@ -67,10 +67,10 @@ const VIEW_MODES = [
   ['cards', LayoutGrid],
 ] as const
 
-const toneStyles = {
-  ok: 'border-fk-success-border bg-fk-success-soft/50 text-fk-success',
-  warn: 'border-fk-amber-border bg-fk-amber-soft/50 text-fk-amber',
-  error: 'border-fk-danger-border bg-fk-danger-soft/40 text-fk-danger',
+const toneDots = {
+  ok: 'bg-fk-success-dot',
+  warn: 'bg-fk-amber-dot',
+  error: 'bg-fk-danger-dot',
 } as const
 
 export function ListingPage<T>({
@@ -116,7 +116,7 @@ export function ListingPage<T>({
         <div className='min-w-0'>
           <h1 className={tokens.header.title}>{title}</h1>
           {description && (
-            <p className='mt-0.5 text-sm text-neutral-500 dark:text-neutral-400'>{description}</p>
+            <p className='mt-[7px] text-[15px] text-neutral-500 dark:text-neutral-400'>{description}</p>
           )}
         </div>
         {actions && <div className='flex shrink-0 gap-2'>{actions}</div>}
@@ -124,36 +124,33 @@ export function ListingPage<T>({
 
       <div className={tokens.page.sectionGap}>
         {alerts && alerts.length > 0 && (
-          <ul className='space-y-1'>
+          <ul className='divide-y divide-fk-line border-y border-fk-line'>
             {alerts.map((a) => (
               <li
                 key={a.title}
-                className={cn(
-                  'flex items-center gap-2 rounded-sm border px-2.5 py-1.5 text-[13px]',
-                  toneStyles[a.tone]
-                )}
+                className='flex flex-wrap items-center gap-x-3 gap-y-2 py-3 sm:flex-nowrap'
               >
-                {a.tone === 'ok' ? (
-                  <CheckCircle2 className='size-3.5 shrink-0' strokeWidth={2} />
-                ) : (
-                  <AlertTriangle className='size-3.5 shrink-0' strokeWidth={2} />
-                )}
-                <span className='shrink-0 font-medium text-neutral-900 dark:text-neutral-100'>
-                  {a.title}
-                </span>
-                {a.detail && (
-                  <span className='min-w-0 truncate text-neutral-500 dark:text-neutral-400'>
-                    {a.detail}
-                  </span>
-                )}
+                <span
+                  aria-hidden
+                  className={cn('size-2 shrink-0 rounded-full', toneDots[a.tone])}
+                />
+                <div className='min-w-0 flex-1'>
+                  <p className='text-[14.5px] font-medium text-neutral-900 dark:text-neutral-100'>
+                    {a.title}
+                  </p>
+                  {a.detail && (
+                    <p className='text-[13px] text-neutral-500 dark:text-neutral-400'>{a.detail}</p>
+                  )}
+                </div>
                 {a.action && (
-                  <button
-                    type='button'
+                  <Button
+                    variant='secondary'
+                    size='sm'
+                    className='ml-5 sm:ml-0'
                     onClick={a.onAction}
-                    className='ml-auto shrink-0 cursor-pointer text-xs font-medium underline-offset-2 hover:underline'
                   >
-                    {a.action} →
-                  </button>
+                    {a.action}
+                  </Button>
                 )}
               </li>
             ))}

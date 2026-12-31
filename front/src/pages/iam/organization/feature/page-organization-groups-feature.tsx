@@ -6,7 +6,7 @@ import { FolderTree, Plus, Search, Trash2 } from 'lucide-react'
 
 import type { RouterParams } from '@/routes/router'
 import type { Schemas } from '@/api/api.client'
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { EntityAvatar } from '@/components/ui/entity-avatar'

@@ -3,7 +3,7 @@ import type { ReactNode} from 'react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '../../lib/utils'
-import { Button } from './button'
+import { Button } from '@/components/kit/button'
 
 export interface FloatingAction {
   label: string

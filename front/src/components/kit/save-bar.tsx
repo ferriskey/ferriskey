@@ -71,22 +71,26 @@ export default function SaveBar({
                 : { type: 'spring', stiffness: 320, damping: 32 }
             }
             className={cn(
-              'fixed inset-x-4 bottom-[calc(1.5rem+env(safe-area-inset-bottom))] z-40 mx-auto w-auto max-w-lg',
-              'rounded-lg border border-fk-primary-border bg-fk-sand/95 px-4 py-3 shadow-lg backdrop-blur',
+              'fixed inset-x-4 bottom-[calc(1.5rem+env(safe-area-inset-bottom))] z-40 mx-auto w-auto max-w-[680px]',
+              'rounded-xl bg-fk-bar py-[9px] pr-[9px] pl-4 text-white shadow-[0_12px_32px_rgb(22_24_29/0.22)]',
               className
             )}
           >
             <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4'>
               <div className='min-w-0'>
-                <p className='text-[13px] font-medium text-fk-primary-text'>{title}</p>
+                <p className='text-sm font-semibold'>{title}</p>
                 {description && (
-                  <p className='text-xs text-neutral-500 dark:text-neutral-400'>{description}</p>
+                  <p className='text-[13px] text-[#c9cbd0]'>{description}</p>
                 )}
               </div>
 
               <div className='flex shrink-0 items-center gap-2'>
                 {onCancel && (
-                  <Button variant='ghost' size='sm' onClick={onCancel}>
+                  <Button
+                    variant='ghost'
+                    className='bg-fk-bar-raised text-white hover:bg-fk-bar-raised/80 hover:text-white'
+                    onClick={onCancel}
+                  >
                     {cancelLabel ?? t('action.discard')}
                   </Button>
                 )}
@@ -94,7 +98,13 @@ export default function SaveBar({
                   <Button
                     key={action.label}
                     variant={action.variant ?? 'default'}
-                    size='sm'
+                    className={
+                      action.variant === undefined || action.variant === 'default'
+                        ? 'bg-white text-[#16181d] hover:bg-white/90'
+                        : action.variant === 'destructive'
+                          ? 'bg-[#b3261e] text-white hover:bg-[#b3261e]/90'
+                          : 'bg-fk-bar-raised text-white hover:bg-fk-bar-raised/80 hover:text-white'
+                    }
                     onClick={action.onClick}
                     disabled={action.disabled}
                   >

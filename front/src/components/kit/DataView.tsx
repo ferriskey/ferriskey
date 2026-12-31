@@ -289,12 +289,12 @@ export function DataView<T>({
   }
 
   return (
-    <div className={cn(tokens.surface.panel, 'overflow-x-auto')}>
+    <div className='overflow-x-auto'>
       <table className={cn('w-full', tokens.table.text)}>
         <thead>
           <tr
             className={cn(
-              'border-b border-fk-line bg-neutral-50/60 dark:bg-fk-surface/60 text-left',
+              'border-b border-fk-line text-left',
               tokens.table.headerText
             )}
           >
@@ -367,8 +367,8 @@ export function DataView<T>({
               <tr
                 key={key}
                 className={cn(
-                  'transition-colors hover:bg-neutral-50 dark:hover:bg-fk-surface',
-                  selected.includes(key) && 'bg-fk-primary-soft/40'
+                  'transition-colors hover:bg-fk-raised',
+                  selected.includes(key) && 'bg-fk-primary-soft'
                 )}
               >
                 {selectable && (
@@ -411,7 +411,7 @@ export function DataView<T>({
 
         {tokens.table.showFooterAggregates && aggregates && (
           <tfoot>
-            <tr className='border-t border-fk-line bg-neutral-50/60 text-xs text-neutral-500 dark:bg-fk-surface/60 dark:text-neutral-400'>
+            <tr className='border-t border-fk-line text-xs text-neutral-500 dark:text-neutral-400'>
               {selectable && <td className={tokens.table.cellPadding} />}
               {columns.map((col) => (
                 <td

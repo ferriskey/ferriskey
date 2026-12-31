@@ -1,5 +1,5 @@
 import { InputText } from '@/components/ui/input-text.tsx'
-import { Button } from '@/components/ui/button.tsx'
+import { Button } from '@/components/kit/button'
 import { FormField } from '@/components/ui/form'
 import { useFormContext } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'

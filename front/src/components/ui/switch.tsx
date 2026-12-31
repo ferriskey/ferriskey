@@ -1,4 +1,5 @@
 import * as SwitchPrimitive from '@radix-ui/react-switch'
+import { CheckIcon } from 'lucide-react'
 import * as React from 'react'
 
 import { cn } from '@/lib/utils'
@@ -13,7 +14,7 @@ function Switch({
     <SwitchPrimitive.Root
       data-slot='switch'
       className={cn(
-        'peer data-[state=checked]:bg-fk-primary data-[state=unchecked]:bg-input focus-visible:border-ring focus-visible:ring-ring/50 dark:data-[state=unchecked]:bg-input/80 inline-flex h-[1.15rem] w-8 shrink-0 items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50',
+        'peer data-[state=checked]:bg-fk-primary data-[state=unchecked]:bg-[#8f949d] focus-visible:border-ring focus-visible:ring-fk-primary-soft inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-md p-[3px] transition-all outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50',
         className
       )}
       checked={checked}
@@ -22,9 +23,14 @@ function Switch({
       <SwitchPrimitive.Thumb
         data-slot='switch-thumb'
         className={cn(
-          'bg-background dark:data-[state=unchecked]:bg-foreground dark:data-[state=checked]:bg-white pointer-events-none block size-4 rounded-full ring-0 transition-transform data-[state=checked]:translate-x-[calc(100%-2px)] data-[state=unchecked]:translate-x-0'
+          'group/thumb pointer-events-none grid size-3.5 place-items-center rounded-sm bg-white transition-transform data-[state=checked]:translate-x-4 data-[state=unchecked]:translate-x-0'
         )}
-      />
+      >
+        <CheckIcon
+          className='size-2.5 text-fk-primary opacity-0 group-data-[state=checked]/thumb:opacity-100'
+          strokeWidth={3}
+        />
+      </SwitchPrimitive.Thumb>
     </SwitchPrimitive.Root>
   )
 }

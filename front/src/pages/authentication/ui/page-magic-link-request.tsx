@@ -1,4 +1,4 @@
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 import { FormField } from '@/components/ui/form'
 import { InputText } from '@/components/ui/input-text'
 import type { UseFormReturn } from 'react-hook-form'

@@ -11,7 +11,7 @@ import {
   type DayButton,
 } from 'react-day-picker'
 
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 
 const NAV_BUTTON_CLASS =
   'inline-flex cursor-pointer items-center justify-center rounded-sm outline-none transition-all hover:bg-accent hover:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:hover:bg-accent/50 [&_svg]:pointer-events-none [&_svg]:shrink-0'
