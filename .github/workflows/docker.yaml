@@ -209,7 +209,8 @@ jobs:
   # Every push to main saves about 3.7 GB of layers. Left to pile up, they
   # exceed the 10 GB quota of the repository and evict the Rust caches.
   prune-cache:
-    if: github.ref_name == github.event.repository.default_branch
+    # Also when an image failed: the others have saved their layers.
+    if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch }}
     needs:
       - build
     runs-on: ubuntu-24.04
