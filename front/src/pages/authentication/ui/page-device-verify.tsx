@@ -76,8 +76,8 @@ export default function PageDeviceVerify({
       >
         <div className='flex flex-col gap-7'>
           <div className='flex flex-col items-center gap-3'>
-            <div className='flex h-12 w-12 items-center justify-center rounded-full bg-primary/10'>
-              <MonitorSmartphone className='h-6 w-6 text-primary' />
+            <div className='flex h-12 w-12 items-center justify-center rounded-full bg-fk-primary-soft'>
+              <MonitorSmartphone className='h-6 w-6 text-fk-primary-text' />
             </div>
             <FormField
               control={form.control}
@@ -159,7 +159,7 @@ export default function PageDeviceVerify({
                     {preview.scopes.map((scope) => (
                       <li
                         key={scope}
-                        className='rounded-md bg-primary/10 px-2 py-0.5 text-xs text-foreground'
+                        className='rounded-md bg-fk-primary-soft px-2 py-0.5 text-xs text-foreground'
                       >
                         {scope}
                       </li>

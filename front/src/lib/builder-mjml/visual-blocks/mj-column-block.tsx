@@ -15,7 +15,7 @@ export function MjColumnBlock({ node, isSelected, children }: Props) {
   return (
     <div
       className={`relative flex-1 self-stretch transition-all ${
-        isSelected ? 'ring-2 ring-primary' : 'hover:ring-1 hover:ring-dotted hover:ring-border'
+        isSelected ? 'ring-2 ring-fk-primary' : 'hover:ring-1 hover:ring-dotted hover:ring-border'
       }`}
       style={{ backgroundColor: bgColor, width }}
     >

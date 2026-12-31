@@ -14,7 +14,7 @@ export function MjSectionBlock({ node, isSelected, children }: Props) {
   return (
     <div
       className={`group/section relative w-full transition-all ${
-        isSelected ? 'ring-2 ring-primary' : 'hover:ring-1 hover:ring-dashed hover:ring-border'
+        isSelected ? 'ring-2 ring-fk-primary' : 'hover:ring-1 hover:ring-dashed hover:ring-border'
       }`}
       style={{ backgroundColor: bgColor, padding }}
     >

@@ -132,7 +132,7 @@ export function ConsoleShell() {
 
         <div className='flex min-h-0 flex-1 items-stretch'>
           {tier === 'desktop' && section && section.subItems.length > 0 && (
-            <aside className='w-52 shrink-0 overflow-y-auto border-r border-fk-line p-2'>
+            <aside className='w-52 shrink-0 overflow-y-auto border-r border-fk-line bg-fk-nav p-2'>
               <SubItems section={section} realmName={realm_name} pathname={pathname} />
             </aside>
           )}

@@ -46,8 +46,8 @@ export default function PageOtpChallenge({
       <form method='post' onSubmit={form.handleSubmit(handleClick)}>
         <div className='flex flex-col gap-7'>
           <div className='flex flex-col items-center gap-3'>
-            <div className='flex h-12 w-12 items-center justify-center rounded-full bg-primary/10'>
-              <ShieldCheck className='h-6 w-6 text-primary' />
+            <div className='flex h-12 w-12 items-center justify-center rounded-full bg-fk-primary-soft'>
+              <ShieldCheck className='h-6 w-6 text-fk-primary-text' />
             </div>
             <FormField
               control={form.control}

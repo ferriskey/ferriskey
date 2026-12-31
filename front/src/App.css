@@ -76,7 +76,7 @@
 }
 
 @theme inline {
-  --font-sans: 'IBM Plex Sans', sans-serif;
+  --font-sans: 'Inter Variable', system-ui, sans-serif;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -121,7 +121,7 @@
 
   body {
     @apply bg-background text-foreground;
-    font-family: 'IBM Plex Sans', sans-serif;
+    font-family: 'Inter Variable', system-ui, sans-serif;
   }
 
 }

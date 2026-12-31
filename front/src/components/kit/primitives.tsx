@@ -50,7 +50,7 @@ export function StatusDot({ on }: { on: boolean }) {
     <span
       className={cn(
         'inline-block size-1.5 rounded-full',
-        on ? 'bg-fk-success' : 'bg-neutral-300'
+        on ? 'bg-fk-success-dot' : 'bg-[#8f949d]'
       )}
     />
   )
@@ -59,10 +59,10 @@ export function StatusDot({ on }: { on: boolean }) {
 const squircleTones = [
   'bg-fk-brand',
   'bg-fk-primary',
-  'bg-fk-info',
-  'bg-fk-success',
+  'bg-fk-info-dot',
+  'bg-[#187a40]',
   'bg-fk-violet',
-  'bg-fk-amber',
+  'bg-[#7a5a00]',
 ]
 
 export function Squircle({

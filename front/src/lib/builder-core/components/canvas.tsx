@@ -9,8 +9,8 @@ import { useDropIndicator } from './builder-shell'
 function DropIndicatorLine() {
   return (
     <div className='relative flex items-center py-1'>
-      <div className='bg-primary ring-primary/30 h-2.5 w-2.5 rounded-full ring-4' />
-      <div className='bg-primary shadow-primary/40 h-1 flex-1 rounded-full shadow-[0_0_8px]' />
+      <div className='bg-fk-primary ring-fk-primary/30 h-2.5 w-2.5 rounded-full ring-4' />
+      <div className='bg-fk-primary shadow-fk-primary/40 h-1 flex-1 rounded-full shadow-[0_0_8px]' />
     </div>
   )
 }
@@ -103,7 +103,7 @@ function FallbackNode({
   return (
     <div
       className={`rounded border p-2 text-xs transition-colors ${
-        isSelected ? 'border-primary bg-primary/5' : 'border-transparent hover:border-border'
+        isSelected ? 'border-fk-primary bg-fk-primary-soft' : 'border-transparent hover:border-border'
       }`}
     >
       <div className='flex items-center gap-1.5'>
@@ -150,7 +150,7 @@ function EmptyDropZone({ parentId }: { parentId: string }) {
       ref={setNodeRef}
       className={`m-1 flex min-h-[56px] items-center justify-center rounded-md border-2 border-dashed py-4 text-center text-xs font-medium transition-all ${
         isOver
-          ? 'border-primary bg-primary/10 text-primary ring-primary/20 scale-[1.01] ring-4'
+          ? 'border-fk-primary bg-fk-primary-soft text-fk-primary-text ring-fk-primary/20 scale-[1.01] ring-4'
           : 'border-border/70 text-muted-foreground/80'
       }`}
     >
@@ -200,7 +200,7 @@ function AppendDropZone({ parentId }: { parentId: string | null }) {
       ref={setNodeRef}
       className={`mt-1 flex items-center justify-center rounded-md border-2 border-dashed text-center text-xs font-medium transition-all ${
         isOver
-          ? 'border-primary bg-primary/10 ring-primary/20 min-h-[48px] py-4 text-primary opacity-100 ring-4'
+          ? 'border-fk-primary bg-fk-primary-soft ring-fk-primary/20 min-h-[48px] py-4 text-fk-primary-text opacity-100 ring-4'
           : 'border-border/60 min-h-[32px] py-3 text-muted-foreground/70'
       }`}
     >
@@ -232,7 +232,7 @@ function PrependDropZone({ parentId }: { parentId: string | null }) {
       ref={setNodeRef}
       className={`mb-1 flex items-center justify-center rounded-md border-2 border-dashed text-center text-xs font-medium transition-all ${
         isOver
-          ? 'border-primary bg-primary/10 ring-primary/20 min-h-[48px] py-4 text-primary opacity-100 ring-4'
+          ? 'border-fk-primary bg-fk-primary-soft ring-fk-primary/20 min-h-[48px] py-4 text-fk-primary-text opacity-100 ring-4'
           : 'border-border/60 min-h-[32px] py-3 text-muted-foreground/70'
       }`}
     >
@@ -273,7 +273,7 @@ export function Canvas({ maxWidth = 600, fillHeight = true, padded = true }: Can
     <div
       ref={setNodeRef}
       className={`transition-all duration-200 ${
-        isOver ? 'ring-2 ring-primary ring-dashed' : ''
+        isOver ? 'ring-2 ring-fk-primary ring-dashed' : ''
       } ${fillHeight ? 'min-h-screen' : ''}`}
       style={{ width: '100%', maxWidth }}
     >

@@ -37,14 +37,14 @@ export default function ConfigurePasskey({
         ) : (
           <>
             <div className='flex flex-col items-center gap-3'>
-              <div className='flex h-12 w-12 items-center justify-center rounded-full bg-primary/10'>
-                <Fingerprint className='h-6 w-6 text-primary' />
+              <div className='flex h-12 w-12 items-center justify-center rounded-full bg-fk-primary-soft'>
+                <Fingerprint className='h-6 w-6 text-fk-primary-text' />
               </div>
             </div>
 
             <div className='rounded-lg border border-border bg-muted/30 p-4 space-y-3'>
               <div className='flex items-start gap-3'>
-                <ShieldCheck className='h-5 w-5 text-primary mt-0.5 shrink-0' />
+                <ShieldCheck className='h-5 w-5 text-fk-primary-text mt-0.5 shrink-0' />
                 <div>
                   <p className='text-sm font-medium text-foreground'>
                     {t('configure_passkey.benefits.secure.title')}
@@ -55,7 +55,7 @@ export default function ConfigurePasskey({
                 </div>
               </div>
               <div className='flex items-start gap-3'>
-                <Fingerprint className='h-5 w-5 text-primary mt-0.5 shrink-0' />
+                <Fingerprint className='h-5 w-5 text-fk-primary-text mt-0.5 shrink-0' />
                 <div>
                   <p className='text-sm font-medium text-foreground'>
                     {t('configure_passkey.benefits.portable.title')}

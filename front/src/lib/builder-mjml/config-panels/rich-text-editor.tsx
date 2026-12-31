@@ -135,7 +135,7 @@ function ToolbarButton({
       type='button'
       className={`rounded p-1 transition-colors ${
         active
-          ? 'bg-primary/10 text-primary'
+          ? 'bg-fk-primary-soft text-fk-primary-text'
           : 'text-muted-foreground hover:bg-muted'
       }`}
       onClick={onClick}

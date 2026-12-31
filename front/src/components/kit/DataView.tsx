@@ -221,7 +221,7 @@ export function DataView<T>({
                         <span
                           className={cn(
                             'size-1.5 shrink-0 rounded-full',
-                            f.on ? 'bg-fk-success' : 'bg-neutral-200 dark:bg-fk-raised'
+                            f.on ? 'bg-fk-success-dot' : 'bg-neutral-200 dark:bg-fk-raised'
                           )}
                         />
                         <span className={

@@ -80,7 +80,7 @@ function StepRow({ step, index, last, maxMs }: StepRowProps) {
               <div
                 className={cn(
                   'h-full rounded-full',
-                  step.status === 'failure' ? 'bg-fk-danger' : 'bg-fk-info'
+                  step.status === 'failure' ? 'bg-fk-danger-dot' : 'bg-fk-info-dot'
                 )}
                 style={{ width: `${Math.max(share, 2)}%` }}
               />

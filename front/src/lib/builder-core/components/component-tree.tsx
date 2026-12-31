@@ -129,7 +129,7 @@ function TreeRow({ node, depth, selectedNodeId, onSelect, adapter }: TreeRowProp
       <div
         ref={setSiblingDropRef}
         className={`relative flex flex-col rounded-md ${
-          isOverInto && isContainer ? 'bg-primary/10 ring-1 ring-primary/40' : ''
+          isOverInto && isContainer ? 'bg-fk-primary-soft ring-1 ring-fk-primary/40' : ''
         }`}
       >
         <div
@@ -140,7 +140,7 @@ function TreeRow({ node, depth, selectedNodeId, onSelect, adapter }: TreeRowProp
           {...attributes}
           className={`group flex h-7 items-center gap-1 rounded-md px-1 text-xs transition-colors ${
             isSelected
-              ? 'bg-primary/10 text-primary'
+              ? 'bg-fk-primary-soft text-fk-primary-text'
               : 'text-foreground/80 hover:bg-muted'
           } ${isDragging ? 'opacity-50' : ''}`}
           // Indent per level so the hierarchy is visually obvious. Compact
@@ -247,7 +247,7 @@ function DropLine({ depth }: { depth: number }) {
       style={{ marginLeft: depth * 12 + 4 }}
       aria-hidden
     >
-      <div className='absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-primary shadow-[0_0_6px_rgba(99,93,255,0.4)]' />
+      <div className='absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-fk-primary shadow-[0_0_6px_rgba(99,93,255,0.4)]' />
     </div>
   )
 }

@@ -114,7 +114,7 @@ export function BuilderDragOverlay({ activeItem }: BuilderDragOverlayProps) {
         top: pointer.y + 4,
       }}
     >
-      <div className='flex items-center gap-2 rounded-md border border-primary bg-card px-3 py-2 text-sm shadow-lg'>
+      <div className='flex items-center gap-2 rounded-md border border-fk-primary bg-card px-3 py-2 text-sm shadow-lg'>
         {def?.icon && (
           <span className='flex h-4 w-4 items-center justify-center text-muted-foreground'>
             {def.icon}

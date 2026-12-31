@@ -13,16 +13,16 @@ import { formatDayMonth } from '@/utils/format-date'
 
 type DailyActivityStats = Schemas.DailyActivityStats
 
-const toneHex = {
-  info: '#2379ff',
-  success: '#009764',
-  amber: '#d97706',
-  violet: '#8b5cf6',
-  brand: '#e8431a',
-  primary: '#c0602a',
+const toneColor = {
+  info: 'var(--color-fk-info-dot)',
+  success: 'var(--color-fk-success-dot)',
+  amber: 'var(--color-fk-amber)',
+  violet: 'var(--color-fk-violet)',
+  brand: 'var(--color-fk-brand)',
+  primary: 'var(--color-fk-primary)',
 } as const
 
-export type ChartTone = keyof typeof toneHex
+export type ChartTone = keyof typeof toneColor
 
 export function Sparkline({
   data,
@@ -34,7 +34,7 @@ export function Sparkline({
   height?: number
 }) {
   const points = data.map((v, i) => ({ i, v }))
-  const color = toneHex[tone]
+  const color = toneColor[tone]
   const id = `spark-${tone}-${data.join('-')}`
 
   const values = data.filter((v): v is number => v !== null)
@@ -87,12 +87,12 @@ export function ActivityChart({ data, height = 168 }: ActivityChartProps) {
       <AreaChart data={data} margin={{ top: 6, right: 4, bottom: 0, left: 0 }}>
         <defs>
           <linearGradient id='fk-activity-logins' x1='0' y1='0' x2='0' y2='1'>
-            <stop offset='0%' stopColor='#009764' stopOpacity={0.28} />
-            <stop offset='100%' stopColor='#009764' stopOpacity={0} />
+            <stop offset='0%' stopColor='var(--color-fk-success-dot)' stopOpacity={0.28} />
+            <stop offset='100%' stopColor='var(--color-fk-success-dot)' stopOpacity={0} />
           </linearGradient>
           <linearGradient id='fk-activity-failures' x1='0' y1='0' x2='0' y2='1'>
-            <stop offset='0%' stopColor='#dc2626' stopOpacity={0.22} />
-            <stop offset='100%' stopColor='#dc2626' stopOpacity={0} />
+            <stop offset='0%' stopColor='var(--color-fk-danger-dot)' stopOpacity={0.22} />
+            <stop offset='100%' stopColor='var(--color-fk-danger-dot)' stopOpacity={0} />
           </linearGradient>
         </defs>
         <CartesianGrid vertical={false} strokeDasharray='3 3' stroke='var(--color-fk-line-soft)' />
@@ -128,7 +128,7 @@ export function ActivityChart({ data, height = 168 }: ActivityChartProps) {
           type='monotone'
           dataKey='logins'
           name={t('chart.series.logins')}
-          stroke='#009764'
+          stroke='var(--color-fk-success-dot)'
           strokeWidth={2}
           fill='url(#fk-activity-logins)'
           isAnimationActive={false}
@@ -138,7 +138,7 @@ export function ActivityChart({ data, height = 168 }: ActivityChartProps) {
           type='monotone'
           dataKey='login_failures'
           name={t('chart.series.failures')}
-          stroke='#dc2626'
+          stroke='var(--color-fk-danger-dot)'
           strokeWidth={2}
           fill='url(#fk-activity-failures)'
           isAnimationActive={false}

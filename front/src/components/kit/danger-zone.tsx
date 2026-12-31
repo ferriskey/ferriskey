@@ -54,7 +54,7 @@ export function DangerZone({
             disabled={disabled}
             title={disabled ? disabledReason : undefined}
             onClick={() => setOpen(true)}
-            className='bg-fk-danger text-white hover:bg-fk-danger/90'
+            className='bg-[#b3261e] text-white hover:bg-[#b3261e]/90'
           >
             {buttonLabel}
           </Button>
