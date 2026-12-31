@@ -13,7 +13,20 @@ on:
       - Cargo.lock
       - mise.toml
       - mise.lock
+      - '!libs/ferriskey-api-*/**'
+      - '!**.md'
   pull_request:
+    paths:
+      - .github/workflows/codspeed.yaml
+      - benches/**
+      - core/**
+      - libs/**
+      - Cargo.toml
+      - Cargo.lock
+      - mise.toml
+      - mise.lock
+      - '!libs/ferriskey-api-*/**'
+      - '!**.md'
   workflow_dispatch:
 
 permissions:
