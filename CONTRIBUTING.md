@@ -65,21 +65,21 @@ The Dockerfile and `tools/pnpm` pin Rust, Node.js, sqlx-cli and pnpm for the ima
 
 New behaviour comes with tests, and a fix with a regression test.
 
-### Rust
-
-Run the tests that need no database:
+Run the Rust and console tests that need no database:
 
 ```bash
-cargo test --workspace --exclude ferriskey-client
+just test
 ```
 
-Those of one crate:
+### Rust
+
+Run the tests of one crate:
 
 ```bash
 cargo test -p ferriskey-domain
 ```
 
-The tests that need PostgreSQL are marked `#[ignore]`: **a green `cargo test` has not run them.** With the database of `just dev-setup` running, run one file of them:
+The tests that need PostgreSQL are marked `#[ignore]`: **a green `just test` or `cargo test` has not run them.** With the database of `just dev-setup` running, run one file of them:
 
 ```bash
 cargo test -p ferriskey-api --test <file> -- --include-ignored
@@ -87,7 +87,7 @@ cargo test -p ferriskey-api --test <file> -- --include-ignored
 
 The tests of `api` read `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER` and `DATABASE_PASSWORD`, which default to the local stack. Those of `core` read `DATABASE_URL`. The `oidc_bdd` suite passes without running anything unless `FERRISKEY_BDD=1` is set.
 
-To run everything, as CI does:
+To run every Rust test, as CI does:
 
 ```bash
 TEST_JOBS=1 FERRISKEY_BDD=1 DATABASE_URL=postgres://ferriskey:ferriskey@localhost:5432/ferriskey ./sh/rust-tests.sh

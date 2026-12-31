@@ -19,7 +19,7 @@ The rules on [AI tools](./CONTRIBUTING.md#ai-tools) apply to you:
 This file wins over a skill. A skill may name another one that is not deployed: ignore the reference. Known differences:
 
 - New crates go under `libs/`, not at the repository root.
-- The [justfile](./justfile) has no `lint` or `test` recipe: use the commands below. `just setup` does not deploy the skills.
+- The [justfile](./justfile) has no `lint` recipe, and `just test` skips the tests that need PostgreSQL: use the commands below. `just setup` does not deploy the skills.
 - The extractor that validates a JSON body is `ValidateJson`. Handlers are listed both in the router and in its `OpenApi` derive.
 - `api/tests/oidc_bdd.rs` and its Cucumber features stay as they are.
 - Commit subjects and pull request titles follow Conventional Commits: `fix(auth): …`.

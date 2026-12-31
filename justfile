@@ -89,6 +89,11 @@ setup: (_ensure-tool "pnpm") (_ensure-tool "pre-commit")
   cd front && pnpm install
   pre-commit install
 
+# Run the Rust and console tests that need no database.
+test: (_ensure-tool "cargo") (_ensure-tool "pnpm")
+  cargo test --workspace --exclude ferriskey-client
+  cd front && pnpm test
+
 # Deploy the agent skills declared in pollen.yaml.
 skills: (_ensure-tool "pollen")
   [ .claude/skills/.pollen.json -nt pollen.yaml ] || pollen update
