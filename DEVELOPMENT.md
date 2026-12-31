@@ -4,12 +4,15 @@ This repo uses a `justfile` (<https://github.com/casey/just>) to provide a consi
 
 ## Prerequisites
 
-- `just` installed and on your PATH
+- [mise](https://mise.jdx.dev/installing-mise.html), [activated in your shell](https://mise.jdx.dev/getting-started.html)
 - Docker (with `docker compose` v2)
-- Rust toolchain (for API development)
-- Node.js + pnpm (for frontend development)
 
-Some `just` recipes will offer to install missing tools (for example Node/pnpm/Docker) and will fail if you choose not to install them.
+mise installs the other tools (`just`, Rust, Node.js, pnpm, `sqlx`, `cargo-watch`…) at the versions pinned in [mise.toml](./mise.toml):
+
+```bash
+mise trust
+mise install
+```
 
 ## Discover Commands
 

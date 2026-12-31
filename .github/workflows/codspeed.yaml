@@ -11,6 +11,8 @@ on:
       - libs/**
       - Cargo.toml
       - Cargo.lock
+      - mise.toml
+      - mise.lock
   pull_request:
   workflow_dispatch:
 
@@ -30,9 +32,10 @@ jobs:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: set up rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+      - name: install the tools
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
+          install_args: rust
           cache: false
 
       - name: cache rust dependencies
