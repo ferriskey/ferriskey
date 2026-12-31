@@ -13,8 +13,7 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 #   2) Run API with auto-reload (Rust):
 #        just dev
 #   3) Run frontend dev server (Node/pnpm):
-#        just web
-#        just dev-web (local)
+#        just dev-web
 #
 # Notes:
 # - `mise install` provides the tools the recipes call, Docker excepted.
@@ -84,6 +83,11 @@ _wait-db: _ensure-docker-running
     done; \
     echo "Postgres did not become ready in time." >&2; \
     exit 1
+
+# Install the console dependencies and the git hooks.
+setup: (_ensure-tool "pnpm") (_ensure-tool "pre-commit")
+  cd front && pnpm install
+  pre-commit install
 
 # Deploy the agent skills declared in pollen.yaml.
 skills: (_ensure-tool "pollen")
@@ -157,6 +161,7 @@ dev-test-rm: _ensure-docker-running
 
 # Run frontend dev server locally (Node/pnpm)
 dev-web: (_ensure-tool "pnpm")
+  @if [ ! -f front/.env ]; then cp front/.env.example front/.env; fi
   @cd front && pnpm install && pnpm run dev
 
 web: (_ensure-tool "pnpm")

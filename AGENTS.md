@@ -2,7 +2,7 @@
 
 FerrisKey is an identity and access management server: a Rust workspace (API and business logic) and a React console.
 
-Read [CONTRIBUTING.md](./CONTRIBUTING.md) before a change: it holds the setup, the pull request rules and the sign-off. [DEVELOPMENT.md](./DEVELOPMENT.md) covers the local stack.
+Read [CONTRIBUTING.md](./CONTRIBUTING.md) before a change: it holds the setup, the local stack, the tests, the pull request rules and the sign-off.
 
 ## Attribution and sign-off
 
@@ -19,7 +19,7 @@ The rules on [AI tools](./CONTRIBUTING.md#ai-tools) apply to you:
 This file wins over a skill. A skill may name another one that is not deployed: ignore the reference. Known differences:
 
 - New crates go under `libs/`, not at the repository root.
-- The [justfile](./justfile) has no `setup`, `lint` or `test` recipe, and `mise.toml` no `enter` hook: use the commands below.
+- The [justfile](./justfile) has no `lint` or `test` recipe: use the commands below. `just setup` does not deploy the skills.
 - The extractor that validates a JSON body is `ValidateJson`. Handlers are listed both in the router and in its `OpenApi` derive.
 - `api/tests/oidc_bdd.rs` and its Cucumber features stay as they are.
 - Commit subjects and pull request titles follow Conventional Commits: `fix(auth): …`.
@@ -87,6 +87,4 @@ Run what covers your change, and say what you did not run.
 | Console, from `front/` | `pnpm run lint`, `pnpm run build`, `pnpm test` |
 | Texts of the console, from `front/` | `pnpm run i18n:parity` |
 
-The tests that need PostgreSQL are `#[ignore]`: a green `cargo test` has not run them. Those of `api` read `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER` and `DATABASE_PASSWORD`, which default to the local stack; those of `core` read `DATABASE_URL`. The `oidc_bdd` suite passes without running anything unless `FERRISKEY_BDD=1` is set.
-
-`sh/rust-tests.sh` runs them all, as CI does, once `DATABASE_URL` and `FERRISKEY_BDD` are set.
+The tests that need PostgreSQL are `#[ignore]`: a green `cargo test` has not run them. [CONTRIBUTING.md](./CONTRIBUTING.md#running-the-tests) says which variables they read, and how to run them all as CI does.

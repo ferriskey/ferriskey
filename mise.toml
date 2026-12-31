@@ -21,3 +21,6 @@ uv = "0.14.0"
 [settings]
 disable_backends = ["asdf", "vfox"]
 lockfile = true
+
+[hooks]
+enter = "just setup"
