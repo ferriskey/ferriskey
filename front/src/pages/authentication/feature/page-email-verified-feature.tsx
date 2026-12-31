@@ -1,7 +1,7 @@
 import { CheckCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useParams } from 'react-router'
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 import AuthShell from '../components/auth-shell'
 import { AUTH_NAMESPACE } from '../constants'
 import { hasAuthFlowClient, withAuthFlow } from '@/lib/auth-flow-query'

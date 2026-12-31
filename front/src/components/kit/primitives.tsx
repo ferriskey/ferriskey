@@ -11,13 +11,13 @@ export type PillTone =
   | 'primary'
 
 const pillTones: Record<PillTone, string> = {
-  neutral: 'border-fk-line bg-neutral-50 text-neutral-600 dark:bg-fk-surface dark:text-neutral-400',
-  success: 'border-fk-success-border bg-fk-success-soft text-fk-success',
-  info: 'border-fk-info-border bg-fk-info-soft text-fk-info',
-  violet: 'border-fk-violet-border bg-fk-violet-soft text-fk-violet',
-  amber: 'border-fk-amber-border bg-fk-amber-soft text-fk-amber',
-  danger: 'border-fk-danger-border bg-fk-danger-soft text-fk-danger',
-  primary: 'border-fk-primary-border bg-fk-primary-soft text-fk-primary-text',
+  neutral: 'bg-fk-tile text-neutral-600 dark:bg-fk-raised dark:text-neutral-400',
+  success: 'bg-fk-success-soft text-fk-success',
+  info: 'bg-fk-info-soft text-fk-info',
+  violet: 'bg-fk-violet-soft text-fk-violet',
+  amber: 'bg-fk-amber-soft text-fk-amber',
+  danger: 'bg-fk-danger-soft text-fk-danger',
+  primary: 'bg-fk-primary-soft text-fk-primary-text',
 }
 
 export function Pill({
@@ -34,7 +34,7 @@ export function Pill({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs leading-5',
+        'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap',
         mono && 'font-mono-ui',
         pillTones[tone],
         className
@@ -49,7 +49,7 @@ export function StatusDot({ on }: { on: boolean }) {
   return (
     <span
       className={cn(
-        'inline-block size-1.5 rounded-full',
+        'inline-block size-[7px] rounded-full',
         on ? 'bg-fk-success-dot' : 'bg-[#8f949d]'
       )}
     />
@@ -99,7 +99,7 @@ export function Squircle({
 
 export function Eyebrow({ children }: { children: ReactNode }) {
   return (
-    <p className='text-[11px] font-semibold uppercase tracking-[0.14em] text-neutral-400 dark:text-neutral-500'>
+    <p className='text-[13px] font-medium text-neutral-500 dark:text-neutral-400'>
       {children}
     </p>
   )

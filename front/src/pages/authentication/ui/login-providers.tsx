@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 import type { Schemas } from '@/api/api.client'
 import ProviderIcon, {
   isProviderIconKey,

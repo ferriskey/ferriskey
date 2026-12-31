@@ -1,4 +1,4 @@
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 import { Plus, ShieldCheck, X } from 'lucide-react'
 import { Trans, useTranslation } from 'react-i18next'
 import { AUTH_NAMESPACE } from '../constants'

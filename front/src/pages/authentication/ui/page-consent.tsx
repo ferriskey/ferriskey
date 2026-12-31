@@ -1,4 +1,4 @@
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 import { Switch } from '@/components/ui/switch'
 import { BasicSpinner } from '@/components/ui/spinner'
 import { AlertCircle, Lock } from 'lucide-react'

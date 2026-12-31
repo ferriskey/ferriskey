@@ -1,5 +1,5 @@
 import { useResendVerificationEmailMutation } from '@/api/auth.api'
-import { Button } from '@/components/ui/button'
+import { Button } from '@/components/kit/button'
 import type { RouterParams } from '@/routes/router'
 import { Mail, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'

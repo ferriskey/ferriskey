@@ -145,12 +145,12 @@ export default function RealmSigningKeysTab({
     }
 
     return (
-      <div className={cn(tokens.surface.panel, 'overflow-x-auto')}>
+      <div className='overflow-x-auto'>
         <table className={cn('w-full', tokens.table.text)}>
           <thead>
             <tr
               className={cn(
-                'border-b border-fk-line bg-neutral-50/60 text-left dark:bg-fk-surface/60',
+                'border-b border-fk-line text-left',
                 tokens.table.headerText
               )}
             >

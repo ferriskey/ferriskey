@@ -20,7 +20,7 @@ export function Segmented({
     <div
       role='tablist'
       className={cn(
-        'inline-flex items-center gap-1 rounded-lg bg-neutral-100 dark:bg-fk-raised p-1',
+        'inline-flex items-center rounded-md bg-secondary p-0.5',
         className
       )}
     >
@@ -34,11 +34,11 @@ export function Segmented({
             aria-selected={active}
             onClick={() => onChange(item.key)}
             className={cn(
-              'cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+              'cursor-pointer min-h-7 rounded-md px-2.5 text-[13px] font-medium text-fk-ink transition-colors',
               'focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-fk-primary/30',
               active
-                ? 'bg-white text-neutral-900 dark:bg-fk-surface dark:text-neutral-100 shadow-sm'
-                : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                ? 'bg-fk-surface shadow-[0_1px_2px_rgb(22_24_29/0.12)] dark:bg-[#45453f]'
+                : 'hover:bg-fk-surface/50'
             )}
           >
             {item.label}

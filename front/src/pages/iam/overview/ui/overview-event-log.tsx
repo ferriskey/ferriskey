@@ -49,7 +49,7 @@ export default function OverviewEventLog({ events, emptyLabel }: OverviewEventLo
   }
 
   return (
-    <div className={cn(tokens.surface.panel, 'overflow-x-auto')}>
+    <div className='overflow-x-auto'>
       <table className={cn('w-full', tokens.table.text)}>
         <thead>
           <tr

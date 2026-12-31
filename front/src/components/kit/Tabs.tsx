@@ -3,10 +3,9 @@ import { Link } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 
 const TAB_BASE_CLASS =
-  'mb-0 flex cursor-pointer items-center border-b-2 pb-2 text-[13px] transition-colors'
-const TAB_ACTIVE_CLASS = 'border-fk-brand font-medium text-neutral-900 dark:text-neutral-100'
-const TAB_IDLE_CLASS =
-  'border-transparent text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+  'inline-flex min-h-[29px] shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md px-2.5 text-[13px] font-medium text-fk-ink transition-colors'
+const TAB_ACTIVE_CLASS = 'bg-fk-surface shadow-[0_1px_2px_rgb(22_24_29/0.12)] dark:bg-[#45453f]'
+const TAB_IDLE_CLASS = 'hover:bg-fk-surface/50'
 
 export interface TabItem {
   key: string
@@ -33,7 +32,7 @@ export function PageTabs({
 }: TabsProps) {
   return (
     <div className={className}>
-      <div role='tablist' className='flex gap-6 overflow-x-auto scrollbar-none border-b border-fk-line'>
+      <div role='tablist' className='flex w-fit max-w-full overflow-x-auto scrollbar-none rounded-md bg-secondary p-0.5'>
         {tabs.map((tab) => {
           const active = tab.key === value
           const inner = (
