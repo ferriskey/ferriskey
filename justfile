@@ -17,7 +17,7 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 #        just dev-web (local)
 #
 # Notes:
-# - Some recipes may prompt to install missing tools (Docker, Node, pnpm, etc).
+# - `mise install` provides the tools the recipes call, Docker excepted.
 # - Environment files are created on-demand:
 #     api/.env  from api/env.example
 #     front/.env from front/.env.example
@@ -65,74 +65,11 @@ _ensure-docker-running: _ensure-docker
     exit 1; \
   fi
 
-_ensure-node:
-  @if command -v node >/dev/null 2>&1; then \
-    exit 0; \
-  fi; \
-  echo "Node.js not found."; \
-  read -r -p "Install latest Node LTS via nvm? [y/N] " ans; \
-  case "${ans:-}" in \
-    y|Y|yes|YES) ;; \
-    *) echo "Skipping Node install." >&2; exit 1;; \
-  esac; \
-  if ! command -v curl >/dev/null 2>&1; then \
-    echo "Need 'curl' to install nvm." >&2; \
+_ensure-tool tool:
+  @if ! command -v {{tool}} >/dev/null 2>&1; then \
+    echo "{{tool}} not found. Run 'mise install', then re-run." >&2; \
     exit 1; \
-  fi; \
-  export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; \
-  if [ ! -s "$NVM_DIR/nvm.sh" ]; then \
-    NVM_VERSION="$(curl -fsSL https://api.github.com/repos/nvm-sh/nvm/releases/latest | sed -n 's/.*\"tag_name\"[[:space:]]*:[[:space:]]*\"\\([^\\\"]*\\)\".*/\\1/p' | head -n1 || true)"; \
-    if [ -z "${NVM_VERSION:-}" ]; then NVM_VERSION="v0.40.04"; fi; \
-    curl -fsSL "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh" | bash; \
-  fi; \
-  . "$NVM_DIR/nvm.sh"; \
-  nvm install --lts; \
-  nvm use --lts
-
-_ensure-pnpm: _ensure-node
-  @if command -v pnpm >/dev/null 2>&1; then \
-    exit 0; \
-  fi; \
-  echo "pnpm not found."; \
-  read -r -p "Install latest pnpm via corepack? [y/N] " ans; \
-  case "${ans:-}" in \
-    y|Y|yes|YES) ;; \
-    *) echo "Skipping pnpm install." >&2; exit 1;; \
-  esac; \
-  corepack enable; \
-  corepack prepare pnpm@latest --activate
-
-_ensure-cargo-watch:
-  @if ! command -v cargo >/dev/null 2>&1; then \
-    echo "Rust toolchain not found (missing 'cargo'). Install rustup, then re-run." >&2; \
-    exit 1; \
-  fi; \
-  if command -v cargo-watch >/dev/null 2>&1; then \
-    exit 0; \
-  fi; \
-  echo "cargo-watch not found."; \
-  read -r -p "Install cargo-watch (latest) now? [y/N] " ans; \
-  case "${ans:-}" in \
-    y|Y|yes|YES) ;; \
-    *) echo "Skipping cargo-watch install." >&2; exit 1;; \
-  esac; \
-  cargo install cargo-watch
-
-_ensure-sqlx-cli:
-  @if command -v sqlx >/dev/null 2>&1; then \
-    exit 0; \
-  fi; \
-  if ! command -v cargo >/dev/null 2>&1; then \
-    echo "Missing 'sqlx' (sqlx-cli) and Rust toolchain (missing 'cargo'). Install rustup, then re-run." >&2; \
-    exit 1; \
-  fi; \
-  echo "sqlx-cli not found."; \
-  read -r -p "Install sqlx-cli (postgres) now? [y/N] " ans; \
-  case "${ans:-}" in \
-    y|Y|yes|YES) ;; \
-    *) echo "Skipping sqlx-cli install." >&2; exit 1;; \
-  esac; \
-  cargo install sqlx-cli --no-default-features --features postgres
+  fi
 
 _wait-db: _ensure-docker-running
   @# Wait for the Postgres container to accept connections.
@@ -162,7 +99,7 @@ dev-setup: _ensure-docker-running
       *) just migrate;; \
     esac
 
-migrate: _ensure-sqlx-cli
+migrate: (_ensure-tool "sqlx")
   @# Apply SQL migrations from core/migrations.
   @# Uses DATABASE_URL if set; otherwise constructs it from api/.env values.
   @# NOTE: When constructing DATABASE_URL, DATABASE_USER and DATABASE_PASSWORD are percent-encoded first.
@@ -191,7 +128,7 @@ migrate: _ensure-sqlx-cli
   export DATABASE_URL="postgres://${DATABASE_USER_ENC}:${DATABASE_PASSWORD_ENC}@${DATABASE_HOST}:${DATABASE_PORT}/${DATABASE_NAME}"; \
   sqlx migrate run --source core/migrations
 
-dev: _ensure-cargo-watch
+dev: (_ensure-tool "cargo-watch")
   @# Run the Rust API locally with auto-reload on file changes.
   @# Ensure api/.env exists (app loads it via dotenv)
   @if [ ! -f api/.env ]; then cp api/env.example api/.env; fi
@@ -215,10 +152,10 @@ dev-test-rm: _ensure-docker-running
   @{{compose}} --profile build down -v --rmi local
 
 # Run frontend dev server locally (Node/pnpm)
-dev-web: _ensure-pnpm
+dev-web: (_ensure-tool "pnpm")
   @cd front && pnpm install && pnpm run dev
 
-web: _ensure-pnpm
+web: (_ensure-tool "pnpm")
   @# Run the frontend server inside container.
   @{{compose}} down -v webapp-build || true
   @{{compose}} up webapp-build

@@ -23,24 +23,11 @@ jobs:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: set up rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+      - name: install the tools
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
-          components: rustfmt
+          install_args: helm node pnpm pre-commit python rust
           cache: false
-
-      - name: set up python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-
-      - name: set up node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-
-      - name: install pnpm
-        run: |
-          npm ci --prefix tools/pnpm --ignore-scripts
-          echo "$GITHUB_WORKSPACE/tools/pnpm/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: cache node modules
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -53,4 +40,4 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: run pre-commit
-        uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd
+        run: pre-commit run --all-files --show-diff-on-failure --color always

@@ -119,11 +119,13 @@ The chart needs a reachable Postgres, external or deployed by your platform's op
 
 ### Option D: Cargo
 
-1. Clone the repository.
+1. Clone the repository and install the tools with [mise](https://mise.jdx.dev/installing-mise.html).
 
    ```bash
    git clone https://github.com/ferriskey/ferriskey
    cd ferriskey
+   mise trust
+   mise install
    ```
 
 2. Start the database and run the migrations.
@@ -134,11 +136,10 @@ The chart needs a reachable Postgres, external or deployed by your platform's op
    # edit .env if the defaults do not suit you
    docker compose up -d
    cd ../core
-   # sqlx-cli: cargo install sqlx-cli --no-default-features --features postgres
    DATABASE_URL=postgres://ferriskey:ferriskey@localhost:5432/ferriskey sqlx migrate run
    ```
 
-3. Start the API. It needs a recent stable Rust toolchain (`rustup update`).
+3. Start the API.
 
    ```bash
    cd ../api

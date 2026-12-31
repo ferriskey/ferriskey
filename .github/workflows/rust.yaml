@@ -9,6 +9,8 @@ on:
       - sh/rust-tests.sh
       - Cargo.toml
       - Cargo.lock
+      - mise.toml
+      - mise.lock
       - api/**
       - client/**
       - core/**
@@ -20,6 +22,8 @@ on:
       - sh/rust-tests.sh
       - Cargo.toml
       - Cargo.lock
+      - mise.toml
+      - mise.lock
       - api/**
       - client/**
       - core/**
@@ -37,6 +41,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  RUSTFLAGS: -D warnings
   # Full debug info doubles link time and cache size for nothing CI reads;
   # line tables keep file:line in panic backtraces.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -48,10 +53,10 @@ jobs:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: set up rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+      - name: install the tools
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
-          components: clippy
+          install_args: rust
           cache: false
 
       # Pull requests restore the cache main saved and never write their own:
@@ -103,9 +108,10 @@ jobs:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: set up rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+      - name: install the tools
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
+          install_args: rust
           cache: false
 
       - name: cache rust dependencies
@@ -128,9 +134,10 @@ jobs:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: set up rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+      - name: install the tools
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
+          install_args: rust
           cache: false
 
       # Dependencies build the same way as in the test job, so its cache fits.

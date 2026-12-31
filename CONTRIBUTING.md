@@ -21,15 +21,14 @@ FerrisKey is an open-source Identity and Access Management (IAM) system written 
 We use GitHub pull requests for code review.
 
 *Prerequisites:*
-- [Rust](https://rustup.rs/)
-- [NodeJS](https://nodejs.org/en/download)
-- [pre-commit](https://pre-commit.com/)
+- [mise](https://mise.jdx.dev/installing-mise.html), [activated in your shell](https://mise.jdx.dev/getting-started.html): it installs every other tool at the version pinned in [mise.toml](./mise.toml)
 - [docker](https://docs.docker.com/engine/install/)
 
 1. Fork the repository
-2. Install pre-commit
+2. Install the tools and the git hooks
 ```bash
-npm install -g pnpm
+mise trust
+mise install
 pre-commit install
 cd front
 pnpm install
@@ -41,6 +40,12 @@ pnpm install
 7. Open a PR and fill in the description
 
 Make sure to follow Rust best practices, and try to include unit tests when relevant.
+
+### Tool versions
+
+CI installs its tools from [mise.toml](./mise.toml) too, so a check that passes locally runs the same versions there. After changing a version, run `mise lock` and commit `mise.lock` with it.
+
+The Dockerfile and `tools/pnpm` pin Rust, Node.js, sqlx-cli and pnpm for the images. The `tool-versions` hook fails when they differ from `mise.toml`. Dependabot does not update `mise.toml`: when it bumps one of these, set the same version in `mise.toml` on its branch.
 
 ---
 

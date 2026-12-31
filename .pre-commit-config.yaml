@@ -54,3 +54,15 @@ repos:
         language: system
         files: ^charts/ferriskey/(values\.yaml|README\.md(\.gotmpl)?)$
         pass_filenames: false
+      - id: mise-fmt
+        name: mise-fmt
+        entry: mise fmt
+        language: system
+        files: ^mise\.toml$
+        pass_filenames: false
+      - id: tool-versions
+        name: tool-versions
+        entry: ./sh/check-tool-versions.sh
+        language: system
+        files: ^(mise\.toml|Dockerfile|tools/pnpm/package\.json)$
+        pass_filenames: false
