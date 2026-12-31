@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Dependabot bumps the Dockerfile and tools/pnpm but does not read mise.toml:
-# without this check, the images drift from what contributors and CI build with.
+# The Dockerfile and tools/pnpm cannot read mise.toml: without this check, the
+# images drift from what contributors and CI build with.
 set -euo pipefail
 
 status=0

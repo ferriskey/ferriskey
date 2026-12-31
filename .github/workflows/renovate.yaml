@@ -1,0 +1,65 @@
+name: renovate
+
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+    inputs:
+      dryRun:
+        type: choice
+        default: "false"
+        description: "Report the updates without opening pull requests"
+        options:
+          - "false"
+          - lookup
+          - full
+      logLevel:
+        type: choice
+        default: info
+        description: "Log level; debug lists every version Renovate reads"
+        options:
+          - info
+          - debug
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  renovate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      # A pull request opened with GITHUB_TOKEN starts no workflow, and one
+      # opened with a maintainer's token cannot be approved by that maintainer.
+      - name: create the app token
+        id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+          permission-checks: read
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-statuses: write
+          permission-vulnerability-alerts: read
+          permission-workflows: write
+
+      - name: run Renovate
+        uses: renovatebot/github-action@6207c0d561960041bfbfef7521f6603c895b286a # v48.0.4
+        with:
+          renovate-version: 45.60.5
+          token: ${{ steps.token.outputs.token }}
+        env:
+          LOG_LEVEL: ${{ inputs.logLevel || 'info' }}
+          # mise.lock is rewritten by running `mise lock`, which Renovate
+          # refuses unless it is allowed here.
+          RENOVATE_ALLOWED_UNSAFE_EXECUTIONS: mise
+          RENOVATE_DRY_RUN: ${{ inputs.dryRun != 'false' && inputs.dryRun || '' }}
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_PLATFORM_COMMIT: enabled
+          RENOVATE_REPOSITORIES: ${{ github.repository }}

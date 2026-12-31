@@ -9,6 +9,13 @@ repos:
         exclude: (^core/migrations/20250[34567].+\.sql$)|(.*\.rs$)
       - id: trailing-whitespace
         exclude: (^core/migrations/20250[34567].+\.sql$)|(.*\.rs$)
+  - repo: https://github.com/renovatebot/pre-commit-hooks
+    rev: 741ea08ac59cc924a1904a164ce68c657fa68c9c  # frozen: 45.60.5
+    hooks:
+      - id: renovate-config-validator
+        args:
+          - --strict
+          - --no-global
   - repo: local
     hooks:
       - id: rust-fmt

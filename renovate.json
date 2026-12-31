@@ -1,0 +1,191 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "Europe/Paris",
+  "dependencyDashboard": { "enabled": false },
+  "prHourlyLimit": 0,
+  "prConcurrentLimit": 0,
+  "addLabels": ["renovate", "dependencies"],
+  "semanticCommits": "enabled",
+  "semanticCommitType": "build",
+  "semanticCommitScope": null,
+  "lockFileMaintenance": { "enabled": true, "schedule": ["on monday"] },
+  "vulnerabilityAlerts": { "labels": ["type:security"] },
+  "pre-commit": { "enabled": true },
+  "customManagers": [
+    {
+      "description": "Binaries built in the Dockerfile, e.g. `cargo install sqlx-cli --version 0.9.0`",
+      "customType": "regex",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["cargo install (?<depName>\\S+) --version (?<currentValue>\\S+)"],
+      "datasourceTemplate": "crate",
+      "versioningTemplate": "semver"
+    },
+    {
+      "description": "cargo-fuzz in the fuzz workflow, e.g. `CARGO_FUZZ_VERSION: 0.13.2`",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/fuzz\\.yaml$/"],
+      "matchStrings": ["CARGO_FUZZ_VERSION: (?<currentValue>\\S+)"],
+      "depNameTemplate": "cargo-fuzz",
+      "datasourceTemplate": "crate",
+      "versioningTemplate": "semver"
+    },
+    {
+      "description": "Images run by the justfile and sh/, e.g. `POSTGRES_IMAGE=postgres:18.2` and `jnorwood/helm-docs:v1.14.2`",
+      "customType": "regex",
+      "managerFilePatterns": ["/^justfile$/", "/^sh/helm-docs\\.sh$/"],
+      "matchStrings": [
+        "POSTGRES_IMAGE=(?<depName>postgres):(?<currentValue>\\S+)",
+        "(?<depName>jnorwood/helm-docs):(?<currentValue>v[\\d.]+)"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Cargo minor and patch bumps land as one PR; each major gets its own",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "cargo minor and patch"
+    },
+    {
+      "description": "npm minor and patch bumps land as one PR; each major gets its own",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "npm minor and patch"
+    },
+    {
+      "description": "Action minor, patch and digest bumps land as one PR; each major gets its own",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "actions minor and patch"
+    },
+    {
+      "description": "Image and tool minor, patch and digest bumps land as one PR; each major gets its own",
+      "matchManagers": ["dockerfile", "docker-compose", "mise", "pre-commit", "custom.regex"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "tools and images minor and patch"
+    },
+    {
+      "description": "Rust dependencies",
+      "matchManagers": ["cargo"],
+      "addLabels": ["rust"]
+    },
+    {
+      "description": "Console dependencies",
+      "matchManagers": ["npm"],
+      "addLabels": ["javascript"]
+    },
+    {
+      "description": "Container images",
+      "matchManagers": ["dockerfile", "docker-compose"],
+      "addLabels": ["docker"]
+    },
+    {
+      "description": "Workflow changes use the ci commit type",
+      "matchManagers": ["github-actions"],
+      "addLabels": ["github_actions"],
+      "semanticCommitType": "ci"
+    },
+    {
+      "description": "The OpenTelemetry crates are released together, and tracing-opentelemetry follows them",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["opentelemetry**", "tracing-opentelemetry"],
+      "groupName": "opentelemetry"
+    },
+    {
+      "description": "sea-orm and the code share the sqlx pool types, so both move together",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["sea-orm**", "sqlx**"],
+      "groupName": "sea-orm and sqlx"
+    },
+    {
+      "description": "utoipa and its viewers are released together",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["utoipa**"],
+      "groupName": "utoipa"
+    },
+    {
+      "description": "mise.toml and the Dockerfile stay on one Rust",
+      "matchDepNames": ["rust"],
+      "groupName": "rust"
+    },
+    {
+      "description": "mise.toml and the Dockerfile stay on one Node.js",
+      "matchDepNames": ["node"],
+      "groupName": "node"
+    },
+    {
+      "description": "mise.toml and tools/pnpm stay on one pnpm, on version 10: the lockfile and front/pnpm-workspace.yaml are written for it",
+      "matchDepNames": ["pnpm"],
+      "groupName": "pnpm",
+      "allowedVersions": "<11"
+    },
+    {
+      "description": "mise.toml and the Dockerfile stay on one sqlx-cli",
+      "matchDepNames": ["sqlx-cli", "cargo:sqlx-cli"],
+      "groupName": "sqlx-cli"
+    },
+    {
+      "description": "Docker Compose, the test workflow and the justfile stay on one PostgreSQL",
+      "matchDepNames": ["postgres"],
+      "groupName": "postgres"
+    },
+    {
+      "description": "mise bumps rust only to a version the official rust image ships",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["rust"],
+      "overrideDatasource": "docker",
+      "overridePackageName": "rust",
+      "versioning": "docker"
+    },
+    {
+      "description": "mise bumps node only to a version the official node image ships",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["node"],
+      "overrideDatasource": "docker",
+      "overridePackageName": "node",
+      "versioning": "node"
+    },
+    {
+      "description": "mise bumps pnpm only to a version published on npm, where tools/pnpm installs it from",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["pnpm"],
+      "overrideDatasource": "npm",
+      "overridePackageName": "pnpm",
+      "versioning": "npm"
+    },
+    {
+      "description": "Lockfiles are written with the pnpm major the project uses",
+      "matchManagers": ["npm"],
+      "constraints": { "pnpm": "<11" }
+    },
+    {
+      "description": "Held below 7.1, as the console code does not pass the rules that version adds",
+      "matchPackageNames": ["eslint-plugin-react-hooks"],
+      "allowedVersions": "<7.1"
+    },
+    {
+      "description": "The overrides of front/pnpm-workspace.yaml are floors for transitive packages with an advisory, raised or removed by hand",
+      "matchFileNames": ["front/pnpm-workspace.yaml"],
+      "enabled": false
+    },
+    {
+      "description": "The Renovate release the workflow runs and the one that validates this file move together",
+      "matchPackageNames": ["renovatebot/**", "ghcr.io/renovatebot/**", "renovate"],
+      "groupName": "renovate"
+    },
+    {
+      "description": "The chart follows a PostgreSQL major (`tag: \"17\"`), and a new one cannot read the data directory of an existing install",
+      "matchManagers": ["helm-values"],
+      "matchDepNames": ["postgres"],
+      "enabled": false
+    },
+    {
+      "description": "The conformance suite is bumped by hand: its images, its MongoDB and the scripts checksummed in conformance/runner/Dockerfile come from one release",
+      "matchFileNames": ["conformance/docker-compose.yaml"],
+      "matchPackageNames": ["mongo", "registry.gitlab.com/openid/**"],
+      "enabled": false
+    }
+  ]
+}

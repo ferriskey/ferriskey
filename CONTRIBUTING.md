@@ -45,7 +45,21 @@ Make sure to follow Rust best practices, and try to include unit tests when rele
 
 CI installs its tools from [mise.toml](./mise.toml) too, so a check that passes locally runs the same versions there. After changing a version, run `mise lock` and commit `mise.lock` with it.
 
-The Dockerfile and `tools/pnpm` pin Rust, Node.js, sqlx-cli and pnpm for the images. The `tool-versions` hook fails when they differ from `mise.toml`. Dependabot does not update `mise.toml`: when it bumps one of these, set the same version in `mise.toml` on its branch.
+The Dockerfile and `tools/pnpm` pin Rust, Node.js, sqlx-cli and pnpm for the images. The `tool-versions` hook fails when they differ from `mise.toml`.
+
+### Dependency updates
+
+[Renovate](https://docs.renovatebot.com/) opens the update pull requests, from the [renovate workflow](./.github/workflows/renovate.yaml) and the rules in [renovate.json](./renovate.json). Nothing is merged automatically: read the release notes, then review the pull request like any other.
+
+Renovate reads `renovate.json` from `main`, so check a change to it, or to a file one of its `customManagers` reads, with a local dry run:
+
+```bash
+GITHUB_COM_TOKEN="$(gh auth token)" LOG_LEVEL=debug npx renovate --platform=local --dry-run=lookup
+```
+
+The log lists every version Renovate found under `packageFiles with updates`. On `main`, the workflow takes the same options as inputs.
+
+The workflow authenticates as a GitHub App, through the `RENOVATE_APP_CLIENT_ID` variable and the `RENOVATE_APP_PRIVATE_KEY` secret.
 
 ---
 
