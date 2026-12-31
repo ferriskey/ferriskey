@@ -1,7 +1,7 @@
-import { Building2, Plus } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
-import { IconTile, ListingPage, Pill, StatusDot } from '@/components/kit'
+import { ListingPage, ObjectIcon, Pill, StatusDot } from '@/components/kit'
 import type {
   CardSpec,
   Column,
@@ -145,11 +145,8 @@ export default function PageOrganizationsOverview({
   ]
 
   const card: CardSpec<Organization> = {
-    avatar: () => (
-      <IconTile tone='violet'>
-        <Building2 className='size-4' strokeWidth={1.75} />
-      </IconTile>
-    ),
+    avatar: () => <ObjectIcon kind='organization' />,
+    avatarInList: true,
     title: (o) => o.name,
     subtitle: (o) => o.alias,
     badges: (o) => (

@@ -1,9 +1,17 @@
 import type { RetryPolicyDraft } from '../feature/page-webhook-detail-feature'
-import { ArrowLeft, Webhook as WebhookIcon } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
 import SaveBar from '@/components/kit/save-bar'
-import { DetailHeader, IconTile, PageShell, PageTabs, Pill, Section, type TabItem } from '@/components/kit'
+import {
+  DetailHeader,
+  ObjectIcon,
+  PageShell,
+  PageTabs,
+  Pill,
+  Section,
+  type TabItem,
+} from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import type { Schemas } from '@/api/api.client'
@@ -113,11 +121,7 @@ export default function PageWebhookDetail({
       <DetailHeader
         onBack={onBack}
         backLabel={t('detail.back')}
-        icon={
-          <IconTile tone={webhook.subscribers.length > 0 ? 'info' : 'amber'} className='size-11'>
-            <WebhookIcon className='size-5' strokeWidth={1.75} />
-          </IconTile>
-        }
+        icon={<ObjectIcon kind='webhook' size='xl' />}
         title={label}
         pills={
           <>

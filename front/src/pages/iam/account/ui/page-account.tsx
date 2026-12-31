@@ -2,8 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { useAccountTabs } from './use-account-tabs'
 import { Input } from '@/components/ui/input'
 import SaveBar from '@/components/kit/save-bar'
-import { DetailHeader, FieldRow, IconTile, PageShell, PageTabs, Pill, Section } from '@/components/kit'
-import { UserRound } from 'lucide-react'
+import { Avatar, DetailHeader, FieldRow, PageShell, PageTabs, Pill, Section } from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import type { Schemas } from '@/api/api.client'
@@ -82,11 +81,7 @@ export default function PageAccount({
   return (
     <PageShell>
       <DetailHeader
-        icon={
-          <IconTile tone='primary' className='size-15'>
-            <UserRound className='size-6' strokeWidth={1.75} />
-          </IconTile>
-        }
+        icon={<Avatar name={profile.username} size='xl' />}
         title={profile.username}
         pills={
           <>

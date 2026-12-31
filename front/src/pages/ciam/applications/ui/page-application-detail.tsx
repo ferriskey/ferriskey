@@ -2,10 +2,11 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft } from 'lucide-react'
 import { Button } from '@/components/kit/button'
-import { DetailHeader, PageShell, PageTabs, Pill, Squircle, type TabItem } from '@/components/kit'
+import { DetailHeader, ObjectIcon, PageShell, PageTabs, Pill, type TabItem } from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import { formatDate } from '@/utils/format-date'
+import { clientObjectKind } from '@/lib/client-object-kind'
 import type { Schemas } from '@/api/api.client'
 import { applicationTypeMeta, inferApplicationType } from '../application-types'
 
@@ -81,7 +82,7 @@ export default function PageApplicationDetail({
       <DetailHeader
         onBack={onBack}
         backLabel={t('applications.detail.back')}
-        icon={<Squircle name={label} size='xl' />}
+        icon={<ObjectIcon kind={clientObjectKind(application)} size='xl' />}
         title={label}
         caption={
           <p className='font-mono-ui text-xs text-neutral-400 dark:text-neutral-500'>

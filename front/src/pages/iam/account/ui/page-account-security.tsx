@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
-import { KeyRound, ShieldCheck, Smartphone, Trash2, UserRound } from 'lucide-react'
+import { KeyRound, ShieldCheck, Smartphone, Trash2 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { DetailHeader, IconTile, PageShell, PageTabs, Pill, Section } from '@/components/kit'
+import { Avatar, DetailHeader, IconTile, PageShell, PageTabs, Pill, Section } from '@/components/kit'
 import { Button } from '@/components/kit'
 import { EmptyState } from '@/components/kit'
 import { Input } from '@/components/ui/input'
@@ -144,11 +144,7 @@ export default function PageAccountSecurity({
   return (
     <PageShell>
       <DetailHeader
-        icon={
-          <IconTile tone='primary' className='size-15'>
-            <UserRound className='size-6' strokeWidth={1.75} />
-          </IconTile>
-        }
+        icon={<Avatar name={profile.username} size='xl' />}
         title={profile.username}
         pills={
           <>

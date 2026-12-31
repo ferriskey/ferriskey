@@ -1,10 +1,10 @@
-import { Database, KeyRound, Plus, Server } from 'lucide-react'
+import { Database, KeyRound, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
 import {
   CreatePickerDialog,
-  IconTile,
   ListingPage,
+  ObjectIcon,
   Pill,
   StatusDot,
   type CardSpec,
@@ -90,18 +90,6 @@ const KIND_CHOICES = [
 
 const endpointOf = (provider: ProviderResponse) =>
   isLdapLike(provider.provider_type) ? ldapConnectionUrl(asLdapConfig(provider.config)) : ''
-
-const tileTone = (provider: ProviderResponse) =>
-  provider.provider_type === LDAP_PROVIDER_TYPE ? 'violet' : ('info' as const)
-
-const kindIcon = (provider: ProviderResponse) =>
-  isLdapLike(provider.provider_type) ? (
-    <Database className='size-4' strokeWidth={1.75} />
-  ) : provider.provider_type === KERBEROS_PROVIDER_TYPE ? (
-    <KeyRound className='size-4' strokeWidth={1.75} />
-  ) : (
-    <Server className='size-4' strokeWidth={1.75} />
-  )
 
 export default function PageProvidersOverview({
   providers,
@@ -273,7 +261,8 @@ export default function PageProvidersOverview({
   ]
 
   const card: CardSpec<ProviderResponse> = {
-    avatar: (p) => <IconTile tone={tileTone(p)}>{kindIcon(p)}</IconTile>,
+    avatar: () => <ObjectIcon kind='directory' />,
+    avatarInList: true,
     title: (p) => p.name,
     subtitle: (p) => endpointOf(p) || t('list.no_endpoint'),
     badges: (p) => (

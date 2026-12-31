@@ -1,13 +1,14 @@
 import { Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
-import { CreatePickerDialog, ListingPage, Pill, Squircle, StatusDot } from '@/components/kit'
+import { CreatePickerDialog, ListingPage, ObjectIcon, Pill, StatusDot } from '@/components/kit'
 import type {
   CardSpec,
   Column,
   PagedListing,
   PaginationMetadata,
 } from '@/components/kit'
+import { clientObjectKind } from '@/lib/client-object-kind'
 import type { Schemas } from '@/api/api.client'
 import { formatRelative } from '@/utils/format-date'
 import {
@@ -211,7 +212,8 @@ export default function PageClientsOverview({
   ]
 
   const card: CardSpec<Client> = {
-    avatar: (c) => <Squircle name={c.name || c.client_id} />,
+    avatar: (c) => <ObjectIcon kind={clientObjectKind(c)} />,
+    avatarInList: true,
     title: (c) => c.name,
     subtitle: (c) => c.client_id,
     badges: (c) => (

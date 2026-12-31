@@ -9,6 +9,7 @@ import {
   IconTile,
   ListingToolbar,
   MetricsBand,
+  ObjectIcon,
   PaginationBar,
   Pill,
   RelationSelect,
@@ -93,15 +94,6 @@ export default function TemplatesTab({
     </Button>
   )
 
-  const templateIcon = (template: EmailTemplate) => {
-    const spec = emailTypeSpec(template.email_type)
-    return (
-      <IconTile tone={spec.tone}>
-        <spec.icon className='size-4' strokeWidth={1.75} />
-      </IconTile>
-    )
-  }
-
   const assignedPill = (template: EmailTemplate) =>
     usedBy(template.id).length > 0 ? (
       <Pill tone='success'>{t('list.templates.assigned')}</Pill>
@@ -114,7 +106,7 @@ export default function TemplatesTab({
       sortKey: 'name',
       render: (template) => (
         <div className='flex min-w-0 items-center gap-3'>
-          {templateIcon(template)}
+          <ObjectIcon kind='email' />
           <div className='min-w-0'>
             <div className='flex flex-wrap items-center gap-2'>
               <Link
@@ -322,7 +314,7 @@ export default function TemplatesTab({
             rows={templates}
             columns={columns}
             card={{
-              avatar: templateIcon,
+              avatar: () => <ObjectIcon kind='email' />,
               title: (template) => template.name,
               subtitle: (template) => t(emailTypeSpec(template.email_type).labelKey),
               badges: assignedPill,

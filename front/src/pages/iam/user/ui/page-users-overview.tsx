@@ -1,7 +1,7 @@
-import { Bot, MailCheck, MailX, Plus } from 'lucide-react'
+import { MailCheck, MailX, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
-import { IconTile, ListingPage, Pill, Squircle, StatusDot } from '@/components/kit'
+import { Avatar, ListingPage, ObjectIcon, Pill, StatusDot } from '@/components/kit'
 import type {
   CardSpec,
   Column,
@@ -178,12 +178,11 @@ export default function PageUsersOverview({
   const card: CardSpec<User> = {
     avatar: (u) =>
       isServiceAccount(u) ? (
-        <IconTile tone='violet'>
-          <Bot className='size-4' strokeWidth={1.75} />
-        </IconTile>
+        <ObjectIcon kind='service' />
       ) : (
-        <Squircle name={u.username} />
+        <Avatar name={displayName(u)} />
       ),
+    avatarInList: true,
     title: (u) => displayName(u),
     subtitle: (u) => u.email || u.username,
     badges: (u) => (

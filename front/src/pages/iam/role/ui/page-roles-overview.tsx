@@ -1,7 +1,7 @@
-import { Plus, Shield, ShieldCheck } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
-import { ListingPage, IconTile, Pill } from '@/components/kit'
+import { ListingPage, ObjectIcon, Pill } from '@/components/kit'
 import type {
   CardSpec,
   Column,
@@ -154,15 +154,8 @@ export default function PageRolesOverview({
   ]
 
   const card: CardSpec<Role> = {
-    avatar: (r) => (
-      <IconTile tone={isClientRole(r) ? 'violet' : 'info'}>
-        {isClientRole(r) ? (
-          <ShieldCheck className='size-4' strokeWidth={1.75} />
-        ) : (
-          <Shield className='size-4' strokeWidth={1.75} />
-        )}
-      </IconTile>
-    ),
+    avatar: () => <ObjectIcon kind='role' />,
+    avatarInList: true,
     title: (r) => r.name,
     subtitle: (r) => t(roleScopeLabelKey(isClientRole(r))),
     badges: (r) => (

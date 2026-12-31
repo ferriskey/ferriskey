@@ -1,8 +1,16 @@
-import { ArrowLeft, Database, KeyRound, Plug, RefreshCw, Server } from 'lucide-react'
+import { ArrowLeft, Plug, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
 import SaveBar from '@/components/kit/save-bar'
-import { DetailHeader, IconTile, PageShell, PageTabs, Pill, StatusDot, type TabItem } from '@/components/kit'
+import {
+  DetailHeader,
+  ObjectIcon,
+  PageShell,
+  PageTabs,
+  Pill,
+  StatusDot,
+  type TabItem,
+} from '@/components/kit'
 import { cn } from '@/lib/utils'
 import { tokens } from '@/styles/style-tokens'
 import type { Schemas } from '@/api/api.client'
@@ -67,17 +75,6 @@ export interface PageProviderDetailProps {
   onSave: () => void
   onDelete: () => void
 }
-
-const KERBEROS_PROVIDER_TYPE = 'Kerberos'
-
-const providerIcon = (providerType: string) =>
-  isLdapLike(providerType) ? (
-    <Database className='size-6' strokeWidth={1.5} />
-  ) : providerType === KERBEROS_PROVIDER_TYPE ? (
-    <KeyRound className='size-6' strokeWidth={1.5} />
-  ) : (
-    <Server className='size-6' strokeWidth={1.5} />
-  )
 
 export default function PageProviderDetail({
   provider,
@@ -159,14 +156,7 @@ export default function PageProviderDetail({
       <DetailHeader
         onBack={onBack}
         backLabel={t('detail.back')}
-        icon={
-          <IconTile
-            tone={provider.provider_type === LDAP_PROVIDER_TYPE ? 'violet' : 'info'}
-            className='size-15'
-          >
-            {providerIcon(provider.provider_type)}
-          </IconTile>
-        }
+        icon={<ObjectIcon kind='directory' size='xl' />}
         title={name}
         pills={
           <>
