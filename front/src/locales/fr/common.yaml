@@ -110,6 +110,7 @@ nav:
     # traçage de l'authentification. Noms de produit : non traduits.
     seawatch: Sea Watch
     compass: Compass
+    policies: Règles d'accès
     settings: Paramètres
     permissions: Permissions
     credentials: Identifiants

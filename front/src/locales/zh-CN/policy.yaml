@@ -1,0 +1,101 @@
+title: 访问策略
+description: 用 Cedar 编写谁可以在应用中执行什么操作。
+
+unavailable:
+  title: 此服务器未启用访问策略
+  hint: 使用 AUTHZ_ENABLED=true 启动 API 后即可使用。
+
+state:
+  label: 响应应用
+  'on': 应用会收到已启用策略给出的结果。
+  'off': 开启之前，应用会收到错误。
+  toast:
+    'on': 应用现在可以收到结果。
+    'off': 应用不再收到结果。
+
+effect:
+  permit: 允许
+  forbid: 拒绝
+
+status:
+  enabled: 已启用
+  disabled: 已禁用
+
+origin:
+  written: 手动编写
+  template: 来自模板
+  managed: 由 {{manager}} 管理
+
+list:
+  create: 新建策略
+  search_placeholder: 按名称或描述搜索…
+  columns:
+    name: 策略
+    effect: 效果
+    origin: 来源
+    status: 状态
+  filters:
+    all: 全部 {{count}}
+    permit: 允许 {{count}}
+    forbid: 拒绝 {{count}}
+    disabled: 已禁用 {{count}}
+  no_match: 没有匹配的策略
+  empty:
+    label: 暂无策略
+    hint: 在有策略允许之前，所有请求都会被拒绝。
+
+decision:
+  title: 决策方式。
+  body: 拒绝的策略始终优先。如果没有策略允许该请求，结果就是拒绝。
+
+create:
+  title: 新建策略
+  description: 输入时会检查策略。启用之前，策略不会生效。
+  save_title: 新建策略
+  save: 创建策略
+
+detail:
+  managed: 此策略由 {{manager}} 管理，所做的更改可能会被覆盖。
+  not_found:
+    title: 未找到策略
+    hint: 该策略可能已被删除。
+
+form:
+  general: 常规
+  rule: 规则
+  name:
+    label: 名称
+    description: 在域内唯一，会随每次决策显示。
+    invalid: '只能使用字母、数字和 - _ . :，最多 128 个字符。'
+  description:
+    label: 描述
+  enabled:
+    label: 启用
+    description: 已禁用的策略会被忽略。
+
+editor:
+  policy_label: Cedar 策略
+  idle: 编写策略后即可检查。
+  checking: 正在检查…
+  valid: 没有错误
+  issue_at: 第 {{line}} 行，第 {{column}} 列：{{message}}
+
+linked:
+  description: 此策略填充模板中的空位，并随模板一起变化。
+
+save:
+  title_other: '{{count}} 项未保存的更改'
+  blocked: 请先修正错误再保存。
+  action: 保存
+
+delete:
+  label: 删除此策略
+  description: 访问权限从下一次请求起改变。
+  action: 删除
+  confirm_title: 删除 {{name}}？
+  confirm_description: 此策略允许或拒绝的访问从下一次请求起改变。
+
+toast:
+  created: 策略已创建
+  saved: 策略已保存
+  deleted: 策略已删除

@@ -10,6 +10,7 @@ import {
   Link2,
   Mail,
   Palette,
+  Scale,
   Settings,
   Shield,
   Users,
@@ -55,6 +56,7 @@ export const navSections: NavSection[] = [
   {
     key: 'security',
     items: [
+      { to: 'policies', icon: Scale },
       { to: 'seawatch', icon: Eye },
       { to: 'compass', icon: Compass },
     ],

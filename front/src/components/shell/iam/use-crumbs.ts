@@ -21,6 +21,7 @@ const NAMED_SEGMENTS = [
   'email-templates',
   'webhooks',
   'portal',
+  'policies',
   'seawatch',
   'compass',
   'settings',

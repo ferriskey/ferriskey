@@ -94,6 +94,7 @@ standard, or stored data.
 | audit / security event | 安全事件 | |
 | authentication flow | 认证流程 | |
 | maintenance mode | 维护模式 | |
+| access policy | 访问策略 | A Cedar policy: it allows or denies a request. |
 
 ## Audience register
 
@@ -220,6 +221,7 @@ s'appliquent telles quelles au français.
 | journal (les quatre listes d'activité) | historique | **Pas** « journal » : « Logs & events » devient « Journaux et événements ». |
 | authentication flow | flux d'authentification | |
 | maintenance mode | mode maintenance | |
+| access policy | règle d'accès | Une règle Cedar. **Pas** « politique », pris par la politique de mot de passe. |
 | magic link | lien magique | |
 | passkey | clé d'accès | |
 | device code | code d'appareil | |

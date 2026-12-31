@@ -1,0 +1,75 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { BaseQuery } from '.'
+import { invalidateEndpoint } from './api.tanstack'
+
+export const useGetPolicyState = ({ realm = 'master' }: BaseQuery) =>
+  useQuery(
+    window.tanstackApi.get('/realms/{realm_name}/authz/state', {
+      path: { realm_name: realm },
+    }).queryOptions
+  )
+
+export const useSetPolicyState = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    ...window.tanstackApi.mutation('put', '/realms/{realm_name}/authz/state').mutationOptions,
+    onSuccess: () => invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/state'),
+  })
+}
+
+export const useGetPolicies = ({ realm = 'master' }: BaseQuery) =>
+  useQuery(
+    window.tanstackApi.get('/realms/{realm_name}/authz/policies', {
+      path: { realm_name: realm },
+      query: {},
+    }).queryOptions
+  )
+
+export const useGetPolicy = ({ realm = 'master', policyId }: BaseQuery & { policyId: string }) =>
+  useQuery(
+    window.tanstackApi.get('/realms/{realm_name}/authz/policies/{policy_id}', {
+      path: { realm_name: realm, policy_id: policyId },
+      query: {},
+    }).queryOptions
+  )
+
+const usePolicyInvalidation = () => {
+  const queryClient = useQueryClient()
+  return () =>
+    Promise.all([
+      invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/policies'),
+      invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/policies/{policy_id}'),
+    ])
+}
+
+export const useCreatePolicy = () => {
+  const invalidate = usePolicyInvalidation()
+  return useMutation({
+    ...window.tanstackApi.mutation('post', '/realms/{realm_name}/authz/policies').mutationOptions,
+    onSuccess: invalidate,
+  })
+}
+
+export const useUpdatePolicy = () => {
+  const invalidate = usePolicyInvalidation()
+  return useMutation({
+    ...window.tanstackApi.mutation('put', '/realms/{realm_name}/authz/policies/{policy_id}')
+      .mutationOptions,
+    onSuccess: invalidate,
+  })
+}
+
+export const useDeletePolicy = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    ...window.tanstackApi.mutation('delete', '/realms/{realm_name}/authz/policies/{policy_id}')
+      .mutationOptions,
+    onSuccess: () => invalidateEndpoint(queryClient, '/realms/{realm_name}/authz/policies'),
+  })
+}
+
+export const useValidatePolicies = () =>
+  useMutation(
+    window.tanstackApi.mutation('post', '/realms/{realm_name}/authz/policies/validate')
+      .mutationOptions
+  )

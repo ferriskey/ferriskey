@@ -45,6 +45,9 @@ export const SEAWATCH_URL = (realmName = ':realm_name') =>
 export const COMPASS_URL = (realmName = ':realm_name') =>
   `${REALM_URL(realmName)}/compass`
 
+export const POLICIES_URL = (realmName = ':realm_name') =>
+  `${REALM_URL(realmName)}/policies`
+
 export const ACCOUNT_URL = (realmName = ':realm_name') =>
   `${REALM_URL(realmName)}/account`
 
@@ -58,4 +61,5 @@ export type RouterParams = {
   mapper_id?: string
   webhook_id?: string
   template_id?: string
+  policy_id?: string
 }

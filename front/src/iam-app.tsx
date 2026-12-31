@@ -18,6 +18,7 @@ const PageIdentityProviders = lazy(() => import('./pages/iam/identity-providers/
 const PageUserFederation = lazy(() => import('./pages/iam/user-federation/page-user-federation'))
 const PageSeaWatch = lazy(() => import('./pages/iam/seawatch/page-seawatch'))
 const PageCompass = lazy(() => import('./pages/iam/compass/page-compass'))
+const PagePolicies = lazy(() => import('./pages/iam/policy/page-policies'))
 const PageAccount = lazy(() => import('./pages/iam/account/page-account'))
 
 export default function IamApp() {
@@ -48,6 +49,7 @@ export default function IamApp() {
         <Route path='user-federation/*' element={<PageUserFederation />} />
         <Route path='seawatch/*' element={<PageSeaWatch />} />
         <Route path='compass/*' element={<PageCompass />} />
+        <Route path='policies/*' element={<PagePolicies />} />
         <Route path='account/*' element={<PageAccount />} />
       </Route>
     </Routes>
