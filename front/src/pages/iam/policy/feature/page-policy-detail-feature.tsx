@@ -3,7 +3,12 @@ import { useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
 import type { Schemas } from '@/api/api.client'
-import { useDeletePolicy, useGetPolicy, useUpdatePolicy } from '@/api/policy.api'
+import {
+  useDeletePolicy,
+  useGetPolicy,
+  useGetPolicyTemplate,
+  useUpdatePolicy,
+} from '@/api/policy.api'
 import { useCrumbLabel } from '@/components/shell/crumb-store'
 import { EmptyState, PageShell } from '@/components/kit'
 import { DangerZone } from '@/components/kit/danger-zone'
@@ -11,11 +16,11 @@ import { BasicSpinner } from '@/components/ui/spinner'
 import { apiErrorMessage } from '@/lib/api-error'
 import { POLICIES_URL, type RouterParams } from '@/routes/router'
 import { effectOf } from '../policy-effect'
+import { linksFor, type PolicyBody } from '../policy-body'
 import { isPolicyName } from '../policy-name'
-import { CedarEditor } from '../ui/cedar-editor'
 import { EffectStatus } from '../ui/effect-status'
-import { LinkedPolicyBody } from '../ui/linked-policy-body'
 import PagePolicyEditor, { type PolicyDraft } from '../ui/page-policy-editor'
+import { PolicyBodyFields } from '../ui/policy-body-fields'
 import { useCedarCheck } from './use-cedar-check'
 
 export default function PagePolicyDetailFeature() {
@@ -25,10 +30,17 @@ export default function PagePolicyDetailFeature() {
   const { data: policy, isLoading } = useGetPolicy({ realm, policyId: policy_id ?? '' })
   useCrumbLabel(policy_id, policy?.name)
 
-  if (isLoading || !policy) {
+  const templateId = policy?.body.type === 'linked' ? policy.body.template_id : undefined
+  const { data: template, isLoading: isTemplateLoading } = useGetPolicyTemplate({
+    realm,
+    templateId,
+  })
+  const loading = isLoading || isTemplateLoading
+
+  if (loading || !policy) {
     return (
       <PageShell>
-        {isLoading ? (
+        {loading ? (
           <div className='flex justify-center py-16'>
             <BasicSpinner />
           </div>
@@ -39,7 +51,7 @@ export default function PagePolicyDetailFeature() {
     )
   }
 
-  return <PolicyDetail key={policy.id} realm={realm} policy={policy} />
+  return <PolicyDetail key={policy.id} realm={realm} policy={policy} template={template} />
 }
 
 const draftOf = (policy: Schemas.PolicyResponse): PolicyDraft => ({
@@ -48,17 +60,34 @@ const draftOf = (policy: Schemas.PolicyResponse): PolicyDraft => ({
   enabled: policy.enabled,
 })
 
-function PolicyDetail({ realm, policy }: { realm: string; policy: Schemas.PolicyResponse }) {
+const bodyOf = (
+  policy: Schemas.PolicyResponse,
+  template: Schemas.TemplateResponse | undefined
+): PolicyBody =>
+  policy.body.type === 'linked' && template
+    ? { ...policy.body, links: linksFor(template, policy.body.links) }
+    : policy.body
+
+function PolicyDetail({
+  realm,
+  policy,
+  template,
+}: {
+  realm: string
+  policy: Schemas.PolicyResponse
+  template: Schemas.TemplateResponse | undefined
+}) {
   const navigate = useNavigate()
   const { t } = useTranslation('policy')
   const { mutate: updatePolicy, isPending } = useUpdatePolicy()
   const { mutate: deletePolicy, isPending: isDeleting } = useDeletePolicy()
 
   const saved = draftOf(policy)
-  const savedSource = policy.body.type === 'static' ? policy.body.source : undefined
+  const savedBody = bodyOf(policy, template)
   const [draft, setDraft] = useState<PolicyDraft>(saved)
-  const [source, setSource] = useState(savedSource)
-  const check = useCedarCheck(realm, source)
+  const [body, setBody] = useState(savedBody)
+  const check = useCedarCheck(realm, body)
+  const source = body.type === 'static' ? body.source : template?.source
 
   const back = () => navigate(POLICIES_URL(realm))
   const named = isPolicyName(draft.name)
@@ -66,7 +95,7 @@ function PolicyDetail({ realm, policy }: { realm: string; policy: Schemas.Policy
     draft.name !== saved.name,
     draft.description !== saved.description,
     draft.enabled !== saved.enabled,
-    source !== savedSource,
+    JSON.stringify(body) !== JSON.stringify(savedBody),
   ].filter(Boolean).length
 
   const save = () =>
@@ -75,10 +104,9 @@ function PolicyDetail({ realm, policy }: { realm: string; policy: Schemas.Policy
         path: { realm_name: realm, policy_id: policy.id },
         query: {},
         body: {
-          name: draft.name,
+          ...draft,
           description: draft.description.trim() || null,
-          enabled: draft.enabled,
-          body: source === undefined ? policy.body : { type: 'static', source },
+          body,
         },
       },
       {
@@ -104,12 +132,14 @@ function PolicyDetail({ realm, policy }: { realm: string; policy: Schemas.Policy
 
   return (
     <PagePolicyEditor
+      backLabel={t('title')}
       title={policy.name}
+      sourceTitle={t('form.rule')}
       subtitle={source !== undefined && <EffectStatus effect={effectOf(source)} />}
       draft={draft}
       nameError={named ? undefined : t('form.name.invalid')}
       showSaveBar={dirtyCount > 0}
-      canSave={named && (source === undefined || check.status === 'valid') && !isPending}
+      canSave={named && check.status === 'valid' && !isPending}
       saveTitle={t('save.title', { count: dirtyCount })}
       saveLabel={t('save.action')}
       notice={policy.managed_by ? t('detail.managed', { manager: policy.managed_by }) : undefined}
@@ -129,20 +159,11 @@ function PolicyDetail({ realm, policy }: { realm: string; policy: Schemas.Policy
       onBack={back}
       onCancel={() => {
         setDraft(saved)
-        setSource(savedSource)
+        setBody(savedBody)
       }}
       onSave={save}
     >
-      {policy.body.type === 'static' ? (
-        <CedarEditor
-          label={t('editor.policy_label')}
-          value={source ?? ''}
-          onChange={setSource}
-          check={check}
-        />
-      ) : (
-        <LinkedPolicyBody body={policy.body} />
-      )}
+      <PolicyBodyFields body={body} template={template} check={check} onChange={setBody} />
     </PagePolicyEditor>
   )
 }

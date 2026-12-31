@@ -81,7 +81,17 @@ editor:
   issue_at: 'Ligne {{line}}, colonne {{column}} : {{message}}'
 
 linked:
-  description: Cette règle remplit les trous d'un modèle. Elle change avec lui.
+  template: Modèle
+  principal:
+    label: Qui
+    description: Remplit ?principal.
+  resource:
+    label: Sur quoi
+    description: Remplit ?resource.
+  type: Type
+  id: Identifiant
+  choose: Choisir…
+  idle: Remplissez tous les trous pour contrôler la règle.
 
 save:
   title_one: '{{count}} modification non enregistrée'
@@ -101,3 +111,41 @@ toast:
   created: Règle créée
   saved: Règle enregistrée
   deleted: Règle supprimée
+
+tabs:
+  policies: Règles
+  templates: Modèles
+
+template:
+  source: Modèle
+  editor_label: Modèle de règle Cedar
+  use: Créer une règle avec
+  idle: Contrôlé à l'enregistrement.
+  no_slot: Placez ?principal ou ?resource là où une règle a quelque chose à remplir.
+  no_match: Aucun modèle ne correspond
+  columns:
+    name: Modèle
+    slots: À remplir
+    policies: Règles
+  empty:
+    label: Aucun modèle pour l'instant
+    hint: Un modèle est une règle à trous, à remplir sans écrire de Cedar.
+  not_found:
+    title: Modèle introuvable
+    hint: Il a peut-être été supprimé.
+  create:
+    action: Nouveau modèle
+    title: Nouveau modèle
+    description: Une règle à trous, à remplir sans écrire de Cedar.
+    save: Créer le modèle
+  used_by_one: '{{count}} règle utilise ce modèle. Elle change quand vous enregistrez.'
+  used_by_many: '{{count}} de règles utilisent ce modèle. Elles changent quand vous enregistrez.'
+  used_by_other: '{{count}} règles utilisent ce modèle. Elles changent quand vous enregistrez.'
+  delete:
+    label: Supprimer ce modèle
+    description: Un modèle utilisé par une règle ne peut pas être supprimé.
+    confirm_description: Vous ne pourrez plus créer de règle avec ce modèle.
+  toast:
+    created: Modèle créé
+    saved: Modèle enregistré
+    deleted: Modèle supprimé

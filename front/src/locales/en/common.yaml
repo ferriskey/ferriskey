@@ -105,6 +105,7 @@ nav:
     seawatch: Sea Watch
     compass: Compass
     policies: Access policies
+    templates: Templates
     settings: Settings
     permissions: Permissions
     credentials: Credentials

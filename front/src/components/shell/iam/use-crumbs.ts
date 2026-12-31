@@ -22,6 +22,7 @@ const NAMED_SEGMENTS = [
   'webhooks',
   'portal',
   'policies',
+  'templates',
   'seawatch',
   'compass',
   'settings',

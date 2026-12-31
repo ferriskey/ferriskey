@@ -8,10 +8,10 @@ import { SearchInput } from '@/components/kit/SearchInput'
 import { Switch } from '@/components/ui/switch'
 import type { Schemas } from '@/api/api.client'
 import { useLayoutTier } from '@/hooks/use-media-query'
-import { tokens } from '@/styles/style-tokens'
 import type { PolicyEffect } from '../policy-effect'
 import type { PolicyFilter } from '../policy-filter'
 import { EffectStatus } from './effect-status'
+import { PoliciesHeader } from './policies-header'
 
 export interface PolicyRow {
   policy: Schemas.PolicyResponse
@@ -122,15 +122,7 @@ export default function PagePoliciesOverview({
 
   return (
     <PageShell>
-      <div className={`flex flex-wrap items-start justify-between gap-3 ${tokens.header.spacing}`}>
-        <div className='min-w-0'>
-          <h1 className={tokens.header.title}>{t('title')}</h1>
-          <p className='mt-[7px] text-[15px] text-neutral-500 dark:text-neutral-400'>
-            {t('description')}
-          </p>
-        </div>
-        {createButton}
-      </div>
+      <PoliciesHeader tab='policies' action={createButton} />
 
       <div className='space-y-5'>
         <label className='flex cursor-pointer items-center gap-4 rounded-lg border border-fk-line bg-fk-surface px-4 py-3'>

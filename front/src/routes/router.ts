@@ -48,6 +48,9 @@ export const COMPASS_URL = (realmName = ':realm_name') =>
 export const POLICIES_URL = (realmName = ':realm_name') =>
   `${REALM_URL(realmName)}/policies`
 
+export const POLICY_TEMPLATES_URL = (realmName = ':realm_name') =>
+  `${POLICIES_URL(realmName)}/templates`
+
 export const ACCOUNT_URL = (realmName = ':realm_name') =>
   `${REALM_URL(realmName)}/account`
 

@@ -83,7 +83,17 @@ editor:
   issue_at: 'Line {{line}}, column {{column}}: {{message}}'
 
 linked:
-  description: This policy fills in the blanks of a template. Its rule changes with the template.
+  template: Template
+  principal:
+    label: Who
+    description: Fills ?principal.
+  resource:
+    label: On what
+    description: Fills ?resource.
+  type: Type
+  id: Identifier
+  choose: Choose…
+  idle: Fill in every blank to check the policy.
 
 save:
   title_one: '{{count}} unsaved change'
@@ -102,3 +112,40 @@ toast:
   created: Policy created
   saved: Policy saved
   deleted: Policy deleted
+
+tabs:
+  policies: Policies
+  templates: Templates
+
+template:
+  source: Template
+  editor_label: Cedar policy template
+  use: Create a policy from it
+  idle: Checked when you save.
+  no_slot: Put ?principal or ?resource where a policy has something to fill in.
+  no_match: No template matches
+  columns:
+    name: Template
+    slots: To fill in
+    policies: Policies
+  empty:
+    label: No template yet
+    hint: A template is a policy with blanks, to fill in without writing Cedar.
+  not_found:
+    title: Template not found
+    hint: It may have been deleted.
+  create:
+    action: New template
+    title: New template
+    description: A policy with blanks, to fill in without writing Cedar.
+    save: Create template
+  used_by_one: '{{count}} policy uses this template. It changes when you save.'
+  used_by_other: '{{count}} policies use this template. They change when you save.'
+  delete:
+    label: Delete this template
+    description: A template that a policy uses cannot be deleted.
+    confirm_description: You can no longer create policies from it.
+  toast:
+    created: Template created
+    saved: Template saved
+    deleted: Template deleted
