@@ -65,7 +65,15 @@ COPY front/ .
 RUN VITE_API_URL="" pnpm run build
 
 # ── Frontend runtime ──────────────────────────────────────────────────────────
-FROM nginxinc/nginx-unprivileged:1.31.2-alpine3.23-slim@sha256:eed3e4c2f3f9285e80610238e0b18fe1bf311c50559434db1969b1cfabd5518b AS webapp
+FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24-slim@sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7 AS webapp
+
+# The base image is not rebuilt when Alpine fixes a CVE, so its packages are
+# upgraded here. CI passes the date: without it, the layer cache would keep
+# serving the packages of the first build.
+ARG PACKAGES_DATE=
+USER root
+RUN apk upgrade --no-cache
+USER 101
 
 COPY --chown=101:101 front/nginx.conf /etc/nginx/conf.d/default.conf
 # Owned by the nginx user (101) so the entrypoint can write API_URL into runtime.json.

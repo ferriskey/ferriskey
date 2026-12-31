@@ -88,6 +88,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: get the date
+        id: date
+        run: echo "today=$(date --utc +%F)" >> "$GITHUB_OUTPUT"
+
       - name: build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
@@ -97,6 +101,7 @@ jobs:
           platforms: ${{ matrix.runner.platform }}
           tags: ghcr.io/ferriskey/ferriskey-${{ matrix.target }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: PACKAGES_DATE=${{ steps.date.outputs.today }}
           cache-from: type=local,src=${{ runner.temp }}/.buildx-cache
           cache-to: type=local,dest=${{ runner.temp }}/.buildx-cache-new,mode=max
           # Both attestations ride along in the per-platform image index that
