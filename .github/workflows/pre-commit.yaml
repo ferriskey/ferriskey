@@ -26,7 +26,7 @@ jobs:
       - name: install the tools
         uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
-          install_args: helm node pnpm pre-commit python rust
+          install_args: helm node pnpm pre-commit pypi:sqlfluff python rust uv
           cache: false
 
       - name: cache node modules

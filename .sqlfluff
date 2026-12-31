@@ -1,0 +1,6 @@
+[sqlfluff]
+dialect = postgres
+templater = raw
+max_line_length = 100
+# The schema has columns named with keywords, such as `name`, `type` and `role`.
+exclude_rules = RF04, RF06
