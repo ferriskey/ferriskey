@@ -21,7 +21,7 @@ export type ConfigFieldDef = {
 // ─── Shared field helpers ─────────────────────────────────────────────────────
 
 const CLAIM_JSON_TYPE_FIELD: ConfigFieldDef = {
-  key: 'claim.value.type',
+  key: 'jsonType.label',
   labelKey: 'mapper_field.claim_value_type.label',
   type: 'select',
   defaultValue: 'String',

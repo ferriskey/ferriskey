@@ -6,6 +6,7 @@ use super::super::mapper_engine::{
     MapperContext, MapperOutput, TokenType, resolve_claim_name, set_claim_at_path,
     should_apply_to_token,
 };
+use super::claim_type::cast_claim_value;
 
 /// Maps custom user attributes to token claims.
 /// Similar to Keycloak's `oidc-usermodel-attribute-mapper`.
@@ -48,7 +49,8 @@ impl UserAttributeMapper {
         let mut output = MapperOutput::default();
 
         if let Some(value) = context.user_attributes.get(user_attribute) {
-            set_claim_at_path(&mut output.claims, claim_name, value.clone());
+            let typed_value = cast_claim_value(value.clone(), config);
+            set_claim_at_path(&mut output.claims, claim_name, typed_value);
         }
 
         Ok(output)
@@ -135,5 +137,29 @@ mod tests {
             result.claims.get("org"),
             Some(&json!({"department": "engineering"}))
         );
+    }
+
+    #[test]
+    fn an_attribute_is_converted_to_the_selected_type() {
+        let mut context = test_context();
+        context.user_attributes = HashMap::from([
+            ("a_int".to_string(), json!("5")),
+            ("a_boolean".to_string(), json!("true")),
+            ("a_json".to_string(), json!(r#"{"cpu":2}"#)),
+        ]);
+
+        for (attribute, json_type, expected) in [
+            ("a_int", "int", json!(5)),
+            ("a_int", "String", json!("5")),
+            ("a_boolean", "boolean", json!(true)),
+            ("a_json", "JSON", json!({ "cpu": 2 })),
+        ] {
+            let config = json!({ "user.attribute": attribute, "jsonType.label": json_type });
+
+            let result = UserAttributeMapper
+                .execute(&config, &context, TokenType::AccessToken)
+                .unwrap();
+            assert_eq!(result.claims.get(attribute), Some(&expected));
+        }
     }
 }

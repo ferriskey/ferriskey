@@ -7,6 +7,16 @@ export const configToStrings = (config: unknown): Record<string, string> => {
   )
 }
 
+const JSON_TYPE_KEY = 'jsonType.label'
+const LEGACY_JSON_TYPE_KEY = 'claim.value.type'
+
+/** Moves the claim type of a mapper saved by an older console to the key the API reads first. */
+export const withCurrentJsonTypeKey = (values: Record<string, string>): Record<string, string> => {
+  const { [LEGACY_JSON_TYPE_KEY]: legacyType, ...rest } = values
+  if (legacyType === undefined || JSON_TYPE_KEY in rest) return rest
+  return { ...rest, [JSON_TYPE_KEY]: legacyType }
+}
+
 export const configFromStrings = (values: Record<string, string>): Record<string, unknown> => {
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(values)) {
