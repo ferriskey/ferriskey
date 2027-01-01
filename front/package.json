@@ -100,7 +100,7 @@
     "globals": "^17.15.0",
     "jsdom": "^30.1.3",
     "prettier": "^3.10.2",
-    "sass-embedded": "^1.109.0",
+    "sass-embedded": "^2.0.0",
     "tailwindcss": "^4.3.5",
     "typed-openapi": "^4.1.0",
     "typescript": "~5.9.3",
