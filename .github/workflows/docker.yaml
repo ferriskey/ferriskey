@@ -44,7 +44,7 @@ jobs:
   # A pull request builds only the images it changes; every other event builds
   # both, since they are published together.
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
     steps:
