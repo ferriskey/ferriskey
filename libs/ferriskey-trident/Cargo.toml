@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 ferriskey-domain = { path = "../ferriskey-domain" }
-base32 = "0.5.1"
+base32 = "1.0.0"
 serde = { version = "1.0.228", features = ["derive"] }
 chrono = "0.4.43"
 uuid = "1.21.0"
