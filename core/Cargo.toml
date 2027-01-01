@@ -64,7 +64,7 @@ rustls-webpki = { version = "0.103.16", features = ["aws-lc-rs"] }
 x509-cert = "0.2.5"
 x509-ocsp = "0.2.1"
 der = { version = "0.7.10", features = ["derive"] }
-mrml = "6"
+mrml = "7"
 ammonia = "4.2.7"
 futures = "0.3.31"
 moka = { version = "0.12.16", default-features = false, features = ["future"] }
