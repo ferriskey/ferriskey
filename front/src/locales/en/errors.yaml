@@ -78,6 +78,7 @@ provider_not_found: This identity provider could not be found.
 realm_already_exists: A realm with this name already exists.
 realm_key_not_found: No signing key was found for this realm.
 redirect_uri_not_found: No redirect URI is registered for this client.
+role_already_exists: A role with this name already exists in this realm.
 saml_attribute_mapper_not_found: No SAML attribute mapper is registered under this identifier.
 saml_config_not_found: No SAML configuration is registered for this client.
 service_account_not_found: The service account for this client could not be found.
