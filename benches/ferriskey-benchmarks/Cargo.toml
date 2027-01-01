@@ -19,7 +19,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 ferriskey-core = { path = "../../core" }
-criterion = { package = "codspeed-criterion-compat", version = "5.0.3" }
+criterion = { package = "codspeed-criterion-compat", version = "6.0.0" }
 
 [[bench]]
 name = "password_hashing"
