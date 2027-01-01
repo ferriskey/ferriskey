@@ -79,7 +79,7 @@ jobs:
     # this service, so a new suite is picked up without touching this file.
     services:
       postgres:
-        image: postgres:18.2
+        image: postgres:19.0
         env:
           POSTGRES_USER: ferriskey
           POSTGRES_PASSWORD: ferriskey
