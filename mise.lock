@@ -48,9 +48,9 @@ backend = "cargo:cargo-watch"
 specifiers = ["8.5.3"]
 
 [[tools."cargo:sqlx-cli"]]
-version = "0.9.0"
+version = "0.9.1"
 backend = "cargo:sqlx-cli"
-specifiers = ["0.9.0"]
+specifiers = ["0.9.1"]
 
 [tools."cargo:sqlx-cli".options]
 default-features = "false"
