@@ -2,7 +2,7 @@ FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bda
 
 WORKDIR /usr/local/src/ferriskey
 
-RUN cargo install cargo-chef --version 0.1.77 --locked && \
+RUN cargo install cargo-chef --version 0.1.79 --locked && \
     cargo install sqlx-cli --version 0.9.0 --no-default-features --features postgres
 
 # ── Rust sources: every workspace member, and nothing else ────────────────────
