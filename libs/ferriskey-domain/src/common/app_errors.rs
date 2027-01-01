@@ -407,6 +407,10 @@ pub enum CoreError {
 
     #[error("This client must push its authorization requests")]
     PushedAuthorizationRequired,
+
+    #[error("Request objects are not supported")]
+    RequestObjectNotSupported,
+
     #[error("The essential authentication context requested cannot be met")]
     UnmetAuthenticationRequirements,
 
@@ -655,6 +659,7 @@ impl CoreError {
             CoreError::InvalidTarget => "invalid_target",
             CoreError::InvalidRequestUri => "invalid_request_uri",
             CoreError::PushedAuthorizationRequired => "pushed_authorization_required",
+            CoreError::RequestObjectNotSupported => "request_object_not_supported",
             CoreError::UnmetAuthenticationRequirements => "unmet_authentication_requirements",
             CoreError::UserDisabled => "user_disabled",
             CoreError::AccountLocked => "account_locked",
@@ -1023,6 +1028,10 @@ mod tests {
                 "pushed_authorization_required",
             ),
             (
+                CoreError::RequestObjectNotSupported,
+                "request_object_not_supported",
+            ),
+            (
                 CoreError::UnmetAuthenticationRequirements,
                 "unmet_authentication_requirements",
             ),
@@ -1162,7 +1171,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 157);
+        assert_eq!(every_variant_with_expected_reason().len(), 158);
     }
 
     #[test]

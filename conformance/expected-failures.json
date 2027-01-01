@@ -18,24 +18,6 @@
     "comment": "https://github.com/ferriskey/ferriskey/issues/2302"
   },
   {
-    "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
-    "variant": "*",
-    "configuration-filename": "*",
-    "current-block": "Verify authorization endpoint response",
-    "condition": "CheckStateInAuthorizationResponse",
-    "expected-result": "failure",
-    "comment": "https://github.com/ferriskey/ferriskey/issues/2300"
-  },
-  {
-    "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
-    "variant": "*",
-    "configuration-filename": "*",
-    "current-block": "Verify authorization endpoint response",
-    "condition": "ValidateIdTokenNonce",
-    "expected-result": "failure",
-    "comment": "https://github.com/ferriskey/ferriskey/issues/2300"
-  },
-  {
     "test-name": "oidcc-server",
     "variant": "*",
     "configuration-filename": "*",
@@ -115,15 +97,6 @@
     "condition": "ExpectRedirectUriHasBeenCalled",
     "expected-result": "warning",
     "comment": "https://github.com/ferriskey/ferriskey/issues/2301"
-  },
-  {
-    "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
-    "variant": "*",
-    "configuration-filename": "*",
-    "current-block": "Verify authorization endpoint response",
-    "condition": "CheckDiscEndpointRequestParameterSupported",
-    "expected-result": "warning",
-    "comment": "https://github.com/ferriskey/ferriskey/issues/2300"
   },
   {
     "test-name": "oidcc-claims-essential",

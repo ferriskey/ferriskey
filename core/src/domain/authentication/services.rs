@@ -1866,6 +1866,10 @@ where
             return Err(CoreError::InvalidClient);
         }
 
+        if input.request_object {
+            return Err(CoreError::RequestObjectNotSupported);
+        }
+
         if !input.pushed {
             let realm_settings = self.realm_settings_of(scope).await?;
             unpushed_request_allowed(&client, &realm_settings)?;

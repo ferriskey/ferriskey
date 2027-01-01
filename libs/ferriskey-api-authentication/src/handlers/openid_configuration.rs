@@ -46,6 +46,8 @@ pub struct GetOpenIdConfigurationResponse {
     pub acr_values_supported: Vec<String>,
     /// `claims` is read for `id_token.acr` only.
     pub claims_parameter_supported: bool,
+    /// The authorization endpoint refuses a `request` object.
+    pub request_parameter_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,6 +124,7 @@ pub async fn get_openid_configuration(
         authorization_response_iss_parameter_supported: true,
         acr_values_supported: settings.acr_values_supported,
         claims_parameter_supported: true,
+        request_parameter_supported: false,
         registration_endpoint: settings
             .dcr_enabled
             .then(|| format!("{issuer}/clients/register")),

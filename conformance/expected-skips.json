@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
+    "variant": "*",
+    "configuration-filename": "*",
+    "comment": "Request objects are refused with request_not_supported, and the suite then skips the module"
+  }
+]
