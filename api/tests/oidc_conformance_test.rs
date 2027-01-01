@@ -564,7 +564,7 @@ mod tests {
     fn a_request_object_is_refused_as_discovery_announces() {
         rt().block_on(async {
             let app = app();
-            let client = app.client(ClientSpec::public()).await;
+            let client = app.client(ClientSpec::public().with_required_pkce()).await;
             let server = app.server();
             let doc: Value = server
                 .get(&app.path("/.well-known/openid-configuration"))
