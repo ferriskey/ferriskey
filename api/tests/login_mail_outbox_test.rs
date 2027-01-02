@@ -75,11 +75,7 @@ async fn a_requested_magic_link_mail_leaves_the_outbox_once_it_is_dealt_with() {
                 tokio::time::sleep(POLL).await;
                 codes = not_sent_error_codes(app, user_id).await;
             }
-            assert_eq!(codes.len(), 1, "{codes:?}");
-            assert!(
-                codes[0] == "TEMPLATE_NOT_CONFIGURED" || codes[0] == "SMTP_NOT_CONFIGURED",
-                "{codes:?}"
-            );
+            assert_eq!(codes, ["SMTP_NOT_CONFIGURED"]);
         });
     })
     .await

@@ -59,13 +59,6 @@ impl LoginMailKind {
         }
     }
 
-    fn template_label(self) -> &'static str {
-        match self {
-            Self::MagicLink => "magic link",
-            Self::PasswordReset => "reset password",
-        }
-    }
-
     fn send_label(self) -> &'static str {
         match self {
             Self::MagicLink => "magic link",
@@ -339,33 +332,9 @@ where
             );
         };
 
-        match (
-            kind.template_id(&mail.scope),
-            self.smtp_config_repository.get_by_realm_id(realm.id).await,
-        ) {
-            (Some(template_id), Ok(Some(smtp_config))) => {
-                self.send(&mail, minutes_left, template_id, &smtp_config)
-                    .await
-            }
-            (None, _) => {
-                warn!(
-                    "No {} email template configured for realm {}",
-                    kind.template_label(),
-                    realm.name
-                );
-                not_sent(
-                    Delivery::Dropped,
-                    &mail,
-                    "TEMPLATE_NOT_CONFIGURED",
-                    format!(
-                        "No {} email template configured for realm {}",
-                        kind.email_type(),
-                        realm.name
-                    ),
-                    None,
-                )
-            }
-            (_, Err(e)) => {
+        match self.smtp_config_repository.get_by_realm_id(realm.id).await {
+            Ok(Some(smtp_config)) => self.send(&mail, minutes_left, &smtp_config).await,
+            Err(e) => {
                 warn!(
                     error = ?e,
                     "Failed to read the SMTP configuration of realm {}, the mail will be retried",
@@ -373,7 +342,7 @@ where
                 );
                 Attempted::failed()
             }
-            (_, Ok(None)) => {
+            Ok(None) => {
                 warn!(
                     "SMTP not configured for realm, logging {} instead",
                     kind.fallback_label()
@@ -394,21 +363,24 @@ where
         &self,
         mail: &LoginMail,
         minutes_left: i64,
-        template_id: Uuid,
         smtp_config: &SmtpConfig,
     ) -> Attempted {
         let kind = mail.kind;
         let realm = mail.scope.realm();
         let body = kind.text_body(&mail.link, minutes_left);
 
-        let html_body = self
-            .render_email_template(
-                &mail.scope,
-                template_id,
-                &mail.template_variables(minutes_left),
-            )
-            .await
-            .ok();
+        let template_id = kind.template_id(&mail.scope);
+        let html_body = match template_id {
+            Some(template_id) => self
+                .render_email_template(
+                    &mail.scope,
+                    template_id,
+                    &mail.template_variables(minutes_left),
+                )
+                .await
+                .ok(),
+            None => None,
+        };
 
         match self
             .email_port
@@ -421,22 +393,26 @@ where
             )
             .await
         {
-            Ok(()) => Attempted {
-                delivery: Delivery::Sent,
-                event: Some(
-                    SecurityEvent::new(
-                        realm.id,
-                        SecurityEventType::EmailSent,
-                        EventStatus::Success,
-                        mail.user.id,
-                    )
-                    .with_details(serde_json::json!({
-                        "template_id": template_id.to_string(),
-                        "email_type": kind.email_type(),
-                        "user_id": mail.user.id.to_string(),
-                    })),
-                ),
-            },
+            Ok(()) => {
+                let mut details = serde_json::json!({
+                    "email_type": kind.email_type(),
+                    "user_id": mail.user.id.to_string(),
+                });
+                insert_template_id(&mut details, template_id);
+
+                Attempted {
+                    delivery: Delivery::Sent,
+                    event: Some(
+                        SecurityEvent::new(
+                            realm.id,
+                            SecurityEventType::EmailSent,
+                            EventStatus::Success,
+                            mail.user.id,
+                        )
+                        .with_details(details),
+                    ),
+                }
+            }
             Err(e) => {
                 warn!("Failed to send {} email: {}", kind.send_label(), e);
                 not_sent(
@@ -444,7 +420,7 @@ where
                     mail,
                     "SMTP_SEND_FAILED",
                     format!("Failed to send {} email: {}", kind.send_label(), e),
-                    Some(template_id),
+                    template_id,
                 )
             }
         }
@@ -473,6 +449,15 @@ where
     }
 }
 
+fn insert_template_id(details: &mut serde_json::Value, template_id: Option<Uuid>) {
+    if let (Some(template_id), Some(map)) = (template_id, details.as_object_mut()) {
+        map.insert(
+            "template_id".to_string(),
+            serde_json::Value::String(template_id.to_string()),
+        );
+    }
+}
+
 fn not_sent(
     delivery: Delivery,
     mail: &LoginMail,
@@ -486,12 +471,7 @@ fn not_sent(
         "error_code": error_code,
         "user_id": mail.user.id.to_string(),
     });
-    if let (Some(template_id), Some(map)) = (template_id, details.as_object_mut()) {
-        map.insert(
-            "template_id".to_string(),
-            serde_json::Value::String(template_id.to_string()),
-        );
-    }
+    insert_template_id(&mut details, template_id);
 
     Attempted {
         delivery,
@@ -763,49 +743,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_realm_without_a_template_sends_nothing() {
-        for (kind, email_type, _) in KINDS {
-            let (mailer, sent, stored) = Harness::new().with_smtp().mailer();
+    async fn a_realm_without_a_template_sends_the_plain_text_default() {
+        for (kind, email_type, subject) in KINDS {
+            let mut harness = Harness::new().with_smtp();
+            let sent = Arc::clone(&harness.sent);
+            harness
+                .email_port
+                .expect_send_email()
+                .withf(|_, _, _, _, html_body| html_body.is_none())
+                .returning(move |_, to, subject, body, _| {
+                    if let Ok(mut guard) = sent.lock() {
+                        guard.push((to.to_string(), subject.to_string(), body.to_string()));
+                    }
+                    Box::pin(async { Ok(()) })
+                });
+            let (mailer, sent, stored) = harness.mailer();
+            let mail = mail(kind, None);
+            let body = kind.text_body(&mail.link, 15);
 
-            deliver(&mailer, mail(kind, None)).await;
+            let outcome = deliver(&mailer, mail).await;
 
-            assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
+            assert_eq!(outcome, Delivery::Sent);
+            let sent = sent.lock().map(|g| g.clone()).unwrap_or_default();
+            assert_eq!(
+                sent,
+                vec![("user@example.com".to_string(), subject.to_string(), body)]
+            );
             let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
             assert_eq!(stored.len(), 1);
-            assert!(matches!(
-                stored[0].event_type,
-                SecurityEventType::EmailNotSent
-            ));
+            assert!(matches!(stored[0].event_type, SecurityEventType::EmailSent));
             let details = details(&stored[0]);
-            assert_eq!(details["error_code"], "TEMPLATE_NOT_CONFIGURED");
             assert_eq!(details["email_type"], email_type);
+            assert!(details.get("template_id").is_none());
         }
     }
 
     #[tokio::test]
     async fn a_failed_smtp_lookup_is_a_failure_that_sends_and_records_nothing() {
         for (kind, _, _) in KINDS {
-            let (mailer, sent, stored) = Harness::new().with_failing_smtp_lookup().mailer();
+            for template in [Some(Uuid::new_v4()), None] {
+                let (mailer, sent, stored) = Harness::new().with_failing_smtp_lookup().mailer();
 
-            let outcome = deliver(&mailer, mail(kind, Some(Uuid::new_v4()))).await;
+                let outcome = deliver(&mailer, mail(kind, template)).await;
 
-            assert_eq!(outcome, Delivery::Failed);
-            assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
-            assert!(stored.lock().map(|g| g.is_empty()).unwrap_or(false));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_realm_without_a_template_stays_dropped_when_the_smtp_lookup_fails() {
-        for (kind, _, _) in KINDS {
-            let (mailer, _, stored) = Harness::new().with_failing_smtp_lookup().mailer();
-
-            let outcome = deliver(&mailer, mail(kind, None)).await;
-
-            assert_eq!(outcome, Delivery::Dropped);
-            let stored = stored.lock().map(|g| g.clone()).unwrap_or_default();
-            assert_eq!(stored.len(), 1);
-            assert_eq!(details(&stored[0])["error_code"], "TEMPLATE_NOT_CONFIGURED");
+                assert_eq!(outcome, Delivery::Failed);
+                assert!(sent.lock().map(|g| g.is_empty()).unwrap_or(false));
+                assert!(stored.lock().map(|g| g.is_empty()).unwrap_or(false));
+            }
         }
     }
 

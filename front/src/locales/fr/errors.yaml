@@ -28,7 +28,6 @@ device_session_forbidden: Vous ne pouvez pas agir sur une session d'appareil app
 email_already_exists: Cette adresse e-mail est déjà utilisée dans ce realm.
 email_template_not_found: Ce modèle d'e-mail est introuvable.
 email_template_render_error: Le modèle d'e-mail n'a pas pu être généré.
-email_verification_template_not_configured: Aucun modèle d'e-mail de vérification n'est configuré pour ce realm.
 expired_token: Ce jeton a expiré.
 external: Un service externe est indisponible. Veuillez réessayer.
 failed_webhook_notification: Le point de terminaison du webhook n'a pas pu être notifié.

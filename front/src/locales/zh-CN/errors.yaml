@@ -31,7 +31,6 @@ device_session_forbidden: 您无法操作属于其他域的设备会话。
 email_already_exists: 该电子邮件地址已在此域中使用。
 email_template_not_found: 未找到该邮件模板。
 email_template_render_error: 无法渲染该邮件模板。
-email_verification_template_not_configured: 该域未配置邮件验证模板。
 expired_token: 该令牌已过期。
 external: 某个外部服务不可用。请重试。
 failed_webhook_notification: 无法通知 Webhook 端点。

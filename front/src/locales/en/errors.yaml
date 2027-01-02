@@ -22,7 +22,6 @@ device_session_forbidden: You cannot act on a device session that belongs to ano
 email_already_exists: This email address is already used in this realm.
 email_template_not_found: This email template could not be found.
 email_template_render_error: The email template could not be rendered.
-email_verification_template_not_configured: No email verification template is configured for this realm.
 expired_token: This token has expired.
 external: An external service is unavailable. Please try again.
 failed_webhook_notification: The webhook endpoint could not be notified.
