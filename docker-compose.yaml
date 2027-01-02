@@ -1,6 +1,6 @@
 services:
   db:
-    image: ${POSTGRES_IMAGE:-postgres:18.2}
+    image: ${POSTGRES_IMAGE:-postgres:18.7}
     environment:
       PGUSER: ferriskey
       POSTGRES_DB: ferriskey
