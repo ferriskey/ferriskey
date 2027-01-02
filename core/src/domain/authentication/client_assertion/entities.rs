@@ -1,19 +1,41 @@
 use crate::domain::certificate::CertificateTrustError;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use jsonwebtoken::Algorithm;
 use serde::Deserialize;
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::domain::common::entities::app_errors::CoreError;
 
-/// Longest lifetime an assertion may claim. Its `jti` is remembered until it
-/// expires, so this also bounds the replay store.
+/// Longest lifetime the assertion of a local client may claim. Its `jti` is
+/// remembered until it expires, so this also bounds what a client can store.
 pub const MAX_ASSERTION_LIFETIME_SECONDS: i64 = 60 * 60;
 
 pub const ASSERTION_LEEWAY_SECONDS: u64 = 30;
 
 pub const MAX_JTI_CHARS: usize = 256;
+
+/// Who signed an assertion, and so who its `jti` is unique for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AssertionIssuer {
+    /// The `id` of the client, not its `client_id`: two realms can each have a
+    /// client with the same `client_id`.
+    LocalClient(Uuid),
+    /// The verified `iss` of an issuer this server trusts, compared as is.
+    External(String),
+}
+
+/// The instant from which an assertion expiring at `exp` is refused for its age,
+/// so until which its `jti` has to be remembered. `None` when out of range.
+///
+/// `exp` is compared in whole seconds, so the assertion is still accepted during
+/// the whole second that ends the leeway.
+pub fn remembered_until(exp: i64) -> Option<DateTime<Utc>> {
+    let first_refused_second = exp.checked_add(ASSERTION_LEEWAY_SECONDS as i64 + 1)?;
+    DateTime::from_timestamp(first_refused_second, 0)
+}
 
 pub const PRIVATE_KEY_JWT_ALGORITHMS: [Algorithm; 9] = [
     Algorithm::RS256,

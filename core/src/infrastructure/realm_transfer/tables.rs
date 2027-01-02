@@ -311,6 +311,7 @@ pub(super) const NOT_EXPORTED: &[&str] = &[
     "compass_flows",
     "compass_flow_steps",
     "client_assertion_jtis",
+    "external_assertion_jtis",
     "pushed_authorization_requests",
 ];
 

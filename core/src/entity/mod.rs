@@ -31,6 +31,7 @@ pub mod device_auth_sessions;
 pub mod device_sessions;
 pub mod email_templates;
 pub mod email_verification_tokens;
+pub mod external_assertion_jtis;
 pub mod identity_provider_links;
 pub mod identity_provider_mapper_grants;
 pub mod identity_provider_mappers;
