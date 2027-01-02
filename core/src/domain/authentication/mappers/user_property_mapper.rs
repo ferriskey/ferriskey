@@ -6,6 +6,7 @@ use super::super::mapper_engine::{
     MapperContext, MapperOutput, TokenType, resolve_claim_name, set_claim_at_path,
     should_apply_to_token,
 };
+use super::claim_type::cast_claim_value;
 
 /// Maps built-in user properties (username, email, firstname, lastname, email_verified)
 /// to token claims. Similar to Keycloak's `oidc-usermodel-property-mapper`.
@@ -62,36 +63,11 @@ impl UserPropertyMapper {
 
         let mut output = MapperOutput::default();
         if let Some(val) = value {
-            let typed_value = cast_value(val, config);
+            let typed_value = cast_claim_value(val, config);
             set_claim_at_path(&mut output.claims, claim_name, typed_value);
         }
 
         Ok(output)
-    }
-}
-
-/// Cast a value based on `jsonType.label` config.
-fn cast_value(value: Value, config: &Value) -> Value {
-    let json_type = config
-        .get("jsonType.label")
-        .and_then(|v| v.as_str())
-        .unwrap_or("String");
-
-    match json_type {
-        "boolean" | "Boolean" => match &value {
-            Value::Bool(_) => value,
-            Value::String(s) => Value::Bool(s == "true"),
-            _ => value,
-        },
-        "int" | "Integer" | "long" | "Long" => match &value {
-            Value::Number(_) => value,
-            Value::String(s) => s
-                .parse::<i64>()
-                .map(|n| Value::Number(n.into()))
-                .unwrap_or(value),
-            _ => value,
-        },
-        _ => value, // Default to String, keep as-is
     }
 }
 

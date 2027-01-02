@@ -6,6 +6,7 @@ use super::super::mapper_engine::{
     MapperContext, MapperOutput, TokenType, resolve_claim_name, set_claim_at_path,
     should_apply_to_token,
 };
+use super::claim_type::cast_claim_value;
 
 /// Adds a hardcoded/static value as a claim.
 /// Similar to Keycloak's `oidc-hardcoded-claim-mapper`.
@@ -36,34 +37,18 @@ impl HardcodedClaimMapper {
 
         let claim_name = resolve_claim_name(config, "");
 
-        let claim_value = config
-            .get("claim.value")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
+        // The console stores `true` and `false` as JSON booleans, whatever the selected type.
+        let claim_value = match config.get("claim.value") {
+            Some(Value::String(text)) => text.clone(),
+            Some(value @ (Value::Bool(_) | Value::Number(_))) => value.to_string(),
+            _ => String::new(),
+        };
 
         if claim_name.is_empty() {
             return Ok(MapperOutput::default());
         }
 
-        let json_type = config
-            .get("jsonType.label")
-            .and_then(|v| v.as_str())
-            .unwrap_or("String");
-
-        let value = match json_type {
-            "boolean" | "Boolean" => Value::Bool(claim_value == "true"),
-            "int" | "Integer" => claim_value
-                .parse::<i64>()
-                .map(|n| Value::Number(n.into()))
-                .unwrap_or_else(|_| Value::String(claim_value.to_string())),
-            "long" | "Long" => claim_value
-                .parse::<i64>()
-                .map(|n| Value::Number(n.into()))
-                .unwrap_or_else(|_| Value::String(claim_value.to_string())),
-            "JSON" => serde_json::from_str(claim_value)
-                .unwrap_or_else(|_| Value::String(claim_value.to_string())),
-            _ => Value::String(claim_value.to_string()),
-        };
+        let value = cast_claim_value(Value::String(claim_value), config);
 
         let mut output = MapperOutput::default();
         set_claim_at_path(&mut output.claims, claim_name, value);
@@ -181,5 +166,21 @@ mod tests {
             .execute(&config, &test_context(), TokenType::AccessToken)
             .unwrap();
         assert!(result.claims.is_empty());
+    }
+
+    #[test]
+    fn a_boolean_saved_by_the_console_follows_the_selected_type() {
+        for (json_type, expected) in [("boolean", json!(true)), ("String", json!("true"))] {
+            let config = json!({
+                "claim.name": "is_admin",
+                "claim.value": true,
+                "claim.value.type": json_type,
+            });
+
+            let result = HardcodedClaimMapper
+                .execute(&config, &test_context(), TokenType::AccessToken)
+                .unwrap();
+            assert_eq!(result.claims.get("is_admin"), Some(&expected));
+        }
     }
 }

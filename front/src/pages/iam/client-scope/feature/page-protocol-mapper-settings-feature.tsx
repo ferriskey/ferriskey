@@ -4,7 +4,12 @@ import { useGetClientScope, useUpdateProtocolMapper } from '@/api/client-scope.a
 import type { RouterParams } from '@/routes/router'
 import { mapperSettingsSchema } from '@/pages/iam/client-scope/schemas/mapper-settings.schema'
 import { clientScopeMappersUrl } from '../urls'
-import { configFromStrings, configToStrings, parseJsonConfig } from '../config-values'
+import {
+  configFromStrings,
+  configToStrings,
+  parseJsonConfig,
+  withCurrentJsonTypeKey,
+} from '../config-values'
 import { templateForType } from '../mapper-templates'
 import PageProtocolMapperSettings from '../ui/page-protocol-mapper-settings'
 import { MAPPER_ENTITY_SOURCES } from './mapper-entity-sources'
@@ -37,7 +42,7 @@ export default function PageProtocolMapperSettingsFeature() {
         key: mapper.id,
         name: mapper.name,
         configJson: mapper.config ? JSON.stringify(mapper.config, null, 2) : '',
-        config: configToStrings(mapper.config),
+        config: withCurrentJsonTypeKey(configToStrings(mapper.config)),
       }
     : EMPTY_DRAFT
 
