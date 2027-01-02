@@ -83,6 +83,7 @@ provider_not_found: Ce fournisseur d'identité est introuvable.
 realm_already_exists: Un realm portant ce nom existe déjà.
 realm_key_not_found: Aucune clé de signature n'a été trouvée pour ce realm.
 redirect_uri_not_found: Aucune URI de redirection n'est enregistrée pour ce client.
+role_already_exists: Un rôle portant ce nom existe déjà dans ce realm.
 saml_attribute_mapper_not_found: Aucun mapper d'attributs SAML n'est enregistré sous cet identifiant.
 saml_config_not_found: Aucune configuration SAML n'est enregistrée pour ce client.
 service_account_not_found: Le compte de service de ce client est introuvable.
