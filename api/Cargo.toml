@@ -35,7 +35,7 @@ anyhow = "1.0.97"
 axum = "0.8.8"
 axum-cookie = "0.3.0"
 axum-extra = { version = "0.12.5", features = ["cookie", "typed-header"] }
-axum-server = { version = "0.8.0", features = ["tls-rustls"] }
+axum-server = { version = "0.9.0", features = ["tls-rustls"] }
 base64 = "0.23.1"
 chrono = { version = "0.4.40", features = ["serde"] }
 clap = { version = "4.5.32", features = ["derive", "env"] }
@@ -54,12 +54,12 @@ utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 uuid = { version = "1.19.0", features = ["serde", "v4", "v7"] }
 validator = { version = "0.21.0", features = ["derive"] }
 base32 = "0.5.1"
-axum-prometheus = "0.10.0"
+axum-prometheus = "0.11.0"
 url = "2.5.4"
 utoipa-scalar = { version = "0.4.0", features = ["axum"] }
 utoipa-redoc = { version = "7.0.0", features = ["axum"] }
 utoipa-rapidoc = { version = "7.0.0", features = ["axum"] }
-webauthn-rs = "0.5.2"
+webauthn-rs = "0.6.0"
 tracing-opentelemetry = "0.34.0"
 opentelemetry-otlp = { version = "0.33.1", features = ["grpc-tonic"] }
 opentelemetry_sdk = "0.33.1"
@@ -83,8 +83,8 @@ ferriskey-saml = { path = "../libs/ferriskey-saml" }
 ferriskey-security = { path = "../libs/ferriskey-security" }
 p256 = { version = "0.14.0", features = ["ecdsa"] }
 rcgen = { version = "0.14.9", default-features = false, features = ["pem", "crypto", "ring"] }
-der = "0.7.10"
-x509-cert = "0.2.5"
+der = "0.8.0"
+x509-cert = "0.3.0"
 x509-ocsp = "0.2.1"
 reqwest = { version = "0.13.2", features = ["form"] }
 
