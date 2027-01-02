@@ -216,50 +216,51 @@ checksum = "sha256:879421a4c4fc4c77a55c8e12ac1e1dadb3c4d4a52292d89d86a853468ba97
 url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-win-x64.zip"
 
 [[tools.pnpm]]
-version = "10.34.10"
+version = "10.34.11"
 backend = "aqua:pnpm/pnpm"
-specifiers = ["10.34.10"]
+specifiers = ["10.34.11"]
 
 [tools.pnpm."platforms.linux-arm64"]
-checksum = "sha256:d43fbbc2fd991ce463a9aab6cbcb019fde864470779010f16b1acc660c8495b3"
+checksum = "sha256:5ee4bdff4b81233cb9c5d0134be658e9621d9db614c23b90254cfc48f0abb1f8"
 checksum_source = "mise-versions"
-url = "https://github.com/pnpm/pnpm/releases/download/v10.34.10/pnpm-linux-arm64"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/861931872"
+url = "https://github.com/pnpm/pnpm/releases/download/v10.34.11/pnpm-linux-arm64"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/974398407"
 
 [tools.pnpm."platforms.linux-arm64-musl"]
-checksum = "sha256:d43fbbc2fd991ce463a9aab6cbcb019fde864470779010f16b1acc660c8495b3"
+checksum = "sha256:5ee4bdff4b81233cb9c5d0134be658e9621d9db614c23b90254cfc48f0abb1f8"
 checksum_source = "mise-versions"
-url = "https://github.com/pnpm/pnpm/releases/download/v10.34.10/pnpm-linux-arm64"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/861931872"
+url = "https://github.com/pnpm/pnpm/releases/download/v10.34.11/pnpm-linux-arm64"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/974398407"
 
 [tools.pnpm."platforms.linux-x64"]
-checksum = "sha256:fceb713618a4251feabbdf397d0ff941a098096f04e4f83df244d8745d74b62c"
+checksum = "sha256:26a235af8e06483959fa50e402b4e089387b7af6da850fdc5f57b46b68e13a57"
 checksum_source = "mise-versions"
-url = "https://github.com/pnpm/pnpm/releases/download/v10.34.10/pnpm-linux-x64"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/861931866"
+url = "https://github.com/pnpm/pnpm/releases/download/v10.34.11/pnpm-linux-x64"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/974398410"
 
 [tools.pnpm."platforms.linux-x64-musl"]
-checksum = "sha256:fceb713618a4251feabbdf397d0ff941a098096f04e4f83df244d8745d74b62c"
+checksum = "sha256:26a235af8e06483959fa50e402b4e089387b7af6da850fdc5f57b46b68e13a57"
 checksum_source = "mise-versions"
-url = "https://github.com/pnpm/pnpm/releases/download/v10.34.10/pnpm-linux-x64"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/861931866"
+url = "https://github.com/pnpm/pnpm/releases/download/v10.34.11/pnpm-linux-x64"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/974398410"
 
 [tools.pnpm."platforms.macos-arm64"]
-checksum = "sha256:11534d174f4d5b5818ecebfd25b78018b8544388230d8acc367aa04bc083c737"
-url = "https://github.com/pnpm/pnpm/releases/download/v10.34.10/pnpm-macos-arm64"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/861931869"
+checksum = "sha256:a4dea80c92d3cfba7ce08257b180494c8981a1ceffc3e1283ff4bd0ca0961106"
+checksum_source = "mise-versions"
+url = "https://github.com/pnpm/pnpm/releases/download/v10.34.11/pnpm-macos-arm64"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/974398411"
 
 [tools.pnpm."platforms.macos-x64"]
-checksum = "sha256:8586f4390410bd1bc36046930978c5819832a33228fa78e027afd2b9c79ca74e"
+checksum = "sha256:4b97f13d82caccfd70d92729706ea7aed9e16547abc9bd2fb76493d1fcc34bcc"
 checksum_source = "mise-versions"
-url = "https://github.com/pnpm/pnpm/releases/download/v10.34.10/pnpm-macos-x64"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/861931873"
+url = "https://github.com/pnpm/pnpm/releases/download/v10.34.11/pnpm-macos-x64"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/974398406"
 
 [tools.pnpm."platforms.windows-x64"]
-checksum = "sha256:919d8c9c3bf43ab7c5a85989b7e05b856d6b56f08dcf45008cb807d2bfa9f9e6"
+checksum = "sha256:93a1a4085249e28d7fb36adcd4570f8fa7d155824f5ab6fa68402d52423bbd19"
 checksum_source = "mise-versions"
-url = "https://github.com/pnpm/pnpm/releases/download/v10.34.10/pnpm-win-x64.exe"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/861931863"
+url = "https://github.com/pnpm/pnpm/releases/download/v10.34.11/pnpm-win-x64.exe"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/974398402"
 
 [[tools.pre-commit]]
 version = "4.7.0"
