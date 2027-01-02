@@ -3229,7 +3229,7 @@ dependencies = [
  "libc",
  "log",
  "rustversion",
- "windows-link 0.1.3",
+ "windows-link 0.2.1",
  "windows-result",
 ]
 
@@ -4632,15 +4632,14 @@ dependencies = [
 
 [[package]]
 name = "mrml"
-version = "6.0.1"
+version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a92ff9ad398a7d556481a607b912370999bc6441537c90a979c16d73c91a832"
+checksum = "047bbe35e5c5b05208318edcb42fae3f56c4890b01cd6318124b63e1b53d996c"
 dependencies = [
  "enum-as-inner",
  "enum_dispatch",
  "htmlparser",
  "indexmap 2.12.1",
- "itertools 0.14.0",
  "rustc-hash",
  "serde",
  "serde_json",
