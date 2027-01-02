@@ -34,6 +34,8 @@ pub struct CreateClientRequest {
     pub registration_source: ClientRegistrationSource,
     pub auth: ClientAuthSettings,
     pub tls_client_certificate_bound_access_tokens: bool,
+    #[serde(default)]
+    pub require_introspection_audience: bool,
 }
 
 impl fmt::Debug for CreateClientRequest {
@@ -66,6 +68,10 @@ impl fmt::Debug for CreateClientRequest {
                 "tls_client_certificate_bound_access_tokens",
                 &self.tls_client_certificate_bound_access_tokens,
             )
+            .field(
+                "require_introspection_audience",
+                &self.require_introspection_audience,
+            )
             .finish()
     }
 }
@@ -94,6 +100,7 @@ impl CreateClientRequest {
             registration_source: ClientRegistrationSource::Admin,
             auth: ClientAuthSettings::default_for(true),
             tls_client_certificate_bound_access_tokens: false,
+            require_introspection_audience: false,
         }
     }
 }
@@ -120,6 +127,7 @@ pub struct UpdateClientRequest {
     pub token_exchange_enabled: Option<bool>,
     pub require_pkce: Option<bool>,
     pub require_pushed_authorization_requests: Option<bool>,
+    pub require_introspection_audience: Option<bool>,
     pub backchannel_logout_uri: Option<Option<String>>,
     pub backchannel_logout_session_required: Option<bool>,
     pub access_token_lifetime: Option<i64>,

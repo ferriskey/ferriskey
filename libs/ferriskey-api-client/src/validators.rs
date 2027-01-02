@@ -63,6 +63,10 @@ pub struct CreateClientValidator {
     pub consent_required: bool,
     #[serde(default = "require_pkce_by_default")]
     pub require_pkce: bool,
+    /// Require the caller to match the access token's `aud` (or an RFC 8707
+    /// resource it owns) during token introspection (RFC 7662).
+    #[serde(default)]
+    pub require_introspection_audience: bool,
     /// `none` for a public client; `client_secret_basic` by default otherwise.
     #[serde(default)]
     pub token_endpoint_auth_method: Option<TokenEndpointAuthMethod>,
@@ -102,6 +106,10 @@ impl fmt::Debug for CreateClientValidator {
             .field("token_exchange_enabled", &self.token_exchange_enabled)
             .field("consent_required", &self.consent_required)
             .field("require_pkce", &self.require_pkce)
+            .field(
+                "require_introspection_audience",
+                &self.require_introspection_audience,
+            )
             .field(
                 "token_endpoint_auth_method",
                 &self.token_endpoint_auth_method,
@@ -152,6 +160,11 @@ pub struct UpdateClientValidator {
     /// Refuse `/auth` requests that were not pushed first (RFC 9126 §6).
     #[serde(default)]
     pub require_pushed_authorization_requests: Option<bool>,
+
+    /// Require the caller to match the access token's `aud` (or an RFC 8707
+    /// resource it owns) during token introspection (RFC 7662).
+    #[serde(default)]
+    pub require_introspection_audience: Option<bool>,
 
     #[serde(default)]
     pub access_token_lifetime: Option<i64>,

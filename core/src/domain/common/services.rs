@@ -233,6 +233,7 @@ where
                         client_type: ClientType::Public,
                         secret: None,
                         require_pkce: true,
+                        require_introspection_audience: false,
                         consent_required: false,
                         registration_source:
                             crate::domain::client::entities::ClientRegistrationSource::Admin,
@@ -281,6 +282,7 @@ where
                         client_type: ClientType::Confidential,
                         secret: Some(generate_random_string()),
                         require_pkce: false,
+                        require_introspection_audience: false,
                         consent_required: false,
                         registration_source:
                             crate::domain::client::entities::ClientRegistrationSource::Admin,
@@ -322,6 +324,7 @@ where
                         client_type: ClientType::System,
                         secret: None,
                         require_pkce: false,
+                        require_introspection_audience: false,
                         consent_required: false,
                         registration_source:
                             crate::domain::client::entities::ClientRegistrationSource::Admin,
@@ -510,6 +513,7 @@ where
                             client_type: ClientType::Public,
                             secret: None,
                             require_pkce: true,
+                            require_introspection_audience: false,
                             consent_required: false,
                             registration_source:
                                 crate::domain::client::entities::ClientRegistrationSource::Admin,
@@ -765,6 +769,7 @@ pub mod tests {
             token_exchange_enabled: false,
             require_pkce: false,
             require_pushed_authorization_requests: false,
+            require_introspection_audience: false,
             service_account_enabled: true,
             client_type: ClientType::Confidential,
             protocol: AuthProtocol::OpenIdConnect,

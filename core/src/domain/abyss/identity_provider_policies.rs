@@ -91,6 +91,7 @@ mod tests {
             token_exchange_enabled: false,
             require_pkce: false,
             require_pushed_authorization_requests: false,
+            require_introspection_audience: false,
             service_account_enabled: false,
             client_type: ClientType::Confidential,
             protocol: AuthProtocol::OpenIdConnect,
