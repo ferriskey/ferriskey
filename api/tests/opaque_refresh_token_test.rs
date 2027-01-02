@@ -307,6 +307,117 @@ fn spec_rtp_7_an_opaque_token_of_a_revoked_session_is_refused() {
     });
 }
 
+const SESSION_ENDED: &str =
+    "The session backing this refresh token has been revoked or has expired.";
+const REUSED: &str = "This refresh token has already been used.";
+
+fn assert_refused_with(response: &TestResponse, description: &str) {
+    assert_invalid_grant(response);
+    assert_eq!(
+        response.json::<Value>()["error_description"],
+        description,
+        "{}",
+        response.text()
+    );
+}
+
+async fn run_on_the_session_of(app: &TestApp, login: &Login, statement: &'static str) {
+    let sid = decode_unverified(login.access_token())["sid"]
+        .as_str()
+        .and_then(|sid| sid.parse::<uuid::Uuid>().ok())
+        .expect("session id");
+    let changed = sqlx::query(statement)
+        .bind(sid)
+        .execute(&app.pool)
+        .await
+        .expect("end the session");
+    assert_eq!(changed.rows_affected(), 1);
+}
+
+const EXPIRE_SESSION: &str = "UPDATE user_sessions \
+     SET expires_at = (now() AT TIME ZONE 'utc') - interval '1 minute' WHERE id = $1";
+const DELETE_SESSION: &str = "DELETE FROM user_sessions WHERE id = $1";
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn every_refresh_after_the_session_ended_says_so_in_both_formats() {
+    rt().block_on(async {
+        for app in [opaque_app(), app()] {
+            for end_session in [EXPIRE_SESSION, DELETE_SESSION] {
+                let server = app.server();
+                let login = login(app, &server).await;
+                run_on_the_session_of(app, &login, end_session).await;
+
+                for _ in 0..3 {
+                    let refused =
+                        refresh_as(app, &server, &login.client, login.refresh_token()).await;
+                    assert_refused_with(&refused, SESSION_ENDED);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn a_replay_on_a_live_session_is_still_a_reuse() {
+    let app = opaque_app();
+    rt().block_on(async {
+        let server = app.server();
+        let login = login(app, &server).await;
+        let first = refresh_as(app, &server, &login.client, login.refresh_token()).await;
+        assert_eq!(first.status_code(), 200, "{}", first.text());
+
+        let replay = refresh_as(app, &server, &login.client, login.refresh_token()).await;
+        assert_refused_with(&replay, REUSED);
+
+        let successor = refresh_as(app, &server, &login.client, &refresh_token_of(&first)).await;
+        assert_refused_with(&successor, REUSED);
+    });
+}
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn a_spent_token_presented_by_a_stranger_is_invalid_and_leaves_the_family_alone() {
+    let app = opaque_app();
+    rt().block_on(async {
+        let server = app.server();
+        let login = login(app, &server).await;
+        let first = refresh_as(app, &server, &login.client, login.refresh_token()).await;
+        assert_eq!(first.status_code(), 200, "{}", first.text());
+
+        let other = app.client(ClientSpec::public().with_direct_access()).await;
+        let by_other_client = refresh_as(app, &server, &other, login.refresh_token()).await;
+        assert_refused_with(&by_other_client, "The refresh token is invalid.");
+
+        let (realm, foreign) = client_of_another_realm_named_like(app, &login.client).await;
+        sqlx::query(
+            "INSERT INTO realm_settings (id, realm_id) SELECT $1, id FROM realms WHERE name = $2",
+        )
+        .bind(uuid::Uuid::new_v4())
+        .bind(&realm)
+        .execute(&app.pool)
+        .await
+        .expect("give the foreign realm its settings");
+        let by_other_realm = server
+            .post(&format!("/realms/{realm}/protocol/openid-connect/token"))
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("client_id", foreign.client_id.as_str()),
+                (
+                    "client_secret",
+                    foreign.secret.as_deref().unwrap_or_default(),
+                ),
+                ("refresh_token", login.refresh_token()),
+            ])
+            .await;
+        assert_refused_with(&by_other_realm, "The refresh token is invalid.");
+
+        let successor = refresh_as(app, &server, &login.client, &refresh_token_of(&first)).await;
+        assert_eq!(successor.status_code(), 200, "{}", successor.text());
+    });
+}
+
 #[test]
 #[ignore = "requires PostgreSQL"]
 fn spec_rtp_8_a_legacy_jwt_is_accepted_once_and_answered_with_an_opaque_token() {
