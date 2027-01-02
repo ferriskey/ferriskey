@@ -30,8 +30,8 @@ export const CNCF_POLICY: LicensePolicy = {
     'Unicode-3.0',
   ],
   exceptions: [
-    { name: /^@fontsource-variable\/geist$/, allow: ['OFL-1.1'] },
-    { name: /^@fontsource\/ibm-plex-sans$/, allow: ['OFL-1.1'] },
+    { name: /^@fontsource-variable\/inter$/, allow: ['OFL-1.1'] },
+    { name: /^@fontsource-variable\/jetbrains-mono$/, allow: ['OFL-1.1'] },
   ],
 }
 

@@ -130,7 +130,7 @@ function ToolbarButton({
       type='button'
       className={`rounded p-1 transition-colors ${
         active
-          ? 'bg-primary/10 text-primary'
+          ? 'bg-fk-primary-soft text-fk-primary-text'
           : 'text-muted-foreground hover:bg-muted'
       }`}
       onClick={onClick}
@@ -167,7 +167,7 @@ function VariableDropdown({
         type='button'
         className={`rounded p-1 transition-colors ${
           open
-            ? 'bg-primary/10 text-primary'
+            ? 'bg-fk-primary-soft text-fk-primary-text'
             : 'text-muted-foreground hover:bg-muted'
         }`}
         onClick={() => setOpen(!open)}
@@ -186,7 +186,7 @@ function VariableDropdown({
                 setOpen(false)
               }}
             >
-              <span className='font-mono text-primary'>{`{{${v.name}}}`}</span>
+              <span className='font-mono text-fk-primary-text'>{`{{${v.name}}}`}</span>
             </button>
           ))}
         </div>

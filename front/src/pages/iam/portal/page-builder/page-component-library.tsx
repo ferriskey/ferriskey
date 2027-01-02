@@ -268,7 +268,7 @@ function PresetsTab() {
             key={p.id}
             type='button'
             onClick={() => handleReplace(p)}
-            className='flex flex-col gap-0.5 rounded-md border border-border bg-card p-3 text-left text-xs transition-colors hover:border-primary hover:bg-accent'
+            className='flex flex-col gap-0.5 rounded-md border border-border bg-card p-3 text-left text-xs transition-colors hover:border-fk-primary hover:bg-accent'
           >
             <span className='font-medium text-foreground'>{p.label}</span>
             <span className='text-muted-foreground'>{p.description}</span>

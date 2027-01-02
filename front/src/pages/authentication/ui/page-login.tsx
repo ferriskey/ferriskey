@@ -291,8 +291,8 @@ function MagicLinkSentView({ onBack }: { onBack?: () => void }) {
   return (
     <AuthShell title={t('magic_link.sent.title')} description={t('magic_link.sent.description')}>
       <div className='flex flex-col items-center gap-4 text-center'>
-        <div className='flex h-11 w-11 items-center justify-center rounded-full bg-primary/10'>
-          <Mail className='h-5 w-5 text-primary' />
+        <div className='flex h-11 w-11 items-center justify-center rounded-full bg-fk-primary-soft'>
+          <Mail className='h-5 w-5 text-fk-primary-text' />
         </div>
         <p className='text-xs text-muted-foreground'>{t('magic_link.sent.hint')}</p>
         {onBack && (

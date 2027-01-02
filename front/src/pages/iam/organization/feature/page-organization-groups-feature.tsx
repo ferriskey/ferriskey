@@ -653,7 +653,7 @@ function GroupsTable({
         <button
           type='button'
           className={`truncate text-left font-medium ${
-            selectedId === group.id ? 'text-primary' : 'hover:text-primary'
+            selectedId === group.id ? 'text-fk-primary-text' : 'hover:text-fk-primary-text'
           }`}
           onClick={() => onSelect(group.id)}
         >

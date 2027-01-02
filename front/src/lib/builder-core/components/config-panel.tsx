@@ -170,7 +170,7 @@ function BpTab({
       {label}
       {hasOverrides && (
         <span
-          className='absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-primary'
+          className='absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-fk-primary'
           aria-hidden
         />
       )}

@@ -14,7 +14,7 @@ export function MjDividerBlock({ node, isSelected }: Props) {
   return (
     <div
       className={`transition-all ${
-        isSelected ? 'ring-2 ring-primary' : 'hover:ring-1 hover:ring-dashed hover:ring-border'
+        isSelected ? 'ring-2 ring-fk-primary' : 'hover:ring-1 hover:ring-dashed hover:ring-border'
       }`}
       style={{ padding }}
     >

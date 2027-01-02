@@ -83,12 +83,12 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
             <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4'>
               <div className='flex min-w-0 items-center gap-3'>
                 {icon && (
-                  <div className='shrink-0 rounded-full bg-primary/10 p-2 text-primary'>
+                  <div className='shrink-0 rounded-full bg-fk-primary-soft p-2 text-fk-primary-text'>
                     {icon}
                   </div>
                 )}
                 <div className='min-w-0'>
-                  <p className='text-balance font-medium text-primary'>{title}</p>
+                  <p className='text-balance font-medium text-fk-primary-text'>{title}</p>
 
                   {description && (
                     <p className='text-sm text-muted-foreground'>{description}</p>

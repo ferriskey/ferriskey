@@ -35,7 +35,7 @@ export default function PageCheckYourEmail() {
 
         <Link
           to={withAuthFlow(`/realms/${realm_name}/authentication/login`, location.search)}
-          className='inline-flex items-center gap-2 text-sm text-primary hover:underline'
+          className='inline-flex items-center gap-2 text-sm text-fk-primary-text hover:underline'
         >
           <ArrowLeft className='w-4 h-4' />
           {t('actions.back_to_login')}

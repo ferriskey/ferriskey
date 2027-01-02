@@ -150,7 +150,7 @@ export default function PageLive({
             action={
               <div className='flex items-center gap-3 text-[11px] text-neutral-500 dark:text-neutral-400'>
                 <span className='inline-flex items-center gap-1'>
-                  <span className='size-1.5 rounded-full bg-fk-success' />
+                  <span className='size-1.5 rounded-full bg-fk-success-dot' />
                   <Trans
                     i18nKey='console:activity.live.logins.legend_logins'
                     values={{ total: logins }}
@@ -158,7 +158,7 @@ export default function PageLive({
                   />
                 </span>
                 <span className='inline-flex items-center gap-1'>
-                  <span className='size-1.5 rounded-full bg-fk-danger' />
+                  <span className='size-1.5 rounded-full bg-fk-danger-dot' />
                   <Trans
                     i18nKey='console:activity.live.logins.legend_failures'
                     values={{ total: loginFailures }}

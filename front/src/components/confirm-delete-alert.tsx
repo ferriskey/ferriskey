@@ -45,7 +45,7 @@ export function ConfirmDeleteAlert({
       <AlertDialogContent>
         <AlertDialogHeader>
           <div className='flex gap-2 items-center'>
-            <div className='bg-primary/10 text-primary p-2 rounded-full'>
+            <div className='bg-fk-primary-soft text-fk-primary-text p-2 rounded-full'>
               <Trash2 className='h-5 w-5' />
             </div>
             <AlertDialogTitle>{title}</AlertDialogTitle>

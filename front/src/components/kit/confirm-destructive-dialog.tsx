@@ -75,7 +75,7 @@ export function ConfirmDestructiveDialog({
           <ul className='space-y-1 rounded-md border border-fk-danger-border bg-fk-danger-soft/40 px-3 py-2.5'>
             {consequences.map((line) => (
               <li key={line} className='flex gap-2 text-xs text-neutral-700 dark:text-neutral-300'>
-                <span className='mt-1.5 size-1 shrink-0 rounded-full bg-fk-danger' />
+                <span className='mt-1.5 size-1 shrink-0 rounded-full bg-fk-danger-dot' />
                 {line}
               </li>
             ))}
@@ -124,7 +124,7 @@ export function ConfirmDestructiveDialog({
             size='sm'
             disabled={!matches || pending}
             onClick={confirm}
-            className='bg-fk-danger text-white hover:bg-fk-danger/90'
+            className='bg-[#b3261e] text-white hover:bg-[#b3261e]/90'
           >
             {confirmLabel ?? t('action.delete')}
           </Button>

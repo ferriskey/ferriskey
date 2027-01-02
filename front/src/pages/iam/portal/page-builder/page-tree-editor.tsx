@@ -371,7 +371,7 @@ function ViewportButton({
       onClick={onClick}
       className={cn(
         'rounded px-2 py-1 text-xs transition-colors',
-        active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted',
+        active ? 'bg-fk-primary text-white' : 'text-muted-foreground hover:bg-muted',
       )}
     >
       {children}

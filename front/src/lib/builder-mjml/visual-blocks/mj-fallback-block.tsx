@@ -12,7 +12,7 @@ export function MjFallbackBlock({ node, isSelected, componentDef, children }: Pr
   return (
     <div
       className={`flex min-h-[40px] flex-col items-center justify-center gap-1 rounded border border-dashed border-border/60 bg-muted/20 p-3 transition-all ${
-        isSelected ? 'ring-2 ring-primary' : 'hover:ring-1 hover:ring-dashed hover:ring-border'
+        isSelected ? 'ring-2 ring-fk-primary' : 'hover:ring-1 hover:ring-dashed hover:ring-border'
       }`}
     >
       <div className='flex items-center gap-1.5 text-xs text-muted-foreground'>

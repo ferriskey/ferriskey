@@ -12,7 +12,7 @@ const policy: LicensePolicy = {
   allow: ['MIT', 'ISC', 'Apache-2.0', 'BSD-3-Clause'],
   exceptions: [
     { name: /^lightningcss(-.+)?$/, allow: ['MPL-2.0'] },
-    { name: /^@fontsource-variable\/geist$/, allow: ['OFL-1.1'] },
+    { name: /^@fontsource-variable\/inter$/, allow: ['OFL-1.1'] },
   ],
 }
 
@@ -50,8 +50,8 @@ test('an exception covers only its package and its license', () => {
 test('the self-hosted console fonts are the only packages allowed under OFL-1.1', () => {
   const report = {
     'OFL-1.1': [
-      { name: '@fontsource-variable/geist', versions: ['5.2.8'] },
-      { name: '@fontsource/ibm-plex-sans', versions: ['5.3.0'] },
+      { name: '@fontsource-variable/inter', versions: ['6.0.2'] },
+      { name: '@fontsource-variable/jetbrains-mono', versions: ['6.0.2'] },
       { name: '@fontsource/other-font', versions: ['1.0.0'] },
     ],
   }

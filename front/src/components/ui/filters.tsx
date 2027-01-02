@@ -944,7 +944,7 @@ function FilterOperatorDropdown<T = unknown>({ field, operator, values, onChange
             className='flex items-center justify-between'
           >
             <span>{op.label}</span>
-            <Check className={`text-primary ms-auto ${op.value === operator ? 'opacity-100' : 'opacity-0'}`} />
+            <Check className={`text-fk-primary-text ms-auto ${op.value === operator ? 'opacity-100' : 'opacity-0'}`} />
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
@@ -1032,7 +1032,7 @@ function SelectOptionsPopover<T = unknown>({
                   >
                     {option.icon && option.icon}
                     <span className='text-accent-foreground truncate'>{option.label}</span>
-                    <Check className='text-primary ms-auto' />
+                    <Check className='text-fk-primary-text ms-auto' />
                   </CommandItem>
                 ))}
               </CommandGroup>
@@ -1072,7 +1072,7 @@ function SelectOptionsPopover<T = unknown>({
                     >
                       {option.icon && option.icon}
                       <span className='text-accent-foreground truncate'>{option.label}</span>
-                      <Check className='text-primary ms-auto opacity-0' />
+                      <Check className='text-fk-primary-text ms-auto opacity-0' />
                     </CommandItem>
                   ))}
                 </CommandGroup>
@@ -1156,7 +1156,7 @@ function SelectOptionsPopover<T = unknown>({
                   >
                     {option.icon && option.icon}
                     <span className='text-accent-foreground truncate'>{option.label}</span>
-                    <Check className='text-primary ms-auto' />
+                    <Check className='text-fk-primary-text ms-auto' />
                   </CommandItem>
                 ))}
               </CommandGroup>
@@ -1188,7 +1188,7 @@ function SelectOptionsPopover<T = unknown>({
                     >
                       {option.icon && option.icon}
                       <span className='text-accent-foreground truncate'>{option.label}</span>
-                      <Check className='text-primary ms-auto opacity-0' />
+                      <Check className='text-fk-primary-text ms-auto opacity-0' />
                     </CommandItem>
                   ))}
                 </CommandGroup>
@@ -1574,7 +1574,7 @@ function FilterValueSelector<T = unknown>({ field, values, onChange, operator }:
                   >
                     {option.icon && option.icon}
                     <span className='text-accent-foreground truncate'>{option.label}</span>
-                    <Check className='text-primary ms-auto' />
+                    <Check className='text-fk-primary-text ms-auto' />
                   </CommandItem>
                 ))}
               </CommandGroup>
@@ -1605,7 +1605,7 @@ function FilterValueSelector<T = unknown>({ field, values, onChange, operator }:
                     >
                       {option.icon && option.icon}
                       <span className='text-accent-foreground truncate'>{option.label}</span>
-                      <Check className='text-primary ms-auto opacity-0' />
+                      <Check className='text-fk-primary-text ms-auto opacity-0' />
                     </CommandItem>
                   ))}
                 </CommandGroup>

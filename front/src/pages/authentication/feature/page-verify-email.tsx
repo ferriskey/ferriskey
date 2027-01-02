@@ -39,7 +39,7 @@ export default function PageVerifyEmail({
     .with(VERIFY_STATE.LOADING, () => (
       <AuthShellCenter>
         <div className='relative z-10 w-full max-w-md space-y-6 text-center'>
-          <Loader2 className='w-12 h-12 animate-spin mx-auto text-primary' />
+          <Loader2 className='w-12 h-12 animate-spin mx-auto text-fk-primary-text' />
           <p>{t('verify_email_state.checking')}</p>
         </div>
       </AuthShellCenter>
@@ -47,7 +47,7 @@ export default function PageVerifyEmail({
     .with(VERIFY_STATE.SUCCESS, () => (
       <AuthShellCenter>
         <div className='relative z-10 w-full max-w-md space-y-6 text-center'>
-          <Loader2 className='w-12 h-12 animate-spin mx-auto text-primary' />
+          <Loader2 className='w-12 h-12 animate-spin mx-auto text-fk-primary-text' />
           <p>{t('verify_email_state.finishing')}</p>
         </div>
       </AuthShellCenter>

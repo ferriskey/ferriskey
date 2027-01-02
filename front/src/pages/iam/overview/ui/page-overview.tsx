@@ -151,7 +151,7 @@ export default function PageOverview({
               hasActivity ? (
                 <div className='flex items-center gap-3 text-[11px] text-neutral-500 dark:text-neutral-400'>
                   <span className='inline-flex items-center gap-1'>
-                    <span className='size-1.5 rounded-full bg-fk-success' />
+                    <span className='size-1.5 rounded-full bg-fk-success-dot' />
                     <Trans
                       i18nKey='overview:activity.logins'
                       values={{ total: totalLogins }}
@@ -159,7 +159,7 @@ export default function PageOverview({
                     />
                   </span>
                   <span className='inline-flex items-center gap-1'>
-                    <span className='size-1.5 rounded-full bg-fk-danger' />
+                    <span className='size-1.5 rounded-full bg-fk-danger-dot' />
                     <Trans
                       i18nKey='overview:activity.failures'
                       values={{ total: totalFailures }}

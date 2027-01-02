@@ -186,7 +186,7 @@ function Step({
   return (
     <div className='space-y-3'>
       <div className='flex items-center gap-3'>
-        <div className='flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground'>
+        <div className='flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-fk-primary text-xs font-semibold text-white'>
           {number}
         </div>
         <h2 className='text-sm font-semibold text-foreground'>{title}</h2>

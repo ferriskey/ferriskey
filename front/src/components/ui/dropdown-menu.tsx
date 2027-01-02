@@ -129,7 +129,7 @@ function DropdownMenuCheckboxItem({
     >
       <span className='absolute start-2 flex h-3.5 w-3.5 items-center text-muted-foreground justify-center'>
         <DropdownMenuPrimitive.ItemIndicator>
-          <Check className='h-4 w-4 text-primary' />
+          <Check className='h-4 w-4 text-fk-primary-text' />
         </DropdownMenuPrimitive.ItemIndicator>
       </span>
       {children}
@@ -153,7 +153,7 @@ function DropdownMenuRadioItem({
     >
       <span className='absolute start-1.5 flex h-3.5 w-3.5 items-center justify-center'>
         <DropdownMenuPrimitive.ItemIndicator>
-          <Circle className='h-1.5 w-1.5 fill-primary stroke-primary' />
+          <Circle className='h-1.5 w-1.5 fill-fk-primary stroke-fk-primary' />
         </DropdownMenuPrimitive.ItemIndicator>
       </span>
       {children}

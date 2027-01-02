@@ -19,7 +19,7 @@ export function ContainerBlock({ node, isSelected, children }: Props) {
   return (
     <div
       className={`group/container relative transition-all ${
-        isSelected ? 'ring-2 ring-primary' : 'hover:ring-1 hover:ring-dashed hover:ring-border'
+        isSelected ? 'ring-2 ring-fk-primary' : 'hover:ring-1 hover:ring-dashed hover:ring-border'
       }`}
       style={{
         display: 'flex',

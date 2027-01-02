@@ -120,7 +120,7 @@ function CommandCheck({ icon: Icon = Check, className, ...props }: ButtonArrowPr
     <Icon
       data-slot='command-check'
       data-check='true'
-      className={cn('size-4 ms-auto text-primary', className)}
+      className={cn('size-4 ms-auto text-fk-primary-text', className)}
       {...props}
     />
   )

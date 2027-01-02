@@ -40,7 +40,7 @@ export function PageTabs({
             <>
               {tab.label}
               {tab.warn && (
-                <span className='ml-1.5 size-1.5 rounded-full bg-fk-amber' />
+                <span className='ml-1.5 size-1.5 rounded-full bg-fk-amber-dot' />
               )}
               {tab.count !== undefined && (
                 <span
