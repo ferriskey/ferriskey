@@ -6,6 +6,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum_server::Handle;
 use common::mtls::{TestCertificate, self_signed_client};
 use common::{TestApp, direct_tls_app, rt};
 use ferriskey_api::application::http::server::tls::{listeners, serve, server_config};
@@ -71,7 +72,7 @@ impl ServerIdentity {
         let socket = TcpListener::bind("127.0.0.1:0").expect("bind");
         let address = socket.local_addr().expect("local address");
         let config = server_config(&self.files, client_auth).expect("tls config");
-        rt().spawn(serve(socket, config, app.router()));
+        rt().spawn(serve(socket, config, app.router(), Handle::new()));
 
         address
     }

@@ -143,6 +143,7 @@ fn spec_2190_4_each_port_reads_its_own_certificate_source() {
             rt().spawn(serve_plain(
                 socket,
                 listener.route(app.router_reached_from(TRUSTED_PROXY)),
+                axum_server::Handle::new(),
             ));
 
             let response = reqwest::Client::new()
