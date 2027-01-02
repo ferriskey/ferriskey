@@ -920,6 +920,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpdateClientResponse'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
         '401':
           description: Realm not found
           content:
@@ -5020,6 +5026,16 @@ components:
           type:
           - string
           - 'null'
+        secret_expires_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        secret_lifetime_secs:
+          type:
+          - integer
+          - 'null'
+          format: int64
         service_account_enabled:
           type: boolean
         temporary_token_lifetime:
@@ -5249,6 +5265,11 @@ components:
           type: string
         public_client:
           type: boolean
+        secret_lifetime_secs:
+          type:
+          - integer
+          - 'null'
+          format: int64
         service_account_enabled:
           type: boolean
     CreateIdentityProviderValidator:
@@ -6188,6 +6209,16 @@ components:
         access_token_lifetime:
           type: integer
           format: int64
+        client_secret_default_grace_secs:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        client_secret_lifetime_secs:
+          type:
+          - integer
+          - 'null'
+          format: int64
         compass_enabled:
           type: boolean
         default_signing_algorithm:
@@ -6754,6 +6785,11 @@ components:
           - integer
           - 'null'
           format: int64
+        secret_lifetime_secs:
+          type:
+          - integer
+          - 'null'
+          format: int64
         temporary_token_lifetime:
           type:
           - integer
@@ -6929,6 +6965,16 @@ components:
       type: object
       properties:
         access_token_lifetime:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        client_secret_default_grace_secs:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        client_secret_lifetime_secs:
           type:
           - integer
           - 'null'

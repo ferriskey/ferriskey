@@ -21,6 +21,8 @@ pub struct PreviousClientSecretResponse {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ClientSecretResponse {
     pub client_secret: Option<String>,
+    /// When the current secret expires, when a secret lifetime policy applies.
+    pub secret_expires_at: Option<DateTime<Utc>>,
     /// The secret replaced by the last rotation, while its grace period lasts.
     pub previous_secret: Option<PreviousClientSecretResponse>,
 }
@@ -59,6 +61,7 @@ pub async fn get_client_secret(
 
     Ok(Response::OK(ClientSecretResponse {
         client_secret: revealed.client_secret,
+        secret_expires_at: revealed.secret_expires_at,
         previous_secret: revealed
             .previous
             .map(|previous| PreviousClientSecretResponse {

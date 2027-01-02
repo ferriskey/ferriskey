@@ -64,6 +64,10 @@ impl From<Model> for Client {
             name: model.name,
             client_id: model.client_id,
             secret: model.secret.map(maskass::Masked::new),
+            secret_expires_at: model
+                .secret_expires_at
+                .map(|expires_at| expires_at.with_timezone(&Utc)),
+            secret_lifetime_secs: model.secret_lifetime_secs,
             previous_secret: model
                 .previous_secret
                 .zip(model.previous_secret_expires_at)

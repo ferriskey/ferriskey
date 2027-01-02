@@ -126,6 +126,7 @@ where
                 name: validated.client_name.clone(),
                 client_id: client_id.clone(),
                 secret: secret.clone(),
+                secret_lifetime_secs: None,
                 enabled: true,
                 protocol: AuthProtocol::OpenIdConnect,
                 public_client: validated.public_client,
@@ -168,7 +169,9 @@ where
         Ok(ClientRegistrationResponse {
             client_id,
             client_id_issued_at: client.created_at.timestamp(),
-            client_secret_expires_at: secret.as_ref().map(|_| 0),
+            client_secret_expires_at: secret
+                .as_ref()
+                .map(|_| client.secret_expires_at.map(|t| t.timestamp()).unwrap_or(0)),
             client_secret: secret,
             client_name: validated.client_name,
             redirect_uris: validated.redirect_uris,

@@ -88,6 +88,8 @@ impl From<Model> for RealmSetting {
                 tracing::warn!(error = %e, "Ignoring an unreadable acr_loa_map");
                 AcrLoaMap::default()
             }),
+            client_secret_lifetime_secs: value.client_secret_lifetime_secs,
+            client_secret_default_grace_secs: value.client_secret_default_grace_secs,
         }
     }
 }
@@ -144,6 +146,8 @@ mod tests {
             require_client_certificate_authentication: false,
             require_certificate_bound_access_tokens: false,
             acr_loa_map: serde_json::json!({}),
+            client_secret_lifetime_secs: None,
+            client_secret_default_grace_secs: None,
         }
     }
 

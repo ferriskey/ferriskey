@@ -89,6 +89,8 @@ pub(crate) fn make_client(id: Uuid, realm_id: RealmId) -> Client {
         enabled: true,
         client_id: "app".to_string(),
         secret: None,
+        secret_expires_at: None,
+        secret_lifetime_secs: None,
         previous_secret: None,
         realm_id,
         protocol: AuthProtocol::OpenIdConnect,

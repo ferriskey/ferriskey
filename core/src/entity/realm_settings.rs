@@ -58,6 +58,8 @@ pub struct Model {
     pub require_client_certificate_authentication: bool,
     pub require_certificate_bound_access_tokens: bool,
     pub acr_loa_map: Json,
+    pub client_secret_lifetime_secs: Option<i64>,
+    pub client_secret_default_grace_secs: Option<i64>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -107,6 +109,8 @@ pub enum Column {
     RequireClientCertificateAuthentication,
     RequireCertificateBoundAccessTokens,
     AcrLoaMap,
+    ClientSecretLifetimeSecs,
+    ClientSecretDefaultGraceSecs,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -179,6 +183,8 @@ impl ColumnTrait for Column {
             Self::RequireClientCertificateAuthentication => ColumnType::Boolean.def(),
             Self::RequireCertificateBoundAccessTokens => ColumnType::Boolean.def(),
             Self::AcrLoaMap => ColumnType::JsonBinary.def(),
+            Self::ClientSecretLifetimeSecs => ColumnType::BigInteger.def().null(),
+            Self::ClientSecretDefaultGraceSecs => ColumnType::BigInteger.def().null(),
         }
     }
 }

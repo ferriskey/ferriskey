@@ -8,10 +8,18 @@ export interface TokensDraft {
   refreshTokenLifetime: number
   idTokenLifetime: number
   temporaryTokenLifetime: number
+  clientSecretLifetimeSecs: number | null
+  clientSecretDefaultGraceSecs: number | null
+}
+
+export interface TokensDraftErrors {
+  clientSecretLifetimeSecs?: string
+  clientSecretDefaultGraceSecs?: string
 }
 
 export interface RealmTokensTabProps {
   value: TokensDraft
+  errors?: TokensDraftErrors
   onChange: (patch: Partial<TokensDraft>) => void
 }
 
@@ -47,26 +55,63 @@ const LIFETIMES: {
   },
 ]
 
-export default function RealmTokensTab({ value, onChange }: RealmTokensTabProps) {
+export default function RealmTokensTab({ value, errors, onChange }: RealmTokensTabProps) {
   const { t } = useTranslation(REALM_NAMESPACE)
 
   return (
-    <Section title={t('tokens.title')} description={t('tokens.description')}>
-      {LIFETIMES.map((lifetime) => (
+    <>
+      <Section title={t('tokens.title')} description={t('tokens.description')}>
+        {LIFETIMES.map((lifetime) => (
+          <FieldRow
+            key={lifetime.key}
+            label={t(`${lifetime.labelKey}.label`)}
+            description={t(`${lifetime.labelKey}.description`)}
+          >
+            <div className='max-w-sm'>
+              <DurationInput
+                label={t(`${lifetime.labelKey}.label`)}
+                value={lifetime.read(value)}
+                onChange={(seconds) => onChange(lifetime.patch(seconds ?? 0))}
+              />
+            </div>
+          </FieldRow>
+        ))}
+      </Section>
+
+      <Section
+        title={t('tokens.client_secret.title')}
+        description={t('tokens.client_secret.description')}
+      >
         <FieldRow
-          key={lifetime.key}
-          label={t(`${lifetime.labelKey}.label`)}
-          description={t(`${lifetime.labelKey}.description`)}
+          label={t('tokens.client_secret.lifetime.label')}
+          description={t('tokens.client_secret.lifetime.description')}
         >
           <div className='max-w-sm'>
             <DurationInput
-              label={t(`${lifetime.labelKey}.label`)}
-              value={lifetime.read(value)}
-              onChange={(seconds) => onChange(lifetime.patch(seconds ?? 0))}
+              label={t('tokens.client_secret.lifetime.placeholder')}
+              value={value.clientSecretLifetimeSecs}
+              nullable
+              error={errors?.clientSecretLifetimeSecs}
+              onChange={(seconds) => onChange({ clientSecretLifetimeSecs: seconds })}
             />
           </div>
         </FieldRow>
-      ))}
-    </Section>
+
+        <FieldRow
+          label={t('tokens.client_secret.default_grace.label')}
+          description={t('tokens.client_secret.default_grace.description')}
+        >
+          <div className='max-w-sm'>
+            <DurationInput
+              label={t('tokens.client_secret.default_grace.placeholder')}
+              value={value.clientSecretDefaultGraceSecs}
+              nullable
+              error={errors?.clientSecretDefaultGraceSecs}
+              onChange={(seconds) => onChange({ clientSecretDefaultGraceSecs: seconds })}
+            />
+          </div>
+        </FieldRow>
+      </Section>
+    </>
   )
 }

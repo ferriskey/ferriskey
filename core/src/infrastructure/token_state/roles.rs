@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use ferriskey_domain::client::commands::{ExpiredClientSecret, SecretRotation};
+use ferriskey_domain::client::commands::{ExpiredClientSecret, SecretGracePeriod, SecretRotation};
 use ferriskey_domain::client::entities::{
     Client, ClientFilter, ClientRegistrationSource, ClientSortField,
 };
@@ -169,7 +169,7 @@ impl<R: ClientRepository> ClientRepository for InvalidatingClientRepository<R> {
         &self,
         client: &Scoped<Client>,
         new_secret: String,
-        grace_period: Option<chrono::Duration>,
+        grace_period: SecretGracePeriod,
     ) -> Result<SecretRotation, CoreError> {
         self.inner
             .rotate_secret(client, new_secret, grace_period)
@@ -185,6 +185,35 @@ impl<R: ClientRepository> ClientRepository for InvalidatingClientRepository<R> {
         now: DateTime<Utc>,
     ) -> Result<Vec<ExpiredClientSecret>, CoreError> {
         self.inner.expire_previous_secrets(now).await
+    }
+
+    async fn expire_current_secrets(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<ExpiredClientSecret>, CoreError> {
+        self.inner.expire_current_secrets(now).await
+    }
+
+    async fn mark_current_secret_expired(
+        &self,
+        realm_id: RealmId,
+        client_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ExpiredClientSecret>, CoreError> {
+        self.inner
+            .mark_current_secret_expired(realm_id, client_id, now)
+            .await
+    }
+
+    async fn unmark_current_secret_expired(
+        &self,
+        realm_id: RealmId,
+        client_id: Uuid,
+        marked_at: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        self.inner
+            .unmark_current_secret_expired(realm_id, client_id, marked_at)
+            .await
     }
 }
 
@@ -248,6 +277,8 @@ mod tests {
             jwks_uri: None,
             certificate_subject: None,
             tls_client_certificate_bound_access_tokens: None,
+            secret_lifetime_secs: None,
+            secret_expires_at: None,
         }
     }
 

@@ -14,6 +14,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RealmSetting {
     #[serde(
+        rename = "client_secret_default_grace_secs",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_secret_default_grace_secs: Option<Option<i64>>,
+    #[serde(
+        rename = "client_secret_lifetime_secs",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_secret_lifetime_secs: Option<Option<i64>>,
+    #[serde(
         rename = "default_signing_algorithm",
         default,
         with = "::serde_with::rust::double_option",
@@ -50,6 +64,8 @@ impl RealmSetting {
         user_registration_enabled: bool,
     ) -> RealmSetting {
         RealmSetting {
+            client_secret_default_grace_secs: None,
+            client_secret_lifetime_secs: None,
             default_signing_algorithm: None,
             forgot_password_enabled,
             id,

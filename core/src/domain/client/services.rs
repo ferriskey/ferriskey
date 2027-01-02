@@ -6,8 +6,11 @@ use std::time::Duration;
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::domain::client::entities::ExpiredClientSecret;
 use crate::domain::client::entities::auth_method::{ClientAuthSettings, TokenEndpointAuthMethod};
+use crate::domain::client::entities::{
+    ExpiredClientSecret, ExpiredSecretKind, effective_secret_lifetime_secs,
+    validate_client_secret_lifetime,
+};
 use crate::domain::{
     authentication::value_objects::Identity,
     client::{
@@ -153,23 +156,29 @@ where
         }
     }
 
-    async fn record_secret_expiry(&self, secret: &ExpiredClientSecret) {
+    async fn record_secret_expiry(&self, secret: &ExpiredClientSecret) -> bool {
         let mut event = SecurityEvent::without_actor(
             secret.realm_id,
             SecurityEventType::ClientSecretExpired,
             EventStatus::Success,
         )
         .with_target("client".to_string(), secret.client_id, None)
-        .with_details(serde_json::json!({ "expired_at": secret.expired_at }));
+        .with_details(serde_json::json!({
+            "expired_at": secret.expired_at,
+            "secret": secret.kind.as_str(),
+        }));
         event.actor_type = Some(ActorType::System);
 
         if let Err(error) = self.security_event_repository.store_event(event).await {
             tracing::error!(
                 client = %secret.client_id,
                 ?error,
-                "failed to record the expiry of a previous client secret"
+                "failed to record the expiry of a client secret"
             );
+            return false;
         }
+
+        true
     }
 
     async fn ensure_manages_master(
@@ -337,6 +346,13 @@ where
             validate_supplied_uuid("id", id)?;
         }
 
+        if input.public_client && input.secret_lifetime_secs.is_some() {
+            return Err(CoreError::InvalidSecretLifetime(
+                "public clients cannot have a secret lifetime".to_string(),
+            ));
+        }
+        let secret_lifetime_secs = validate_client_secret_lifetime(input.secret_lifetime_secs)?;
+
         if input.service_account_user_id.is_some() && !input.service_account_enabled {
             return Err(CoreError::ServiceAccountUserIdNotAllowed);
         }
@@ -365,6 +381,7 @@ where
             name: input.name,
             client_id: input.client_id.clone(),
             secret,
+            secret_lifetime_secs,
             enabled: input.enabled,
             protocol: input.protocol,
             public_client: input.public_client,
@@ -1119,6 +1136,7 @@ where
 
         Ok(RevealedClientSecret {
             client_secret: client.get().secret_str().map(str::to_string),
+            secret_expires_at: client.get().secret_expires_at,
             previous,
         })
     }
@@ -1128,7 +1146,7 @@ where
         identity: Identity,
         input: RotateClientSecretInput,
     ) -> Result<RotatedClientSecret, CoreError> {
-        let grace_period = input.grace_period()?;
+        let grace_period = input.grace_period_request()?;
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
         let realm = scope.realm().clone();
 
@@ -1161,9 +1179,10 @@ where
             .client_repository
             .rotate_secret(&client, new_secret.clone(), grace_period)
             .await?;
-        if let Some(expired) = &rotation.replaced_expired {
+        for expired in &rotation.replaced_expired {
             self.record_secret_expiry(expired).await;
         }
+        let secret_expires_at = rotation.client.secret_expires_at;
         let previous_expires_at = rotation
             .client
             .previous_secret
@@ -1183,6 +1202,7 @@ where
                 )
                 .with_target("client".to_string(), client.get().id, None)
                 .with_details(serde_json::json!({
+                    "secret_expires_at": secret_expires_at,
                     "previous_secret_expires_at": previous_expires_at,
                 })),
             )
@@ -1197,6 +1217,7 @@ where
 
         Ok(RotatedClientSecret {
             client_secret: new_secret,
+            secret_expires_at,
             previous_secret_expires_at: previous_expires_at,
         })
     }
@@ -1228,7 +1249,8 @@ where
             return Err(CoreError::NotFound);
         }
 
-        self.security_event_repository
+        if let Err(error) = self
+            .security_event_repository
             .store_event(
                 SecurityEvent::new(
                     realm.id,
@@ -1238,22 +1260,62 @@ where
                 )
                 .with_target("client".to_string(), client.get().id, None),
             )
-            .await?;
+            .await
+        {
+            tracing::error!(
+                client = %client.get().id,
+                ?error,
+                "failed to record a previous client secret revocation"
+            );
+        }
 
         Ok(())
     }
 
     async fn expire_previous_client_secrets(&self) -> Result<usize, CoreError> {
-        let expired = self
-            .client_repository
-            .expire_previous_secrets(Utc::now())
-            .await?;
-
-        for secret in &expired {
+        let now = Utc::now();
+        let expired_previous = self.client_repository.expire_previous_secrets(now).await?;
+        for secret in &expired_previous {
             self.record_secret_expiry(secret).await;
         }
 
-        Ok(expired.len())
+        let due_current = self.client_repository.expire_current_secrets(now).await?;
+        let mut recorded_current = 0usize;
+        for secret in &due_current {
+            let claimed = match self
+                .client_repository
+                .mark_current_secret_expired(secret.realm_id, secret.client_id, now)
+                .await
+            {
+                Ok(Some(marked)) => marked,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::error!(
+                        client = %secret.client_id,
+                        ?error,
+                        "failed to claim expired client secret for audit emission"
+                    );
+                    continue;
+                }
+            };
+            recorded_current += 1;
+            let stored = self.record_secret_expiry(&claimed).await;
+            if !stored
+                && claimed.kind == ExpiredSecretKind::Current
+                && let Err(unmark_error) = self
+                    .client_repository
+                    .unmark_current_secret_expired(claimed.realm_id, claimed.client_id, now)
+                    .await
+            {
+                tracing::error!(
+                    client = %claimed.client_id,
+                    ?unmark_error,
+                    "failed to roll back client secret expiry marker after event store failure"
+                );
+            }
+        }
+
+        Ok(expired_previous.len() + recorded_current)
     }
 
     async fn get_client_roles(
@@ -1374,7 +1436,46 @@ where
             self.ensure_manages_master(&identity, &realm).await?;
         }
 
-        if input.payload.touches_authentication() {
+        let mut payload = input.payload;
+        if let Some(new_override) = payload.secret_lifetime_secs {
+            if target.get().public_client && new_override.is_some() {
+                return Err(CoreError::InvalidSecretLifetime(
+                    "public clients cannot have a secret lifetime".to_string(),
+                ));
+            }
+            validate_client_secret_lifetime(new_override)?;
+            let realm_lifetime = scope
+                .settings()
+                .and_then(|settings| settings.client_secret_lifetime_secs);
+            let effective = effective_secret_lifetime_secs(new_override, realm_lifetime);
+            let now = Utc::now();
+            // Never resurrect an already-expired secret via PATCH; only an
+            // explicit rotation may restore secret authentication.
+            if !target.get().public_client
+                && target.get().secret.is_some()
+                && !target.get().is_secret_expired_at(now)
+            {
+                match effective {
+                    None => {
+                        payload.secret_expires_at = Some(None);
+                    }
+                    Some(secs) => {
+                        let candidate = now + chrono::Duration::seconds(secs);
+                        match target.get().secret_expires_at {
+                            None => {
+                                payload.secret_expires_at = Some(Some(candidate));
+                            }
+                            Some(existing) if existing > candidate => {
+                                payload.secret_expires_at = Some(Some(candidate));
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        if payload.touches_authentication() {
             self.ensure_covers_service_account(
                 &identity,
                 &realm,
@@ -1382,22 +1483,23 @@ where
                 "change the authentication of",
             )
             .await?;
-            input
-                .payload
+            payload
                 .merged_auth(target.get())
                 .validate(target.get().public_client)?;
         }
         CertificateRules::try_from(&scope)?
-            .changed_by(&input.payload, target.get())
-            .check(CertificateUse::after(&input.payload, target.get()))
+            .changed_by(&payload, target.get())
+            .check(CertificateUse::after(&payload, target.get()))
             .map_err(|violation| CoreError::InvalidClientAuthentication(violation.to_string()))?;
 
         let client = self
             .client_repository
-            .update_client(&target, input.payload)
+            .update_client(&target, payload)
             .await
             .map_err(|refused| match refused {
-                CoreError::InvalidClientAuthentication(_) => refused,
+                CoreError::InvalidClientAuthentication(_)
+                | CoreError::InvalidSecretLifetime(_)
+                | CoreError::Invalid => refused,
                 _ => CoreError::NotFound,
             })?;
 
@@ -1545,6 +1647,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::domain::client::entities::ExpiredSecretKind;
 
     mod browser_system_clients {
         use super::source_restrictions::payload;
@@ -1658,6 +1761,8 @@ mod tests {
                 jwks_uri: None,
                 certificate_subject: None,
                 tls_client_certificate_bound_access_tokens: None,
+                secret_lifetime_secs: None,
+                secret_expires_at: None,
             }
         }
 
@@ -1945,6 +2050,7 @@ mod tests {
                     jwks_uri: None,
                     certificate_subject: None,
                     tls_client_certificate_bound_access_tokens: false,
+                    secret_lifetime_secs: None,
                 },
             )
             .await
@@ -2008,6 +2114,8 @@ mod tests {
                         jwks_uri: None,
                         certificate_subject: None,
                         tls_client_certificate_bound_access_tokens: None,
+                        secret_lifetime_secs: None,
+                        secret_expires_at: None,
                     },
                 },
             )
@@ -2294,6 +2402,8 @@ mod tests {
                 jwks_uri: None,
                 certificate_subject: None,
                 tls_client_certificate_bound_access_tokens: None,
+                secret_lifetime_secs: None,
+                secret_expires_at: None,
             }
         }
 
@@ -2398,6 +2508,87 @@ mod tests {
                 .await
                 .expect("a rename hands nothing over");
         }
+
+        #[tokio::test]
+        async fn refuses_to_change_secret_lifetime_of_a_service_account_the_caller_does_not_cover()
+        {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            let client = super::reveal_client_secret::client_with_secret(&realm);
+            super::reveal_client_secret::expect_client(&mut mocks, &client);
+            super::reveal_client_secret::expect_service_account_holding(
+                &mut mocks,
+                &realm,
+                Permissions::ManageRealm,
+            );
+            mocks.client.expect_update_client().never();
+
+            let result = mocks
+                .build()
+                .update_client(
+                    identity,
+                    UpdateClientInput {
+                        realm_name: "acme".to_string(),
+                        client_id: client.id,
+                        payload: UpdateClientRequest {
+                            secret_lifetime_secs: Some(Some(0)),
+                            ..empty_update()
+                        },
+                    },
+                )
+                .await;
+
+            assert!(
+                matches!(result, Err(CoreError::Forbidden(_))),
+                "got {:?}",
+                result.err()
+            );
+        }
+
+        #[tokio::test]
+        async fn updating_secret_lifetime_never_resurrects_an_already_expired_secret() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            let mut client = super::reveal_client_secret::client_with_secret(&realm);
+            client.secret_expires_at = Some(Utc::now() - chrono::Duration::minutes(5));
+            super::reveal_client_secret::expect_client(&mut mocks, &client);
+            mocks
+                .user
+                .expect_get_by_client_id()
+                .returning(|_| Box::pin(async { Err(CoreError::NotFound) }));
+            let returned = client.clone();
+            mocks
+                .client
+                .expect_update_client()
+                .withf(|_, req| {
+                    req.secret_lifetime_secs == Some(Some(0)) && req.secret_expires_at.is_none()
+                })
+                .times(1)
+                .returning(move |_, _| {
+                    let c = returned.clone();
+                    Box::pin(async move { Ok(c) })
+                });
+
+            let updated = mocks
+                .build()
+                .update_client(
+                    identity,
+                    UpdateClientInput {
+                        realm_name: "acme".to_string(),
+                        client_id: client.id,
+                        payload: UpdateClientRequest {
+                            secret_lifetime_secs: Some(Some(0)),
+                            ..empty_update()
+                        },
+                    },
+                )
+                .await
+                .expect("update succeeds without resurrecting expired secret");
+
+            assert_eq!(updated.secret_expires_at, client.secret_expires_at);
+        }
     }
 
     mod secret_rotation {
@@ -2405,7 +2596,7 @@ mod tests {
         use crate::domain::client::entities::{PreviousClientSecret, RotateClientSecretInput};
         use crate::domain::seawatch::{ActorType, SecurityEvent};
         use chrono::{DateTime, Duration};
-        use ferriskey_domain::client::commands::SecretRotation;
+        use ferriskey_domain::client::commands::{SecretGracePeriod, SecretRotation};
         use mockall::predicate::always;
 
         fn confidential(realm: &Realm) -> Client {
@@ -2445,7 +2636,7 @@ mod tests {
             });
             SecretRotation {
                 client,
-                replaced_expired: None,
+                replaced_expired: Vec::new(),
             }
         }
 
@@ -2474,7 +2665,8 @@ mod tests {
                 .withf(|_, new_secret, grace_period| {
                     !new_secret.is_empty()
                         && new_secret != "first-secret"
-                        && *grace_period == Some(Duration::seconds(3_600))
+                        && *grace_period
+                            == SecretGracePeriod::Explicit(Some(Duration::seconds(3_600)))
                 })
                 .times(1)
                 .returning(move |_, _, _| {
@@ -2510,11 +2702,12 @@ mod tests {
                 .times(1)
                 .returning(move |_, _, _| {
                     let mut rotation = rotated(client.clone(), None);
-                    rotation.replaced_expired = Some(ExpiredClientSecret {
+                    rotation.replaced_expired = vec![ExpiredClientSecret {
                         client_id,
                         realm_id,
                         expired_at: Utc::now() - Duration::seconds(30),
-                    });
+                        kind: ExpiredSecretKind::Previous,
+                    }];
                     Box::pin(async move { Ok(rotation) })
                 });
             let mut sequence = mockall::Sequence::new();
@@ -2567,6 +2760,65 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn rotating_uses_realm_default_grace_when_omitted_and_respects_explicit_zero() {
+            let mut realm = create_test_realm_with_name("acme");
+            let mut settings = crate::domain::realm::entities::RealmSetting::new(realm.id, None);
+            settings.client_secret_default_grace_secs = Some(7_200);
+            settings.client_secret_lifetime_secs = Some(86_400);
+            realm.settings = Some(settings);
+
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            let client = confidential(&realm);
+            let client_id = client.id;
+            serving(&mut mocks, client.clone());
+            without_service_account(&mut mocks);
+            let expected_expiry = Utc::now() + Duration::days(1);
+            let written = client.clone();
+            mocks
+                .client
+                .expect_rotate_secret()
+                .withf(|_, _, grace_period| *grace_period == SecretGracePeriod::RealmDefault)
+                .times(1)
+                .returning(move |_, _, _| {
+                    let mut c = written.clone();
+                    c.secret_expires_at = Some(expected_expiry);
+                    let rotation = rotated(c, Some(Utc::now() + Duration::hours(2)));
+                    Box::pin(async move { Ok(rotation) })
+                });
+            recording(&mut mocks, SecurityEventType::ClientSecretRotated);
+
+            let result = mocks
+                .build()
+                .rotate_client_secret(identity.clone(), rotation(client_id, None))
+                .await
+                .expect("rotation with realm default grace succeeds");
+            assert_eq!(result.secret_expires_at, Some(expected_expiry));
+
+            // Explicit 0 cuts off immediately even when realm default grace is set.
+            let mut mocks2 = Mocks::for_admin_of(&realm, &identity);
+            serving(&mut mocks2, client.clone());
+            without_service_account(&mut mocks2);
+            mocks2
+                .client
+                .expect_rotate_secret()
+                .withf(|_, _, grace_period| *grace_period == SecretGracePeriod::Explicit(None))
+                .times(1)
+                .returning(move |_, _, _| {
+                    let rotation = rotated(client.clone(), None);
+                    Box::pin(async move { Ok(rotation) })
+                });
+            recording(&mut mocks2, SecurityEventType::ClientSecretRotated);
+
+            let result = mocks2
+                .build()
+                .rotate_client_secret(identity, rotation(client_id, Some(0)))
+                .await
+                .expect("rotation with explicit zero grace succeeds");
+            assert!(result.previous_secret_expires_at.is_none());
+        }
+
+        #[tokio::test]
         async fn rotating_without_a_grace_period_keeps_no_previous_secret() {
             let realm = create_test_realm_with_name("acme");
             let identity = create_test_user_identity_with_realm(&realm);
@@ -2578,7 +2830,7 @@ mod tests {
             mocks
                 .client
                 .expect_rotate_secret()
-                .withf(|_, _, grace_period| grace_period.is_none())
+                .withf(|_, _, grace_period| *grace_period == SecretGracePeriod::RealmDefault)
                 .times(1)
                 .returning(move |_, _, _| {
                     let rotation = rotated(client.clone(), None);
@@ -2827,9 +3079,16 @@ mod tests {
                             client_id,
                             realm_id,
                             expired_at,
+                            kind: ExpiredSecretKind::Previous,
                         }])
                     })
                 });
+            mocks
+                .client
+                .expect_expire_current_secrets()
+                .with(always())
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(vec![]) }));
             mocks
                 .security_event
                 .expect_store_event()
@@ -2852,6 +3111,52 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn previous_secret_expiry_event_is_recorded_even_if_current_expiry_fails() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            let client_id = Uuid::new_v4();
+            let realm_id = realm.id;
+            let expired_at = Utc::now() - Duration::minutes(1);
+            mocks
+                .client
+                .expect_expire_previous_secrets()
+                .with(always())
+                .times(1)
+                .returning(move |_| {
+                    Box::pin(async move {
+                        Ok(vec![ExpiredClientSecret {
+                            client_id,
+                            realm_id,
+                            expired_at,
+                            kind: ExpiredSecretKind::Previous,
+                        }])
+                    })
+                });
+            mocks
+                .security_event
+                .expect_store_event()
+                .withf(move |event: &SecurityEvent| {
+                    event.event_type == SecurityEventType::ClientSecretExpired
+                        && event.realm_id == realm_id
+                        && event.target_id == Some(client_id)
+                        && event.actor_type == Some(ActorType::System)
+                })
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(()) }));
+            mocks
+                .client
+                .expect_expire_current_secrets()
+                .with(always())
+                .times(1)
+                .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+
+            let result = mocks.build().expire_previous_client_secrets().await;
+
+            assert!(matches!(result, Err(CoreError::InternalServerError)));
+        }
+
+        #[tokio::test]
         async fn a_failing_event_store_does_not_stop_the_sweep() {
             let realm = create_test_realm_with_name("acme");
             let identity = create_test_user_identity_with_realm(&realm);
@@ -2867,10 +3172,15 @@ mod tests {
                                 client_id: Uuid::new_v4(),
                                 realm_id,
                                 expired_at: Utc::now(),
+                                kind: ExpiredSecretKind::Previous,
                             })
                             .into())
                     })
                 });
+            mocks
+                .client
+                .expect_expire_current_secrets()
+                .returning(|_| Box::pin(async { Ok(vec![]) }));
             mocks
                 .security_event
                 .expect_store_event()
@@ -2884,6 +3194,138 @@ mod tests {
                 .expect("the sweep still reports what it dropped");
 
             assert_eq!(expired, 2);
+        }
+
+        #[tokio::test]
+        async fn sweep_also_records_expired_current_secrets() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            let client_id = Uuid::new_v4();
+            let realm_id = realm.id;
+            let expired_at = Utc::now() - Duration::minutes(1);
+            mocks
+                .client
+                .expect_expire_previous_secrets()
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(vec![]) }));
+            mocks
+                .client
+                .expect_expire_current_secrets()
+                .times(1)
+                .returning(move |_| {
+                    Box::pin(async move {
+                        Ok(vec![ExpiredClientSecret {
+                            client_id,
+                            realm_id,
+                            expired_at,
+                            kind: ExpiredSecretKind::Current,
+                        }])
+                    })
+                });
+            mocks
+                .client
+                .expect_mark_current_secret_expired()
+                .withf(move |r, c, _| *r == realm_id && *c == client_id)
+                .times(1)
+                .returning(move |_, _, _| {
+                    Box::pin(async move {
+                        Ok(Some(ExpiredClientSecret {
+                            client_id,
+                            realm_id,
+                            expired_at,
+                            kind: ExpiredSecretKind::Current,
+                        }))
+                    })
+                });
+            mocks
+                .security_event
+                .expect_store_event()
+                .withf(move |event: &SecurityEvent| {
+                    event.event_type == SecurityEventType::ClientSecretExpired
+                        && event.realm_id == realm_id
+                        && event.target_id == Some(client_id)
+                        && event.actor_type == Some(ActorType::System)
+                        && event
+                            .details
+                            .as_ref()
+                            .and_then(|d| d.get("secret"))
+                            .and_then(|v| v.as_str())
+                            == Some("current")
+                })
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(()) }));
+
+            let expired = mocks
+                .build()
+                .expire_previous_client_secrets()
+                .await
+                .expect("sweep succeeds");
+
+            assert_eq!(expired, 1);
+        }
+
+        #[tokio::test]
+        async fn sweep_rolls_back_current_secret_expiry_marker_when_event_store_fails() {
+            let realm = create_test_realm_with_name("acme");
+            let identity = create_test_user_identity_with_realm(&realm);
+            let mut mocks = Mocks::for_admin_of(&realm, &identity);
+            let client_id = Uuid::new_v4();
+            let realm_id = realm.id;
+            let expired_at = Utc::now() - Duration::minutes(1);
+            mocks
+                .client
+                .expect_expire_previous_secrets()
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(vec![]) }));
+            mocks
+                .client
+                .expect_expire_current_secrets()
+                .times(1)
+                .returning(move |_| {
+                    Box::pin(async move {
+                        Ok(vec![ExpiredClientSecret {
+                            client_id,
+                            realm_id,
+                            expired_at,
+                            kind: ExpiredSecretKind::Current,
+                        }])
+                    })
+                });
+            mocks
+                .client
+                .expect_mark_current_secret_expired()
+                .withf(move |r, c, _| *r == realm_id && *c == client_id)
+                .times(1)
+                .returning(move |_, _, _| {
+                    Box::pin(async move {
+                        Ok(Some(ExpiredClientSecret {
+                            client_id,
+                            realm_id,
+                            expired_at,
+                            kind: ExpiredSecretKind::Current,
+                        }))
+                    })
+                });
+            mocks
+                .security_event
+                .expect_store_event()
+                .times(1)
+                .returning(|_| Box::pin(async { Err(CoreError::InternalServerError) }));
+            mocks
+                .client
+                .expect_unmark_current_secret_expired()
+                .withf(move |r, c, _| *r == realm_id && *c == client_id)
+                .times(1)
+                .returning(|_, _, _| Box::pin(async { Ok(()) }));
+
+            let expired = mocks
+                .build()
+                .expire_previous_client_secrets()
+                .await
+                .expect("sweep returns count even when event store fails");
+
+            assert_eq!(expired, 1);
         }
     }
 
@@ -2967,6 +3409,7 @@ mod tests {
                 jwks_uri: None,
                 certificate_subject: None,
                 tls_client_certificate_bound_access_tokens: false,
+                secret_lifetime_secs: None,
             }
         }
 
@@ -3161,6 +3604,7 @@ mod tests {
                 jwks_uri: None,
                 certificate_subject: None,
                 tls_client_certificate_bound_access_tokens: false,
+                secret_lifetime_secs: None,
             }
         }
 

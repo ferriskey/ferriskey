@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ferriskey_domain::client::commands::{ExpiredClientSecret, SecretRotation};
+use ferriskey_domain::client::commands::{ExpiredClientSecret, SecretGracePeriod, SecretRotation};
 use ferriskey_domain::client::entities::{
     Client, ClientFilter, ClientRegistrationSource, ClientSortField,
 };
@@ -131,7 +131,7 @@ impl<R: ClientRepository> ClientRepository for CachedClientRepository<R> {
         &self,
         client: &Scoped<Client>,
         new_secret: String,
-        grace_period: Option<chrono::Duration>,
+        grace_period: SecretGracePeriod,
     ) -> Result<SecretRotation, CoreError> {
         let rotated = self
             .inner
@@ -156,6 +156,35 @@ impl<R: ClientRepository> ClientRepository for CachedClientRepository<R> {
             self.by_client_id.clear();
         }
         expired
+    }
+
+    async fn expire_current_secrets(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<ExpiredClientSecret>, CoreError> {
+        self.inner.expire_current_secrets(now).await
+    }
+
+    async fn mark_current_secret_expired(
+        &self,
+        realm_id: RealmId,
+        client_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ExpiredClientSecret>, CoreError> {
+        self.inner
+            .mark_current_secret_expired(realm_id, client_id, now)
+            .await
+    }
+
+    async fn unmark_current_secret_expired(
+        &self,
+        realm_id: RealmId,
+        client_id: Uuid,
+        marked_at: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        self.inner
+            .unmark_current_secret_expired(realm_id, client_id, marked_at)
+            .await
     }
 }
 

@@ -134,6 +134,19 @@ tokens:
   temporary:
     label: Durée de vie du jeton temporaire
     description: Pendant combien de temps les jetons temporaires restent valides — réinitialisation de mot de passe, par exemple.
+  client_secret:
+    title: Politique des secrets clients
+    description: Durée de vie par défaut et période de grâce de renouvellement pour les secrets des clients confidentiels de ce realm.
+    lifetime:
+      label: Durée de vie du secret client
+      description: Pendant combien de temps les secrets des clients confidentiels restent valides avant d'expirer. Laissez vide pour qu'ils n'expirent jamais par défaut. L'enregistrement d'une valeur s'applique aux clients confidentiels existants qui n'ont pas encore d'expiration.
+      placeholder: N'expire jamais
+      error: Doit être compris entre 1 seconde et 10 ans.
+    default_grace:
+      label: Période de grâce de renouvellement par défaut
+      description: Pendant combien de temps l'ancien secret reste valide lors d'un renouvellement sans période de grâce explicite. Laissez vide pour le couper immédiatement par défaut.
+      placeholder: Aucune période de grâce
+      error: Doit être compris entre 0 seconde et 30 jours.
 
 mcp:
   title: MCP / Enregistrement des clients

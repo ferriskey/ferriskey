@@ -41,6 +41,13 @@ pub struct UpdateClientValidator {
         skip_serializing_if = "Option::is_none"
     )]
     pub name: Option<Option<String>>,
+    #[serde(
+        rename = "secret_lifetime_secs",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub secret_lifetime_secs: Option<Option<i64>>,
 }
 
 impl UpdateClientValidator {
@@ -50,6 +57,7 @@ impl UpdateClientValidator {
             direct_access_grants_enabled: None,
             enabled: None,
             name: None,
+            secret_lifetime_secs: None,
         }
     }
 }

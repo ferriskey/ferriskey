@@ -14,6 +14,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpdateRealmSettingValidator {
     #[serde(
+        rename = "client_secret_default_grace_secs",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_secret_default_grace_secs: Option<Option<i64>>,
+    #[serde(
+        rename = "client_secret_lifetime_secs",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_secret_lifetime_secs: Option<Option<i64>>,
+    #[serde(
         rename = "default_signing_algorithm",
         default,
         with = "::serde_with::rust::double_option",
@@ -60,6 +74,8 @@ pub struct UpdateRealmSettingValidator {
 impl UpdateRealmSettingValidator {
     pub fn new() -> UpdateRealmSettingValidator {
         UpdateRealmSettingValidator {
+            client_secret_default_grace_secs: None,
+            client_secret_lifetime_secs: None,
             default_signing_algorithm: None,
             forgot_password_enabled: None,
             magic_link_enabled: None,

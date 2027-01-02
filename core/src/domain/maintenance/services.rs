@@ -171,6 +171,8 @@ where
             jwks_uri: None,
             certificate_subject: None,
             tls_client_certificate_bound_access_tokens: None,
+            secret_lifetime_secs: None,
+            secret_expires_at: None,
         };
 
         self.client_repository
