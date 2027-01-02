@@ -12,7 +12,7 @@ pnpm = "10.34.10"
 pre-commit = "4.7.0"
 "pypi:sqlfluff" = "4.6.1"
 python = "3.15.3"
-rust = { version = "1.100.1", components = [
+rust = { version = "1.101.0", components = [
   "rustfmt",
   "clippy",
 ], profile = "minimal" }
