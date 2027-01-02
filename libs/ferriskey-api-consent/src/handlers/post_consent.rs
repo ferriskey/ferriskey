@@ -42,6 +42,7 @@ fn browser_session(cookie: &CookieManager) -> Option<uuid::Uuid> {
     request_body = PostConsentRequest,
     responses(
         (status = 200, description = "Decision stored, redirect to the client", body = PostConsentResponse),
+        (status = 401, description = "Account is locked", body = ApiErrorResponse),
         (status = 404, description = "Unknown or expired consent token", body = ApiErrorResponse),
     )
 )]

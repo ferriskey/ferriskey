@@ -545,11 +545,26 @@ authentication:
       title: Protection de la connexion
       description: Ce qui se passe après des échecs répétés sur le même compte.
       threshold_label: Tentatives échouées avant verrouillage
-      threshold_description: Nombre de mots de passe erronés consécutifs qui verrouillent le compte. 0 ne le verrouille jamais.
+      threshold_description: Nombre de mots de passe erronés consécutifs qui verrouillent le compte (de 1 à 100).
       attempts: tentatives
       duration_label: Durée du verrouillage
-      duration_description: Durée pendant laquelle un compte verrouillé refuse tout mot de passe avant d'en accepter de nouveau un.
+      duration_description: Durée pendant laquelle un compte verrouillé refuse tout mot de passe avant d'en accepter de nouveau un. 0 désactive le verrouillage.
       seconds: secondes
+      wait_increment_label: Incrément d'attente par verrouillage
+      wait_increment_description: Secondes supplémentaires ajoutées à l'attente à chaque verrouillage consécutif. 0 conserve une durée fixe.
+      max_wait_label: Durée maximale de verrouillage
+      max_wait_description: Plafond pour les attentes de verrouillage progressif. Laissez vide pour ne fixer aucun plafond.
+      max_wait_placeholder: Sans plafond
+      failure_window_label: Fenêtre d'échecs
+      failure_window_description: Fenêtre temporelle depuis le premier échec durant laquelle les échecs comptent pour un verrouillage. Laissez vide pour les compter sans limite de durée.
+      failure_window_placeholder: Illimitée
+      permanent_after_label: Verrouillage permanent après
+      permanent_after_description: Nombre de verrouillages consécutifs avant que le compte reste verrouillé jusqu'au déverrouillage par un administrateur. 0 désactive le verrouillage permanent.
+      lockouts: verrouillages
+      lock_window_label: Fenêtre de verrouillages
+      lock_window_description: Fenêtre temporelle durant laquelle les verrouillages consécutifs s'accumulent pour la progression et le verrouillage permanent. Laissez vide pour réutiliser la fenêtre d'échecs.
+      lock_window_placeholder: Identique à la fenêtre d'échecs
+      permanent_warning: 'Le verrouillage permanent permet à quiconque de bloquer le propriétaire légitime d''un compte (y compris un administrateur) en soumettant des mots de passe erronés répétés jusqu''à un déverrouillage manuel. Associez cette option à une limitation par IP ou laissez-la désactivée sans procédure opérationnelle de déverrouillage.'
     summary:
       passkey_on: Clé d'accès proposée
       passkey_off: Clé d'accès masquée
@@ -573,7 +588,10 @@ authentication:
       aliases_required: Sélectionnez au moins un identifiant
       magic_link_ttl: Un lien magique doit rester valide au moins une minute
       not_negative: Ne peut pas être négatif
-      lockout_without_duration: Un verrouillage sans durée ne libère jamais le compte
+      threshold_range: Doit être un entier entre 1 et 100
+      exceeds_maximum: Doit être inférieur ou égal à 2 147 483 647
+      positive_seconds: Doit être d'au moins 1 seconde
+      max_wait_below_duration: La durée maximale doit être supérieure ou égale à la durée initiale du verrouillage
     toast:
       updated: Méthodes de connexion mises à jour.
       update_failed: Échec de la mise à jour des méthodes de connexion

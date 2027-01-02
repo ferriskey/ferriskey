@@ -75,6 +75,9 @@ impl From<CoreError> for ApiError {
             CoreError::InvalidResourceOwner(detail) => {
                 Self::BadRequest(CoreError::InvalidResourceOwner(detail).to_string().into())
             }
+            CoreError::InvalidLockoutPolicy(detail) => {
+                Self::BadRequest(CoreError::InvalidLockoutPolicy(detail).to_string().into())
+            }
             CoreError::InvalidTokenExchangePolicy(detail) => Self::BadRequest(
                 CoreError::InvalidTokenExchangePolicy(detail).to_string().into(),
             ),
@@ -961,5 +964,17 @@ mod tests {
             serialized_error(bad_id).await["reason"],
             json!("invalid_supplied_id")
         );
+    }
+
+    #[tokio::test]
+    async fn account_locked_preserves_default_temporary_lock_response() {
+        let locked_response = ApiError::from(CoreError::AccountLocked).into_response();
+
+        assert_eq!(
+            locked_response.status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+        let locked_body = serialized_error(locked_response).await;
+        assert_eq!(locked_body["reason"], json!("account_locked"));
     }
 }

@@ -122,6 +122,9 @@ mod tests {
         SecurityEventType::TokenExchanged,
         SecurityEventType::AccountSelected,
         SecurityEventType::AccountSelectionDenied,
+        SecurityEventType::AccountLockStarted,
+        SecurityEventType::AccountLockPermanent,
+        SecurityEventType::AccountUnlocked,
         SecurityEventType::DeviceSessionCreated,
         SecurityEventType::SigningKeyRotated,
         SecurityEventType::SigningKeyRevoked,
@@ -201,6 +204,9 @@ mod tests {
                 | SecurityEventType::TokenExchanged
                 | SecurityEventType::AccountSelected
                 | SecurityEventType::AccountSelectionDenied
+                | SecurityEventType::AccountLockStarted
+                | SecurityEventType::AccountLockPermanent
+                | SecurityEventType::AccountUnlocked
                 | SecurityEventType::DeviceSessionCreated
                 | SecurityEventType::SigningKeyRotated
                 | SecurityEventType::SigningKeyRevoked
@@ -238,6 +244,22 @@ mod tests {
         assert_eq!(
             SecurityEventType::DeviceSessionCreated.to_string(),
             "device_session_created"
+        );
+    }
+
+    #[test]
+    fn account_lockout_event_types_use_their_documented_wire_names() {
+        assert_eq!(
+            SecurityEventType::AccountLockStarted.to_string(),
+            "account_lock_started"
+        );
+        assert_eq!(
+            SecurityEventType::AccountLockPermanent.to_string(),
+            "account_lock_permanent"
+        );
+        assert_eq!(
+            SecurityEventType::AccountUnlocked.to_string(),
+            "account_unlocked"
         );
     }
 

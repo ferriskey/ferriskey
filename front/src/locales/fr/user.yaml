@@ -23,6 +23,9 @@ list:
   status:
     enabled: Activé
     disabled: Désactivé
+    permanently_locked: Verrouillé définitivement
+    locked_until: Verrouillé jusqu'au {{until}}
+    unlock: Déverrouiller
   card:
     badge:
       enabled: activé
@@ -106,6 +109,8 @@ detail:
   pills:
     enabled: activé
     disabled: désactivé
+    locked: verrouillé
+    permanently_locked: verrouillé définitivement
     email_verified: e-mail vérifié
     email_unverified: e-mail non vérifié
     service_account: compte de service
@@ -131,8 +136,18 @@ detail:
   toast:
     updated: L'utilisateur a été mis à jour
     delete_failed: L'utilisateur n'a pas pu être supprimé
+    unlocked: Compte déverrouillé
+    unlock_failed: Le compte n'a pas pu être déverrouillé
 
   overview:
+    lockout:
+      permanent_title: Compte verrouillé définitivement
+      permanent_description: Ce compte ne peut pas se connecter tant qu'un administrateur ne le déverrouille pas.
+      permanent_description_at: 'Verrouillé définitivement le {{timestamp}}. Ce compte ne peut pas se connecter tant qu''un administrateur ne le déverrouille pas.'
+      temporary_title: Compte temporairement verrouillé
+      temporary_description: 'La connexion est bloquée jusqu''au {{until}} suite à des tentatives échouées répétées.'
+      unlock: Déverrouiller le compte
+      unlocking: Déverrouillage…
     identity:
       title: Identité
       username:

@@ -360,6 +360,12 @@ trigger:
         label: User Deleted Credentials
         # Faulty English kept verbatim; it means the credentials of a user were deleted.
         description: A user credentials have been deleted.
+    locked:
+      label: User Locked
+      description: A user account has been locked after repeated failed sign-in attempts.
+    unlocked:
+      label: User Unlocked
+      description: A locked user account has been unlocked by an administrator.
   auth:
     reset_password:
       label: Auth Reset Password

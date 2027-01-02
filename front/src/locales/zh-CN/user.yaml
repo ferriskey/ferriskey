@@ -32,6 +32,9 @@ list:
   status:
     enabled: 已启用
     disabled: 已禁用
+    permanently_locked: 已永久锁定
+    locked_until: 已锁定至 {{until}}
+    unlock: 解锁
   card:
     badge:
       enabled: 已启用
@@ -111,6 +114,8 @@ detail:
   pills:
     enabled: 已启用
     disabled: 已禁用
+    locked: 已锁定
+    permanently_locked: 已永久锁定
     email_verified: 邮箱已验证
     email_unverified: 邮箱未验证
     service_account: 服务账户
@@ -134,8 +139,18 @@ detail:
   toast:
     updated: 用户已更新
     delete_failed: 无法删除该用户
+    unlocked: 账户已解锁
+    unlock_failed: 无法解锁该账户
 
   overview:
+    lockout:
+      permanent_title: 账户已被永久锁定
+      permanent_description: 在管理员解锁之前，此账户无法登录。
+      permanent_description_at: '已于 {{timestamp}} 被永久锁定。在管理员解锁之前，此账户无法登录。'
+      temporary_title: 账户已被临时锁定
+      temporary_description: '由于多次登录失败，此账户在 {{until}} 之前无法登录。'
+      unlock: 解锁账户
+      unlocking: 正在解锁…
     identity:
       title: 身份
       username:

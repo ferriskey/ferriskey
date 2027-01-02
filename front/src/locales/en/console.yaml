@@ -532,11 +532,26 @@ authentication:
       title: Sign-in protection
       description: What happens after repeated failures on the same account.
       threshold_label: Failed attempts before lockout
-      threshold_description: How many consecutive wrong passwords lock the account. 0 never locks it.
+      threshold_description: How many consecutive wrong passwords lock the account (1 to 100).
       attempts: attempts
       duration_label: Lockout duration
-      duration_description: How long a locked account refuses every password before it accepts one again.
+      duration_description: How long a locked account refuses every password before it accepts one again. 0 disables lockout.
       seconds: seconds
+      wait_increment_label: Wait increment per lockout
+      wait_increment_description: Extra seconds added to the wait on each consecutive lockout. 0 keeps a fixed duration.
+      max_wait_label: Maximum lockout duration
+      max_wait_description: Ceiling for progressive lockout waits. Leave empty for no ceiling.
+      max_wait_placeholder: No ceiling
+      failure_window_label: Failure window
+      failure_window_description: Time window from the first failed attempt in which failures count toward a lockout. Leave empty to count failures across any span.
+      failure_window_placeholder: Unlimited
+      permanent_after_label: Permanent lockout after
+      permanent_after_description: Number of consecutive lockouts before the account stays locked until an administrator unlocks it. 0 disables permanent lockout.
+      lockouts: lockouts
+      lock_window_label: Lockout window
+      lock_window_description: Time window in which consecutive lockouts accumulate toward escalation and permanent lockout. Leave empty to reuse the failure window.
+      lock_window_placeholder: Same as failure window
+      permanent_warning: 'Permanent lockout can let anyone lock out a legitimate account owner (including administrators) by submitting repeated wrong passwords until an administrator manually unlocks it. Pair this with per-IP throttling or keep it disabled if you do not have an operational unlock process.'
     summary:
       passkey_on: Passkey offered
       passkey_off: Passkey hidden
@@ -558,7 +573,10 @@ authentication:
       aliases_required: Select at least one identifier
       magic_link_ttl: A magic link must stay valid for at least one minute
       not_negative: Cannot be negative
-      lockout_without_duration: A lockout with no duration never releases the account
+      threshold_range: Must be a whole number between 1 and 100
+      exceeds_maximum: Must be at most 2,147,483,647
+      positive_seconds: Must be at least 1 second
+      max_wait_below_duration: Maximum lockout duration must be at least the initial lockout duration
     toast:
       updated: Sign-in methods updated.
       update_failed: Failed to update the sign-in methods

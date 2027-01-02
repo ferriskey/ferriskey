@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ArrowLeft, Bot } from 'lucide-react'
+import { ArrowLeft, Bot, Lock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/kit/button'
 import SaveBar from '@/components/kit/save-bar'
@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { isServiceAccount } from '@/utils'
 import type { Schemas } from '@/api/api.client'
 import { tokens } from '@/styles/style-tokens'
+import { getUserLockoutState, useLockoutNow } from '../lockout'
 import UserOverviewTab from './user-overview-tab'
 
 type User = Schemas.User
@@ -37,6 +38,8 @@ export interface PageUserDetailProps {
   onBack: () => void
   onDiscard: () => void
   onSave: () => void
+  onUnlock: () => void
+  isUnlocking?: boolean
   onDelete: () => void
   children?: ReactNode
 }
@@ -64,10 +67,13 @@ export default function PageUserDetail({
   onBack,
   onDiscard,
   onSave,
+  onUnlock,
+  isUnlocking = false,
   onDelete,
   children,
 }: PageUserDetailProps) {
   const { t } = useTranslation('user')
+  const lockoutNow = useLockoutNow([user])
 
   if (isLoading) {
     return (
@@ -105,6 +111,7 @@ export default function PageUserDetail({
 
   const serviceAccount = isServiceAccount(user)
   const fullName = [user.firstname, user.lastname].filter(Boolean).join(' ')
+  const lockout = getUserLockoutState(user, lockoutNow)
 
   return (
     <PageShell>
@@ -127,6 +134,18 @@ export default function PageUserDetail({
               <StatusDot on={user.enabled} />
               {user.enabled ? t('detail.pills.enabled') : t('detail.pills.disabled')}
             </Pill>
+            {lockout.kind === 'permanent' && (
+              <Pill tone='danger'>
+                <Lock className='size-3' strokeWidth={2} />
+                {t('detail.pills.permanently_locked')}
+              </Pill>
+            )}
+            {lockout.kind === 'temporary' && (
+              <Pill tone='amber'>
+                <Lock className='size-3' strokeWidth={2} />
+                {t('detail.pills.locked')}
+              </Pill>
+            )}
             <Pill tone={user.email_verified ? 'info' : 'amber'} mono>
               {user.email_verified
                 ? t('detail.pills.email_verified')
@@ -172,6 +191,8 @@ export default function PageUserDetail({
               onEnabledChange={onEnabledChange}
               onEmailVerifiedChange={onEmailVerifiedChange}
               onRequiredActionsChange={onRequiredActionsChange}
+              onUnlock={onUnlock}
+              isUnlocking={isUnlocking}
               onDelete={onDelete}
             />
           ) : (

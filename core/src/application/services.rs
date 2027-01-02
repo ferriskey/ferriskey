@@ -196,12 +196,14 @@ use crate::infrastructure::token_state::{
     CachedUserSessionRepository, InvalidatingClientRepository, InvalidatingGroupMemberRepository,
     InvalidatingGroupRepository, InvalidatingGroupRoleRepository,
     InvalidatingOrganizationMemberRoleRepository, InvalidatingRealmRepository,
-    InvalidatingRoleRepository, InvalidatingUserRequiredActionRepository,
+    InvalidatingRoleRepository, InvalidatingUserRepository,
+    InvalidatingUserRequiredActionRepository,
 };
 
 type RealmRepo = InvalidatingRealmRepository<CachedRealmRepository<PostgresRealmRepository>>;
 type ClientRepo = InvalidatingClientRepository<CachedClientRepository<PostgresClientRepository>>;
 type UserRepo = CachedUserRepository<PostgresUserRepository>;
+type FreshUserRepo = InvalidatingUserRepository<PostgresUserRepository>;
 type UserRoleRepo = CachedUserRoleRepository<PostgresUserRoleRepository>;
 type SecurityEventRepo = PostgresSecurityEventRepository;
 type CredentialRepo = PostgresCredentialRepository;
@@ -379,7 +381,7 @@ type ApplicationTridentService = TridentServiceImpl<
     HasherRepo,
     UserRequiredActionRepo,
     MagicLinkRepo,
-    PostgresUserRepository,
+    FreshUserRepo,
     RealmRepo,
     PostgresLoginMailOutbox,
     PasswordResetTokenRepo,
@@ -417,7 +419,7 @@ type ApplicationAccountSecurityService =
     crate::domain::account_security::services::AccountSecurityServiceImpl<
         CredentialRepo,
         HasherRepo,
-        PostgresUserRepository,
+        FreshUserRepo,
         RealmRepo,
         PasswordPolicyRepo,
         OtpEnrollmentRepo,
@@ -427,6 +429,7 @@ type ApplicationAccountSecurityService =
         UserRequiredActionRepo,
         PasskeyRegistrationRepo,
         SecurityEventRepo,
+        WebhookRepo,
     >;
 
 type MaintenanceWhitelistRepo = crate::infrastructure::maintenance::repositories::maintenance_whitelist_repository::PostgresMaintenanceWhitelistRepository;
@@ -594,7 +597,7 @@ type ApplicationBrokerService = BrokerServiceImpl<
     IdentityProviderLinkRepo,
     ClientRepo,
     RedirectUriRepo,
-    UserRepo,
+    FreshUserRepo,
     AuthSessionRepo,
     OAuthClientImpl,
     ApplicationAuthService,

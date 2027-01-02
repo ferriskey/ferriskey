@@ -53,6 +53,9 @@ export const catalogedEventTypes: Record<SecurityEventType, true> = {
   token_exchanged: true,
   account_selected: true,
   account_selection_denied: true,
+  account_lock_started: true,
+  account_lock_permanent: true,
+  account_unlocked: true,
   device_session_created: true,
   unknown: true,
 }
@@ -73,6 +76,8 @@ const authenticationEvents: SecurityEventType[] = [
   'token_exchanged',
   'account_selected',
   'account_selection_denied',
+  'account_lock_started',
+  'account_lock_permanent',
   'device_session_created',
 ]
 
@@ -87,6 +92,7 @@ const credentialEvents: SecurityEventType[] = [
 const administrationEvents: SecurityEventType[] = [
   'user_created',
   'user_deleted',
+  'account_unlocked',
   'role_assigned',
   'role_unassigned',
   'role_created',

@@ -17,7 +17,10 @@ use crate::domain::{
     },
     realm::entities::{RealmId, RealmScope, Scoped, Unscoped},
     user::{
-        entities::{RequiredAction, User, UserConfig, UserFilter, UserSortField},
+        entities::{
+            FailedLoginOutcome, LockoutPolicy, RequiredAction, UnlockUserOutcome, User, UserConfig,
+            UserFilter, UserSortField,
+        },
         ports::UserRepository,
         value_objects::{CreateUserRequest, EmailReconciliation, UpdateUserRequest},
     },
@@ -161,13 +164,24 @@ fn reset_lockout_update(user_id: Uuid) -> UpdateMany<users::Entity> {
     users::Entity::update_many()
         .col_expr(users::Column::FailedLoginAttempts, Expr::value(0))
         .col_expr(
+            users::Column::FirstFailedLoginAt,
+            Expr::value(None::<DateTime<FixedOffset>>),
+        )
+        .col_expr(
             users::Column::LockedUntil,
             Expr::value(None::<DateTime<FixedOffset>>),
         )
         .filter(users::Column::Id.eq(user_id))
+        .filter(users::Column::PermanentlyLocked.eq(false))
+        .filter(
+            Condition::any()
+                .add(users::Column::LockedUntil.is_null())
+                .add(Expr::col(users::Column::LockedUntil).lte(Expr::cust("NOW()"))),
+        )
         .filter(
             Condition::any()
                 .add(users::Column::FailedLoginAttempts.ne(0))
+                .add(users::Column::FirstFailedLoginAt.is_not_null())
                 .add(users::Column::LockedUntil.is_not_null()),
         )
 }
@@ -274,6 +288,11 @@ pub(crate) async fn insert_user<C: ConnectionTrait>(
         updated_at: Set(user.updated_at.naive_utc()),
         failed_login_attempts: Set(0),
         locked_until: Set(None),
+        first_failed_login_at: Set(None),
+        consecutive_lockouts: Set(0),
+        first_lockout_at: Set(None),
+        permanently_locked: Set(false),
+        permanently_locked_at: Set(None),
         federation_provider_id: Set(None),
         locale: Set(user.locale),
     };
@@ -377,6 +396,10 @@ impl UserRepository for PostgresUserRepository {
         }
 
         Ok(Unscoped::new(user))
+    }
+
+    async fn get_by_id_fresh(&self, id: Uuid) -> Result<Unscoped<User>, CoreError> {
+        self.get_by_id(id).await
     }
 
     async fn get_by_id_without_relations(&self, id: Uuid) -> Result<Unscoped<User>, CoreError> {
@@ -575,34 +598,220 @@ impl UserRepository for PostgresUserRepository {
     async fn increment_failed_login_attempts(
         &self,
         user_id: Uuid,
-        threshold: i32,
-        locked_until: DateTime<Utc>,
-    ) -> Result<(), CoreError> {
-        let result = self
+        now: DateTime<Utc>,
+        policy: LockoutPolicy,
+    ) -> Result<FailedLoginOutcome, CoreError> {
+        let now_fixed = now.fixed_offset();
+        let effective_lock_window = policy.effective_lock_window_seconds();
+
+        const RECORD_FAILURE_SQL: &str = r#"
+WITH state AS (
+    SELECT
+        id,
+        permanently_locked,
+        (NOT permanently_locked AND locked_until IS NOT NULL AND locked_until > $2::TIMESTAMPTZ) AS is_temporarily_locked,
+        (permanently_locked OR (locked_until IS NOT NULL AND locked_until > $2::TIMESTAMPTZ)) AS is_actively_locked,
+        CASE
+            WHEN $7::INT IS NOT NULL
+                 AND (first_failed_login_at IS NULL
+                      OR $2::TIMESTAMPTZ >= first_failed_login_at + make_interval(secs => $7::INT))
+            THEN 1
+            ELSE LEAST(GREATEST(failed_login_attempts, 0), 2147483646) + 1
+        END AS next_attempts,
+        CASE
+            WHEN first_failed_login_at IS NULL
+                 OR ($7::INT IS NOT NULL
+                     AND $2::TIMESTAMPTZ >= first_failed_login_at + make_interval(secs => $7::INT))
+            THEN $2::TIMESTAMPTZ
+            ELSE first_failed_login_at
+        END AS next_first_failure,
+        CASE
+            WHEN $9::INT IS NOT NULL
+                 AND first_lockout_at IS NOT NULL
+                 AND $2::TIMESTAMPTZ >= first_lockout_at + make_interval(secs => $9::INT)
+            THEN 0
+            ELSE GREATEST(consecutive_lockouts, 0)
+        END AS active_lockouts,
+        CASE
+            WHEN first_lockout_at IS NULL
+                 OR ($9::INT IS NOT NULL
+                     AND $2::TIMESTAMPTZ >= first_lockout_at + make_interval(secs => $9::INT))
+            THEN $2::TIMESTAMPTZ
+            ELSE first_lockout_at
+        END AS active_first_lockout_at
+    FROM users
+    WHERE id = $1
+    FOR UPDATE
+),
+computed AS (
+    SELECT
+        id,
+        permanently_locked,
+        is_temporarily_locked,
+        is_actively_locked,
+        next_attempts,
+        next_first_failure,
+        (NOT is_actively_locked AND $4::INT > 0 AND next_attempts >= $3::INT) AS triggers_lock,
+        LEAST(GREATEST(active_lockouts, 0), 2147483646) + 1 AS next_lockouts,
+        active_first_lockout_at,
+        (NOT is_actively_locked
+         AND $4::INT > 0
+         AND next_attempts >= $3::INT
+         AND $8::INT > 0
+         AND active_lockouts >= $8::INT) AS becomes_permanent,
+        CASE
+            WHEN $4::INT <= 0 THEN 0::BIGINT
+            ELSE LEAST(
+                CASE
+                    WHEN $6::INT IS NOT NULL THEN
+                        LEAST(
+                            GREATEST($4::BIGINT, 0) + (GREATEST(active_lockouts, 0)::BIGINT * GREATEST($5::BIGINT, 0)),
+                            GREATEST($6::BIGINT, 0)
+                        )
+                    ELSE
+                        GREATEST($4::BIGINT, 0) + (GREATEST(active_lockouts, 0)::BIGINT * GREATEST($5::BIGINT, 0))
+                END,
+                2147483647::BIGINT
+            )
+        END AS wait_seconds
+    FROM state
+)
+UPDATE users u
+SET
+    failed_login_attempts = CASE
+        WHEN c.is_actively_locked THEN u.failed_login_attempts
+        WHEN c.triggers_lock THEN 0
+        ELSE c.next_attempts
+    END,
+    first_failed_login_at = CASE
+        WHEN c.is_actively_locked THEN u.first_failed_login_at
+        WHEN c.triggers_lock THEN NULL
+        ELSE c.next_first_failure
+    END,
+    consecutive_lockouts = CASE
+        WHEN c.is_actively_locked THEN u.consecutive_lockouts
+        WHEN c.becomes_permanent THEN c.next_lockouts
+        WHEN c.triggers_lock AND c.wait_seconds > 0 THEN c.next_lockouts
+        ELSE u.consecutive_lockouts
+    END,
+    first_lockout_at = CASE
+        WHEN c.is_actively_locked THEN u.first_lockout_at
+        WHEN c.becomes_permanent THEN c.active_first_lockout_at
+        WHEN c.triggers_lock AND c.wait_seconds > 0 THEN c.active_first_lockout_at
+        ELSE u.first_lockout_at
+    END,
+    locked_until = CASE
+        WHEN c.is_actively_locked THEN u.locked_until
+        WHEN c.becomes_permanent THEN NULL
+        WHEN c.triggers_lock AND c.wait_seconds > 0 THEN $2::TIMESTAMPTZ + make_interval(secs => c.wait_seconds::DOUBLE PRECISION)
+        ELSE u.locked_until
+    END,
+    permanently_locked = CASE
+        WHEN c.is_actively_locked THEN u.permanently_locked
+        WHEN c.becomes_permanent THEN TRUE
+        ELSE FALSE
+    END,
+    permanently_locked_at = CASE
+        WHEN c.is_actively_locked THEN u.permanently_locked_at
+        WHEN c.becomes_permanent THEN $2::TIMESTAMPTZ
+        ELSE NULL
+    END
+FROM computed c
+WHERE u.id = c.id
+RETURNING
+    c.permanently_locked AS was_permanently_locked,
+    c.is_temporarily_locked AS was_temporarily_locked,
+    c.triggers_lock,
+    c.becomes_permanent,
+    c.wait_seconds,
+    u.failed_login_attempts,
+    u.consecutive_lockouts,
+    u.locked_until,
+    u.permanently_locked_at
+"#;
+
+        let row = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                "UPDATE users SET \
-                 locked_until = CASE WHEN failed_login_attempts + 1 >= $2 THEN $3 ELSE locked_until END, \
-                 failed_login_attempts = CASE WHEN failed_login_attempts + 1 >= $2 THEN 0 ELSE failed_login_attempts + 1 END \
-                 WHERE id = $1",
+                RECORD_FAILURE_SQL,
                 [
                     user_id.into(),
-                    threshold.into(),
-                    locked_until.fixed_offset().into(),
+                    now_fixed.into(),
+                    policy.threshold.into(),
+                    policy.duration_seconds.into(),
+                    policy.wait_increment_seconds.into(),
+                    policy.max_wait_seconds.into(),
+                    policy.failure_window_seconds.into(),
+                    policy.permanent_lockout_after.into(),
+                    effective_lock_window.into(),
                 ],
             ))
             .await
             .map_err(|e| {
                 error!("error incrementing failed login attempts: {:?}", e);
                 CoreError::InternalServerError
-            })?;
+            })?
+            .ok_or(CoreError::NotFound)?;
 
-        if result.rows_affected() == 0 {
-            return Err(CoreError::NotFound);
+        let was_permanently_locked: bool = row
+            .try_get("", "was_permanently_locked")
+            .map_err(|_| CoreError::InternalServerError)?;
+        if was_permanently_locked {
+            return Ok(FailedLoginOutcome::AlreadyPermanentlyLocked);
         }
 
-        Ok(())
+        let was_temporarily_locked: bool = row
+            .try_get("", "was_temporarily_locked")
+            .map_err(|_| CoreError::InternalServerError)?;
+        if was_temporarily_locked {
+            return Ok(FailedLoginOutcome::AlreadyTemporarilyLocked);
+        }
+
+        let triggers_lock: bool = row
+            .try_get("", "triggers_lock")
+            .map_err(|_| CoreError::InternalServerError)?;
+        let becomes_permanent: bool = row
+            .try_get("", "becomes_permanent")
+            .map_err(|_| CoreError::InternalServerError)?;
+        let wait_seconds: i64 = row
+            .try_get("", "wait_seconds")
+            .map_err(|_| CoreError::InternalServerError)?;
+        let failed_login_attempts: i32 = row
+            .try_get("", "failed_login_attempts")
+            .map_err(|_| CoreError::InternalServerError)?;
+        let consecutive_lockouts: i32 = row
+            .try_get("", "consecutive_lockouts")
+            .map_err(|_| CoreError::InternalServerError)?;
+
+        if becomes_permanent {
+            let permanently_locked_at: Option<DateTime<FixedOffset>> = row
+                .try_get("", "permanently_locked_at")
+                .map_err(|_| CoreError::InternalServerError)?;
+            return Ok(FailedLoginOutcome::PermanentLockTriggered {
+                permanently_locked_at: permanently_locked_at
+                    .map(|t| t.with_timezone(&Utc))
+                    .unwrap_or(now),
+                consecutive_lockouts,
+            });
+        }
+
+        if triggers_lock && wait_seconds > 0 {
+            let locked_until: Option<DateTime<FixedOffset>> = row
+                .try_get("", "locked_until")
+                .map_err(|_| CoreError::InternalServerError)?;
+            if let Some(until) = locked_until {
+                return Ok(FailedLoginOutcome::TemporaryLockStarted {
+                    locked_until: until.with_timezone(&Utc),
+                    duration_seconds: wait_seconds,
+                    consecutive_lockouts,
+                });
+            }
+        }
+
+        Ok(FailedLoginOutcome::Recorded {
+            failed_login_attempts,
+        })
     }
 
     #[instrument(skip(self), err)]
@@ -619,27 +828,64 @@ impl UserRepository for PostgresUserRepository {
     }
 
     #[instrument(skip(self), err)]
-    async fn unlock_user(&self, user: &Scoped<User>) -> Result<(), CoreError> {
-        let user = crate::entity::users::Entity::find()
-            .filter(crate::entity::users::Column::Id.eq(user.get().id))
-            .one(&self.db)
+    async fn unlock_user(&self, user: &Scoped<User>) -> Result<UnlockUserOutcome, CoreError> {
+        const UNLOCK_USER_SQL: &str = r#"
+WITH prev AS (
+    SELECT
+        id,
+        permanently_locked,
+        (NOT permanently_locked AND locked_until IS NOT NULL AND locked_until > NOW()) AS was_temporarily_locked,
+        consecutive_lockouts
+    FROM users
+    WHERE id = $1
+    FOR UPDATE
+)
+UPDATE users u
+SET
+    failed_login_attempts = 0,
+    first_failed_login_at = NULL,
+    locked_until = NULL,
+    consecutive_lockouts = 0,
+    first_lockout_at = NULL,
+    permanently_locked = FALSE,
+    permanently_locked_at = NULL
+FROM prev p
+WHERE u.id = p.id
+RETURNING
+    p.permanently_locked AS was_permanently_locked,
+    p.was_temporarily_locked,
+    p.consecutive_lockouts AS previous_consecutive_lockouts
+"#;
+
+        let row = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                UNLOCK_USER_SQL,
+                [user.get().id.into()],
+            ))
             .await
             .map_err(|e| {
-                error!("error finding user for unlock: {:?}", e);
+                error!("error unlocking user: {:?}", e);
                 CoreError::InternalServerError
             })?
             .ok_or(CoreError::NotFound)?;
 
-        let mut active_model: crate::entity::users::ActiveModel = user.into();
-        active_model.failed_login_attempts = Set(0);
-        active_model.locked_until = Set(None);
+        let was_permanently_locked: bool = row
+            .try_get("", "was_permanently_locked")
+            .map_err(|_| CoreError::InternalServerError)?;
+        let was_temporarily_locked: bool = row
+            .try_get("", "was_temporarily_locked")
+            .map_err(|_| CoreError::InternalServerError)?;
+        let previous_consecutive_lockouts: i32 = row
+            .try_get("", "previous_consecutive_lockouts")
+            .map_err(|_| CoreError::InternalServerError)?;
 
-        active_model.update(&self.db).await.map_err(|e| {
-            error!("error unlocking user: {:?}", e);
-            CoreError::InternalServerError
-        })?;
-
-        Ok(())
+        Ok(UnlockUserOutcome {
+            was_permanently_locked,
+            was_temporarily_locked,
+            previous_consecutive_lockouts,
+        })
     }
 }
 
@@ -923,7 +1169,23 @@ mod tests {
             str::contains(&sql, r#""failed_login_attempts" = 0"#),
             "{sql}"
         );
+        assert!(
+            str::contains(&sql, r#""first_failed_login_at" = NULL"#),
+            "{sql}"
+        );
         assert!(str::contains(&sql, r#""locked_until" = NULL"#), "{sql}");
+        assert!(
+            !str::contains(&sql, r#""consecutive_lockouts""#),
+            "ordinary login reset must preserve lock-window history: {sql}"
+        );
+        assert!(
+            !str::contains(&sql, r#""first_lockout_at""#),
+            "ordinary login reset must preserve lock-window history: {sql}"
+        );
+        assert!(
+            str::contains(&sql, r#""permanently_locked" = FALSE"#),
+            "{sql}"
+        );
         assert!(
             str::contains(&sql, r#""id" = '00000000-0000-0000-0000-000000000000'"#),
             "{sql}"
@@ -931,7 +1193,7 @@ mod tests {
         assert!(
             str::contains(
                 &sql,
-                r#""failed_login_attempts" <> 0 OR "users"."locked_until" IS NOT NULL"#
+                r#""failed_login_attempts" <> 0 OR "users"."first_failed_login_at" IS NOT NULL OR "users"."locked_until" IS NOT NULL"#
             ),
             "{sql}"
         );
@@ -1095,16 +1357,16 @@ mod tests {
 
         #[tokio::test]
         #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
-        async fn resetting_the_lockout_counter_clears_the_attempts_and_the_lock() {
+        async fn resetting_the_lockout_counter_clears_the_attempts_and_expired_lock() {
             let fixture = setup().await;
             let (_, user_id) = insert_user(&fixture.pool).await;
             sqlx::query(
-                "UPDATE users SET failed_login_attempts = 3, locked_until = NOW() + INTERVAL '1 hour' WHERE id = $1",
+                "UPDATE users SET failed_login_attempts = 3, locked_until = NOW() - INTERVAL '1 minute' WHERE id = $1",
             )
             .bind(user_id)
             .execute(&fixture.pool)
             .await
-            .expect("lock the user");
+            .expect("seed an expired lock");
 
             fixture
                 .repository
@@ -1159,6 +1421,429 @@ mod tests {
 
             assert_eq!(user.id, user_id);
             assert_eq!(user.required_actions, vec![RequiredAction::UpdatePassword]);
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn progressive_backoff_windows_and_permanent_lockout_are_atomic() {
+            use chrono::{TimeZone, Utc};
+            use ferriskey_domain::realm::scope::{RealmScope, Unscoped};
+
+            use crate::domain::user::entities::{FailedLoginOutcome, LockoutPolicy};
+
+            let fixture = setup().await;
+            let (realm_id, user_id) = insert_user(&fixture.pool).await;
+            let base_time = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).single().unwrap();
+
+            let policy = LockoutPolicy {
+                threshold: 2,
+                duration_seconds: 60,
+                wait_increment_seconds: 60,
+                max_wait_seconds: Some(150),
+                failure_window_seconds: Some(300),
+                permanent_lockout_after: 3,
+                lock_window_seconds: Some(3600),
+            };
+
+            // Failure 1 at t=0 -> recorded (1)
+            let out = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, base_time, policy)
+                .await
+                .unwrap();
+            assert_eq!(
+                out,
+                FailedLoginOutcome::Recorded {
+                    failed_login_attempts: 1
+                }
+            );
+
+            // Failure 2 at t=400s (> failure_window 300s) -> window expired, resets to 1!
+            let t1 = base_time + chrono::Duration::seconds(400);
+            let out = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, t1, policy)
+                .await
+                .unwrap();
+            assert_eq!(
+                out,
+                FailedLoginOutcome::Recorded {
+                    failed_login_attempts: 1
+                }
+            );
+
+            // Failure at t1+10s -> 1st temporary lock (60s)
+            let t2 = t1 + chrono::Duration::seconds(10);
+            let out = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, t2, policy)
+                .await
+                .unwrap();
+            assert_eq!(
+                out,
+                FailedLoginOutcome::TemporaryLockStarted {
+                    locked_until: t2 + chrono::Duration::seconds(60),
+                    duration_seconds: 60,
+                    consecutive_lockouts: 1,
+                }
+            );
+
+            // 2nd lock at t2+100s -> 120s (60 + 1*60)
+            let t3 = t2 + chrono::Duration::seconds(100);
+            let _ = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, t3, policy)
+                .await
+                .unwrap();
+            let out = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, t3 + chrono::Duration::seconds(1), policy)
+                .await
+                .unwrap();
+            assert_eq!(
+                out,
+                FailedLoginOutcome::TemporaryLockStarted {
+                    locked_until: t3 + chrono::Duration::seconds(121),
+                    duration_seconds: 120,
+                    consecutive_lockouts: 2,
+                }
+            );
+
+            // 3rd lock -> capped at max_wait_seconds = 150 (instead of 180)
+            let t4 = t3 + chrono::Duration::seconds(200);
+            let _ = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, t4, policy)
+                .await
+                .unwrap();
+            let out = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, t4 + chrono::Duration::seconds(1), policy)
+                .await
+                .unwrap();
+            assert_eq!(
+                out,
+                FailedLoginOutcome::TemporaryLockStarted {
+                    locked_until: t4 + chrono::Duration::seconds(151),
+                    duration_seconds: 150,
+                    consecutive_lockouts: 3,
+                }
+            );
+
+            // 4th lock within lock_window (3600s) -> permanent lock!
+            let t5 = t4 + chrono::Duration::seconds(200);
+            let _ = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, t5, policy)
+                .await
+                .unwrap();
+            let out = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, t5 + chrono::Duration::seconds(1), policy)
+                .await
+                .unwrap();
+            assert_eq!(
+                out,
+                FailedLoginOutcome::PermanentLockTriggered {
+                    permanently_locked_at: t5 + chrono::Duration::seconds(1),
+                    consecutive_lockouts: 4,
+                }
+            );
+
+            // Subsequent failure while permanently locked -> AlreadyPermanentlyLocked
+            let out = fixture
+                .repository
+                .increment_failed_login_attempts(
+                    user_id,
+                    t5 + chrono::Duration::seconds(10),
+                    policy,
+                )
+                .await
+                .unwrap();
+            assert_eq!(out, FailedLoginOutcome::AlreadyPermanentlyLocked);
+
+            // reset_failed_login_attempts must NEVER clear permanent lock
+            fixture
+                .repository
+                .reset_failed_login_attempts(user_id)
+                .await
+                .unwrap();
+            let user = fixture
+                .repository
+                .get_by_id(user_id)
+                .await
+                .unwrap()
+                .across_realms();
+            assert!(user.permanently_locked);
+            assert!(user.locked_until.is_none());
+
+            // unlock_user clears both permanent lock and all counters/windows
+            let realm = crate::domain::realm::entities::Realm {
+                id: RealmId::from(realm_id),
+                name: "test".to_string(),
+                display_name: None,
+                settings: None,
+                created_at: base_time,
+                updated_at: base_time,
+            };
+            let scope = RealmScope::from_realm(realm);
+            let scoped_user = Unscoped::new(user).in_realm(&scope).unwrap();
+            fixture.repository.unlock_user(&scoped_user).await.unwrap();
+
+            let unlocked = fixture
+                .repository
+                .get_by_id(user_id)
+                .await
+                .unwrap()
+                .across_realms();
+            assert!(!unlocked.permanently_locked);
+            assert!(unlocked.permanently_locked_at.is_none());
+            assert!(unlocked.locked_until.is_none());
+            assert_eq!(unlocked.failed_login_attempts, 0);
+            assert!(unlocked.first_failed_login_at.is_none());
+            assert_eq!(unlocked.consecutive_lockouts, 0);
+            assert!(unlocked.first_lockout_at.is_none());
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn lock_window_expiry_resets_consecutive_lockouts_and_falls_back_to_failure_window() {
+            use chrono::{TimeZone, Utc};
+
+            use crate::domain::user::entities::{FailedLoginOutcome, LockoutPolicy};
+
+            let fixture = setup().await;
+            let (_, user_id) = insert_user(&fixture.pool).await;
+            let t0 = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).single().unwrap();
+
+            // lock_window_seconds is None -> falls back to failure_window_seconds (600s)
+            let policy = LockoutPolicy {
+                threshold: 1,
+                duration_seconds: 60,
+                wait_increment_seconds: 60,
+                max_wait_seconds: None,
+                failure_window_seconds: Some(600),
+                permanent_lockout_after: 1,
+                lock_window_seconds: None,
+            };
+
+            let first = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, t0, policy)
+                .await
+                .unwrap();
+            assert_eq!(
+                first,
+                FailedLoginOutcome::TemporaryLockStarted {
+                    locked_until: t0 + chrono::Duration::seconds(60),
+                    duration_seconds: 60,
+                    consecutive_lockouts: 1,
+                }
+            );
+
+            // Next failure after 601s (> fallback lock_window 600s) starts fresh at lock #1 instead of permanent lock!
+            let t1 = t0 + chrono::Duration::seconds(601);
+            let second = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, t1, policy)
+                .await
+                .unwrap();
+            assert_eq!(
+                second,
+                FailedLoginOutcome::TemporaryLockStarted {
+                    locked_until: t1 + chrono::Duration::seconds(60),
+                    duration_seconds: 60,
+                    consecutive_lockouts: 1,
+                }
+            );
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn concurrent_failures_on_active_temporary_lock_do_not_escalate_to_permanent_lock() {
+            use chrono::Utc;
+
+            use crate::domain::user::entities::{FailedLoginOutcome, LockoutPolicy};
+
+            let fixture = setup().await;
+            let (_, user_id) = insert_user(&fixture.pool).await;
+            let now = Utc::now();
+
+            // threshold = 1, permanent_lockout_after = 1:
+            // Lock #1 is temporary; lock #2 would be permanent. Two concurrent wrong-password
+            // requests arriving at the same instant must trigger at most one temporary lock and
+            // must NEVER jump to permanent lockout.
+            let policy = LockoutPolicy {
+                threshold: 1,
+                duration_seconds: 600,
+                wait_increment_seconds: 0,
+                max_wait_seconds: None,
+                failure_window_seconds: Some(3600),
+                permanent_lockout_after: 1,
+                lock_window_seconds: Some(3600),
+            };
+
+            let (r1, r2) = tokio::join!(
+                fixture
+                    .repository
+                    .increment_failed_login_attempts(user_id, now, policy),
+                fixture
+                    .repository
+                    .increment_failed_login_attempts(user_id, now, policy),
+            );
+
+            let outcomes = [r1.unwrap(), r2.unwrap()];
+            assert!(
+                outcomes
+                    .iter()
+                    .any(|o| matches!(o, FailedLoginOutcome::TemporaryLockStarted { .. })),
+                "one concurrent request must trigger the temporary lock: {outcomes:?}"
+            );
+            assert!(
+                outcomes
+                    .iter()
+                    .any(|o| matches!(o, FailedLoginOutcome::AlreadyTemporarilyLocked)),
+                "the second concurrent request must see the active temporary lock and not escalate: {outcomes:?}"
+            );
+
+            let stored = fixture
+                .repository
+                .get_by_id(user_id)
+                .await
+                .unwrap()
+                .across_realms();
+            assert!(!stored.permanently_locked);
+            assert_eq!(stored.consecutive_lockouts, 1);
+            assert!(stored.locked_until.is_some());
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn reset_failed_login_attempts_preserves_active_temporary_lock_and_unlock_is_idempotent()
+         {
+            use chrono::Utc;
+
+            use crate::domain::realm::entities::{RealmId, RealmScope, Unscoped};
+            use crate::domain::user::entities::LockoutPolicy;
+
+            let fixture = setup().await;
+            let (realm_id, user_id) = insert_user(&fixture.pool).await;
+            let now = Utc::now();
+            let policy = LockoutPolicy {
+                threshold: 1,
+                duration_seconds: 600,
+                wait_increment_seconds: 0,
+                max_wait_seconds: None,
+                failure_window_seconds: None,
+                permanent_lockout_after: 0,
+                lock_window_seconds: None,
+            };
+
+            fixture
+                .repository
+                .increment_failed_login_attempts(user_id, now, policy)
+                .await
+                .unwrap();
+
+            // Active temporary lock must NOT be cleared by reset_failed_login_attempts.
+            fixture
+                .repository
+                .reset_failed_login_attempts(user_id)
+                .await
+                .unwrap();
+            let still_locked = fixture
+                .repository
+                .get_by_id(user_id)
+                .await
+                .unwrap()
+                .across_realms();
+            assert!(
+                still_locked.locked_until.is_some(),
+                "reset_failed_login_attempts must preserve an active temporary lock"
+            );
+            assert_eq!(still_locked.consecutive_lockouts, 1);
+
+            // First unlock transitions from locked -> unlocked; immediate second unlock is a no-op.
+            let realm = crate::domain::realm::entities::Realm {
+                id: RealmId::from(realm_id),
+                name: "test".to_string(),
+                display_name: None,
+                settings: None,
+                created_at: now,
+                updated_at: now,
+            };
+            let scope = RealmScope::from_realm(realm);
+            let scoped_user = Unscoped::new(still_locked).in_realm(&scope).unwrap();
+
+            let first_unlock = fixture.repository.unlock_user(&scoped_user).await.unwrap();
+            assert!(first_unlock.transitioned());
+            assert!(first_unlock.was_temporarily_locked);
+            assert!(!first_unlock.was_permanently_locked);
+            assert_eq!(first_unlock.previous_consecutive_lockouts, 1);
+
+            let second_unlock = fixture.repository.unlock_user(&scoped_user).await.unwrap();
+            assert!(
+                !second_unlock.transitioned(),
+                "a repeated unlock on an already unlocked account must report no transition"
+            );
+        }
+
+        #[tokio::test]
+        #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+        async fn extreme_lockout_counters_and_increments_saturate_without_overflow() {
+            use chrono::Utc;
+
+            use crate::domain::user::entities::{FailedLoginOutcome, LockoutPolicy};
+
+            let fixture = setup().await;
+            let (_, user_id) = insert_user(&fixture.pool).await;
+            let now = Utc::now();
+
+            // Seed counters at i32::MAX with an expired temporary lock and recent lock window.
+            sqlx::query(
+                "UPDATE users \
+                 SET failed_login_attempts = $1, \
+                     consecutive_lockouts = $1, \
+                     first_failed_login_at = $2, \
+                     first_lockout_at = $2, \
+                     locked_until = $3 \
+                 WHERE id = $4",
+            )
+            .bind(i32::MAX)
+            .bind(now - chrono::Duration::seconds(10))
+            .bind(now - chrono::Duration::seconds(1))
+            .bind(user_id)
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+
+            let policy = LockoutPolicy {
+                threshold: 1,
+                duration_seconds: i32::MAX,
+                wait_increment_seconds: i32::MAX,
+                max_wait_seconds: None,
+                failure_window_seconds: Some(3600),
+                permanent_lockout_after: 0,
+                lock_window_seconds: Some(3600),
+            };
+
+            let outcome = fixture
+                .repository
+                .increment_failed_login_attempts(user_id, now, policy)
+                .await
+                .expect("extreme counters and wait increments must saturate rather than overflow");
+
+            match outcome {
+                FailedLoginOutcome::TemporaryLockStarted {
+                    duration_seconds,
+                    consecutive_lockouts,
+                    ..
+                } => {
+                    assert_eq!(duration_seconds, i64::from(i32::MAX));
+                    assert_eq!(consecutive_lockouts, i32::MAX);
+                }
+                other => panic!("expected TemporaryLockStarted, got {other:?}"),
+            }
         }
     }
 }

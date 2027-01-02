@@ -1,6 +1,10 @@
+import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { useGetUsers, useUserCount, type UsersQuery } from '@/api/user.api'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import { useGetUsers, useUnlockUser, useUserCount, type UsersQuery } from '@/api/user.api'
 import { usePagedListing } from '@/components/kit'
+import { apiErrorMessage } from '@/lib/api-error'
 import type { RouterParams } from '@/routes/router'
 import { USERS_URL } from '@/routes/router'
 import type { Schemas } from '@/api/api.client'
@@ -21,6 +25,7 @@ const USER_FILTER_KEYS = [
 ] as const
 
 export default function PageUsersOverviewFeature() {
+  const { t } = useTranslation('user')
   const { realm_name } = useParams<RouterParams>()
   const navigate = useNavigate()
   const realm = realm_name ?? 'master'
@@ -31,6 +36,26 @@ export default function PageUsersOverviewFeature() {
     query: listing.apiQuery as UsersQuery,
     keepPrevious: true,
   })
+  const { mutateAsync: unlockUserAsync } = useUnlockUser()
+  const [unlockingUserIds, setUnlockingUserIds] = useState<ReadonlySet<string>>(() => new Set())
+
+  const handleUnlock = async (user: User) => {
+    if (unlockingUserIds.has(user.id)) return
+    setUnlockingUserIds((prev) => new Set(prev).add(user.id))
+    try {
+      await unlockUserAsync({ path: { realm_name: realm, user_id: user.id } })
+      toast.success(t('detail.toast.unlocked'))
+    } catch (error) {
+      toast.error(apiErrorMessage(error, t('detail.toast.unlock_failed')))
+    } finally {
+      setUnlockingUserIds((prev) => {
+        if (!prev.has(user.id)) return prev
+        const next = new Set(prev)
+        next.delete(user.id)
+        return next
+      })
+    }
+  }
 
   const total = useUserCount({ realm })
   const enabled = useUserCount({ realm, filter: { enabled: true } })
@@ -59,6 +84,8 @@ export default function PageUsersOverviewFeature() {
       }}
       userHref={(user: User) => `${USERS_URL(realm)}/${user.id}/overview`}
       onCreate={() => navigate(`${USERS_URL(realm)}/create`)}
+      onUnlock={handleUnlock}
+      unlockingUserIds={unlockingUserIds}
     />
   )
 }
